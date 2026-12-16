@@ -9,13 +9,25 @@
   "authority_role": "projection_only",
   "capability_reality_state": "implemented",
   "closeout_truth": {
-    "blocker_codes": [],
-    "blockers": [],
+    "blocker_codes": [
+      "closeout_module_evidence_failed"
+    ],
+    "blockers": [
+      {
+        "code": "closeout_module_evidence_failed",
+        "evidence_ref": "",
+        "message": "Closeout module claim_registry did not pass its reader check.",
+        "module_id": "claim_registry",
+        "next_action": "Resolve the module-owned blocker before using the closeout reader verdict for release decisions.",
+        "owner": "team-policyos-runtime",
+        "severity": "fail"
+      }
+    ],
     "can_closeout": false,
     "contested_state": "not_contested",
     "limitation_codes": [],
     "omission_codes": [],
-    "status": "not_provided",
+    "status": "blocked",
     "verdict": "cannot_closeout"
   },
   "contested_records": [],
@@ -41,9 +53,9 @@
     },
     {
       "authority_role": "projection_only",
-      "label": "publishable",
+      "label": "blocked",
       "source_authority": "policy_design_case",
-      "state": "publishable"
+      "state": "blocked"
     }
   ],
   "may_be_used_for": [
@@ -64,8 +76,29 @@
   "omission_manifest": [],
   "participation_requirements": [],
   "policy_design_case_id": "pdc-wave2-i2",
-  "primary_state": "publishable",
-  "projection_gaps": [],
+  "primary_state": "blocked",
+  "projection_gaps": [
+    {
+      "audience_visibility": [
+        "public",
+        "reviewer",
+        "expert",
+        "machine"
+      ],
+      "claim_ids": [],
+      "closeout_effect": "closeout_blocked",
+      "evidence_ref": "",
+      "gap_code": "closeout_module_evidence_failed",
+      "gap_family": "closeout",
+      "gap_id": "gap:closeout_module_evidence_failed",
+      "message": "Closeout module claim_registry did not pass its reader check.",
+      "next_action": "Resolve the module-owned blocker before using the closeout reader verdict for release decisions.",
+      "owner": "team-policyos-runtime",
+      "publication_effect": "publication_blocked",
+      "severity": "fail",
+      "source": "claim_registry"
+    }
+  ],
   "projection_policy": "reads_policy_design_case_only",
   "provenance_kind": "runtime_projection",
   "redacted": false,
@@ -91,7 +124,7 @@
   },
   "states": [
     "projection_only",
-    "publishable"
+    "blocked"
   ],
   "surface": "final_artifact"
 }

@@ -257,6 +257,89 @@ def test_signed_owner_event_reaches_current_export_without_editing_predecessor(
     _assert_signed_owner_event_round_trip(owner_event_case)
 
 
+def test_owner_event_current_export_respects_its_original_appointment_window(
+    owner_event_case, monkeypatch
+) -> None:
+    """Replay the same admitted event only while its signed appointment is valid."""
+    import polisyos.scientist.evidence.claims.owner_events as owner_events_module
+
+    requested_case = _requested_case(owner_event_case)
+    store, _, prepared, initial, _, _ = requested_case
+    owner, signer = _signed_authority(requested_case)
+    old_bytes = store.get_bytes(prepared.initial_ledger_ref)
+    candidate_bridge = _bridge(requested_case, owner)
+    event_ref = ArtifactRef.model_validate(candidate_bridge.result.metadata["owner_event_ref"])
+    assert candidate_bridge.result.owner_event_outcome.code == "claim_owner_event_rejected"
+    store.sign_artifact(event_ref.artifact_id, signer, signer_identity="fixture-supersession-owner")
+    bridged = _bridge(requested_case, owner)
+    assert bridged.result.owner_event_outcome.result_kind == "advanced"
+
+    current = owner.resolve_current(owner_key=prepared.owner_key)
+    assert not isinstance(current, ClaimLedgerHeadResolutionNonReceipt)
+    assert current.statement.generation == initial.new_head.statement.generation + 1
+    original_export = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.EXPERT
+    )
+    assert isinstance(original_export, ClaimLedgerExport)
+    assert original_export.superseded_claim_ids == ["predecessor"]
+
+    authority = owner.owner_event_authority
+    assert authority is not None
+    appointment_ref = authority.appointment_ref
+    appointment = ClaimSupersessionAppointment.model_validate_json(store.get_bytes(appointment_ref))
+    event = read_claim_supersession_candidate(store=store, owner_event_ref=event_ref)
+    assert event.effective_at <= appointment.valid_until
+    retained_refs = (
+        appointment_ref,
+        event_ref,
+        current.head_ref,
+        current.statement.ledger_artifact_ref,
+        prepared.initial_ledger_ref,
+        *current.statement.bridge_result_refs,
+    )
+    retained_by_identity = {ref.model_dump_json(): ref for ref in retained_refs}
+    retained_bytes = {
+        identity: store.get_bytes(ref) for identity, ref in retained_by_identity.items()
+    }
+
+    replay_at = appointment.valid_until - timedelta(microseconds=1)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return replay_at if tz is None else replay_at.astimezone(tz)
+
+    monkeypatch.setattr(owner_events_module, "datetime", FrozenDateTime)
+    assert event.effective_at < replay_at < appointment.valid_until
+    replayed = owner.resolve_current(owner_key=prepared.owner_key)
+    assert replayed == current
+    replayed_export = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.EXPERT
+    )
+    assert replayed_export == original_export
+    assert (
+        owner.append_verified_owner_event(
+            owner_key=prepared.owner_key, owner_event_ref=event_ref
+        ).new_head
+        == current
+    )
+
+    replay_at = appointment.valid_until
+    expired_head = owner.resolve_current(owner_key=prepared.owner_key)
+    assert isinstance(expired_head, ClaimLedgerHeadResolutionNonReceipt)
+    assert expired_head.status == "rejected"
+    assert expired_head.code == "claim_head_content_mismatch"
+    expired_export = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.EXPERT
+    )
+    assert isinstance(expired_export, ClaimLedgerHeadResolutionNonReceipt)
+    assert expired_export.code == expired_head.code
+    assert {
+        identity: store.get_bytes(ref) for identity, ref in retained_by_identity.items()
+    } == retained_bytes
+    assert store.get_bytes(prepared.initial_ledger_ref) == old_bytes
+
+
 def test_current_head_replay_cannot_substitute_a_new_matching_appointment(owner_event_case) -> None:
     store, _, prepared, _, _, _ = owner_event_case
     owner, signer = _signed_authority(owner_event_case)

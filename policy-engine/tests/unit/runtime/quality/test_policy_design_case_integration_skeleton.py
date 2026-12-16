@@ -24,7 +24,8 @@ def test_wave2_i2_walking_skeleton_traverses_runtime_seam(tmp_path: PathType) ->
     skeleton = build_wave2_policy_design_case_walking_skeleton()
 
     assert skeleton["schema_version"] == "policyos.runtime.policy_design_case.wave2_i2.v1"
-    assert skeleton["status"] == "pass"
+    assert skeleton["status"] == "fail"
+    assert skeleton["pattern_pass"]["missing_capability_labels"] == ["verification_missing"]
     assert skeleton["integration_slice"] == "I2"
 
     artifacts = skeleton["artifacts"]
@@ -38,9 +39,15 @@ def test_wave2_i2_walking_skeleton_traverses_runtime_seam(tmp_path: PathType) ->
     assert concept_spine["status"] == "pass"
     assert concept_spine["bridge_authority"]["authority_role"] == "closeout_input"
     assert handshake_ledger["status"] == "pass"
-    assert claim_registry["status"] == "pass"
-    assert closeout["status"] == "closed"
-    assert closeout["can_closeout"] is True
+    assert claim_registry["status"] == "fail"
+    assert {issue["code"] for issue in claim_registry["issues"]} == {
+        "legal_source_relation_verification_not_established",
+        "runtime_claim_registry_selected_norm_refs_missing",
+    }
+    assert closeout["status"] == "blocked"
+    assert closeout["can_closeout"] is False
+    assert closeout["verdict"] == "cannot_closeout"
+    assert {issue["module_id"] for issue in closeout["issues"]} == {"claim_registry"}
     assert projection["authority_role"] == "projection_only"
     assert projection["projection_policy"] == "reads_policy_design_case_only"
     assert_policy_design_projection_not_authority(projection)
@@ -71,7 +78,7 @@ def test_wave2_i2_walking_skeleton_traverses_runtime_seam(tmp_path: PathType) ->
         output_dir=tmp_path / "wave2-i2",
     )
 
-    assert manifest["status"] == "pass"
+    assert manifest["status"] == skeleton["status"] == "fail"
     assert manifest["artifact_count"] >= 8
     assert (tmp_path / "wave2-i2" / "manifest.json").is_file()
     persisted_manifest = json.loads(
@@ -82,6 +89,23 @@ def test_wave2_i2_walking_skeleton_traverses_runtime_seam(tmp_path: PathType) ->
         persisted_manifest["refs"]["closeout_verdict"]
         == closeout["authority_envelope"]["reader_contract"]
     )
+
+
+def test_unverified_eligibility_norm_blocks_the_projection_despite_release_label() -> None:
+    """A fixture's publishable label cannot override the real module refusal."""
+    artifacts = build_wave2_policy_design_case_walking_skeleton()["artifacts"]
+    (claim,) = artifacts["claim_registry"]["claims"]
+    assert claim["selected_norm_refs"] == []
+    assert claim["candidate_norm_refs"] == ["fixture.norm.msme_credit_eligibility"]
+    assert "legal_source_relation_verification_not_established" in claim["blocker_refs"]
+    assert artifacts["closeout_verdict"]["can_closeout"] is False
+    projection = artifacts["typed_projection"]
+    assert projection["primary_state"] == "blocked"
+    assert "publishable" not in projection["states"]
+    truth = projection["closeout_truth"]
+    assert truth["can_closeout"] is False
+    assert "closeout_module_evidence_failed" in truth["blocker_codes"]
+    assert any(row["module_id"] == "claim_registry" for row in truth["blockers"])
 
 
 def test_wave2_i2_committed_bundle_matches_fresh_runtime_generation(

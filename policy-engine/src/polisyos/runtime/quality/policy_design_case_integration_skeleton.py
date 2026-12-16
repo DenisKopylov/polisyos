@@ -59,7 +59,8 @@ def build_wave2_policy_design_case_walking_skeleton(
     becomes a concept-spine carrier, the deterministic producer emits a
     handshake, the claim registry consumes the spine context, the closeout
     reader consumes module-owned records, and a projection is derived from the
-    validated Policy Design Case profile.
+    validated Policy Design Case profile and the actual closeout verdict.
+    A submitted norm without a verified relation leaves this case blocked.
     """
 
     now = (generated_at or datetime(2026, 5, 22, 12, 0, tzinfo=UTC)).astimezone(UTC)
@@ -211,18 +212,6 @@ def build_wave2_policy_design_case_walking_skeleton(
         claim_registry=claim_registry,
         generated_at=now,
     )
-    projection = build_policy_design_case_projection_semantics(
-        policy_design_case=pdc_profile,
-        surface="final_artifact",
-        source_payload={
-            "artifact_kind": "publishable_decision_artifact",
-            "publishability": "publishable",
-            "decision_context": {"public_export_status": "publishable"},
-            "authority_role": "final_decision_artifact",
-        },
-        source_ref=_sha("a"),
-        generated_at=now,
-    )
     closeout = build_closeout_reader_skeleton(
         run_id=run_id,
         module_readers=_wave2_closeout_readers(),
@@ -244,6 +233,21 @@ def build_wave2_policy_design_case_walking_skeleton(
                 "issues": [],
             },
         },
+    )
+    # The submission claims publication readiness. Only the reader can
+    # establish closeout, including refusal of an unverified legal selection.
+    projection = build_policy_design_case_projection_semantics(
+        policy_design_case=pdc_profile,
+        surface="final_artifact",
+        closeout_verdict=closeout,
+        source_payload={
+            "artifact_kind": "publishable_decision_artifact",
+            "publishability": "publishable",
+            "decision_context": {"public_export_status": "publishable"},
+            "authority_role": "final_decision_artifact",
+        },
+        source_ref=_sha("a"),
+        generated_at=now,
     )
     semantic_negative = _historical_prior_negative(run_id=run_id)
     artifacts = {
@@ -273,12 +277,18 @@ def build_wave2_policy_design_case_walking_skeleton(
         "tenant_id": tenant_id,
         "generated_at": now.isoformat(),
         "pattern_pass": {
-            "relevant_patterns": ["P01", "P02", "P08", "P10", "P12", "P15"],
+            "relevant_patterns": ["P01", "P02", "P05", "P08", "P10", "P12", "P15", "P32"],
             "target_correct_pattern": "runtime seam proof over W2 carriers",
-            "missing_capability_labels": [],
+            "missing_capability_labels": sorted(
+                {
+                    refusal["status"]
+                    for row in claim_registry["claims"]
+                    if (refusal := row.get("legal_relation_refusal"))
+                }
+            ),
             "acceptance_signal": (
-                "request -> concept spine -> producer handshake -> claim registry -> "
-                "closeout reader -> projection, with historical-prior negative"
+                "The producer handshake succeeds. An unverified norm blocks the claim, "
+                "closeout and publication. A historical prior cannot substitute for evidence."
             ),
         },
         "capability_closures": {
@@ -457,7 +467,7 @@ def _claim_registry(
             "producer_handshake_ledger_ref": handshake_ledger["producer_handshake_ledger_ref"],
             "producer_handshake_refs": [handshake["handshake_id"]],
         },
-        claims=[_positive_claim()],
+        claims=[_submitted_claim()],
     )
 
 
@@ -571,7 +581,7 @@ def _historical_prior_negative(*, run_id: str) -> dict[str, Any]:
         run_id=run_id,
         claims=[
             {
-                **_positive_claim(),
+                **_submitted_claim(),
                 "data_refs": ["historical-prior-influence:msme-credit-v1"],
             }
         ],
@@ -584,7 +594,7 @@ def _historical_prior_negative(*, run_id: str) -> dict[str, Any]:
     }
 
 
-def _positive_claim() -> dict[str, Any]:
+def _submitted_claim() -> dict[str, Any]:
     return {
         "claim_id": "claim.msme_credit_survival",
         "scenario_requirement_refs": ["scenario.req.msme_credit_guarantee"],

@@ -26,5 +26,5 @@
   },
   "run_id": "run-wave2-i2",
   "schema_version": "policyos.runtime.policy_design_case.wave2_i2_manifest.v1",
-  "status": "pass"
+  "status": "fail"
 }

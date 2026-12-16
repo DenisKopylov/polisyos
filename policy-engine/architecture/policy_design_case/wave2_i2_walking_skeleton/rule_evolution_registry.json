@@ -2,7 +2,7 @@
   "alias_remaps": [],
   "authority_profile_ref": null,
   "capability_reality": {
-    "artifact": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    "artifact": "sha256:36e65e4d18185e95b704e3dc6fe23b5308aa9a8e8036515a7c9ecb908ea0af1c",
     "consumer": "polisyos.runtime.quality.closeout_reader",
     "orchestration_bridge": "polisyos.runtime.quality.replay.build_replay_manifest",
     "producer": "team-runtime-quality",
@@ -45,7 +45,7 @@
     "registry_id": "wave2-i2-rule-registry",
     "registry_version": "2026.05.22",
     "revalidation_state": "not_required",
-    "rule_registry_ref": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    "rule_registry_ref": "sha256:36e65e4d18185e95b704e3dc6fe23b5308aa9a8e8036515a7c9ecb908ea0af1c",
     "schema_version": "policyos.runtime.policy_design_case.rule_evolution_public_annotation.v1",
     "semantic_change_count": 0,
     "silent_upgrade_allowed": false
@@ -79,13 +79,13 @@
       ]
     }
   ],
-  "rule_registry_ref": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+  "rule_registry_ref": "sha256:36e65e4d18185e95b704e3dc6fe23b5308aa9a8e8036515a7c9ecb908ea0af1c",
   "runtime_authority_envelope": {
     "authoritative_for": [
       "rule_evolution_replay"
     ],
     "authority_role": "runtime_reader",
-    "cas_ref": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    "cas_ref": "sha256:36e65e4d18185e95b704e3dc6fe23b5308aa9a8e8036515a7c9ecb908ea0af1c",
     "may_not_use_for": [
       "claim_evidence_authority",
       "mandatory_public_revalidation_policy",

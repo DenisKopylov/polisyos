@@ -30,11 +30,26 @@
     "reader_contract_version": "1.0.0",
     "run_id": "run-wave2-i2"
   },
-  "can_closeout": true,
-  "capability_reality_state": "implemented",
+  "can_closeout": false,
+  "capability_reality_state": "implemented_but_not_orchestrated",
   "contract_id": "policyos.runtime.quality.closeout_reader",
   "contract_version": "1.0.0",
-  "issues": [],
+  "issues": [
+    {
+      "blocking": true,
+      "child_issue_codes": [
+        "legal_source_relation_verification_not_established",
+        "runtime_claim_registry_selected_norm_refs_missing"
+      ],
+      "code": "closeout_module_evidence_failed",
+      "message": "Closeout module claim_registry did not pass its reader check.",
+      "module_id": "claim_registry",
+      "next_action": "Resolve the module-owned blocker before using the closeout reader verdict for release decisions.",
+      "owner": "team-policyos-runtime",
+      "severity": "fail",
+      "source_status": "fail"
+    }
+  ],
   "module_reader_results": [
     {
       "authority_role": null,
@@ -83,17 +98,34 @@
     },
     {
       "authority_role": null,
-      "blocking": false,
-      "issue_codes": [],
-      "issues": [],
+      "blocking": true,
+      "issue_codes": [
+        "closeout_module_evidence_failed"
+      ],
+      "issues": [
+        {
+          "blocking": true,
+          "child_issue_codes": [
+            "legal_source_relation_verification_not_established",
+            "runtime_claim_registry_selected_norm_refs_missing"
+          ],
+          "code": "closeout_module_evidence_failed",
+          "message": "Closeout module claim_registry did not pass its reader check.",
+          "module_id": "claim_registry",
+          "next_action": "Resolve the module-owned blocker before using the closeout reader verdict for release decisions.",
+          "owner": "team-policyos-runtime",
+          "severity": "fail",
+          "source_status": "fail"
+        }
+      ],
       "module_id": "claim_registry",
       "owner": "team-policyos-runtime",
       "provenance_kind": null,
       "reader_contract": "polisyos.runtime.quality.claim_registry",
       "required": true,
       "source_schema_version": "policyos.runtime.claim_registry.v1",
-      "source_status": "pass",
-      "status": "pass",
+      "source_status": "fail",
+      "status": "fail",
       "stubbed": false
     },
     {
@@ -204,16 +236,16 @@
   ],
   "run_id": "run-wave2-i2",
   "schema_version": "policyos.runtime.can_i_closeout.reader_skeleton.v1",
-  "status": "closed",
+  "status": "blocked",
   "substitution_rejections": [],
   "summary": {
-    "failed_module_count": 0,
-    "issue_count": 0,
+    "failed_module_count": 1,
+    "issue_count": 1,
     "missing_module_count": 0,
     "module_reader_count": 11,
-    "passing_module_count": 10,
+    "passing_module_count": 9,
     "stubbed_module_count": 0,
     "substitution_rejection_count": 0
   },
-  "verdict": "can_closeout"
+  "verdict": "cannot_closeout"
 }

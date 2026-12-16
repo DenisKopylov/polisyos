@@ -20,6 +20,8 @@ from polisyos.runtime.quality.case_lifecycle import build_lifecycle_reissue_repo
 from polisyos.runtime.quality.replay import sanitize_for_replay
 from polisyos.runtime.quality.rule_evolution import (
     build_rule_evolution_replay_context,
+    logic_hash_for_rule,
+    rule_registry_content_ref,
 )
 
 RULE_REPLAY_EXECUTION_SCHEMA_VERSION = (
@@ -139,23 +141,11 @@ def replay_under_original_rules(
         when those outputs are present.
     """
 
-    closed_registry = _closed_registry(closed_pdc, rule_change_record)
-    current_registry = _current_registry(rule_change_record)
-    context = _rule_replay_context(
-        closed_pdc=closed_pdc,
-        rule_change_record=rule_change_record,
-        closed_registry=closed_registry,
-        current_registry=current_registry,
-        replay_time=replay_time,
-    )
     return _replay_with_registry(
         closed_pdc=closed_pdc,
         rule_change_record=rule_change_record,
-        registry=closed_registry,
-        replay_context=context,
         replay_mode="original_rules",
         replay_time=replay_time,
-        alias_map={},
     )
 
 
@@ -179,23 +169,11 @@ def replay_under_new_rules(
         admissibility without rewriting closed-case historical meaning.
     """
 
-    closed_registry = _closed_registry(closed_pdc, rule_change_record)
-    current_registry = _current_registry(rule_change_record)
-    context = _rule_replay_context(
-        closed_pdc=closed_pdc,
-        rule_change_record=rule_change_record,
-        closed_registry=closed_registry,
-        current_registry=current_registry,
-        replay_time=replay_time,
-    )
     return _replay_with_registry(
         closed_pdc=closed_pdc,
         rule_change_record=rule_change_record,
-        registry=current_registry,
-        replay_context=context,
         replay_mode="new_rules",
         replay_time=replay_time,
-        alias_map=_alias_map(current_registry or {}),
     )
 
 
@@ -230,7 +208,7 @@ def build_rule_replay_comparison_report(
         replay_time=generated,
     )
     comparison = _compare_semantic_outputs(
-        original.get("semantic_outputs"),
+        original.get("semantic_outputs") if original.get("reproduces_closed_outputs") else None,
         new.get("semantic_outputs"),
     )
     trigger = _c33_revalidation_trigger(
@@ -323,19 +301,39 @@ def _replay_with_registry(
     *,
     closed_pdc: Mapping[str, Any],
     rule_change_record: Mapping[str, Any],
-    registry: Mapping[str, Any] | None,
-    replay_context: Mapping[str, Any],
     replay_mode: str,
     replay_time: str | datetime | None,
-    alias_map: Mapping[str, str],
 ) -> dict[str, Any]:
     generated = _iso_time(replay_time)
+    closed = _closed_registry(closed_pdc, rule_change_record)
+    current = _current_registry(rule_change_record)
     claims = _claim_rows(closed_pdc)
+    required = {ref for claim in claims for ref in _claim_requirement_refs(claim)}
+    aliases = _alias_map(current or {})
+    current_issue = (
+        _registry_issue(current, generated, {aliases.get(ref, ref) for ref in required})
+        if current is not None
+        else None
+    )
+    original = replay_mode == "original_rules"
+    registry = closed if original else current
+    issue = (
+        _registry_issue(closed, _closure_time(closed_pdc), required) if original else current_issue
+    )
+    # An unusable current edition cannot annotate a verified historical replay.
+    replay_context = _rule_replay_context(
+        closed_pdc=closed_pdc,
+        rule_change_record=rule_change_record,
+        closed_registry=closed,
+        current_registry=current if current_issue is None else None,
+        replay_time=generated,
+    )
     selected_registry = registry or {}
+    alias_map = {} if original else aliases
     rule_index = _rules_by_requirement(selected_registry)
     semantic_outputs: list[dict[str, Any]] = []
-    issues: list[dict[str, Any]] = []
-    claims_to_replay = claims if registry is not None else []
+    issues = [issue] if issue is not None else []
+    claims_to_replay = claims if registry is not None and not issues else []
     for claim in claims_to_replay:
         claim_id = _claim_id(claim)
         for requirement_id in _claim_requirement_refs(claim):
@@ -389,7 +387,7 @@ def _replay_with_registry(
                 severity="fail",
             )
         )
-    replay_available = registry is not None and (replay_mode != "new_rules" or not issues)
+    replay_available = registry is not None and not issues
     if replay_available:
         replay_status, reproduces_closed_outputs = _semantic_replay_status(
             replay_mode=replay_mode,
@@ -537,7 +535,7 @@ def _compare_semantic_outputs(
     original_outputs: object,
     new_outputs: object,
 ) -> dict[str, Any]:
-    if new_outputs is None:
+    if original_outputs is None or new_outputs is None:
         return {
             "status": "not_established",
             "changed_claim_ids": [],
@@ -596,6 +594,20 @@ def _c33_revalidation_trigger(
     comparison: Mapping[str, Any],
 ) -> dict[str, Any]:
     change_class = _c33_change_class(rule_change_record)
+    # Declared compatibility cannot erase a change in either direction.
+    if change_class not in _mandatory_change_classes():
+        diffs = _mapping_rows(comparison.get("diffs"))
+        if any(
+            row.get("new_status") == "blocked" and row.get("original_status") != "blocked"
+            for row in diffs
+        ):
+            change_class = "new_blocker"
+        elif any(
+            row.get("original_status") == "blocked"
+            and row.get("new_status") in {"admissible", "satisfied"}
+            for row in diffs
+        ):
+            change_class = "weaker_admissibility"
     policy = dict(C33_RULE_CHANGE_CLASS_TABLE[change_class])
     mandatory = bool(policy["mandatory_revalidation"])
     changed = bool(comparison.get("changed_claim_ids"))
@@ -861,16 +873,72 @@ def _authority_envelope(*, report_ref: str) -> dict[str, Any]:
     }
 
 
+def _registry_issue(
+    registry: Mapping[str, Any], as_of: str, required: set[str]
+) -> dict[str, Any] | None:
+    """Check the selected edition before executing or comparing its rules."""
+    try:
+        effective = datetime.fromisoformat(str(registry.get("effective_at")))
+        instant = datetime.fromisoformat(as_of)
+        if effective.tzinfo is None or instant.tzinfo is None or effective > instant:
+            raise ValueError
+    except ValueError:
+        return _issue(
+            "rule_replay_effectivity_not_established",
+            "Rule effectivity must be established at closure or current evaluation.",
+            severity="fail",
+        )
+    rules = _mapping_rows(registry.get("rule_refs"))
+    if not rules:
+        return _issue(
+            "rule_replay_rule_missing", "No rules in the selected edition.", severity="fail"
+        )
+    if len(_rules_by_requirement(registry)) != len(rules):
+        return _issue(
+            "rule_replay_ambiguous_requirement",
+            "Each selected requirement needs a unique rule.",
+            severity="fail",
+        )
+    for rule in rules:
+        logic = rule.get("logic")
+        if not isinstance(logic, Mapping):
+            if rule.get("requirement_id") not in required:
+                continue
+            return _issue(
+                "rule_replay_logic_unexecutable",
+                "Rule replay requires executable rule logic, not only a hash.",
+                severity="fail",
+                requirement_id=_text(rule.get("requirement_id")),
+            )
+        if rule.get("logic_hash") != logic_hash_for_rule(logic):
+            return _issue(
+                "rule_replay_logic_hash_mismatch",
+                "Executable logic does not match the selected rule digest.",
+                severity="fail",
+                requirement_id=_text(rule.get("requirement_id")),
+            )
+    if registry.get("rule_registry_ref") != rule_registry_content_ref(registry):
+        return _issue(
+            "rule_replay_registry_content_mismatch",
+            "The selected rule registry does not bind this edition.",
+            severity="fail",
+        )
+    return None
+
+
 def _closed_registry(
     closed_pdc: Mapping[str, Any],
     rule_change_record: Mapping[str, Any],
 ) -> Mapping[str, Any]:
-    registry = (
-        closed_pdc.get("rule_evolution_registry")
-        or closed_pdc.get("closed_rule_registry")
-        or rule_change_record.get("from_rule_registry")
+    registry = closed_pdc.get(
+        "rule_evolution_registry",
+        closed_pdc.get("closed_rule_registry", rule_change_record.get("from_rule_registry")),
     )
-    if not isinstance(registry, Mapping):
+    if (
+        not isinstance(registry, Mapping)
+        or not _registry_ref(registry)
+        or not _text(registry.get("version"))
+    ):
         raise ValueError("closed PDC must carry a closed rule evolution registry")
     return registry
 
@@ -1004,11 +1072,10 @@ def _change_id(rule_change_record: Mapping[str, Any]) -> str:
 
 
 def _closure_time(closed_pdc: Mapping[str, Any]) -> str:
-    return _text(
-        closed_pdc.get("closed_at")
-        or closed_pdc.get("closure_time")
-        or closed_pdc.get("published_at")
-    ) or _iso_time(None)
+    closed = _text(closed_pdc.get("closed_at") or closed_pdc.get("closure_time"))
+    if closed is None:
+        raise ValueError("closed PDC must carry its closure time")
+    return closed
 
 
 def _registry_ref(registry: Mapping[str, Any]) -> str | None:

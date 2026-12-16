@@ -19,6 +19,7 @@ from polisyos.core.contracts.rule_evolution import (
     logic_hash_for_rule,
     persist_rule_evolution_registry,
     public_rule_evolution_annotation,
+    rule_registry_content_ref,
 )
 
 __all__ = [
@@ -33,4 +34,5 @@ __all__ = [
     "logic_hash_for_rule",
     "persist_rule_evolution_registry",
     "public_rule_evolution_annotation",
+    "rule_registry_content_ref",
 ]

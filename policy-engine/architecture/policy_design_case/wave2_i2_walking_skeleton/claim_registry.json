@@ -9,7 +9,12 @@
       ],
       "assurance_node_id": "claim-node-claim.msme_credit_survival",
       "authority_role": "producer_authority",
-      "blocker_refs": [],
+      "blocker_refs": [
+        "legal_source_relation_verification_not_established"
+      ],
+      "candidate_norm_refs": [
+        "fixture.norm.msme_credit_eligibility"
+      ],
       "claim_id": "claim.msme_credit_survival",
       "claim_ref": "sha256:634c7c01abf1bbbab11da69e01d2557f8a2c6d8b85bc0ef97ee36a9b45976077",
       "concept_refs": [],
@@ -25,9 +30,15 @@
         "fixture.counter.stress_case"
       ],
       "independence_refs": [],
-      "legal_norm_refs": [
-        "fixture.norm.msme_credit_eligibility"
+      "legal_authority_blocker_refs": [
+        "legal_source_relation_verification_not_established"
       ],
+      "legal_authority_record_refs": [],
+      "legal_norm_refs": [],
+      "legal_relation_refusal": {
+        "code": "legal_source_relation_verification_not_established",
+        "status": "verification_missing"
+      },
       "limitation_refs": [
         "fixture.limit.toy_policy_scope"
       ],
@@ -62,9 +73,7 @@
         "fixture.deficit.toy_scope_accepted"
       ],
       "scholar_refs": [],
-      "selected_norm_refs": [
-        "fixture.norm.msme_credit_eligibility"
-      ],
+      "selected_norm_refs": [],
       "selected_producer_refs": {
         "data_forge": [
           "fixture.data.msme_panel"
@@ -74,9 +83,6 @@
         ],
         "foundry": [
           "fixture.method.deterministic_delta"
-        ],
-        "lex": [
-          "fixture.norm.msme_credit_eligibility"
         ]
       },
       "source_data_refs": [
@@ -90,18 +96,46 @@
       ]
     }
   ],
-  "issues": [],
+  "issues": [
+    {
+      "candidate_norm_refs": [
+        "fixture.norm.msme_credit_eligibility"
+      ],
+      "claim_id": "claim.msme_credit_survival",
+      "code": "legal_source_relation_verification_not_established",
+      "layer": "runtime_quality",
+      "legal_relation_refusal": {
+        "code": "legal_source_relation_verification_not_established",
+        "status": "verification_missing"
+      },
+      "message": "Lex norm refs remain candidate evidence because their claim-to-source relation is not independently verified.",
+      "missing_evidence_type": "legal_authority_relation",
+      "next_action": "Provide a qualified claim-to-source relation receipt before binding a Lex norm as selected authority.",
+      "phase": "runtime_claim_registry",
+      "severity": "fail"
+    },
+    {
+      "claim_id": "claim.msme_credit_survival",
+      "code": "runtime_claim_registry_selected_norm_refs_missing",
+      "layer": "runtime_quality",
+      "message": "Runtime claim registry entry claim.msme_credit_survival has no selected_norm refs.",
+      "missing_evidence_type": "selected_norm",
+      "next_action": "Bind the claim to the missing runtime evidence axis before policy grounding or publication can pass.",
+      "phase": "runtime_claim_registry",
+      "severity": "fail"
+    }
+  ],
   "registry_kind": "runtime.claim_registry",
   "runtime_claim_registry_ref": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
   "schema_version": "policyos.runtime.claim_registry.v1",
-  "status": "pass",
+  "status": "fail",
   "summary": {
     "claim_count": 1,
     "entry_count": 1,
     "generic_global_method_ref_count": 0,
     "global_method_ref_count": 0,
     "global_norm_ref_count": 0,
-    "issue_count": 0,
+    "issue_count": 2,
     "major_claim_count": 1,
     "selected_data_ref_count": 0
   }

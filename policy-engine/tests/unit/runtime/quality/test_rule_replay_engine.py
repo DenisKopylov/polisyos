@@ -11,7 +11,10 @@ if TYPE_CHECKING:
 # ruff: noqa: S101
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import from_canonical_bytes
-from polisyos.runtime.quality.rule_evolution import build_rule_evolution_registry
+from polisyos.runtime.quality.rule_evolution import (
+    build_rule_evolution_registry,
+    logic_hash_for_rule,
+)
 from polisyos.runtime.quality.rule_replay_engine import (
     C33_RULE_CHANGE_CLASS_TABLE,
     RULE_REPLAY_COMPARISON_SCHEMA_VERSION,
@@ -359,6 +362,215 @@ def test_selected_current_registry_without_executable_rule_cannot_establish_comp
     )
     assert report["public_comparison_report"]["public_diff_required"] is None
     assert report["lifecycle_reissue_report"] is None
+
+
+def test_replay_clock_moves_audit_time_without_changing_the_semantic_diff(tmp_path: Path) -> None:
+    closed = _closed_case()
+    change = _stricter_change_record(closed["rule_evolution_registry"])
+    at = "2026-07-01T00:00:00+00:00"
+    report = build_rule_replay_comparison_report(closed, change, replay_time=at)
+    repeat = build_rule_replay_comparison_report(closed, change, replay_time=at)
+    later = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    assert report == repeat
+    assert report["generated_at"] != later["generated_at"]
+    assert report["comparison"] == later["comparison"]
+    assert report["revalidation_trigger"] == later["revalidation_trigger"]
+    (diff,) = report["comparison"]["diffs"]
+    assert diff["original_fingerprint"] != diff["new_fingerprint"]
+    assert (diff["original_status"], diff["new_status"]) == ("admissible", "blocked")
+    assert (
+        report["original_replay"]["closed_semantic_outputs_ref"]
+        == later["original_replay"]["closed_semantic_outputs_ref"]
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    ref = persist_rule_replay_comparison_report(report, store=store)
+    assert persist_rule_replay_comparison_report(repeat, store=store) == ref
+    reopened = FileSystemCAS(tmp_path / "cas")
+    retained = from_canonical_bytes(reopened.get_bytes(ref))
+    assert retained == report
+    assert reopened.verify(ref).ok
+
+
+@pytest.mark.parametrize("side", ["original_replay", "new_replay"])
+def test_rule_body_substitution_at_fixed_registry_identity_blocks_comparison(side: str) -> None:
+    closed = _closed_case()
+    change = _stricter_change_record(closed["rule_evolution_registry"])
+    change["change_class"] = "editorial"
+    registry = change["from_rule_registry" if side == "original_replay" else "to_rule_registry"]
+    registry["rule_refs"][0]["logic"]["threshold"] = 0.01
+    report = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    rejected = report[side]
+    assert rejected["rule_registry_ref"] == registry["rule_registry_ref"]
+    assert rejected["semantic_outputs"] is None
+    assert rejected["semantic_replay_status"] == "not_established"
+    assert {issue["code"] for issue in rejected["issues"]} == {"rule_replay_logic_hash_mismatch"}
+    if side == "new_replay":
+        assert report["original_replay"]["reproduces_closed_outputs"] is True
+        assert report["original_replay"]["rule_evolution_replay_context"]["public_annotation"] == {}
+    assert report["comparison"]["status"] == "not_established"
+    assert (
+        report["public_comparison_report"]["current_guidance_publishability"] == "not_established"
+    )
+
+
+def test_replay_requires_the_selected_rule_to_be_effective_in_its_own_time_role() -> None:
+    closed = _closed_case()
+    change = _stricter_change_record(closed["rule_evolution_registry"])
+    early = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-01T01:59:59+02:00"
+    )
+    assert early["original_replay"]["reproduces_closed_outputs"] is True
+    assert early["new_replay"]["semantic_outputs"] is None
+    assert early["comparison"]["status"] == "not_established"
+    at = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-01T02:00:00+02:00"
+    )
+    assert at["comparison"]["status"] == "changed"
+    closed["closed_at"] = "2026-04-30T23:59:59+00:00"
+    invalid = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    assert invalid["original_replay"]["semantic_outputs"] is None
+    assert invalid["comparison"]["status"] == "not_established"
+    del closed["closed_at"]
+    with pytest.raises(ValueError, match="closure time"):
+        build_rule_replay_comparison_report(closed, change, replay_time="2026-07-02T00:00:00+00:00")
+
+
+@pytest.mark.parametrize("variant", ["rehash", "duplicate_first", "duplicate_last"])
+def test_one_registry_ref_cannot_select_another_well_hashed_definition(variant: str) -> None:
+    closed = _closed_case()
+    change = _stricter_change_record(closed["rule_evolution_registry"])
+    change["change_class"] = "editorial"
+    current = change["to_rule_registry"]
+    selected = current["rule_registry_ref"]
+    rows = current["rule_refs"]
+    other = deepcopy(rows[0])
+    other["logic"]["threshold"] = 0.01
+    other["logic_hash"] = logic_hash_for_rule(other["logic"])
+    if variant == "rehash":
+        rows[0] = other
+    else:
+        rows.insert(0 if variant == "duplicate_first" else 1, other)
+    report = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    replay = report["new_replay"]
+    assert replay["rule_registry_ref"] == selected
+    assert replay["semantic_outputs"] is None
+    assert replay["issues"][0]["code"] == (
+        "rule_replay_registry_content_mismatch"
+        if variant == "rehash"
+        else "rule_replay_ambiguous_requirement"
+    )
+    assert (
+        report["public_comparison_report"]["current_guidance_publishability"] == "not_established"
+    )
+
+
+def test_editorial_label_cannot_silently_upgrade_a_blocked_claim() -> None:
+    closed = _closed_case()
+    closed["claims"][0]["facts"]["liquidity_gap_ratio"] = 0.15
+    closed["closed_semantic_outputs"][0].update(
+        evaluation_status="blocked",
+        passed=False,
+        observed_value=0.15,
+        reason="observed_value_fails_threshold",
+    )
+    previous = closed["rule_evolution_registry"]
+    change = _stricter_change_record(previous)
+    change["change_class"] = "editorial"
+    change["to_rule_registry"] = _registry(
+        version="2026.07", threshold=0.1, previous_registry=previous, change_class="editorial"
+    )
+    report = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    (diff,) = report["comparison"]["diffs"]
+    assert (diff["original_status"], diff["new_status"]) == ("blocked", "admissible")
+    assert report["revalidation_trigger"]["triggered"] is True
+    assert (
+        report["public_comparison_report"]["current_guidance_publishability"] == "review_required"
+    )
+    assert report["lifecycle_reissue_report"]["public_revision_state"]["affected_claim_ids"] == [
+        "claim_credit_gap"
+    ]
+
+
+def test_unrelated_hash_only_rule_cannot_suppress_executable_claim_replay() -> None:
+    closed = _closed_case()
+    previous = closed["rule_evolution_registry"]
+    change = _stricter_change_record(previous)
+    selected = previous["rule_refs"][0]
+    current = build_rule_evolution_registry(
+        registry_id="mixed-scope",
+        version="2026.07",
+        effective_at="2026-07-01T00:00:00+00:00",
+        rule_refs=[selected, {"requirement_id": "req.unrelated", "logic_hash": _sha("e")}],
+        evidence_ref=_sha("d"),
+    )
+    change["to_rule_registry"] = current
+    change["change_class"] = "editorial"
+    assert current["rule_registry_ref"] != current["evidence_ref"] == _sha("d")
+    report = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    assert report["new_replay"]["semantic_outputs"] == closed["closed_semantic_outputs"]
+    assert report["comparison"]["status"] == "unchanged"
+
+
+def test_editorial_change_preserves_the_actual_decision_without_a_reissue() -> None:
+    closed = _closed_case()
+    previous = closed["rule_evolution_registry"]
+    change = _stricter_change_record(previous)
+    change["change_class"] = "editorial"
+    change["to_rule_registry"] = _registry(
+        version="2026.07", threshold=0.2, previous_registry=previous, change_class="editorial"
+    )
+    change["to_rule_registry"]["display_name"] = "Updated section title"
+    report = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    assert report["original_replay"]["rule_registry_version"] == "2026.05"
+    assert report["new_replay"]["rule_registry_version"] == "2026.07"
+    assert report["comparison"]["status"] == "unchanged"
+    assert report["revalidation_trigger"]["triggered"] is False
+    assert report["lifecycle_reissue_report"] is None
+    assert report["public_comparison_report"]["current_guidance_publishability"] == "current"
+    # A damaged explicitly selected revision cannot borrow the change record's copy.
+    closed["rule_evolution_registry"] = {}
+    with pytest.raises(ValueError, match="closed rule evolution registry"):
+        replay_under_original_rules(closed, change, replay_time="2026-07-02T00:00:00+00:00")
+
+
+def test_editorial_label_cannot_hide_a_newly_blocked_claim_or_a_damaged_baseline() -> None:
+    closed = _closed_case()
+    change = _stricter_change_record(closed["rule_evolution_registry"])
+    change["change_class"] = "editorial"
+    report = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    assert report["revalidation_trigger"]["mandatory_revalidation"] is True
+    assert (
+        report["public_comparison_report"]["current_guidance_publishability"]
+        == "revalidation_required"
+    )
+    assert report["lifecycle_reissue_report"]["public_revision_state"]["affected_claim_ids"] == [
+        "claim_credit_gap"
+    ]
+    closed["closed_semantic_outputs"][0]["passed"] = False
+    damaged = build_rule_replay_comparison_report(
+        closed, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    assert damaged["original_replay"]["semantic_replay_status"] == "mismatch"
+    assert damaged["comparison"]["status"] == "not_established"
+    assert (
+        damaged["public_comparison_report"]["current_guidance_publishability"] == "not_established"
+    )
 
 
 def test_c33_change_class_table_distinguishes_notice_from_mandatory_revalidation() -> None:

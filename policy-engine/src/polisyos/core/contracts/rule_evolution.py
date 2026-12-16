@@ -78,6 +78,24 @@ def logic_hash_for_rule(rule_logic: object) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def rule_registry_content_ref(registry: Mapping[str, Any]) -> str:
+    """Bind executable rule selection to the normalized edition, independently of its evidence."""
+    identity = {
+        field: registry.get(field)
+        for field in (
+            "registry_id",
+            "version",
+            "effective_at",
+            "rule_refs",
+            "taxonomy_refs",
+            "alias_remaps",
+        )
+    }
+    if registry.get("authority_profile_ref") is not None:
+        identity["authority_profile_ref"] = registry["authority_profile_ref"]
+    return _derived_ref(identity)
+
+
 def build_rule_evolution_registry(
     *,
     registry_id: str,
@@ -149,35 +167,33 @@ def build_rule_evolution_registry(
         if revalidation_state["state"] in {"revalidation_required", "blocked_until_revalidated"}
         else "pass"
     )
-    registry_ref = _text(evidence_ref) or _derived_ref(
-        {
-            "registry_id": registry_id,
-            "version": version,
-            "effective_at": effective_at,
-            "rule_refs": normalized_rules,
-            "taxonomy_refs": normalized_taxonomy,
-            "alias_remaps": normalized_remaps,
-        }
-    )
+    edition = {
+        "registry_id": _required_text(registry_id, "registry_id"),
+        "version": _required_text(version, "version"),
+        "effective_at": _required_text(effective_at, "effective_at"),
+        "authority_profile_ref": _text(authority_profile_ref),
+        "rule_refs": normalized_rules,
+        "taxonomy_refs": normalized_taxonomy,
+        "alias_remaps": normalized_remaps,
+    }
+    # A reference-only catalog can retain its owner's identity. Executable
+    # rules need their own content identity even when evidence is supplied.
+    registry_ref = _text(evidence_ref)
+    if registry_ref is None or any("logic" in rule for rule in normalized_rules):
+        registry_ref = rule_registry_content_ref(edition)
     payload: dict[str, Any] = {
         "schema_version": RULE_EVOLUTION_REGISTRY_SCHEMA_VERSION,
         "contract_id": RULE_EVOLUTION_CONTRACT_ID,
         "registry_kind": RULE_EVOLUTION_REGISTRY_KIND,
         "record_family": RULE_EVOLUTION_RECORD_FAMILY,
-        "registry_id": _required_text(registry_id, "registry_id"),
-        "version": _required_text(version, "version"),
-        "effective_at": _required_text(effective_at, "effective_at"),
+        **edition,
         "status": status,
         "producer_owner": RULE_EVOLUTION_PRODUCER_OWNER,
         "reader_owner": RULE_EVOLUTION_READER_OWNER,
-        "authority_profile_ref": _text(authority_profile_ref),
         "rule_registry_ref": registry_ref,
-        "evidence_ref": registry_ref,
+        "evidence_ref": _text(evidence_ref) or registry_ref,
         "runtime_event_ref": _text(runtime_event_ref)
         or f"event://rule-evolution/{_required_text(registry_id, 'registry_id')}",
-        "rule_refs": normalized_rules,
-        "taxonomy_refs": normalized_taxonomy,
-        "alias_remaps": normalized_remaps,
         "semantic_changes": semantic_changes,
         "same_requirement_id_changes": same_id_changes,
         "revalidation_state": revalidation_state,
@@ -830,4 +846,5 @@ __all__ = [
     "logic_hash_for_rule",
     "persist_rule_evolution_registry",
     "public_rule_evolution_annotation",
+    "rule_registry_content_ref",
 ]

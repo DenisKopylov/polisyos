@@ -12,6 +12,7 @@ from typing import Any
 from polisyos.data_forge.read_api.legal import (
     current_legal_source_relation_disposition,
 )
+from polisyos.evidence import project_legal_relation_refusal
 from polisyos.runtime.quality.calibration_ledger import (
     historical_prior_claim_evidence_issues,
 )
@@ -234,20 +235,48 @@ def normalize_runtime_claim_registry(
         for index, claim in enumerate(claims or [])
         if isinstance(claim, Mapping) and _is_major_claim(claim)
     ]
-    rows_by_id = {str(row.get("claim_id")): row for row in rows if _text(row.get("claim_id"))}
     global_norm_refs = _global_norm_refs(normative_evidence)
     relation_refusal = current_legal_source_relation_disposition().refusal
-    selected_lex_refs = _dedupe(
-        [
-            ref
-            for row in rows
-            for ref in (
-                *_as_refs(row.get("selected_norm_refs")),
-                *_as_refs(row.get("legal_norm_refs")),
-                *_as_refs(row.get("legal_authority_record_refs")),
+    refused_claim = False
+    for index, raw_row in enumerate(rows):
+        row = _project_registry_legal_refs(raw_row)
+        rows[index] = row
+        if relation_refusal.code not in _as_refs(row.get("legal_authority_blocker_refs")):
+            continue
+        refused_claim = True
+        attempted = _dedupe(
+            [
+                *_as_refs(raw_row.get("selected_norm_refs")),
+                *_as_refs(raw_row.get("legal_norm_refs")),
+                *_as_refs(raw_row.get("legal_authority_record_refs")),
+            ]
+        )
+        if attempted:
+            issues.extend(
+                candidate_firewall_issues_for_payload(
+                    {"selected_norm_refs": attempted},
+                    hypothesis_ledger=hypothesis_ledger,
+                    surface="runtime_claim_registry.legal_authority",
+                )
             )
-        ]
-    )
+        issues.append(
+            _issue(
+                code=relation_refusal.code,
+                claim_id=_text(row.get("claim_id")),
+                missing_evidence_type="legal_authority_relation",
+                message=(
+                    "Lex norm refs remain candidate evidence because their claim-to-source "
+                    "relation is not independently verified."
+                ),
+                next_action=(
+                    "Provide a qualified claim-to-source relation receipt before binding "
+                    "a Lex norm as selected authority."
+                ),
+                candidate_norm_refs=_as_refs(row.get("candidate_norm_refs")),
+                legal_relation_refusal=relation_refusal.to_payload(),
+            )
+        )
+    rows_by_id = {str(row.get("claim_id")): row for row in rows if _text(row.get("claim_id"))}
     has_relation_refusal = (
         (
             _relation_refusal_present(normative_evidence, relation_refusal.code)
@@ -257,90 +286,30 @@ def normalize_runtime_claim_registry(
         if isinstance(normative_evidence, Mapping)
         else False
     )
-    relation_required = bool(
-        selected_lex_refs
-        or has_relation_refusal
+    if not refused_claim and (
+        has_relation_refusal
         or (
             isinstance(normative_evidence, Mapping)
-            and bool(normative_evidence.get("legal_authority_required"))
+            and normative_evidence.get("legal_authority_required")
         )
-    )
-    if relation_required:
-        row_refs: list[str] = []
-        for row in rows:
-            claimed_refs = _dedupe(
-                [
-                    *_as_refs(row.get("selected_norm_refs")),
-                    *_as_refs(row.get("legal_norm_refs")),
-                    *_as_refs(row.get("legal_authority_record_refs")),
-                ]
+    ):
+        issues.append(
+            _issue(
+                code=relation_refusal.code,
+                claim_id="runtime_claim_registry",
+                missing_evidence_type="legal_authority_relation",
+                message=(
+                    "The claim registry includes a legal authority requirement or "
+                    "candidate, but no verified claim-to-source relation is available."
+                ),
+                next_action=(
+                    "Keep Lex refs candidate-only and provide a qualified relation receipt "
+                    "before claiming legal authority."
+                ),
+                candidate_norm_refs=global_norm_refs,
+                legal_relation_refusal=relation_refusal.to_payload(),
             )
-            if not claimed_refs:
-                continue
-            row_refs.extend(claimed_refs)
-            issues.extend(
-                candidate_firewall_issues_for_payload(
-                    {"selected_norm_refs": claimed_refs},
-                    hypothesis_ledger=hypothesis_ledger,
-                    surface="runtime_claim_registry.legal_authority",
-                )
-            )
-            row["candidate_norm_refs"] = _dedupe(
-                [*_as_refs(row.get("candidate_norm_refs")), *claimed_refs]
-            )
-            row["selected_norm_refs"] = []
-            row["legal_norm_refs"] = []
-            row["legal_authority_record_refs"] = []
-            row["legal_authority_blocker_refs"] = _dedupe(
-                [*_as_refs(row.get("legal_authority_blocker_refs")), relation_refusal.code]
-            )
-            row["blocker_refs"] = _dedupe(
-                [*_as_refs(row.get("blocker_refs")), relation_refusal.code]
-            )
-            selected_by_producer = row.get("selected_producer_refs")
-            if isinstance(selected_by_producer, Mapping):
-                selected_by_producer = dict(selected_by_producer)
-                selected_by_producer.pop("lex", None)
-                if selected_by_producer:
-                    row["selected_producer_refs"] = selected_by_producer
-                else:
-                    row.pop("selected_producer_refs", None)
-            _add_compatibility_fields(row)
-            issues.append(
-                _issue(
-                    code=relation_refusal.code,
-                    claim_id=_text(row.get("claim_id")),
-                    missing_evidence_type="legal_authority_relation",
-                    message=(
-                        "Lex norm refs remain candidate evidence because their claim-to-source "
-                        "relation is not independently verified."
-                    ),
-                    next_action=(
-                        "Provide a qualified claim-to-source relation receipt before binding "
-                        "a Lex norm as selected authority."
-                    ),
-                    candidate_norm_refs=claimed_refs,
-                    legal_relation_refusal=relation_refusal.to_payload(),
-                )
-            )
-        if not row_refs:
-            issues.append(
-                _issue(
-                    code=relation_refusal.code,
-                    claim_id="runtime_claim_registry",
-                    missing_evidence_type="legal_authority_relation",
-                    message=(
-                        "The claim registry includes a legal authority requirement or "
-                        "candidate, but no verified claim-to-source relation is available."
-                    ),
-                    next_action=(
-                        "Keep Lex refs candidate-only and provide a qualified relation receipt "
-                        "before claiming legal authority."
-                    ),
-                    candidate_norm_refs=global_norm_refs,
-                    legal_relation_refusal=relation_refusal.to_payload(),
-                )
-            )
+        )
     global_method_refs = _global_method_refs(foundry_method_report)
     generic_global_method_refs = [ref for ref in global_method_refs if _is_generic_method_ref(ref)]
 
@@ -420,6 +389,15 @@ def normalize_runtime_claim_registry(
     return result
 
 
+def _project_registry_legal_refs(row: Mapping[str, Any]) -> dict[str, Any]:
+    projected = project_legal_relation_refusal(row)
+    if projected.get("legal_relation_refusal"):
+        projected["selected_norm_refs"] = []
+        projected["legal_norm_refs"] = []
+        projected["legal_authority_record_refs"] = []
+    return projected
+
+
 def claim_registry_rows_by_id(
     claim_registry: Mapping[str, Any] | None,
 ) -> dict[str, dict[str, Any]]:
@@ -432,7 +410,7 @@ def claim_registry_rows_by_id(
         normalized = _normalize_entry_row(dict(row), index=index, run_id=None)
         claim_id = _text(normalized.get("claim_id"))
         if claim_id:
-            rows[claim_id] = normalized
+            rows[claim_id] = _project_registry_legal_refs(normalized)
     return rows
 
 
@@ -446,7 +424,9 @@ def apply_runtime_claim_registry_to_claim(
     if not isinstance(registry_entry, Mapping):
         return merged
     relation_refusal = current_legal_source_relation_disposition().refusal
-    entry = _normalize_entry_row(dict(registry_entry), index=0, run_id=None)
+    entry = _project_registry_legal_refs(
+        _normalize_entry_row(dict(registry_entry), index=0, run_id=None)
+    )
     ref_mapping = {
         "scenario_requirement_refs": "scenario_requirement_refs",
         "data_refs": "data_refs",
@@ -483,34 +463,13 @@ def apply_runtime_claim_registry_to_claim(
     if entry.get("selected_norm_refs"):
         merged["norm_refs"] = _as_refs(entry.get("selected_norm_refs"))
     if relation_refusal.code in _as_refs(entry.get("legal_authority_blocker_refs")):
-        candidate_norm_refs = _dedupe(
+        merged["candidate_norm_refs"] = _dedupe(
             [
                 *_as_refs(entry.get("candidate_norm_refs")),
-                *_as_refs(merged.get("selected_norm_refs")),
-                *_as_refs(merged.get("norm_refs")),
-                *_as_refs(merged.get("normative_refs")),
-                *_as_refs(merged.get("norm_ids")),
-                *_as_refs(merged.get("legal_norm_refs")),
+                *_as_refs(claim.get("candidate_norm_refs")),
             ]
         )
-        for key in (
-            "selected_norm_refs",
-            "norm_refs",
-            "normative_refs",
-            "norm_ids",
-            "legal_norm_refs",
-        ):
-            merged.pop(key, None)
-        merged["candidate_norm_refs"] = candidate_norm_refs
-        merged["legal_relation_refusal"] = relation_refusal.to_payload()
-        selected_by_producer = merged.get("selected_producer_refs")
-        if isinstance(selected_by_producer, Mapping):
-            selected_by_producer = dict(selected_by_producer)
-            selected_by_producer.pop("lex", None)
-            if selected_by_producer:
-                merged["selected_producer_refs"] = selected_by_producer
-            else:
-                merged.pop("selected_producer_refs", None)
+        merged = project_legal_relation_refusal(merged)
     if entry.get("method_output_refs"):
         merged["method_refs"] = _as_refs(entry.get("method_output_refs"))
 
@@ -724,6 +683,7 @@ def _entry_from_claim(
         "scenario_requirement_refs": scenario_requirement_refs,
         "data_refs": data_refs,
         "selected_norm_refs": selected_norm_refs,
+        "candidate_norm_refs": _refs_for_aliases(claim, ("candidate_norm_refs",)),
         "rejected_norm_refs": _refs_for_aliases(
             claim,
             ("rejected_norm_refs", "rejected_legal_norm_refs", "rejected_norm_ids"),
@@ -867,6 +827,17 @@ def _entry_from_claim(
             ),
         ),
     }
+    # A claim's producer map is a diagnostic input only. The compatibility
+    # fields below must still derive other producers from claim-local refs.
+    projected = project_legal_relation_refusal(claim)
+    if projected.get("legal_relation_refusal"):
+        entry["candidate_norm_refs"] = _as_refs(projected.get("candidate_norm_refs"))
+        entry["legal_authority_blocker_refs"] = _dedupe(
+            [
+                *_as_refs(entry.get("legal_authority_blocker_refs")),
+                *_as_refs(projected.get("legal_authority_blocker_refs")),
+            ]
+        )
     if registry_ref:
         entry["runtime_claim_registry_ref"] = registry_ref
     if isinstance(spine_context, Mapping):
@@ -904,6 +875,12 @@ def _normalize_entry_row(
         or None,
         spine_context=None,
     )
+    stored_producers = row.get("selected_producer_refs")
+    if isinstance(stored_producers, Mapping):
+        normalized["selected_producer_refs"] = {
+            **stored_producers,
+            **normalized.get("selected_producer_refs", {}),
+        }
     for key, value in row.items():
         if key not in normalized or not normalized.get(key):
             normalized[key] = value

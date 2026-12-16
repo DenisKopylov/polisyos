@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from polisyos.foundry.validation.causal_validity import (
     build_causal_statistical_validity_report,
 )
@@ -125,48 +129,98 @@ def test_policy_grounding_matrix_rejects_global_evidence_without_claim_registry_
 
 def test_policy_grounding_matrix_uses_claim_registry_as_claim_bound_surface() -> None:
     context = _evidence_context()
-    registry = build_runtime_claim_registry(
-        claims=[
-            {
-                "claim_id": "rec_1",
-                "claim_type": "recommendation",
-                "major": True,
-                "text": "Target wartime credit support to eligible MSMEs.",
-                "scenario_requirement_refs": ["scenario.req.msme_credit"],
-                "data_refs": ["production-msme-panel"],
-                "selected_norm_refs": ["norm.ua.credit_eligibility"],
-                "rejected_norm_refs": ["norm.ua.unrelated"],
-                "method_output_refs": ["causal.difference_in_differences"],
-                **_complete_evidence_graph_refs(
-                    counter_evidence_refs=["counter-rec-1"],
-                    limitation_refs=["limitation-rec-1"],
-                    accepted_deficit_refs=["accepted-deficit-rec-1"],
-                ),
-            }
-        ]
-    )
-
+    norm_ref = "norm.ua.credit_eligibility"
+    stale_record_ref = "legal-authority-record:rec_1:implementing:stale"
+    independent = {
+        "claim_id": "num_1",
+        "claim_type": "numerical",
+        "major": False,
+        "text": "The estimated effect is 0.04.",
+        "metric": "effect_estimate",
+        "value": 0.0404,
+        "tolerance": 0.001,
+        "method_refs": ["causal.difference_in_differences"],
+    }
+    proposal = {
+        "claim_id": "rec_1",
+        "claim_type": "recommendation",
+        "major": True,
+        "scenario_requirement_refs": ["scenario.req.msme_credit"],
+        "data_refs": ["production-msme-panel"],
+        "method_output_refs": ["causal.difference_in_differences"],
+        **_complete_evidence_graph_refs(
+            counter_evidence_refs=["counter-rec-1"],
+            limitation_refs=["limitation-rec-1"],
+            accepted_deficit_refs=["accepted-deficit-rec-1"],
+        ),
+        "text": "Target wartime credit support to eligible MSMEs.",
+        "selected_norm_refs": [norm_ref],
+        "rejected_norm_refs": ["norm.ua.unrelated"],
+    }
+    registry = build_runtime_claim_registry(claims=[proposal])
+    stored_registry = json.loads(json.dumps(registry))
+    stale = {
+        "norm_refs": [norm_ref],
+        "selected_norm_refs": [norm_ref],
+        "legal_authority_record_refs": [stale_record_ref],
+        "selected_producer_refs": {
+            "lex": [norm_ref],
+            "lex_legal_authority": [stale_record_ref],
+            "fabric": ["production-msme-panel"],
+        },
+    }
     report = build_policy_grounding_matrix_report(
         claims=[
             {
                 "claim_id": "rec_1",
                 "claim_type": "recommendation",
                 "major": True,
-                "text": "Target wartime credit support to eligible MSMEs.",
-            }
+                "text": proposal["text"],
+                **stale,
+                "evidence_graph": stale,
+            },
+            independent,
         ],
-        claim_registry=registry,
+        claim_registry=stored_registry,
         **context,
     )
 
-    assert report["status"] == "pass"
-    assert report["runtime_claim_registry"]["status"] == "pass"
-    assert report["claims"][0]["grounding"]["data_refs"] == ["production-msme-panel"]
-    assert report["claims"][0]["grounding"]["norm_refs"] == ["norm.ua.credit_eligibility"]
-    assert report["claims"][0]["grounding"]["method_refs"] == ["causal.difference_in_differences"]
+    registry_row = report["runtime_claim_registry"]["claims"][0]
+    normalized_claim = report["claims"][0]
+    refusal_issues = [
+        issue
+        for issue in report["issues"]
+        if issue["code"] == "legal_source_relation_verification_not_established"
+    ]
+    assert report["status"] == "fail"
+    assert report["runtime_claim_registry"]["status"] == "blocked"
+    assert [(issue["claim_id"], issue["phase"]) for issue in refusal_issues] == [
+        ("rec_1", "runtime_claim_registry")
+    ]
+    assert [claim["grounding_status"] for claim in report["claims"]] == ["fail", "pass"]
+    assert registry_row["selected_norm_refs"] == []
+    assert registry_row["candidate_norm_refs"] == [norm_ref]
+    assert registry_row["legal_authority_record_refs"] == []
+    assert stale_record_ref not in registry_row["candidate_norm_refs"]
+    assert not {"lex", "lex_legal_authority"}.intersection(
+        registry_row.get("selected_producer_refs", {})
+    )
+    assert normalized_claim["grounding"]["data_refs"] == ["production-msme-panel"]
+    assert normalized_claim["grounding"]["method_refs"] == ["causal.difference_in_differences"]
+    assert normalized_claim["grounding"]["norm_refs"] == []
+    assert normalized_claim["evidence_graph"]["norm_refs"] == []
+    assert normalized_claim["evidence_graph"].get("legal_authority_record_refs", []) == []
+    assert normalized_claim["candidate_norm_refs"] == [norm_ref]
+    assert "norm_refs" not in normalized_claim
+    assert "lex" not in normalized_claim["selected_producer_refs"]
+    assert "lex_legal_authority" not in normalized_claim["selected_producer_refs"]
+    assert normalized_claim["selected_producer_refs"]["fabric"] == ["production-msme-panel"]
 
 
-def test_policy_grounding_matrix_consumes_ir_analytics_bridge_refs() -> None:
+@pytest.mark.parametrize("include_unverified_norm", [False, True])
+def test_policy_grounding_matrix_consumes_ir_analytics_bridge_refs(
+    include_unverified_norm: bool,
+) -> None:
     context = _evidence_context()
     bridge = build_ir_analytics_claim_bridge(
         claim_bindings=[
@@ -184,33 +238,32 @@ def test_policy_grounding_matrix_consumes_ir_analytics_bridge_refs() -> None:
         ],
         run_id="run-w3a-ir",
     )
+    claim: dict[str, object] = {
+        "claim_id": "impact_1",
+        "claim_type": "causal",
+        "major": True,
+        "text": "The guarantee improves MSME survival versus status quo.",
+        "requires_ir_analytics": True,
+        "scenario_requirement_refs": ["scenario.req.msme_survival"],
+        "data_refs": ["production-msme-panel"],
+        "portfolio_refs": ["portfolio-impact-1"],
+        "independence_refs": ["independence-impact-1"],
+        "synthesis_refs": ["synthesis-impact-1"],
+        "argument_refs": ["argument-impact-1"],
+        "warrant_refs": ["warrant-impact-1"],
+        "rebuttal_refs": ["rebuttal-impact-1"],
+        "counter_evidence_refs": ["counter-impact-1"],
+        "limitation_refs": ["limitation-impact-1"],
+        "accepted_deficit_refs": ["accepted-deficit-impact-1"],
+        "identification_strategy": "partial_identification",
+    }
+    if include_unverified_norm:
+        claim["selected_norm_refs"] = ["norm.ua.credit_eligibility"]
     registry = build_runtime_claim_registry(
-        claims=[
-            {
-                "claim_id": "impact_1",
-                "claim_type": "causal",
-                "major": True,
-                "text": "The guarantee improves MSME survival versus status quo.",
-                "requires_ir_analytics": True,
-                "scenario_requirement_refs": ["scenario.req.msme_survival"],
-                "data_refs": ["production-msme-panel"],
-                "selected_norm_refs": ["norm.ua.credit_eligibility"],
-                "portfolio_refs": ["portfolio-impact-1"],
-                "independence_refs": ["independence-impact-1"],
-                "synthesis_refs": ["synthesis-impact-1"],
-                "argument_refs": ["argument-impact-1"],
-                "warrant_refs": ["warrant-impact-1"],
-                "rebuttal_refs": ["rebuttal-impact-1"],
-                "counter_evidence_refs": ["counter-impact-1"],
-                "limitation_refs": ["limitation-impact-1"],
-                "accepted_deficit_refs": ["accepted-deficit-impact-1"],
-                "identification_strategy": "partial_identification",
-            }
-        ],
+        claims=[claim],
         ir_analytics_bridge=bridge,
         run_id="run-w3a-ir",
     )
-
     report = build_policy_grounding_matrix_report(
         claims=[
             {
@@ -228,7 +281,23 @@ def test_policy_grounding_matrix_consumes_ir_analytics_bridge_refs() -> None:
         **context,
     )
 
-    assert report["status"] == "pass"
+    # The runtime contract requires a selected norm even when the analytical
+    # proof is complete. The reader cannot silently clear that missing axis.
+    assert registry["status"] == "fail"
+    assert report["status"] == "fail"
+    assert report["runtime_claim_registry"]["status"] == "blocked"
+    assert report["claims"][0]["grounding_status"] == "fail"
+    assert report["claims"][0]["grounding"]["norm_refs"] == []
+    codes = {i["code"] for i in report["issues"] if i["claim_id"] == "impact_1"}
+    assert "runtime_claim_registry_selected_norm_refs_missing" in codes
+    assert (
+        "legal_source_relation_verification_not_established" in codes
+    ) == include_unverified_norm
+    if include_unverified_norm:
+        assert report["claims"][0]["candidate_norm_refs"] == ["norm.ua.credit_eligibility"]
+    assert report["claims"][0]["claim_support"]["support_strength"] == "strong"
+    assert report["claims"][0]["claim_support"]["publishability"] == "internal_only"
+    assert report["claims"][0]["grounding"]["data_refs"] == ["production-msme-panel"]
     assert report["runtime_claim_registry"]["summary"]["ir_analytics_binding_count"] == 1
     assert report["claims"][0]["grounding"]["method_refs"] == [
         "ir.method.partial_identification.ate"

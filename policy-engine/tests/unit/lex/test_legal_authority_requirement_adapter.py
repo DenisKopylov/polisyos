@@ -141,7 +141,7 @@ def test_generic_ukrainian_topic_match_is_context_only_against_requirement_spec(
     assert "legal_authority_missing_claim_level_facets" in report["issue_codes"]
 
 
-def test_governed_jurisdiction_fallback_emits_proxy_with_limitation() -> None:
+def test_configured_fallback_cannot_replace_source_relation_verification() -> None:
     report = _report(
         requirement=_requirement(),
         norms=[
@@ -170,18 +170,23 @@ def test_governed_jurisdiction_fallback_emits_proxy_with_limitation() -> None:
     anchor = report["claim_legal_anchors"][0]  # type: ignore[index]
     record = report["legal_authority_records"][0]  # type: ignore[index]
 
-    assert report["status"] == "pass"
-    assert anchor["legal_admissibility_grade"] == "proxy_with_limitation"
-    assert anchor["admissibility_grade"] == "limited_authority"
-    assert anchor["selected_norm_refs"] == ["norm.ua.local_credit"]
-    assert record["legal_admissibility_grade"] == "proxy_with_limitation"
-    assert record["admissibility_grade"] == "limited_authority"
+    assert report["status"] == "fail"
+    assert anchor["admissibility_grade"] == "blocked_no_authority"
+    assert anchor["selected_norm_refs"] == []
+    assert anchor["candidate_norm_refs"] == ["norm.ua.local_credit"]
+    assert record["legal_admissibility_grade"] == "blocked"
+    assert record["admissibility_grade"] == "blocked_no_authority"
+    assert record["reason_code"] == "legal_source_relation_verification_not_established"
+    assert record["missing_facets"] == ["claim_source_relation_verification"]
     assert record["fallback_disposition"] == "configured"
     assert record["fallback_path"] == ["UA-30-KYIV", "UA"]
-    assert record["limitation_ref"]
+    assert record["jurisdiction_fallback_policy_ref"] == (
+        "jurisdiction-fallback:ua-local-national-implementation"
+    )
+    assert record["limitation_ref"] is None
 
 
-def test_single_norm_can_satisfy_multiple_independent_authority_types() -> None:
+def test_unverified_norm_preserves_two_independent_authority_obligations() -> None:
     requirement = _requirement(
         authority_types=["implementing", "funding"],
         fiscal_authority_required=True,
@@ -204,17 +209,19 @@ def test_single_norm_can_satisfy_multiple_independent_authority_types() -> None:
     anchor = report["claim_legal_anchors"][0]  # type: ignore[index]
     records = report["legal_authority_records"]  # type: ignore[assignment]
 
-    assert report["status"] == "pass"
-    assert anchor["legal_admissibility_grade"] == "admissible"
-    assert anchor["selected_authority_types"] == ["implementing", "funding"]
-    assert anchor["selected_norm_refs"] == ["norm.ua.local_credit"]
-    assert [record["legal_admissibility_grade"] for record in records] == [
-        "admissible",
-        "admissible",
-    ]
+    assert report["status"] == "fail"
+    assert anchor["selected_authority_types"] == []
+    assert anchor["blocked_authority_types"] == ["implementing", "funding"]
+    assert anchor["selected_norm_refs"] == []
+    assert [record["authority_type"] for record in records] == ["implementing", "funding"]
+    for record in records:
+        assert record["norm_ref"] == "norm.ua.local_credit"
+        assert record["legal_admissibility_grade"] == "blocked"
+        assert record["reason_code"] == "legal_source_relation_verification_not_established"
+        assert record["missing_facets"] == ["claim_source_relation_verification"]
 
 
-def test_competence_window_split_blocks_only_unresolved_segment() -> None:
+def test_competence_window_split_retains_distinct_blockers_without_verification() -> None:
     report = _report(
         requirement=_requirement(),
         norms=[
@@ -242,23 +249,31 @@ def test_competence_window_split_blocks_only_unresolved_segment() -> None:
     anchor = report["claim_legal_anchors"][0]  # type: ignore[index]
     segments = report["claim_window_splits"]  # type: ignore[assignment]
 
+    records = report["legal_authority_records"]
     assert report["status"] == "fail"
-    assert anchor["legal_admissibility_grade"] == "blocked"
-    assert [segment["legal_window_start"] for segment in segments] == [
-        "2026-01-01",
-        "2026-07-01",
-    ]
-    assert [segment["segment_disposition"] for segment in segments] == [
-        "selected_authority",
-        "blocked_no_authority",
-    ]
-    assert [segment["legal_segment_disposition"] for segment in segments] == [
-        "admissible",
-        "blocked",
-    ]
-    assert anchor["selected_norm_refs"] == ["norm.ua.local_credit"]
+    assert anchor["admissibility_grade"] == "blocked_no_authority"
+    assert anchor["selected_norm_refs"] == []
     assert anchor["blocked_segment_refs"] == [
-        "legal-authority-segment:rec_local_credit:implementing:2026-07-01:2026-12-31"
+        "legal-authority-segment:rec_local_credit:implementing:2026-01-01:2026-06-30",
+        "legal-authority-segment:rec_local_credit:implementing:2026-07-01:2026-12-31",
+    ]
+    assert [segment["claim_segment_ref"] for segment in segments] == anchor["blocked_segment_refs"]
+    assert [
+        (segment["legal_window_start"], segment["legal_window_end"]) for segment in segments
+    ] == [
+        ("2026-01-01", "2026-06-30"),
+        ("2026-07-01", "2026-12-31"),
+    ]
+    for segment in segments:
+        assert segment["segment_disposition"] == "blocked_no_authority"
+        assert segment["legal_segment_disposition"] == "blocked"
+    assert [record["missing_facets"] for record in records] == [
+        ["claim_source_relation_verification"],
+        [
+            "claim_source_relation_verification",
+            "competent_actor_ref_mismatch",
+            "implementation_authority_ref",
+        ],
     ]
 
 

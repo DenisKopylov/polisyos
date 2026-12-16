@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from polisyos.core.contracts import LexSourceRelationRefusal
+
 SCHEMA_VERSION = "policyos.runtime.claim_registry.v1"
 REPORT_KIND = "runtime.claim_registry"
 REPORT_REF_KEY = "runtime_claim_registry_ref"
@@ -39,6 +41,136 @@ _REF_KEYS = (
 )
 
 
+_LEGAL_NORM_KEYS = (
+    "selected_norm_refs",
+    "selected_norms",
+    "applied_norm_refs",
+    "applied_norms",
+    "legal_norm_refs",
+    "norm_refs",
+    "normative_refs",
+    "norm_ids",
+    "legal_refs",
+    "lex_producer_refs",
+    "lex_runtime_refs",
+    "selected_lex_refs",
+)
+_LEGAL_RECORD_KEYS = (
+    "legal_authority_record_refs",
+    "legal_authority_refs",
+    "lex_legal_authority_record_refs",
+    "legal_competence_record_refs",
+)
+_PRODUCER_MAPS = ("selected_producer_refs", "claim_registry_selected_refs", "producer_refs")
+_RELATION_REFUSAL = LexSourceRelationRefusal(
+    code="legal_source_relation_verification_not_established", status="verification_missing"
+)
+
+
+def _legal_refs(value: object) -> list[str]:
+    if isinstance(value, Mapping):
+        for key in ("norm_id", "norm_ref", "id", "ref", "code"):
+            if key in value:
+                return _legal_refs(value[key])
+        return []
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return [ref for child in value for ref in _legal_refs(child)]
+    return _as_refs(value)
+
+
+def _candidate_norms(refs: list[str]) -> list[str]:
+    return [ref for ref in dict.fromkeys(refs) if not ref.startswith("legal-authority-record:")]
+
+
+def project_legal_relation_refusal(
+    row: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Keep unverified registry selections diagnostic across claim and graph aliases.
+
+    Registry v1 has no independently verified claim-to-source receipt. A stored
+    selection cannot supply that receipt, even if a caller strips the blocker.
+    Applying this projection never mutates the caller's nested mappings.
+    """
+    projected = dict(row)
+    sources = [projected]
+    for key in ("evidence_graph", "runtime_claim_registry_entry"):
+        nested = row.get(key)
+        if isinstance(nested, Mapping):
+            projected[key] = dict(nested)
+            sources.append(projected[key])
+    candidates: list[str] = []
+    code = _RELATION_REFUSAL.code
+    blocked = False
+    for surface in sources:
+        if "candidate_norm_refs" in surface:
+            # Older v1 payloads put authority-record IDs in this list.
+            norms_only = _candidate_norms(_legal_refs(surface["candidate_norm_refs"]))
+            surface["candidate_norm_refs"] = norms_only
+            candidates.extend(norms_only)
+        refusal = surface.get("legal_relation_refusal")
+        blocked |= (
+            code in _legal_refs(surface.get("legal_authority_blocker_refs"))
+            or code in _legal_refs(surface.get("blocker_refs"))
+            or (isinstance(refusal, Mapping) and refusal.get("code") == code)
+        )
+        for key in (*_LEGAL_NORM_KEYS, *_LEGAL_RECORD_KEYS):
+            refs = _legal_refs(surface.get(key))
+            if surface.get(key):
+                blocked = True
+                surface.pop(key)
+                if key in _LEGAL_NORM_KEYS:
+                    candidates.extend(refs)
+        for key in _PRODUCER_MAPS:
+            producers = surface.get(key)
+            if not isinstance(producers, Mapping):
+                continue
+            if "lex" not in producers and "lex_legal_authority" not in producers:
+                continue
+            retained = dict(producers)
+            norms = retained.pop("lex", None)
+            records = retained.pop("lex_legal_authority", None)
+            blocked |= bool(norms or records)
+            candidates.extend(_legal_refs(norms))
+            if retained:
+                surface[key] = retained
+            else:
+                surface.pop(key)
+    if blocked:
+        projected["legal_relation_refusal"] = _RELATION_REFUSAL.model_dump(mode="json")
+        projected["candidate_norm_refs"] = _candidate_norms(candidates)
+        for key in ("legal_authority_blocker_refs", "blocker_refs"):
+            projected[key] = list(dict.fromkeys([*_legal_refs(row.get(key)), code]))
+    return projected
+
+
+def _retain_registry_issues(payload: Mapping[str, Any], issues: list[dict[str, Any]]) -> str:
+    """Compose reader checks with recorded limitations without counting either twice."""
+    recomputed = {(i["claim_id"], i["code"]) for i in issues}
+    upstream = payload.get("issues")
+    if isinstance(upstream, Sequence) and not isinstance(upstream, str | bytes | bytearray):
+        for item in upstream:
+            if not isinstance(item, Mapping) or item.get("severity") not in ("fail", "warn"):
+                continue
+            if (_text(item.get("claim_id")), _text(item.get("code"))) not in recomputed:
+                issues.append(dict(item))
+    status = _text(payload.get("status"))
+    severity = (
+        "fail" if status in ("blocked", "fail", "failed") else "warn" if status == "warn" else None
+    )
+    if severity and not any(i["severity"] == severity for i in issues):
+        issues.append(
+            {
+                "code": "runtime_claim_registry_unresolved_status",
+                "severity": severity,
+                "message": "Registry status lacks a matching issue. Rebuild the registry.",
+                "missing_evidence_type": "claim_registry_entry",
+            }
+        )
+    if any(i["severity"] == "fail" for i in issues):
+        return "blocked"
+    return "warn" if issues else "pass"
+
+
 def normalize_runtime_claim_registry(
     claim_registry: Mapping[str, Any] | None,
     *,
@@ -66,6 +198,18 @@ def normalize_runtime_claim_registry(
     ]
     rows_by_id = {str(row["claim_id"]): row for row in rows if row.get("claim_id")}
     issues: list[dict[str, Any]] = []
+    for row in rows:
+        if _RELATION_REFUSAL.code in _as_refs(row.get("legal_authority_blocker_refs")):
+            issues.append(
+                {
+                    "code": _RELATION_REFUSAL.code,
+                    "claim_id": row["claim_id"],
+                    "missing_evidence_type": "legal_authority_relation",
+                    "severity": "fail",
+                    "message": "Registry selections cannot verify the claim-to-source relation.",
+                    "legal_relation_refusal": row["legal_relation_refusal"],
+                }
+            )
     for index, claim in enumerate(claims or ()):
         if not isinstance(claim, Mapping) or not _is_major_claim(claim):
             continue
@@ -96,10 +240,10 @@ def normalize_runtime_claim_registry(
                     ),
                 }
             )
+    status = _retain_registry_issues(payload, issues)
     bridge = _bridge_payload(payload, ir_analytics_bridge)
-    existing_summary = (
-        dict(payload.get("summary")) if isinstance(payload.get("summary"), Mapping) else {}
-    )
+    summary_value = payload.get("summary")
+    existing_summary = dict(summary_value) if isinstance(summary_value, Mapping) else {}
     bridge_summary = {}
     if isinstance(bridge, Mapping) and isinstance(bridge.get("summary"), Mapping):
         bridge_summary = dict(bridge.get("summary") or {})
@@ -122,7 +266,7 @@ def normalize_runtime_claim_registry(
         ),
         "selected_data_ref_count": len(_global_data_refs(fabric_retrieval_trace)),
     }
-    if bridge_summary:
+    if bridge_summary and bridge is not None:
         summary.update(
             {
                 "ir_analytics_binding_count": int(bridge_summary.get("binding_count") or 0),
@@ -136,7 +280,7 @@ def normalize_runtime_claim_registry(
         **payload,
         "schema_version": SCHEMA_VERSION,
         "registry_kind": REPORT_KIND,
-        "status": "blocked" if issues else "pass",
+        "status": status,
         "claims": rows,
         "summary": summary,
         "issues": issues,
@@ -173,11 +317,8 @@ def apply_runtime_claim_registry_to_claim(
     if not isinstance(registry_entry, Mapping):
         return merged
     entry = _normalize_entry_row(dict(registry_entry), index=0, run_id=None)
-    evidence_graph = (
-        dict(merged.get("evidence_graph"))
-        if isinstance(merged.get("evidence_graph"), Mapping)
-        else {}
-    )
+    graph_value = merged.get("evidence_graph")
+    evidence_graph = dict(graph_value) if isinstance(graph_value, Mapping) else {}
     for key in _REF_KEYS:
         refs = _as_refs(entry.get(key))
         if refs:
@@ -194,6 +335,12 @@ def apply_runtime_claim_registry_to_claim(
         for key, value in entry.items()
         if key in {"claim_id", "claim_ref", "runtime_event_ref", *_REF_KEYS}
     }
+    if _RELATION_REFUSAL.code in _as_refs(entry.get("legal_authority_blocker_refs")):
+        merged["candidate_norm_refs"] = [
+            *_as_refs(entry.get("candidate_norm_refs")),
+            *_as_refs(claim.get("candidate_norm_refs")),
+        ]
+        return project_legal_relation_refusal(merged)
     return merged
 
 
@@ -280,7 +427,7 @@ def _normalize_entry_row(
     index: int,
     run_id: str | None,
 ) -> dict[str, Any]:
-    normalized = dict(row)
+    normalized = project_legal_relation_refusal(row)
     normalized["claim_id"] = _claim_id(normalized, index)
     if run_id and "run_id" not in normalized:
         normalized["run_id"] = run_id

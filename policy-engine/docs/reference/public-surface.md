@@ -96,7 +96,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 69 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 67 | `team-polisyos` | `src/polisyos/scientist/README.md` |
-| `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
+| `polisyos.evidence` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
 | `polisyos.lex` | `public_stable` | `lazy_facade` | 73 | `team-polisyos` | `src/polisyos/lex/README.md` |
@@ -8085,7 +8085,7 @@ tool_contract_default_blockers
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.evidence` | `src/polisyos/evidence/__init__.py` | `eager_exports` | 19 |
+| `polisyos.evidence` | `src/polisyos/evidence/__init__.py` | `eager_exports` | 20 |
 
 #### `polisyos.evidence`
 
@@ -8093,7 +8093,7 @@ tool_contract_default_blockers
 - Facade: `eager_exports`
 - Summary: Cross-producer evidence graph artifacts for PolicyOS.
 
-<details><summary>Entrypoint exports (19)</summary>
+<details><summary>Entrypoint exports (20)</summary>
 
 ```text
 CONFLICT_PORTFOLIO_INDEX_SCHEMA_VERSION
@@ -8113,13 +8113,14 @@ build_effective_independence_graph
 claim_registry_rows_by_id
 conflict_refs_by_claim
 normalize_runtime_claim_registry
+project_legal_relation_refusal
 validate_conflict_record
 validate_effective_independence_graph_record
 ```
 
 </details>
 
-<details><summary>Supported exports (19)</summary>
+<details><summary>Supported exports (20)</summary>
 
 ```text
 CONFLICT_PORTFOLIO_INDEX_SCHEMA_VERSION
@@ -8139,6 +8140,7 @@ build_effective_independence_graph
 claim_registry_rows_by_id
 conflict_refs_by_claim
 normalize_runtime_claim_registry
+project_legal_relation_refusal
 validate_conflict_record
 validate_effective_independence_graph_record
 ```

@@ -87,6 +87,11 @@ presence, checksum integrity, or schema compatibility.
 
 Notes:
 
+- P04/P05 registry replay check: after a refused selection, can a compatibility
+  alias, embedded entry or sibling reader restore the reference or a passing
+  claim status? Project the refusal once across the supported fields, preserve
+  producer issues by claim, and recompute the claim and report together.
+  Test a round trip with a stale selection and an independent claim.
 - P15 extends P05 for LLM-generated content. Both require consumer-side
   `authoritative_for` / `may_not_use_for` enforcement, but P15 also needs
   source classification such as `deterministic_producer`, `llm_candidate`,

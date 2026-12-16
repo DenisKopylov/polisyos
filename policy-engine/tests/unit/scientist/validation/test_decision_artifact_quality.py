@@ -546,26 +546,18 @@ def test_quality_report_fails_without_runtime_claim_registry_entry() -> None:
 
 
 def test_quality_report_accepts_registry_but_not_as_approval_currentness() -> None:
-    recommendation = _complete_major_recommendation(
-        scenario_requirement_refs=["scenario.req.credit_support"],
-        selected_norm_refs=["norm.ua.credit_guarantee"],
-        rejected_norm_refs=["norm.ua.unrelated"],
-        method_output_refs=["foundry.did.msme_survival"],
-        assumption_gate_refs=["assumption-gate.rec_credit_guarantee"],
-        counter_evidence_refs=["counter.rec_credit_guarantee"],
-        scholar_deficit_refs=["scholar-deficit.msme_credit"],
-        objective_tradeoff_refs=["objective_tradeoff.rec_credit_guarantee"],
-        uncertainty_refs=["uncertainty.rec_credit_guarantee"],
-        numerical_semantics_refs=["num_semantics.rec_credit_guarantee"],
-        monitoring_refs=["monitoring.rec_credit_guarantee"],
-        specification_curve_refs=["spec_curve.rec_credit_guarantee"],
-        claim_ref=_sha("a"),
-        runtime_event_ref="event://runtime_claim_registry/rec_credit_guarantee",
-    )
-    registry = build_runtime_claim_registry(
-        claims=[recommendation],
-        run_id="run-quality-001",
-    )
+    # A claim-local data projection without a legal selection is structurally
+    # usable. It supplies no decision-currentness receipt.
+    recommendation = _complete_major_recommendation()
+    registry = {
+        "claims": [
+            {
+                "claim_id": recommendation["claim_id"],
+                "data_refs": recommendation["data_refs"],
+                "method_output_refs": recommendation["method_refs"],
+            }
+        ]
+    }
     artifact, final_claims = _complete_artifact(recommendation)
 
     report = build_decision_artifact_quality_report(
@@ -694,7 +686,7 @@ def test_quality_report_fails_when_public_artifact_drops_citations() -> None:
     assert issue["claim_id"] == "rec_credit_guarantee"
 
 
-def test_quality_report_accepts_runtime_claim_registry_projection() -> None:
+def test_quality_report_preserves_unverified_norm_refusal_and_owner_gap() -> None:
     recommendation = _complete_major_recommendation(
         scenario_requirement_refs=["scenario.req.credit_support"],
         selected_norm_refs=["norm.ua.credit_guarantee"],
@@ -726,7 +718,13 @@ def test_quality_report_accepts_runtime_claim_registry_projection() -> None:
 
     issue_codes = {issue["code"] for issue in report["issues"]}
     assert report["status"] == "fail"
-    assert report["runtime_claim_registry"]["status"] == "pass"
+    assert report["runtime_claim_registry"]["status"] == "blocked"
+    assert report["summary"]["runtime_claim_registry_status"] == "blocked"
+    assert "decision_artifact_approval_currentness_unresolved" in issue_codes
+    assert "legal_source_relation_verification_not_established" in issue_codes
+    row = report["runtime_claim_registry"]["claims"][0]
+    assert row["selected_norm_refs"] == []
+    assert row["candidate_norm_refs"] == ["norm.ua.credit_guarantee"]
     assert report["summary"]["runtime_claim_registry_entry_count"] == 1
     assert "claim_ledger_owner_not_established" in issue_codes
     assert "publishable_artifact_source_truth_conflict" not in issue_codes

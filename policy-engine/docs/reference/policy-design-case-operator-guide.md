@@ -18,10 +18,10 @@ triage_runbook: ../runbooks/policy-design-case-operator-triage.md
 Owner: `team-policyos-runtime`
 Source of truth: `docs/reference/policy-design-case-evidence-paths.md`, `docs/reference/policy-design-case-source-ownership.md`, `docs/reference/policy-design-case-structural-adr-registry.md`, and `docs/runbooks/policy-design-case-rollout-rollback.md`
 
-Evidence basis: source and selected test files cited here were inspected at repository pin
-`bafca83bff9ff49eef1466bc491a8420b5cd1dbb`; this page was read at documentation HEAD
-`c35222b3dcf103338175cf300c5fe9487e6416f3`. Tests were inspected as source evidence and not run for
-this documentation update. Commands below are procedures, not verification receipts.
+The original W5.E review covered source and test files at
+`bafca83bff9ff49eef1466bc491a8420b5cd1dbb` and the page at
+`c35222b3dcf103338175cf300c5fe9487e6416f3`. The scope walkthrough applies the
+later custody decisions. See the named checks for the limits of each route.
 
 This page is the W5.E operator surface for E23 in the universal Policy Design
 Case program. It tells an operator who did not participate in the research
@@ -68,6 +68,48 @@ than one ADR or is a reversible implementation-time decision. The decision log
 is append-only and cannot narrow an accepted ADR. If a decision changes
 cross-component contract semantics, case authority, producer duties, public
 evidence semantics, or compatibility guarantees, promote it to a formal ADR.
+
+## Scope And Authority Walkthrough
+
+Use the ratified [four-way boundary test](../system-design-decisions/policyos-identity-and-custody-boundary.md)
+and [Stage-0 custody rules](../system-design-decisions/stage0-custody-kernel-ratification.md)
+to route each function separately. The worked example is synthetic. It has 1,000
+weekly requests, 400 served on time, and a target phrased as a 10% increase. That
+phrase can mean 44% or 50%. This map assigns authority boundaries and does not
+show an end-to-end deployment.
+
+| Plane and ruling | Functional owner | PolicyOS fail-closed contract owner | Permitted handling | Reconsider when |
+| --- | --- | --- | --- | --- |
+| Registry succession affecting accountability only — **OBSERVE** | External registrar | Claims owner for attribution | Record who answers for a statement. Leave registration to the registrar. | Identity changes or succession is disputed. |
+| Appointment of an accountable officer — **OBSERVE** | Appointing institution | Claims owner for attribution | Record responsibility separately from permission to sign. | Appointment changes or expires. |
+| Evidence of a signer's mandate — **INTEGRATE** | Delegating institution | Claim and jurisdiction evidence owners | Require the mandate for this act, territory and interval. Withhold reliance if any field is unresolved. | Delegation is narrowed, expires or is withdrawn. |
+| Authorizing the measure — **OUT_OF_SCOPE** | Institution with the legal and budget mandate | No PolicyOS authority to authorize the measure | Keep alternatives conditional. | Reassess our claim on receipt of a decision. |
+| Issuing evidence of the act — **INTEGRATE** | Institution issuing the record | Claims evidence intake | Require a scoped and versioned record with issuer, effective time and provenance. | The record arrives, is corrected or is revoked. |
+| Receiving and admitting the record — **OWN** | PolicyOS evidence owners | Lex for legal grading and the claims owner for binding | Verify the source relation and the claim, purpose, scope and time. Preserve a rejected candidate with its reason. | A required source or verifier changes. |
+| Keeping our claim current — **OWN** | PolicyOS claim lifecycle | `ClaimLedgerOwnerPort.resolve_current_for_packet` | Reassess the affected claim against the current head. Retain prior versions as history. | A basis, law, data snapshot or head changes. |
+| Showing our reasoning — **OWN** | PolicyOS projection owners | Decision card, export and runtime readers | Preserve version, audience, status, limitations and reason. Refuse unauthorized access. | Access or the underlying decision changes. |
+| Publishing our assessment — **OWN** | PolicyOS publishing | `scientist/publishing/publisher.py` and the publication gate | Require current justification and release authority for the audience. A card cannot grant either. | Scope expires or the verifier withdraws evidence. |
+| Official release of policy — **OUT_OF_SCOPE** | Competent institution | No PolicyOS release mandate | Require admitted evidence before claiming that a policy was issued. | A release or correction reaches us. |
+| Execution — **OUT_OF_SCOPE** | Implementing organization | No PolicyOS execution mandate | Keep a predicted effect distinct from observed delivery. | Admitted execution evidence changes a claim. |
+
+With unknown jurisdiction, keep the two target interpretations conditional.
+Preserve the missing scope in the legal requirement. Rewording a request
+cannot supply it. A registered organization and a named officer alone cannot
+authorize publication, enactment or execution.
+
+For a separate local exercise, `tests/_helpers/current_policy.py` supplies
+1,000 cases in two districts. `compare_current_policy` and
+`read_current_policy_comparison` compare a shorter intake wait with observed
+practice. They exclude enactment and publication. The measure here is
+completion, distinct from the opening example's on-time rate. Bind a legal
+requirement to the comparison's artifact ID and read it back. A blank
+jurisdiction stays absent. Without an admitted legal basis the Lex report
+cannot select an authorizing norm. This is a local composition of existing
+readers. Automatic propagation between these paths remains `bridge_missing`.
+
+For a serious request, `test_serious_nl_pipeline_blocks_missing_jurisdiction_before_scientist_workflow`
+exercises rejection before Scientist work. `test_jurisdiction_spine_unresolved_competence_blocks_serious_scorecard`
+checks the separate competence blocker. Find both under `tests/unit/runtime/`.
 
 ## Public Evidence Path Discipline
 

@@ -6,6 +6,7 @@ from polisyos.evidence.claims import (
     apply_runtime_claim_registry_to_claim,
     claim_registry_rows_by_id,
     normalize_runtime_claim_registry,
+    project_legal_relation_refusal,
 )
 from polisyos.evidence.portfolio.conflict_records import (
     CONFLICT_PORTFOLIO_INDEX_SCHEMA_VERSION,
@@ -46,6 +47,7 @@ __all__ = [
     "claim_registry_rows_by_id",
     "conflict_refs_by_claim",
     "normalize_runtime_claim_registry",
+    "project_legal_relation_refusal",
     "validate_conflict_record",
     "validate_effective_independence_graph_record",
 ]

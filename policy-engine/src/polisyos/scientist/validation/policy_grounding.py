@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Buffer, Mapping
+from typing import Any, SupportsFloat, SupportsIndex
 
 from polisyos.evidence import (
     apply_runtime_claim_registry_to_claim,
@@ -146,8 +146,8 @@ def _as_refs(value: object) -> list[str]:
 def _as_graph_refs(value: object) -> list[str]:
     if isinstance(value, str):
         return [_text(value)] if _text(value) else []
+    refs: list[str] = []
     if isinstance(value, Mapping):
-        refs: list[str] = []
         for key in (
             "evidence_ref",
             "artifact_ref",
@@ -168,7 +168,6 @@ def _as_graph_refs(value: object) -> list[str]:
             refs.extend(_as_graph_refs(value.get(key)))
         return _dedupe(refs)
     if isinstance(value, list | tuple | set):
-        refs: list[str] = []
         for item in value:
             refs.extend(_as_graph_refs(item))
         return _dedupe(refs)
@@ -425,7 +424,7 @@ def _data_quality_limitations_for_claim(
     return matched
 
 
-def _to_float(value: object) -> float | None:
+def _to_float(value: str | Buffer | SupportsFloat | SupportsIndex | None) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
@@ -984,6 +983,7 @@ def _validate_claim(
     claim: dict[str, Any],
     *,
     index: int,
+    registry_issues: list[dict[str, Any]],
     applied_norm_refs: set[str],
     selected_data_refs: set[str],
     selected_method_refs: set[str],
@@ -1004,7 +1004,7 @@ def _validate_claim(
     evidence_graph["data_refs"] = data_refs
     evidence_graph["method_refs"] = method_refs
     evidence_graph["norm_refs"] = norm_refs
-    evidence_graph["data_quality_limitations"] = _data_quality_limitations_for_claim(
+    data_quality_limitations = _data_quality_limitations_for_claim(
         claim_id=claim_id,
         data_refs=data_refs,
         limitation_refs=evidence_graph["limitation_refs"],
@@ -1268,8 +1268,8 @@ def _validate_claim(
             "norm_refs": norm_refs,
             "no_grounding_rationale": no_grounding_rationale or None,
         },
-        "evidence_graph": evidence_graph,
-        "grounding_status": _status_from_issues(issues),
+        "evidence_graph": {**evidence_graph, "data_quality_limitations": data_quality_limitations},
+        "grounding_status": _status_from_issues([*registry_issues, *issues]),
     }
     if claim_support_payload is not None:
         normalized_claim["claim_support"] = claim_support_payload
@@ -1493,18 +1493,21 @@ def build_policy_grounding_matrix_report(
     normalized_claims: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
     issues.extend(_claim_extraction_issues(claim_extraction_report))
+    # Compose a registry issue with its own claim only. Keep it once in the
+    # report even when more than one view reads the same claim.
+    registry_issues_by_claim: dict[str, list[dict[str, Any]]] = {}
     if normalized_claim_registry is not None:
-        issues.extend(
-            [
-                {
-                    **dict(issue),
-                    "layer": dict(issue).get("layer") or "runtime_quality",
-                    "phase": "runtime_claim_registry",
-                }
-                for issue in normalized_claim_registry.get("issues", [])
-                if isinstance(issue, dict)
-            ]
-        )
+        for raw_issue in normalized_claim_registry.get("issues", []):
+            if not isinstance(raw_issue, dict):
+                continue
+            issue = {
+                **raw_issue,
+                "layer": raw_issue.get("layer") or "runtime_quality",
+                "phase": "runtime_claim_registry",
+            }
+            issues.append(issue)
+            if raw_issue.get("claim_id"):
+                registry_issues_by_claim.setdefault(str(raw_issue["claim_id"]), []).append(issue)
     if not claims:
         issues.append(
             _issue(
@@ -1528,6 +1531,7 @@ def build_policy_grounding_matrix_report(
         normalized_claim, claim_issues = _validate_claim(
             claim_for_validation,
             index=index,
+            registry_issues=registry_issues_by_claim.get(_claim_id(claim, index), []),
             applied_norm_refs=applied_norm_refs,
             selected_data_refs=selected_data_refs,
             selected_method_refs=selected_method_refs,

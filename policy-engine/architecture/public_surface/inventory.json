@@ -18072,8 +18072,8 @@
         "polisyos.evidence"
       ],
       "major_subsystem": false,
-      "export_count": 19,
-      "known_export_count": 19,
+      "export_count": 20,
+      "known_export_count": 20,
       "exports": [
         "CONFLICT_PORTFOLIO_INDEX_SCHEMA_VERSION",
         "CONFLICT_RECORD_SCHEMA_VERSION",
@@ -18092,6 +18092,7 @@
         "claim_registry_rows_by_id",
         "conflict_refs_by_claim",
         "normalize_runtime_claim_registry",
+        "project_legal_relation_refusal",
         "validate_conflict_record",
         "validate_effective_independence_graph_record"
       ],
@@ -18104,8 +18105,8 @@
         {
           "module": "polisyos.evidence",
           "facade_mode_observed": "eager_exports",
-          "export_count": 19,
-          "known_export_count": 19,
+          "export_count": 20,
+          "known_export_count": 20,
           "exports": [
             "CONFLICT_PORTFOLIO_INDEX_SCHEMA_VERSION",
             "CONFLICT_RECORD_SCHEMA_VERSION",
@@ -18124,6 +18125,7 @@
             "claim_registry_rows_by_id",
             "conflict_refs_by_claim",
             "normalize_runtime_claim_registry",
+            "project_legal_relation_refusal",
             "validate_conflict_record",
             "validate_effective_independence_graph_record"
           ],
@@ -18151,8 +18153,8 @@
                 "path": "src/polisyos/evidence/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 1719,
-                "sha256": "8dc258d916dc282b347437f825b83d45157d6f6e741bcdc44e4ce503956b2ea2"
+                "bytes": 1793,
+                "sha256": "544bc69fe41277ff23e0af2e1bad134ff8f22f06c19fe2513ef7d7c5bb8d5129"
               },
               {
                 "path": "src/polisyos/evidence",

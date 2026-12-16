@@ -5418,10 +5418,7 @@ def test_serious_nl_pipeline_materializes_policy_intent_before_scientist_workflo
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "7" * 64),
-    )
+    from polisyos.core.security.tenant_context import tenant_scope
 
     context = {
         **_normative_context(),
@@ -5481,15 +5478,19 @@ def test_serious_nl_pipeline_materializes_policy_intent_before_scientist_workflo
         concept_spine_ref = result["concept_spine_ref"]
         jurisdiction_spine_ref = result["jurisdiction_spine_ref"]
         policy_design_case_ref = result["policy_design_case_ref"]
-        intent_payload = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(intent_ref))
-        )
-        capability_ledger_payload = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(capability_ledger_ref))
-        )
-        policy_design_case_payload = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(policy_design_case_ref))
-        )
+        with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
+            intent_payload = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(intent_ref))
+            )
+            capability_ledger_payload = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(capability_ledger_ref))
+            )
+            policy_design_case_payload = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(policy_design_case_ref))
+            )
+            concept_payload = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(concept_spine_ref))
+            )
     finally:
         service.close()
 
@@ -5530,6 +5531,34 @@ def test_serious_nl_pipeline_materializes_policy_intent_before_scientist_workflo
     assert (
         policy_design_case_payload["capability_ledger"]["ledger_ref"]
         == (capability_ledger_payload["ledger_ref"])
+    )
+    from polisyos.runtime.quality.concept_spine import (
+        build_policy_design_concept_spine_boundary_record,
+    )
+
+    persisted = policy_design_case_payload["nodes"][0]
+    original_boundary = build_policy_design_concept_spine_boundary_record(
+        persisted, intent_envelope=intent_payload
+    )
+    assert original_boundary["status"] == "blocked"
+    assert original_boundary["blockers"] == concept_payload["blockers"]
+    receipt = persisted["authority_envelope"]
+    changed = {
+        **persisted,
+        "authority_envelope": {
+            **receipt,
+            "same_input_closure": {**receipt["same_input_closure"], "evidence_input_refs": []},
+        },
+    }
+    missing_input = build_policy_design_concept_spine_boundary_record(
+        changed, intent_envelope=intent_payload
+    )
+    assert missing_input["status"] == "failed"
+    assert missing_input["issues"][0]["code"] == "policy_design_concept_capture_mismatch"
+    assert concept_payload["policy_intent_ref"] == intent_ref
+    assert concept_payload["normalization_trace"][0]["raw_term"] == intent_payload["policy_problem"]
+    assert policy_design_case_payload["nodes"][0]["normalization_trace"] == (
+        concept_payload["normalization_trace"]
     )
     assert policy_design_case_payload["nodes"][0]["node_type"] == "concept_spine"
     assert policy_design_case_payload["jurisdiction_spine"]["jurisdiction_spine_ref"] == (

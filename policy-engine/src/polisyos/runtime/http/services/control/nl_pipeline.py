@@ -4416,6 +4416,7 @@ class NaturalLanguageRunMixin:
                 build_policy_design_case_profile,
                 build_policy_design_jurisdiction_spine,
                 build_policy_intent_envelope,
+                policy_design_intent_terms,
             )
             from polisyos.runtime.quality.claim_registry import (
                 build_runtime_claim_registry,
@@ -7950,30 +7951,6 @@ class NaturalLanguageRunMixin:
                 )
                 return ledger_ref, ledger_payload, evidence_payload
 
-            def _policy_design_spine_terms(
-                intent_payload: Mapping[str, Any],
-            ) -> list[str]:
-                terms: list[str] = []
-                for key in (
-                    "policy_problem",
-                    "desired_outcome",
-                    "proposed_intervention",
-                    "jurisdiction",
-                    "target_population",
-                    "policy_time",
-                    "data_time",
-                ):
-                    text = _clean_runtime_text(intent_payload.get(key))
-                    if text:
-                        terms.append(text)
-                for key in ("objectives", "constraints", "evidence_expectations"):
-                    value = intent_payload.get(key)
-                    if isinstance(value, list | tuple):
-                        terms.extend(
-                            text for text in (_clean_runtime_text(item) for item in value) if text
-                        )
-                return list(dict.fromkeys(terms))
-
             def _policy_design_jurisdiction_seed_report(
                 intent_payload: Mapping[str, Any],
             ) -> dict[str, Any]:
@@ -8018,7 +7995,7 @@ class NaturalLanguageRunMixin:
                     job_id=_runtime_quality_job_id(),
                     tenant_id=_runtime_quality_identity_value("tenant_id"),
                     policy_intent_ref=intent_ref,
-                    raw_user_terms=_policy_design_spine_terms(intent_payload),
+                    raw_user_terms=policy_design_intent_terms(intent_payload),
                     generated_at=datetime.now(UTC),
                 )
                 (

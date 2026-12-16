@@ -849,6 +849,8 @@ def build_producer_handshake_ledger(
 
 def build_policy_design_concept_spine_boundary_record(
     spine: Mapping[str, Any] | None,
+    *,
+    intent_envelope: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return a producer-side residual-boundary record for concept resolution.
 
@@ -872,7 +874,9 @@ def build_policy_design_concept_spine_boundary_record(
 
     raw_status = _status(spine.get("status"))
     try:
-        normalized = validate_policy_design_case_concept_spine(spine)
+        normalized = validate_policy_design_case_concept_spine(
+            spine, intent_envelope=intent_envelope
+        )
     except PolicyDesignCaseAuthorityError as exc:
         return _boundary_record(
             source=spine,
@@ -899,6 +903,57 @@ def build_policy_design_concept_spine_boundary_record(
         status="blocked" if normalized_status == "blocked" or blockers else "pass",
         blockers=blockers,
     )
+
+
+def project_concept_names(
+    spine: Mapping[str, Any] | None,
+    *,
+    boundary: Mapping[str, Any],
+    locale: str,
+    labels: Mapping[str, Mapping[str, str]] | None,
+) -> dict[str, Any]:
+    """Return reader-supplied labels separately from the verified producer record."""
+
+    return {
+        "purpose": "display_only",
+        "label_source": "reader",
+        "source_ref": boundary["evidence_ref"],
+        "source_status": boundary["status"],
+        "locale": locale,
+        "concepts": [
+            _concept_display(row, locale, labels or {})
+            for row in _mapping_list(spine.get("canonical_concepts"))
+        ]
+        if spine is not None and boundary["status"] in {"pass", "blocked"}
+        else [],
+    }
+
+
+def _concept_display(
+    row: Mapping[str, Any],
+    locale: str,
+    labels: Mapping[str, Mapping[str, str]],
+) -> dict[str, Any]:
+    concept_id = row["canonical_concept_id"]
+    selected = labels.get(concept_id)
+    label = _text(selected.get(locale)) if isinstance(selected, Mapping) else None
+    return {
+        "canonical_concept_id": concept_id,
+        "display_name": label or concept_id,
+        "label_locale": locale if label else None,
+        "source_refs": row["source_refs"],
+        "geography": row["geography"],
+        "population": row["population"],
+        "time": row["time"],
+        "search_terms": list(
+            dict.fromkeys(
+                term
+                for key in ("labels", "aliases", "source_terms")
+                for term in row.get(key, ())
+                if isinstance(term, str)
+            )
+        ),
+    }
 
 
 def _boundary_record(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -474,6 +475,48 @@ def build_policy_design_case_profile(
     return validate_policy_design_case_profile(case)
 
 
+_CONCEPT_ORIGINAL = "2026.05.17+phase8.1.concept_spine"
+_CONCEPT_NFC = "2026.12.16+concept_spine.nfc1"
+
+
+def policy_design_intent_terms(
+    intent_payload: Mapping[str, Any],
+) -> list[str]:
+    """Select the ordered, original terms of an independently captured intent."""
+
+    capture = intent_payload.get("authoring_provenance")
+    if isinstance(capture, Mapping) and "concept_search_terms" in capture:
+        selected = capture["concept_search_terms"]
+        if (
+            not isinstance(selected, list)
+            or not selected
+            or selected != _policy_design_text_list(selected)
+        ):
+            raise PolicyDesignCaseAuthorityError(
+                "policy_design_concept_capture_invalid",
+                "Explicitly captured concepts require a nonempty ordered list of distinct terms.",
+            )
+        return list(selected)
+    terms: list[str] = []
+    for key in (
+        "policy_problem",
+        "desired_outcome",
+        "proposed_intervention",
+        "jurisdiction",
+        "target_population",
+        "policy_time",
+        "data_time",
+    ):
+        text = _policy_design_text(intent_payload.get(key))
+        if text:
+            terms.append(text)
+    for key in ("objectives", "constraints", "evidence_expectations"):
+        value = intent_payload.get(key)
+        if isinstance(value, list | tuple):
+            terms.extend(text for text in (_policy_design_text(item) for item in value) if text)
+    return list(dict.fromkeys(terms))
+
+
 def build_policy_design_case_concept_spine(
     *,
     run_id: str,
@@ -635,17 +678,7 @@ def build_policy_design_case_concept_spine(
             "contract_id": POLICY_DESIGN_CONCEPT_SPINE_CONTRACT_ID,
         }
     )
-    same_input_closure_ref = _policy_design_cas_ref_from_payload(
-        {
-            "policy_intent_ref": base_payload["policy_intent_ref"],
-            "source_projection": source_projection,
-            "canonical_concept_ids": base_payload["canonical_concept_ids"],
-            "unresolved_concepts": unresolved,
-            "conflicting_concepts": conflicts,
-            "reconciliation_trace": reconciliation_trace,
-            "normalization_trace": normalization_trace,
-        }
-    )
+    same_input_closure_ref = _concept_closure_ref(base_payload, _CONCEPT_NFC)
     runtime_event_ref = f"event://policy_design_case/concept_spine/{base_payload['run_id']}"
     envelope = {
         "artifact_ref": cas_ref,
@@ -653,7 +686,8 @@ def build_policy_design_case_concept_spine(
         "authority_role": "producer_authority" if status == "pass" else "runtime_blocker",
         "provenance_kind": "runtime_emitted" if status == "pass" else "runtime_blocker",
         "producer_component": POLICY_DESIGN_CONCEPT_SPINE_COMPONENT,
-        "producer_version": "2026.05.17+phase8.1.concept_spine",
+        "producer_version": _CONCEPT_NFC,
+        "policy_intent_ref": base_payload["policy_intent_ref"],
         "owner": POLICY_DESIGN_CASE_OWNER,
         "record_owner": POLICY_DESIGN_CONCEPT_SPINE_OWNER,
         "runtime_event_ref": runtime_event_ref,
@@ -695,7 +729,164 @@ def build_policy_design_case_concept_spine(
     return validate_policy_design_case_concept_spine(node)
 
 
-def validate_policy_design_case_concept_spine(spine: Mapping[str, Any]) -> dict[str, Any]:
+# The v1 content address excludes the outer transport and authority envelope.
+_CONCEPT_CONTENT_FIELDS = (
+    "schema_version",
+    "contract_id",
+    "node_type",
+    "record_id",
+    "run_id",
+    "job_id",
+    "tenant_id",
+    "policy_intent_ref",
+    "generated_at",
+    "owner",
+    "producer_owner",
+    "producer_component",
+    "status",
+    "source_projection",
+    "canonical_concept_ids",
+    "canonical_concepts",
+    "reconciliation_trace",
+    "normalization_trace",
+    "metric_bindings",
+    "dataset_column_bindings",
+    "legal_concept_bindings",
+    "method_requirement_bindings",
+    "objective_tradeoff_bindings",
+    "claim_bindings",
+    "claim_numerical_semantics_refs",
+    "unresolved_concepts",
+    "conflicting_concepts",
+    "blockers",
+)
+
+
+def _concept_closure_ref(payload: Mapping[str, Any], version: str) -> str:
+    inputs = {
+        key: payload.get(key)
+        for key in (
+            "policy_intent_ref",
+            "source_projection",
+            "canonical_concept_ids",
+            "unresolved_concepts",
+            "conflicting_concepts",
+            "reconciliation_trace",
+            "normalization_trace",
+        )
+    }
+    if version == _CONCEPT_NFC:
+        inputs["producer_version"] = version
+    return _policy_design_cas_ref_from_payload(inputs)
+
+
+def _verify_concept_resolution(
+    spine: Mapping[str, Any],
+    concepts: Sequence[Mapping[str, Any]],
+    trace: Sequence[Mapping[str, Any]],
+    authority: Mapping[str, Any],
+    intent: Mapping[str, Any] | None,
+) -> None:
+    version = authority.get("producer_version")
+    if version not in (_CONCEPT_ORIGINAL, _CONCEPT_NFC):
+        raise PolicyDesignCaseAuthorityError(
+            "policy_design_concept_normalization_version_unknown",
+            "The lookup rule is unknown. Reissue the concept spine from its captured intent.",
+        )
+    # A detached reader checks internal consistency. A case also has the
+    # independent pre-routing request, so replay the actual submitted words.
+    if intent is not None:
+        capture = intent.get("authoring_provenance")
+        if any(intent.get(key) != spine[key] for key in ("run_id", "job_id", "tenant_id")) or (
+            isinstance(capture, Mapping)
+            and "concept_search_terms" in capture
+            and capture.get("capture_ref") != spine["policy_intent_ref"]
+        ):
+            raise PolicyDesignCaseAuthorityError(
+                "policy_design_concept_capture_mismatch",
+                "Concept resolution belongs to a different request or scope.",
+            )
+        if (
+            isinstance(capture, Mapping)
+            and capture.get("source_surface") == "runtime.control.nl_request"
+        ):
+            receipt = spine.get("authority_envelope")
+            inputs = receipt.get("same_input_closure") if isinstance(receipt, Mapping) else None
+            if (
+                not isinstance(inputs, Mapping)
+                or inputs.get("policy_intent_ref") != spine["policy_intent_ref"]
+                or inputs.get("evidence_input_refs") != [spine["policy_intent_ref"]]
+            ):
+                raise PolicyDesignCaseAuthorityError(
+                    "policy_design_concept_capture_mismatch",
+                    "The runtime input receipt must identify the captured intent.",
+                )
+        # A source-only inventory has no user lookup. The live request and
+        # an explicit term capture always require a submitted-term trace.
+        submitted = isinstance(capture, Mapping) and (
+            "concept_search_terms" in capture
+            or capture.get("source_surface") == "runtime.control.nl_request"
+        )
+        terms = (
+            policy_design_intent_terms(intent)
+            if submitted or any(item.get("match_kind") == "raw_user_term" for item in trace)
+            else None
+        )
+    else:
+        terms = (
+            [item["raw_term"] for item in trace]
+            if trace and trace[0].get("match_kind") == "raw_user_term"
+            else None
+        )
+    expected = _policy_design_concept_normalization_trace(
+        concepts, raw_user_terms=terms, nfc=version == _CONCEPT_NFC
+    )
+    if spine["normalization_trace"] != expected:
+        raise PolicyDesignCaseAuthorityError(
+            "policy_design_concept_normalization_trace_mismatch",
+            "Term resolution does not match the scoped producer concepts.",
+        )
+    closure = spine.get("same_input_closure")
+    ref = _concept_closure_ref(spine, version)
+    if (
+        not isinstance(closure, Mapping)
+        or any(item.get("same_input_closure_ref") != ref for item in (spine, closure, authority))
+        or closure.get("policy_intent_ref") != spine["policy_intent_ref"]
+        or closure.get("evidence_input_refs")
+        != _policy_design_concept_input_refs(spine["source_projection"])
+        or closure.get("status") != ("closed" if spine["status"] == "pass" else "blocked")
+    ):
+        raise PolicyDesignCaseAuthorityError(
+            "policy_design_concept_spine_closure_mismatch",
+            "Concept resolution and its input closure must agree.",
+        )
+    content_ref = _policy_design_cas_ref_from_payload(
+        {key: spine.get(key) for key in _CONCEPT_CONTENT_FIELDS}
+    )
+    if (
+        content_ref != spine["cas_ref"]
+        or spine.get("concept_ref") != content_ref
+        or authority.get("artifact_ref") != content_ref
+        or any(
+            authority.get(key) != spine.get(key)
+            for key in ("run_id", "job_id", "tenant_id", "generated_at")
+        )
+        or authority.get(
+            "policy_intent_ref",
+            spine["policy_intent_ref"] if version == _CONCEPT_ORIGINAL else None,
+        )
+        != spine["policy_intent_ref"]
+        or authority.get("validation_status") != spine["status"]
+    ):
+        raise PolicyDesignCaseAuthorityError(
+            "policy_design_concept_spine_content_mismatch",
+            "Concept scope, source and bindings must match the producer artifact.",
+        )
+
+
+def validate_policy_design_case_concept_spine(
+    spine: Mapping[str, Any], *, intent_envelope: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Validate one per-run concept-spine authority node."""
 
     if not isinstance(spine, Mapping):
@@ -801,7 +992,7 @@ def validate_policy_design_case_concept_spine(spine: Mapping[str, Any]) -> dict[
             "Concept spine canonical concept ids must be unique.",
         )
     expected_ids = _policy_design_text_list(spine.get("canonical_concept_ids"))
-    if expected_ids != concept_ids:
+    if expected_ids != concept_ids or spine.get("canonical_concept_ids") != concept_ids:
         raise PolicyDesignCaseAuthorityError(
             "policy_design_concept_spine_id_index_mismatch",
             "Concept spine canonical_concept_ids must match canonical_concepts.",
@@ -845,76 +1036,27 @@ def validate_policy_design_case_concept_spine(spine: Mapping[str, Any]) -> dict[
             "policy_design_concept_spine_empty",
             "Passing concept spine must include at least one canonical concept.",
         )
-    unresolved_or_conflict = bool(unresolved or conflicts)
-    if unresolved_or_conflict:
-        blocker_codes = {str(blocker.get("code")) for blocker in blockers}
-        if not {
-            "policy_design_concept_unresolved",
-            "policy_design_concept_conflict",
-        }.intersection(blocker_codes):
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Unresolved or conflicting concepts must emit typed blockers.",
-            )
-        if status != "blocked":
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Concept spine with unresolved or conflicting concepts must be blocked.",
-            )
-    if closure_gaps:
-        blocker_codes = {str(blocker.get("code")) for blocker in blockers}
-        if "policy_design_concept_binding_missing" not in blocker_codes:
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Concept spine closure gaps must emit a typed blocker.",
-            )
-        if status != "blocked":
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Concept spine with incomplete closure fields must be blocked.",
-            )
-    if semantic_mismatches:
-        blocker_codes = {str(blocker.get("code")) for blocker in blockers}
-        missing_codes = {
-            str(mismatch["code"])
-            for mismatch in semantic_mismatches
-            if str(mismatch["code"]) not in blocker_codes
-        }
-        if missing_codes:
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Concept spine semantic mismatches must emit typed blockers.",
-            )
-        if status != "blocked":
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Concept spine with semantic mismatches must be blocked.",
-            )
-    blocked_normalization = [entry for entry in normalization_trace if entry["status"] == "blocked"]
-    if blocked_normalization:
-        blocker_codes = {str(blocker.get("code")) for blocker in blockers}
-        missing_codes = {
-            str(entry["typed_blocker"]["code"])
-            for entry in blocked_normalization
-            if str(entry["typed_blocker"]["code"]) not in blocker_codes
-        }
-        if missing_codes:
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Blocked normalization trace entries must emit typed blockers.",
-            )
-        if status != "blocked":
-            raise PolicyDesignCaseAuthorityError(
-                "policy_design_concept_spine_blocker_missing",
-                "Concept spine with blocked raw-term normalization must be blocked.",
-            )
-    if blockers and status != "blocked":
+    expected_blockers = _policy_design_concept_blockers(
+        unresolved=unresolved,
+        conflicts=conflicts,
+        closure_gaps=closure_gaps,
+        semantic_mismatches=semantic_mismatches,
+        normalization_trace=normalization_trace,
+    )
+    if status != ("blocked" if expected_blockers else "pass") or not {
+        item["code"] for item in expected_blockers
+    }.issubset({str(item.get("code")) for item in blockers}):
         raise PolicyDesignCaseAuthorityError(
             "policy_design_concept_spine_blocker_missing",
-            "Concept spine blockers cannot be hidden behind a passing status.",
+            "Every unresolved concept, collision and mismatch must block closeout.",
         )
     for blocker in blockers:
         _policy_design_validate_concept_blocker(blocker)
+    if spine.get("blockers") != expected_blockers:
+        raise PolicyDesignCaseAuthorityError(
+            "policy_design_concept_spine_blocker_mismatch",
+            "Blocker candidates and causes must agree with the producer inputs.",
+        )
     normalized_authority = _policy_design_concept_authority_envelope(
         authority,
         status=status,
@@ -938,6 +1080,9 @@ def validate_policy_design_case_concept_spine(spine: Mapping[str, Any]) -> dict[
             spine.get("policy_intent_ref"),
             "policy_design_concept_spine_policy_intent_ref_missing",
         ),
+    )
+    _verify_concept_resolution(
+        spine, normalized_concepts, normalization_trace, authority, intent_envelope
     )
     normalized["schema_version"] = POLICY_DESIGN_CONCEPT_SPINE_SCHEMA_VERSION
     normalized["contract_id"] = POLICY_DESIGN_CONCEPT_SPINE_CONTRACT_ID
@@ -1436,8 +1581,21 @@ def validate_policy_design_case_profile(case: Mapping[str, Any]) -> dict[str, An
         effective_execution_profile=effective_execution_profile,
     )
     nodes = _policy_design_case_validate_known_nodes(
-        _policy_design_case_nodes(case.get("nodes") or ())
+        _policy_design_case_nodes(case.get("nodes") or ()),
+        intent_envelope=intent_envelope,
     )
+    concepts = [node for node in nodes if node.get("node_type") == "concept_spine"]
+    if concepts and (
+        any(row != concepts[0] for row in concepts[1:])
+        or case.get("concept_spine", concepts[0]) != concepts[0]
+        or any(
+            case.get(key) != intent_envelope.get(key) for key in ("run_id", "job_id", "tenant_id")
+        )
+    ):
+        raise PolicyDesignCaseAuthorityError(
+            "policy_design_concept_capture_mismatch",
+            "The case must refer to one scoped concept resolution.",
+        )
     walking_skeleton_contract = _policy_design_case_walking_skeleton_contract(
         case.get("walking_skeleton_contract"),
         effective_execution_profile=effective_execution_profile,
@@ -3085,12 +3243,15 @@ def _policy_design_concept_normalization_trace(
     concept_rows: Iterable[Mapping[str, Any]],
     *,
     raw_user_terms: Iterable[str] | Mapping[str, Any] | str | None,
+    nfc: bool = True,
 ) -> list[dict[str, Any]]:
-    term_index = _policy_design_concept_term_index(concept_rows)
+    term_index = _policy_design_concept_term_index(concept_rows, nfc=nfc)
     requested_terms = _policy_design_raw_user_terms(raw_user_terms)
     requested_norms = {
         normalized
-        for normalized in (_policy_design_normalized_term_key(term) for term in requested_terms)
+        for normalized in (
+            _policy_design_normalized_term_key(term, nfc=nfc) for term in requested_terms
+        )
         if normalized
     }
     if not requested_terms:
@@ -3101,7 +3262,9 @@ def _policy_design_concept_normalization_trace(
         ]
         requested_norms = {
             normalized
-            for normalized in (_policy_design_normalized_term_key(term) for term in requested_terms)
+            for normalized in (
+                _policy_design_normalized_term_key(term, nfc=nfc) for term in requested_terms
+            )
             if normalized
         }
     for normalized, entry in sorted(term_index.items(), key=lambda item: item[0]):
@@ -3112,7 +3275,7 @@ def _policy_design_concept_normalization_trace(
     trace: list[dict[str, Any]] = []
     seen_norms: set[str] = set()
     for raw_term in requested_terms:
-        normalized = _policy_design_normalized_term_key(raw_term)
+        normalized = _policy_design_normalized_term_key(raw_term, nfc=nfc)
         if not normalized or normalized in seen_norms:
             continue
         seen_norms.add(normalized)
@@ -3150,6 +3313,8 @@ def _policy_design_concept_normalization_trace(
 
 def _policy_design_concept_term_index(
     concept_rows: Iterable[Mapping[str, Any]],
+    *,
+    nfc: bool,
 ) -> dict[str, dict[str, Any]]:
     index: dict[str, dict[str, Any]] = {}
     for row in concept_rows:
@@ -3160,7 +3325,7 @@ def _policy_design_concept_term_index(
         for field_name in ("labels", "aliases", "source_terms"):
             terms.extend(_policy_design_text_list(row.get(field_name)))
         for term in terms:
-            normalized = _policy_design_normalized_term_key(term)
+            normalized = _policy_design_normalized_term_key(term, nfc=nfc)
             if not normalized:
                 continue
             entry = index.setdefault(
@@ -3200,10 +3365,12 @@ def _policy_design_raw_user_terms(
     return _policy_design_text_list(raw_user_terms)
 
 
-def _policy_design_normalized_term_key(term: object) -> str:
+def _policy_design_normalized_term_key(term: object, *, nfc: bool = False) -> str:
     text = _policy_design_text(term)
     if text is None:
         return ""
+    if nfc:
+        text = unicodedata.normalize("NFC", text)
     chars = [char if char.isalnum() else " " for char in text.casefold()]
     return " ".join("".join(chars).split())
 
@@ -3416,6 +3583,7 @@ def _policy_design_validate_concept_row(row: object) -> dict[str, Any]:
         "policy_design_concept_spine_concept_id_missing",
     )
     for field_name in (
+        "labels",
         "aliases",
         "source_terms",
         "source_refs",
@@ -4407,6 +4575,8 @@ def _policy_design_case_nodes(nodes: Iterable[Any]) -> list[dict[str, Any]]:
 
 def _policy_design_case_validate_known_nodes(
     nodes: Iterable[Mapping[str, Any]],
+    *,
+    intent_envelope: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for node in nodes:
@@ -4417,7 +4587,9 @@ def _policy_design_case_validate_known_nodes(
             schema_version == POLICY_DESIGN_CONCEPT_SPINE_SCHEMA_VERSION
             or contract_id == POLICY_DESIGN_CONCEPT_SPINE_CONTRACT_ID
         ):
-            normalized.append(validate_policy_design_case_concept_spine(node))
+            normalized.append(
+                validate_policy_design_case_concept_spine(node, intent_envelope=intent_envelope)
+            )
             continue
         normalized.append(dict(node))
     return normalized
@@ -5889,6 +6061,7 @@ __all__ = [
     "build_policy_intent_envelope",
     "build_universality_assurance_case",
     "policy_design_concept_spine_json_schema",
+    "policy_design_intent_terms",
     "policy_design_jurisdiction_spine_json_schema",
     "validate_capability_selection_ledger",
     "validate_policy_design_case_concept_spine",

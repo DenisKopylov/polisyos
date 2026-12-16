@@ -807,10 +807,29 @@ def validate_policy_design_case_record_family_coverage(
 
 def build_policy_design_case_record_family_coverage_report(
     case: Mapping[str, Any] | None,
+    *,
+    display_locale: str | None = None,
+    concept_labels: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Build a machine-readable concrete record-family coverage report."""
+    """Report record coverage and optionally show local names for internal audit.
 
-    return validate_policy_design_case_record_family_coverage(case).as_dict()
+    Labels are keyed by exact concept ID and then locale. They do not enter
+    compilation, claim authority, coverage checks or external projections.
+    """
+
+    report = validate_policy_design_case_record_family_coverage(case).as_dict()
+    if display_locale and isinstance(case, Mapping):
+        from polisyos.runtime.quality.concept_spine import project_concept_names
+
+        audit = _case_concept_boundary(case)
+        report["concept_audit"] = audit
+        report["concept_presentation"] = project_concept_names(
+            _concept_spine_from_case(case),
+            boundary=audit,
+            locale=display_locale,
+            labels=concept_labels,
+        )
+    return report
 
 
 def policy_design_case_record_family_coverage_scorecard_gates(
@@ -2821,9 +2840,6 @@ def compile_policy_design_case_runtime_record_families(
 def _policy_design_case_residual_boundary_records(
     case: Mapping[str, Any],
 ) -> dict[str, Any]:
-    from polisyos.runtime.quality.concept_spine import (
-        build_policy_design_concept_spine_boundary_record,
-    )
     from polisyos.runtime.quality.data_forge_binding import (
         normalize_data_forge_snapshot_binding_report,
     )
@@ -2834,9 +2850,7 @@ def _policy_design_case_residual_boundary_records(
         build_scholar_academic_evidence_boundary_record,
     )
 
-    concept_boundary = build_policy_design_concept_spine_boundary_record(
-        _concept_spine_from_case(case)
-    )
+    concept_boundary = _case_concept_boundary(case)
     jurisdiction = case.get("jurisdiction_spine")
     jurisdiction_boundary = build_policy_design_jurisdiction_spine_boundary_record(
         jurisdiction if isinstance(jurisdiction, Mapping) else None
@@ -2908,16 +2922,33 @@ def _data_forge_snapshot_boundary_record(
     }
 
 
+def _case_concept_boundary(case: Mapping[str, Any]) -> dict[str, Any]:
+    from polisyos.runtime.quality.concept_spine import (
+        build_policy_design_concept_spine_boundary_record,
+    )
+
+    intent = case.get("intent_envelope")
+    if case.get("case_id") and (
+        not isinstance(intent, Mapping)
+        or any(intent.get(key) != case.get(key) for key in ("run_id", "job_id", "tenant_id"))
+    ):
+        return build_policy_design_concept_spine_boundary_record(None)
+    return build_policy_design_concept_spine_boundary_record(
+        _concept_spine_from_case(case),
+        intent_envelope=intent if isinstance(intent, Mapping) else None,
+    )
+
+
 def _concept_spine_from_case(case: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    concept = case.get("concept_spine")
-    if isinstance(concept, Mapping):
-        return concept
-    nodes = case.get("nodes")
-    if isinstance(nodes, list | tuple):
-        for node in nodes:
-            if isinstance(node, Mapping) and str(node.get("node_type") or "") == "concept_spine":
-                return node
-    return None
+    candidates = [
+        row for row in _mapping_rows(case.get("nodes")) if row.get("node_type") == "concept_spine"
+    ]
+    direct = case.get("concept_spine")
+    if isinstance(direct, Mapping):
+        candidates.append(direct)
+    if not candidates or any(row != candidates[0] for row in candidates[1:]):
+        return None
+    return candidates[0]
 
 
 def _family_residual_boundary_failures(

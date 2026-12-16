@@ -2,13 +2,15 @@ from __future__ import annotations
 
 # ruff: noqa: S101
 import json
+import unicodedata
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from polisyos.runtime.quality import assurance_case
 from polisyos.runtime.quality.assurance_case import (
     PolicyDesignCaseAuthorityError,
     build_policy_design_case_concept_spine,
@@ -20,6 +22,10 @@ from polisyos.runtime.quality.assurance_case import (
 )
 from polisyos.runtime.quality.concept_spine import (
     build_policy_design_concept_spine_boundary_record,
+)
+from polisyos.runtime.quality.policy_design_case import (
+    build_policy_design_case_record_family_coverage_report,
+    compile_policy_design_case_runtime_record_families,
 )
 from tests._helpers.hds_quality import blocking_codes, complete_quality_evidence, scorecard_for
 
@@ -76,7 +82,7 @@ def _capability_ledger() -> dict[str, object]:
     }
 
 
-def _intent_envelope() -> dict[str, object]:
+def _intent_envelope(*terms: str) -> dict[str, object]:
     return build_policy_intent_envelope(
         intent_id="intent-run-8-1",
         run_id="run-8-1",
@@ -92,7 +98,11 @@ def _intent_envelope() -> dict[str, object]:
         requester_preferred_conclusion="expand credit support",
         requested_authority_level="production",
         objectives=["maximize MSME survival"],
-        authoring_provenance={"captured_by": "test", "capture_ref": _sha("4")},
+        authoring_provenance={
+            "captured_by": "test",
+            "capture_ref": _sha("4"),
+            **({"concept_search_terms": list(terms)} if terms else {}),
+        },
     )
 
 
@@ -445,7 +455,7 @@ def test_concept_spine_projects_runtime_concepts_over_fabric_scientist_ir_and_wo
         tenant_id="tenant-1",
         effective_execution_profile="production",
         runtime_authority=_runtime_authority(),
-        intent_envelope=_intent_envelope(),
+        intent_envelope=_intent_envelope("MSME survival", "firm survival"),
         capability_ledger=_capability_ledger(),
         nodes=[validated_spine],
         generated_at=datetime(2026, 5, 17, 9, 30, tzinfo=UTC),
@@ -453,6 +463,186 @@ def test_concept_spine_projects_runtime_concepts_over_fabric_scientist_ir_and_wo
 
     validated_case = validate_policy_design_case_profile(case)
     assert validated_case["nodes"] == [validated_spine]
+
+
+def _local_concept_case(
+    term: str = unicodedata.normalize("NFD", "ВИЖИВАННЯ ММСП за пільгою «Стійкість»"),
+) -> dict[str, Any]:
+    fabric = _fabric_entity_resolution()
+    fabric["records"][0]["aliases"].append("Виживання ММСП за пільгою «Стійкість»")
+    spine = build_policy_design_case_concept_spine(
+        run_id="run-8-1",
+        job_id="job-8-1",
+        tenant_id="tenant-1",
+        policy_intent_ref=_sha("4"),
+        raw_user_terms=[term, "firm survival"],
+        fabric_entity_resolution=fabric,
+        scientist_cross_graph=_scientist_cross_graph(),
+        ir_linker=_ir_linker(),
+        ir_registry=_ir_registry(),
+        ir_world=_ir_world(),
+        generated_at=datetime(2026, 5, 17, 9, 30, tzinfo=UTC),
+    )
+    return build_policy_design_case_profile(
+        case_id="pdc-run-8-1",
+        run_id="run-8-1",
+        job_id="job-8-1",
+        tenant_id="tenant-1",
+        effective_execution_profile="production",
+        runtime_authority=_runtime_authority(),
+        intent_envelope=_intent_envelope(term, "firm survival"),
+        capability_ledger=_capability_ledger(),
+        nodes=[spine],
+        generated_at=datetime(2026, 5, 17, 9, 30, tzinfo=UTC),
+    )
+
+
+def test_concept_names_are_only_projected_after_runtime_compilation(tmp_path: Path) -> None:
+    case = _local_concept_case()
+    saved = tmp_path / "case.json"
+    saved.write_text(json.dumps(case), encoding="utf-8")
+    original = validate_policy_design_case_profile(json.loads(saved.read_text(encoding="utf-8")))
+    compiled = compile_policy_design_case_runtime_record_families(original)
+    before = deepcopy(compiled)
+    spine = original["nodes"][0]
+    trace = spine["normalization_trace"][0]
+    [concept_id] = spine["canonical_concept_ids"]
+    assert trace["normalized_term"] == "виживання ммсп за пільгою стійкість"
+    assert trace["canonical_concept_refs"] == [concept_id]
+    assert compiled["policy_design_concept_spine_boundary"]["status"] == "pass"
+    default = build_policy_design_case_record_family_coverage_report(compiled)
+    labels = {
+        concept_id: {
+            "uk": "Пільга «Стійкість» — виживання ММСП",
+            "ru": "Льгота «Стойкость» — выживаемость ММСП",
+            "en": "Resilience relief — MSME survival",
+        }
+    }
+    labels["concept.other"] = {"uk": "Схвалено"}
+    for locale in ("uk", "ru", "en", "pl"):
+        report = build_policy_design_case_record_family_coverage_report(
+            compiled, display_locale=locale, concept_labels=labels
+        )
+        audit = report.pop("concept_audit")
+        presentation = report.pop("concept_presentation")
+        assert presentation["source_ref"] == audit["evidence_ref"]
+        assert presentation["source_status"] == "pass"
+        assert "runtime_authority_envelope" not in presentation
+        assert report == default
+        assert audit == before["policy_design_concept_spine_boundary"]
+        assert audit["evidence_ref"] == spine["cas_ref"]
+        assert presentation["purpose"] == "display_only"
+        [row] = presentation["concepts"]
+        assert row["display_name"] == labels[concept_id].get(locale, concept_id)
+        assert row["label_locale"] == (None if locale == "pl" else locale)
+        assert row["canonical_concept_id"] == concept_id
+        assert row["population"] == spine["canonical_concepts"][0]["population"]
+        assert row["time"] == ["2024-2026"]
+        assert row["geography"] == ["UA"]
+        assert row["source_refs"] and "Виживання ММСП за пільгою «Стійкість»" in row["search_terms"]
+        assert row["display_name"] not in row["search_terms"]
+    assert compiled == before
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("raw_term", "another recipient"),
+        ("normalized_term", "invented"),
+        ("canonical_concept_refs", ["concept.wrong_recipient"]),
+        ("canonical_concept_refs", ["concept.msme_survival_rate", "concept.other"]),
+        ("match_kind", "source_term"),
+    ],
+)
+def test_rebound_search_term_fails_at_the_first_reader(key: str, value: object) -> None:
+    case = _local_concept_case()
+    spine = case["nodes"][0]
+    spine["normalization_trace"][0][key] = value
+    compiled = compile_policy_design_case_runtime_record_families(case)
+    boundary = compiled["policy_design_concept_spine_boundary"]
+    assert boundary["status"] == "failed"
+    assert boundary["issues"][0]["code"] == "policy_design_concept_normalization_trace_mismatch"
+    with pytest.raises(PolicyDesignCaseAuthorityError, match="normalization_trace_mismatch"):
+        validate_policy_design_case_profile(case)
+
+
+def test_readdressed_same_id_alias_cannot_replace_captured_terms() -> None:
+    case = _local_concept_case()
+    replacement = _local_concept_case("MSME survival")["nodes"][0]
+    original = case["nodes"][0]
+    assert original["canonical_concepts"] == replacement["canonical_concepts"]
+    assert original["cas_ref"] != replacement["cas_ref"]
+    assert original["same_input_closure_ref"] != replacement["same_input_closure_ref"]
+    assert validate_policy_design_case_concept_spine(replacement)["status"] == "pass"
+    case["nodes"] = [replacement]
+    boundary = compile_policy_design_case_runtime_record_families(case)[
+        "policy_design_concept_spine_boundary"
+    ]
+    assert boundary["status"] == "failed"
+    assert boundary["issues"][0]["code"] == "policy_design_concept_normalization_trace_mismatch"
+    with pytest.raises(PolicyDesignCaseAuthorityError, match="normalization_trace_mismatch"):
+        validate_policy_design_case_profile(case)
+
+
+def test_readdressed_blocker_cannot_replace_its_cause() -> None:
+    blocked = _local_concept_case("unrecognized term")["nodes"][0]
+    assert blocked["status"] == "blocked"
+    blocked["blockers"][0]["upstream_cause"] = "invented explanation"
+    altered = assurance_case._policy_design_cas_ref_from_payload(
+        {key: blocked[key] for key in assurance_case._CONCEPT_CONTENT_FIELDS}
+    )
+    blocked.update(concept_ref=altered, cas_ref=altered)
+    blocked["runtime_authority_envelope"].update(artifact_ref=altered, cas_ref=altered)
+    boundary = build_policy_design_concept_spine_boundary_record(blocked)
+    assert boundary["status"] == "failed"
+    assert boundary["issues"][0]["code"] == "policy_design_concept_spine_blocker_mismatch"
+
+
+def test_legacy_lookup_requires_its_original_rule_and_closure() -> None:
+    spine = _local_concept_case("MSME survival")["nodes"][0]
+    envelope = spine["runtime_authority_envelope"]
+    envelope["producer_version"] = "2026.05.17+phase8.1.concept_spine"
+    with pytest.raises(PolicyDesignCaseAuthorityError, match="closure_mismatch"):
+        validate_policy_design_case_concept_spine(spine)
+    original = assurance_case._concept_closure_ref(spine, envelope["producer_version"])
+    for entry in (spine, envelope, spine["same_input_closure"]):
+        entry["same_input_closure_ref"] = original
+    envelope.pop("policy_intent_ref")
+    assert validate_policy_design_case_concept_spine(spine)["status"] == "pass"
+    envelope["producer_version"] = "unknown"
+    with pytest.raises(PolicyDesignCaseAuthorityError, match="normalization_version_unknown"):
+        validate_policy_design_case_concept_spine(spine)
+
+
+@pytest.mark.parametrize("mutation", ["shadow", "tenant", "capture", "missing_term"])
+def test_wrong_case_cannot_project_a_passing_concept(mutation: str) -> None:
+    case = _local_concept_case()
+    if mutation == "shadow":
+        case["concept_spine"] = _local_concept_case("MSME survival")["nodes"][0]
+    elif mutation == "tenant":
+        case["tenant_id"] = "other"
+    elif mutation == "capture":
+        case["intent_envelope"]["authoring_provenance"]["capture_ref"] = _sha("e")
+    else:
+        case["intent_envelope"]["authoring_provenance"]["concept_search_terms"].pop()
+    with pytest.raises(PolicyDesignCaseAuthorityError):
+        validate_policy_design_case_profile(case)
+    compiled = compile_policy_design_case_runtime_record_families(case)
+    assert compiled["policy_design_concept_spine_boundary"]["status"] == "failed"
+    display = build_policy_design_case_record_family_coverage_report(compiled, display_locale="uk")
+    assert display["concept_audit"]["status"] == "failed"
+    assert display["concept_presentation"]["concepts"] == []
+
+
+def test_omitted_term_and_changed_recipient_break_different_bindings() -> None:
+    spine = _local_concept_case()["nodes"][0]
+    removed = deepcopy(spine)
+    removed["normalization_trace"].pop()
+    changed = deepcopy(spine)
+    changed["canonical_concepts"][0]["population"] = ["other recipients"]
+    for candidate, code in ((removed, "closure_mismatch"), (changed, "content_mismatch")):
+        with pytest.raises(PolicyDesignCaseAuthorityError, match=code):
+            validate_policy_design_case_concept_spine(candidate)
 
 
 def test_concept_spine_blocks_synonym_collision_with_normalization_trace() -> None:
@@ -566,6 +756,19 @@ def test_concept_spine_blocks_synonym_collision_with_normalization_trace() -> No
         "concept.msme_survival_rate",
     ]
     assert collision["typed_blocker"]["code"] == "policy_design_concept_synonym_collision"
+    report = build_policy_design_case_record_family_coverage_report(
+        {"concept_spine": spine},
+        display_locale="uk",
+        concept_labels={key: {"uk": "Схвалено"} for key in spine["canonical_concept_ids"]},
+    )
+    boundary = report["concept_audit"]
+    presentation = report["concept_presentation"]
+    assert boundary["status"] == presentation["source_status"] == "blocked"
+    assert "presentation" not in boundary
+    assert len(presentation["concepts"]) == 2
+    assert boundary["blockers"] == spine["blockers"]
+    collision["canonical_concept_refs"].pop()
+    assert build_policy_design_concept_spine_boundary_record(spine)["status"] == "failed"
 
 
 @pytest.mark.parametrize(

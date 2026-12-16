@@ -9,9 +9,13 @@ import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.data_requirement import DataRequirementBasisResolution, DataRequirementSpec
+
+if TYPE_CHECKING:
+    from polisyos.fabric.connectors.contracts import SourceContract
+
 from polisyos.runtime.quality.production_data_paths import (
     bundle_checksum_path,
     contained_path,
@@ -1193,26 +1197,116 @@ def _validate_source_contract_ref(
     if not source_contract_ref:
         return _source_contract_missing_validation(None)
 
-    embedded = _embedded_source_contract(source_contract_ref=source_contract_ref, rows=rows)
-    source_contract = source_contracts.get(source_contract_ref) or embedded
-    if source_contract is None:
+    external = source_contracts.get(source_contract_ref)
+    records = _source_contract_records(external, provenance="bundle")
+    records.extend(
+        record
+        for record in _embedded_source_contracts(
+            source_contract_ref=source_contract_ref,
+            rows=rows,
+        )
+    )
+    unique_records = _unique_source_contract_records(records)
+    if not unique_records:
         return _source_contract_missing_validation(
             source_contract_ref,
             reason_code="source_contract_record_missing",
         )
 
-    status = _text(source_contract.get("status")).casefold() or "unknown"
-    validation = {
-        "status": "pass" if status == "active" else "blocked",
+    evidence = [_source_contract_evidence(record) for record in unique_records]
+    base = {
         "source_contract_id": source_contract_ref,
         "source_contract_ref": source_contract_ref,
-        "source_contract_version": _text(source_contract.get("version")) or None,
-        "source_contract_status": status,
-        "content_hash": _text(source_contract.get("content_hash")) or None,
+        "source_contract_version": None,
+        "source_contract_status": None,
+        "content_hash": None,
+        "source_contract_evidence": evidence,
     }
+    if len(unique_records) > 1:
+        return {
+            **base,
+            "status": "blocked",
+            "reason_code": "source_contract_conflict",
+        }
+
+    source_contract = unique_records[0]
+    version = source_contract.get("version")
+    status = source_contract.get("status")
+    content_hash = source_contract.get("content_hash")
+    validation = {
+        **base,
+        "source_contract_version": version,
+        "source_contract_status": status,
+        "content_hash": content_hash,
+        "computed_content_hash": source_contract.get("computed_content_hash"),
+        "content_hash_status": source_contract.get("content_hash_status"),
+    }
+    issues = source_contract.get("issues")
+    if isinstance(issues, Sequence) and not isinstance(issues, (str, bytes, bytearray)) and issues:
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": str(issues[0]),
+        }
+    if not version:
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_version_missing",
+        }
+    if source_contract.get("content_hash_status") == "missing":
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_content_hash_missing",
+        }
+    if source_contract.get("content_hash_status") == "unavailable":
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_content_unavailable",
+        }
+    if source_contract.get("content_hash_status") != "verified":
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_content_hash_mismatch",
+        }
+    if not status:
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_status_missing",
+        }
     if status != "active":
-        validation["reason_code"] = "source_contract_not_active"
-    return validation
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_not_active",
+        }
+    return {**validation, "status": "pass"}
+
+
+def _source_contract_records(
+    source_contract: Mapping[str, Any] | None,
+    *,
+    provenance: str,
+) -> list[Mapping[str, Any]]:
+    if source_contract is None:
+        return []
+    records = source_contract.get("records")
+    related = source_contract.get("scope_conflict_records")
+    normalized_records: list[Mapping[str, Any]] = []
+    for collection in (records, related):
+        if isinstance(collection, Sequence) and not isinstance(collection, (str, bytes, bytearray)):
+            normalized_records.extend(
+                {**record, "provenance": provenance}
+                for record in collection
+                if isinstance(record, Mapping)
+            )
+    if normalized_records:
+        return normalized_records
+    return [{**source_contract, "provenance": provenance}]
 
 
 def _source_contract_missing_validation(
@@ -1231,11 +1325,12 @@ def _source_contract_missing_validation(
     }
 
 
-def _embedded_source_contract(
+def _embedded_source_contracts(
     *,
     source_contract_ref: str,
     rows: Sequence[Mapping[str, Any]],
-) -> Mapping[str, Any] | None:
+) -> list[Mapping[str, Any]]:
+    embedded: list[Mapping[str, Any]] = []
     for row in rows:
         for key in ("source_contract", "source_contract_v2"):
             value = row.get(key)
@@ -1243,8 +1338,8 @@ def _embedded_source_contract(
                 continue
             normalized = _normalize_source_contract_record(value)
             if normalized and normalized.get("id") == source_contract_ref:
-                return normalized
-    return None
+                embedded.append({**normalized, "provenance": "embedded"})
+    return embedded
 
 
 def _source_contract_blocker_code(validation: Mapping[str, Any]) -> str | None:
@@ -1252,7 +1347,23 @@ def _source_contract_blocker_code(validation: Mapping[str, Any]) -> str | None:
     reason_code = _text(validation.get("reason_code"))
     if status == "pass":
         return None
-    if reason_code in {"source_contract_not_active", "source_contract_artifact_unverified"}:
+    blocking_reasons = {
+        "source_contract_not_active",
+        "source_contract_artifact_unverified",
+        "source_contract_conflict",
+        "source_contract_identity_mismatch",
+        "source_contract_version_mismatch",
+        "source_contract_status_mismatch",
+        "source_contract_status_missing",
+        "source_contract_version_missing",
+        "source_contract_content_hash_declaration_mismatch",
+        "source_contract_content_hash_invalid",
+        "source_contract_content_hash_missing",
+        "source_contract_content_hash_mismatch",
+        "source_contract_content_unavailable",
+        "source_contract_schema_invalid",
+    }
+    if reason_code in blocking_reasons:
         return reason_code
     if reason_code:
         return "source_contract_missing"
@@ -1701,31 +1812,252 @@ def _curated_bundle(
     return None, {}
 
 
+def _source_contract_record_key(record: Mapping[str, Any]) -> tuple[str, ...]:
+    issues = record.get("issues")
+    issue_values = (
+        tuple(str(issue) for issue in issues)
+        if isinstance(issues, Sequence) and not isinstance(issues, (str, bytes, bytearray))
+        else ()
+    )
+    return (
+        _text(record.get("id")),
+        _text(record.get("version")),
+        _text(record.get("status")),
+        _text(record.get("content_hash")),
+        _text(record.get("computed_content_hash")),
+        _text(record.get("content_hash_status")),
+        _text(record.get("invalid_record_sha256")),
+        *issue_values,
+    )
+
+
+def _unique_source_contract_records(
+    records: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    unique: dict[tuple[str, ...], dict[str, Any]] = {}
+    for record in records:
+        key = _source_contract_record_key(record)
+        existing = unique.get(key)
+        if existing is None:
+            normalized = dict(record)
+            provenance = record.get("provenance")
+            normalized["provenance"] = {str(provenance)} if provenance else set()
+            unique[key] = normalized
+            continue
+        provenance = record.get("provenance")
+        if provenance:
+            sources = existing.get("provenance")
+            if not isinstance(sources, set):
+                sources = set()
+                existing["provenance"] = sources
+            sources.add(str(provenance))
+    ordered = []
+    for key in sorted(unique):
+        record = unique[key]
+        record["provenance"] = tuple(sorted(record["provenance"]))
+        ordered.append(record)
+    return ordered
+
+
+def _source_contract_scope_key(record: Mapping[str, Any]) -> tuple[str, ...] | None:
+    contract = record.get("contract_payload")
+    if not isinstance(contract, Mapping):
+        return None
+    source = contract.get("source")
+    terms = contract.get("terms")
+    if not isinstance(source, Mapping) or not isinstance(terms, Mapping):
+        return None
+
+    identity = tuple(
+        _text(source.get(field)) for field in ("connector_id", "dataset_pattern", "profile_id")
+    )
+    version = _text(record.get("version"))
+    if not version or any(not field for field in identity):
+        return None
+
+    def values(field: str) -> str:
+        raw = terms.get(field)
+        if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+            return "[]"
+        return json.dumps(
+            sorted({_text(value) for value in raw if _text(value)}),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+    deprecation = contract.get("deprecation")
+    if not isinstance(deprecation, Mapping):
+        deprecation = {}
+    return (
+        *identity,
+        version,
+        values("allowed_uses"),
+        values("disallowed_uses"),
+        _text(deprecation.get("deprecated_at")),
+        _text(deprecation.get("sunset_at")),
+    )
+
+
+def _source_contract_evidence(record: Mapping[str, Any]) -> dict[str, Any]:
+    provenance = record.get("provenance")
+    issues = record.get("issues")
+    return {
+        "source_contract_id": record.get("id"),
+        "version": record.get("version"),
+        "status": record.get("status"),
+        "content_hash": record.get("content_hash"),
+        "computed_content_hash": record.get("computed_content_hash"),
+        "content_hash_status": record.get("content_hash_status"),
+        "schema_status": record.get("schema_status"),
+        "invalid_record_sha256": record.get("invalid_record_sha256"),
+        "provenance": list(provenance) if isinstance(provenance, Sequence) else [],
+        "issues": list(issues) if isinstance(issues, Sequence) else [],
+    }
+
+
+def _validate_source_contract_model(payload: Mapping[str, Any]) -> SourceContract:
+    """Validate a persisted source contract through its public typed owner."""
+
+    from polisyos.fabric.connectors.contracts import SourceContract
+
+    return SourceContract.model_validate(payload)
+
+
 def _source_contract_index(payload: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    rows = _rows(payload, "contracts")
-    indexed: dict[str, Mapping[str, Any]] = {}
-    for row in rows:
+    normalized_records = []
+    for row in _rows(payload, "contracts"):
         normalized = _normalize_source_contract_record(row)
         if normalized:
-            indexed[str(normalized["id"])] = normalized
-    return indexed
+            normalized_records.append({**normalized, "provenance": "bundle"})
+
+    records_by_scope: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    unique_records = _unique_source_contract_records(normalized_records)
+    for record in unique_records:
+        scope = _source_contract_scope_key(record)
+        if scope is not None:
+            records_by_scope.setdefault(scope, []).append(record)
+
+    conflicts_by_id: dict[str, dict[tuple[str, ...], Mapping[str, Any]]] = {}
+    for scoped_records in records_by_scope.values():
+        if len(scoped_records) < 2:
+            continue
+        conflict_records = _unique_source_contract_records(scoped_records)
+        for record in conflict_records:
+            source_contract_id = _text(record.get("id"))
+            conflicts = conflicts_by_id.setdefault(source_contract_id, {})
+            for conflicting_record in conflict_records:
+                conflicts[_source_contract_record_key(conflicting_record)] = conflicting_record
+
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
+    for record in unique_records:
+        grouped.setdefault(_text(record.get("id")), []).append(record)
+    return {
+        source_contract_id: {
+            "id": source_contract_id,
+            "records": records,
+            "scope_conflict_records": [
+                conflicts_by_id[source_contract_id][key]
+                for key in sorted(conflicts_by_id.get(source_contract_id, {}))
+            ],
+        }
+        for source_contract_id, records in sorted(grouped.items())
+    }
 
 
 def _normalize_source_contract_record(row: Mapping[str, Any]) -> dict[str, Any] | None:
-    contract = row.get("contract") if isinstance(row.get("contract"), Mapping) else {}
-    source_contract_id = _text(
-        row.get("source_contract_id")
-        or row.get("id")
-        or contract.get("source_contract_id")
-        or contract.get("id")
-    )
+    nested_contract = row.get("contract")
+    has_nested_contract = isinstance(nested_contract, Mapping)
+    contract = nested_contract if has_nested_contract else row
+
+    def values(source: Mapping[str, Any], keys: Sequence[str]) -> list[str]:
+        return [normalized for key in keys if (normalized := _text(source.get(key)))]
+
+    id_values = values(row, ("source_contract_id", "id"))
+    if has_nested_contract:
+        id_values.extend(values(contract, ("source_contract_id", "id")))
+    source_contract_id = next(iter(id_values), "")
     if not source_contract_id:
         return None
+
+    version_values = values(row, ("version",))
+    if has_nested_contract:
+        version_values.extend(values(contract, ("version",)))
+    status_values = values(row, ("status",))
+    if has_nested_contract:
+        status_values.extend(values(contract, ("status",)))
+    issues: list[str] = []
+    if len(set(id_values)) > 1:
+        issues.append("source_contract_identity_mismatch")
+    if not version_values:
+        issues.append("source_contract_version_missing")
+    elif len(set(version_values)) > 1:
+        issues.append("source_contract_version_mismatch")
+    normalized_status_values = [value.casefold() for value in status_values]
+    if not normalized_status_values:
+        issues.append("source_contract_status_missing")
+    elif len(set(normalized_status_values)) > 1:
+        issues.append("source_contract_status_mismatch")
+
+    hash_values = [
+        source.get("content_hash")
+        for source in ((row, contract) if has_nested_contract else (row,))
+        if "content_hash" in source and source.get("content_hash") is not None
+    ]
+    declared_hashes = [normalized_sha256(value) for value in hash_values]
+    content_hash_value = declared_hashes[0] if declared_hashes else None
+    if any(value is None for value in declared_hashes):
+        issues.append("source_contract_content_hash_invalid")
+    elif len(set(declared_hashes)) > 1:
+        issues.append("source_contract_content_hash_declaration_mismatch")
+    if has_nested_contract and "content_hash" in contract:
+        issues.append("source_contract_content_hash_invalid")
+
+    contract_payload: dict[str, Any] | None = None
+    computed_content_hash: str | None = None
+    schema_status = "invalid"
+    try:
+        source_contract = _validate_source_contract_model(contract)
+        contract_payload = source_contract.model_dump(
+            mode="json",
+            by_alias=True,
+            exclude={"created_at"},
+        )
+        computed_content_hash = source_contract.content_hash
+        schema_status = "valid"
+        if source_contract.id != source_contract_id:
+            issues.append("source_contract_identity_mismatch")
+        if status_values and source_contract.status != normalized_status_values[0]:
+            issues.append("source_contract_status_mismatch")
+    except (TypeError, ValueError, RecursionError):
+        issues.append("source_contract_schema_invalid")
+
+    content_hash_status = (
+        "missing"
+        if not hash_values
+        else "unavailable"
+        if content_hash_value is None or computed_content_hash is None
+        else "verified"
+        if content_hash_value == computed_content_hash
+        else "mismatch"
+    )
     return {
         "id": source_contract_id,
-        "version": _text(row.get("version") or contract.get("version")) or None,
-        "status": _text(row.get("status") or contract.get("status") or "active"),
-        "content_hash": _text(row.get("content_hash") or contract.get("content_hash")) or None,
+        "version": next(iter(version_values), None),
+        "status": next(iter(normalized_status_values), None),
+        "content_hash": content_hash_value,
+        "computed_content_hash": computed_content_hash,
+        "content_hash_status": content_hash_status,
+        "schema_status": schema_status,
+        # An invalid row has no owner hash. Retain its identity for rejection
+        # evidence only, never as a substitute for the verified contract hash.
+        "invalid_record_sha256": "sha256:"
+        + hashlib.sha256(
+            json.dumps(dict(row), sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if issues
+        else None,
+        "contract_payload": contract_payload,
+        "issues": tuple(dict.fromkeys(issues)),
         "raw": row,
     }
 

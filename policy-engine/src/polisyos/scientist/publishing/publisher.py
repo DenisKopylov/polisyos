@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -41,6 +42,11 @@ from polisyos.scientist.methods.research_dag.replay import (
     legacy_replay_status,
     public_replay_export,
 )
+
+if TYPE_CHECKING:
+    from polisyos.scientist.orchestration.orchestrator import DecisionCard
+    from polisyos.scientist.validation.decision_validity import DecisionValidityService
+
 
 DECISION_GRADE_COMPILER_FLAG = "scientist.best_in_class.wave2.phase2_7.decision_grade_compiler"
 COMPILER_BACKED_DECISION_CARD_FLAG = (
@@ -147,6 +153,76 @@ class DecisionGradeExport(BaseModel):
                 raise ValueError("public omissions must not expose hidden refs")
             _raise_if_forbidden_public_export(self.payload)
         return self
+
+    def current_card(
+        self,
+        *,
+        claim_owner: ClaimLedgerOwnerPort,
+        validity: DecisionValidityService,
+        can_read_packet: Callable[[str], bool],
+    ) -> DecisionCard:
+        """Reopen an internal assessment without treating a saved export as current.
+
+        The packet owner determines current validity. The original report remains
+        a ceiling even on a new active edition. A missing or mismatched binding
+        yields a limited card rather than a current approval.
+        """
+        from polisyos.scientist.orchestration.orchestrator import DecisionCard
+
+        report = self.payload.get("continuous_governance")
+        report = report if isinstance(report, Mapping) else {}
+        packet = report.get("decision_packet_ref")
+        packet_id = packet.get("artifact_id") if isinstance(packet, Mapping) else packet
+        status = "unknown"
+        reason = "current_packet_not_established"
+        successor: str | None = None
+        if (
+            self.schema_version == DECISION_GRADE_EXPORT_SCHEMA_VERSION
+            and isinstance(packet_id, str)
+            and can_read_packet(packet_id)
+        ):
+            try:
+                selected = validity.read_registered_packet_ref(packet_id)
+                if selected is None or (
+                    isinstance(packet, Mapping) and ArtifactRef.model_validate(packet) != selected
+                ):
+                    raise ValueError("decision_packet_view_not_current")
+                before = validity.read_run_index_projection(selected)
+                if before is None or before.decision_packet_ref != packet_id:
+                    raise ValueError("decision_packet_validity_not_established")
+                source = claim_owner.resolve_current_for_packet(decision_packet_ref=selected)
+                if isinstance(source, ClaimLedgerHeadResolutionNonReceipt) or (
+                    source.current_head_projection
+                    != ClaimLedgerCurrentHeadProjection.model_validate(
+                        self.payload["claim_current_head"]
+                    )
+                ):
+                    raise ValueError("decision_packet_claim_head_not_current")
+                _verify_current_claim_export(self, claim_owner, source.head.statement.owner_key)
+                if validity.read_run_index_projection(selected) != before:
+                    raise ValueError("decision_packet_validity_changed")
+                live = before.status.value
+                if live == "active" and not before.review_required and not before.superseded_by_ref:
+                    return DecisionCard.from_decision_grade_export(self)
+                status = "review_required" if live in {"active", "requires_human_review"} else live
+                reason = f"current_packet={status}"
+                if before.superseded_by_ref and can_read_packet(before.superseded_by_ref):
+                    successor = before.superseded_by_ref
+            except (KeyError, ValueError, OSError, RuntimeError):
+                reason = "current_packet_or_claim_projection_not_verified"
+
+        # This is a display projection only. Never rewrite or re-admit the
+        # historical export, and never substitute another export's generation.
+        view = self.model_dump(mode="json")
+        view["payload"]["continuous_governance"] = {**report, "status": status}
+        view["payload"]["trust_provenance"]["continuous_governance_status"] = status
+        card = DecisionCard.from_decision_grade_export(view)
+        reasons = (reason,) + ((f"replacement={successor}",) if successor else ())
+        return replace(
+            card,
+            decision_status_source="DecisionValidityService.read_run_index_projection",
+            decision_warnings=tuple(sorted({*card.decision_warnings, *reasons})),
+        )
 
 
 def compile_decision_grade_export(
@@ -390,23 +466,12 @@ def decision_grade_export_inputs(export: DecisionGradeExport) -> list[InputRef]:
     ]
 
 
-def persist_decision_grade_export(
-    store: Any,
+def _verify_current_claim_export(
     export: DecisionGradeExport,
-    *,
     claim_owner: ClaimLedgerOwnerPort,
     claim_owner_key: ClaimLedgerOwnerKey,
-    inputs: list[InputRef] | None = None,
-) -> ArtifactRef:
-    """Persist only after re-resolving its exact owner-held Claim projection."""
-
-    export = DecisionGradeExport.model_validate(export.model_dump(mode="python"))
-    if export.schema_version != DECISION_GRADE_EXPORT_SCHEMA_VERSION:
-        raise ValueError("legacy_decision_grade_export_not_current_admission")
-    required_inputs = decision_grade_export_inputs(export)
-    if inputs is not None and any(item not in inputs for item in required_inputs):
-        raise ValueError("decision_grade_export_lineage_inputs_missing_or_unbound")
-
+) -> None:
+    """Reject any change in owner, generation, audience projection or omissions."""
     claim_audience = _claim_export_audience(export.audience)
     before = claim_owner.resolve_current(owner_key=claim_owner_key)
     if isinstance(before, ClaimLedgerHeadResolutionNonReceipt):
@@ -457,6 +522,25 @@ def persist_decision_grade_export(
     ):
         raise ValueError("decision_grade_claim_owner_projection_mismatch")
 
+
+def persist_decision_grade_export(
+    store: Any,
+    export: DecisionGradeExport,
+    *,
+    claim_owner: ClaimLedgerOwnerPort,
+    claim_owner_key: ClaimLedgerOwnerKey,
+    inputs: list[InputRef] | None = None,
+) -> ArtifactRef:
+    """Persist only after re-resolving its exact owner-held Claim projection."""
+
+    export = DecisionGradeExport.model_validate(export.model_dump(mode="python"))
+    if export.schema_version != DECISION_GRADE_EXPORT_SCHEMA_VERSION:
+        raise ValueError("legacy_decision_grade_export_not_current_admission")
+    required_inputs = decision_grade_export_inputs(export)
+    if inputs is not None and any(item not in inputs for item in required_inputs):
+        raise ValueError("decision_grade_export_lineage_inputs_missing_or_unbound")
+
+    _verify_current_claim_export(export, claim_owner, claim_owner_key)
     return store.put_json(
         export,
         PutOptions(

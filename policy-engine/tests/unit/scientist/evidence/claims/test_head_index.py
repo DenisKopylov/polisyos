@@ -2012,6 +2012,7 @@ def _initialize_owner_from_ledger(
     owner: _RepositoryClaimLedgerOwner,
     store: FileSystemCAS,
     ledger: ClaimLedger,
+    selected_packet: bool = False,
 ) -> tuple[PreparedClaimLedgerInitialization, ArtifactRef, ClaimLedgerHeadAdvanced]:
     base_ref = owner.persist_candidate_ledger(ledger=ledger)
     prepared = owner.prepare_initial_ledger(
@@ -2029,6 +2030,7 @@ def _initialize_owner_from_ledger(
             media_type="application/json",
             schema=SchemaInfo(name="fixture.decision-packet", version="1"),
         ),
+        return_selected_profile=selected_packet,
     )
     advanced = owner.finalize_initial_root(
         preparation_ref=prepared.preparation_ref,
@@ -2213,6 +2215,7 @@ def _build_packet_bound_owner_case(
     completed_batches: head_index_module.EpochValidityCompletedBatchEvidenceDenominator,
     claim_metadata: dict[str, object] | None = None,
     evidence_refs: tuple[ArtifactRef, ...] | None = None,
+    selected_packet: bool = False,
 ) -> tuple[
     _RepositoryClaimLedgerOwner,
     PreparedClaimLedgerInitialization,
@@ -2262,7 +2265,7 @@ def _build_packet_bound_owner_case(
         ],
     )
     prepared, packet_ref, initial = _initialize_owner_from_ledger(
-        owner=owner, store=store, ledger=ledger
+        owner=owner, store=store, ledger=ledger, selected_packet=selected_packet
     )
     return owner, prepared, packet_ref, initial
 

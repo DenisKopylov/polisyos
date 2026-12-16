@@ -6,6 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactRef
+from polisyos.scientist.evidence.claims.head_index import (
+    CLAIM_LEDGER_AUTHORITY_PURPOSE,
+    ClaimLedgerCurrentHeadProjection,
+    ClaimLedgerOwnerKey,
+    ClaimLedgerOwnerKeyDerivationInput,
+    derive_claim_ledger_owner_scope_ref,
+)
 from polisyos.scientist.orchestration.orchestrator.decision_card import (
     Confidence,
     DecisionCard,
@@ -411,3 +419,239 @@ def test_distributional_card_reconciles_packet_rows_before_projecting_denominato
     huge_card = DecisionCard.from_packet(huge_count)
     assert huge_card.to_dict()["distributional"]["outcome_basis"] is None
     assert huge_card.to_dict()["distributional"]["breakdowns"][0][1][0]["member_count"] is None
+
+
+def _decision_grade_card_export(
+    *,
+    status: str | None = "valid",
+    generation: int | None = 4,
+    head_content_hash: str | None = "sha256:" + "a" * 64,
+    audience: str = "reviewer",
+    extra_payload: dict | None = None,
+):
+    current_head = _decision_grade_head().model_dump(mode="json")
+    if generation is None:
+        current_head.pop("head_generation")
+    else:
+        current_head["head_generation"] = generation
+    if head_content_hash is None:
+        current_head.pop("head_content_hash")
+    else:
+        current_head["head_content_hash"] = head_content_hash
+    payload = {
+        "run_id": "run_decision_grade_card",
+        "audience": audience,
+        "generated_at": "2026-12-16T00:00:00+00:00",
+        "summary": "A governed policy summary.",
+        "continuous_governance": ({"status": status} if status is not None else {}),
+        "blocked_claim_summary": {"blocked_count": 0},
+        "trust_provenance": {
+            "claims_ref": {"artifact_id": "sha256:" + "b" * 64},
+            "research_dag_ref": {"artifact_id": "sha256:" + "c" * 64},
+            "claim_count": 1,
+            "blocked_claim_count": 0,
+            "research_step_count": 0,
+            "research_dag_status": "available",
+            "continuous_governance_status": status,
+        },
+        "claim_current_head": current_head,
+    }
+    if extra_payload:
+        payload.update(extra_payload)
+    return SimpleNamespace(
+        run_id="run_decision_grade_card",
+        audience=audience,
+        payload=payload,
+    )
+
+
+def test_decision_grade_card_shows_current_status_and_version() -> None:
+    card = DecisionCard.from_decision_grade_export(_decision_grade_card_export())
+
+    assert card.verdict is Verdict.APPROVE
+    assert card.confidence is Confidence.HIGH
+    assert card.decision_status == "valid"
+    assert card.decision_status_source == "payload.continuous_governance.status"
+    assert card.decision_version == f"generation=4 sha256:{'a' * 64}"
+    assert (
+        card.decision_version_source
+        == "payload.claim_current_head.head_generation+head_content_hash"
+    )
+    assert card.decision_audience == "reviewer"
+    assert card.decision_suitability == "admissible"
+    assert card.decision_freshness == "current"
+    assert card.decision_can_authorize_action is False
+    assert card.decision_authority_scope == "internal_export_assessment_only"
+    serialized = json.loads(json.dumps(card.to_dict()))
+    assert serialized["decision_status"] == "valid"
+    assert serialized["decision_version"] == card.decision_version
+    assert serialized["decision_can_authorize_action"] is False
+    markdown = card.render_markdown()
+    assert "| Status | valid |" in markdown
+    assert "| Audience | reviewer |" in markdown
+    assert "does not grant institutional authority" in markdown
+
+
+@pytest.mark.parametrize(
+    ("status", "suitability", "freshness", "confidence"),
+    [
+        ("withdrawn", "blocked", "withdrawn", Confidence.HIGH),
+        ("revoked", "blocked", "revoked", Confidence.HIGH),
+        ("warning", "limited", "warning", Confidence.MEDIUM),
+        ("superseded", "blocked", "superseded", Confidence.HIGH),
+        ("reissued", "blocked", "reissued", Confidence.HIGH),
+        ("stale", "limited", "stale", Confidence.MEDIUM),
+        ("review_required", "limited", "review_required", Confidence.MEDIUM),
+    ],
+)
+def test_decision_grade_card_composes_status_with_zero_blockers(
+    status: str,
+    suitability: str,
+    freshness: str,
+    confidence: Confidence,
+) -> None:
+    card = DecisionCard.from_decision_grade_export(_decision_grade_card_export(status=status))
+
+    assert card.trust_provenance is not None
+    assert card.issues.blocker_count == 0
+    assert card.verdict is Verdict.REVIEW
+    assert card.confidence is confidence
+    assert card.decision_status == status
+    assert card.decision_suitability == suitability
+    assert card.decision_freshness == freshness
+    assert card.decision_next_step
+    assert status in card.render_markdown()
+    assert card.to_dict()["decision_status"] == status
+
+
+@pytest.mark.parametrize("status", ["warn", "warning", "partial", "near_binding", "contested"])
+def test_decision_grade_card_preserves_soft_status_with_zero_blockers(status: str) -> None:
+    card = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(
+            extra_payload={"claim_ledger_export": {"claims": [{"support_status": status}]}}
+        )
+    )
+
+    assert card.issues.blocker_count == 0
+    assert card.verdict is Verdict.REVIEW
+    assert card.confidence is Confidence.MEDIUM
+    assert card.decision_suitability == "limited"
+    assert any(status in warning for warning in card.decision_warnings)
+    assert status in card.render_markdown()
+
+
+def test_decision_grade_card_fails_closed_for_missing_status_or_version() -> None:
+    missing_status = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(status=None)
+    )
+    missing_version = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(generation=None, head_content_hash=None)
+    )
+
+    assert missing_status.decision_status == "unknown"
+    assert missing_status.decision_suitability == "unknown"
+    assert missing_status.verdict is Verdict.REVIEW
+    assert missing_version.decision_status == "valid"
+    assert missing_version.decision_version is None
+    assert missing_version.decision_suitability == "unknown"
+    assert missing_version.verdict is Verdict.REVIEW
+    assert "| Status | unknown |" in missing_status.render_markdown()
+    assert "| Version | unknown |" in missing_version.render_markdown()
+
+
+def test_decision_grade_card_requires_matching_payload_identity() -> None:
+    mismatched_run = _decision_grade_card_export()
+    mismatched_run.payload["run_id"] = "another-run"
+    mismatched_audience = _decision_grade_card_export()
+    mismatched_audience.payload["audience"] = "public"
+
+    run_card = DecisionCard.from_decision_grade_export(mismatched_run)
+    audience_card = DecisionCard.from_decision_grade_export(mismatched_audience)
+
+    assert run_card.verdict is Verdict.REVIEW
+    assert run_card.decision_status == "unknown"
+    assert run_card.decision_version is None
+    assert run_card.decision_audience == "reviewer"
+    assert audience_card.verdict is Verdict.REVIEW
+    assert audience_card.decision_status == "unknown"
+    assert audience_card.decision_version is None
+    assert audience_card.decision_audience == "unknown"
+
+
+def test_decision_grade_card_review_summary_limits_approval() -> None:
+    card = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(
+            extra_payload={
+                "claim_ledger_summary": {
+                    "publishability_counts": {"review_required": 1, "blocked": 0},
+                    "review_required_claim_ids": ["claim-1"],
+                }
+            }
+        )
+    )
+
+    assert card.verdict is Verdict.REVIEW
+    assert card.decision_suitability == "limited"
+    assert any("review_required" in warning for warning in card.decision_warnings)
+
+
+def test_decision_grade_card_identity_changes_with_status_and_head_version() -> None:
+    original = DecisionCard.from_decision_grade_export(_decision_grade_card_export())
+    status_changed = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(status="withdrawn")
+    )
+    version_changed = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(
+            generation=5,
+            head_content_hash="sha256:" + "d" * 64,
+        )
+    )
+
+    assert original.source_hash != status_changed.source_hash
+    assert original.source_hash != version_changed.source_hash
+    assert original.decision_version != version_changed.decision_version
+
+
+def _decision_grade_hash(char: str) -> str:
+    return "sha256:" + char * 64
+
+
+def _decision_grade_ref(char: str, *, kind: str) -> ArtifactRef:
+    return ArtifactRef(
+        artifact_id=_decision_grade_hash(char),
+        kind=kind,
+        media_type="application/octet-stream",
+    )
+
+
+def _decision_grade_head() -> ClaimLedgerCurrentHeadProjection:
+    derivation = ClaimLedgerOwnerKeyDerivationInput(
+        base_claims_ref=_decision_grade_ref("1", kind="scientist.claim_ledger"),
+        base_claims_content_hash=_decision_grade_hash("1"),
+        requested_authority_purpose=CLAIM_LEDGER_AUTHORITY_PURPOSE,
+    )
+    owner_key = ClaimLedgerOwnerKey(
+        scope_ref=derive_claim_ledger_owner_scope_ref(derivation),
+        claim_owner_ref="decision-grade-card-owner",
+        authority_purpose=CLAIM_LEDGER_AUTHORITY_PURPOSE,
+        derivation_input=derivation,
+    )
+    return ClaimLedgerCurrentHeadProjection(
+        run_id="run_decision_grade_card",
+        owner_key=owner_key,
+        root_identity=_decision_grade_hash("2"),
+        root_receipt_ref=_decision_grade_ref("2", kind="scientist.claims.ledger_root"),
+        root_receipt_content_hash=_decision_grade_hash("2"),
+        head_ref=_decision_grade_ref("3", kind="scientist.claims.ledger_head"),
+        head_content_hash=_decision_grade_hash("a"),
+        head_generation=4,
+        ledger_artifact_ref=_decision_grade_ref("4", kind="scientist.claim_ledger_v2"),
+        ledger_raw_cas_hash=_decision_grade_hash("4"),
+        issuance_verifier_receipt_ref=_decision_grade_ref(
+            "5", kind="scientist.claims.ledger_root_verification"
+        ),
+        issuance_verifier_receipt_content_hash=_decision_grade_hash("5"),
+        claim_currentness="current",
+        claim_bridge_pending=False,
+        completed_batch_denominator_established=True,
+    )

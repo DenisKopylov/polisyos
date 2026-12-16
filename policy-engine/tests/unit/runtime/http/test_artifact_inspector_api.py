@@ -180,6 +180,253 @@ def _put_controlled_authority_profile_view(
         return profile_bound_ref(store, ref), envelope_ref
 
 
+def test_decision_export_reopens_against_live_packet_and_claim_owners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retained valid export and ETag cannot outlive the selected packet."""
+    from polisyos.core.contracts.decision_validity import (
+        DecisionTriggerRecord,
+        DecisionTriggerType,
+        DecisionValidityStatus,
+    )
+    from polisyos.scientist.governance.continuous.reports import build_validity_report
+    from polisyos.scientist.methods.research_dag.models import (
+        ResearchDAGArtifact,
+        ResearchDAGNode,
+        ResearchNodeType,
+    )
+    from polisyos.scientist.methods.research_dag.persistence import persist_research_dag
+    from polisyos.scientist.publishing import (
+        OutputAudience,
+        compile_decision_grade_export,
+        decision_grade_export_inputs,
+        load_decision_grade_export,
+        persist_decision_grade_export,
+    )
+    from tests.unit.runtime.http.test_public_export import (
+        _TENANT,
+        _build_publication_case,
+    )
+
+    case = _build_publication_case(tmp_path, monkeypatch, selected_packet=True)
+    packet = case.packet_ref
+    assert packet.manifest_profile_sha256 is not None
+    store = case.context.store
+    with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+        current = case.claim_owner.resolve_current_for_packet(decision_packet_ref=packet)
+        head = current.current_head_projection
+        dag = ResearchDAGArtifact(
+            run_id=case.run_id,
+            workflow_id="decision-evidence",
+            claim_ledger_ref=head.ledger_artifact_ref,
+            nodes=[
+                ResearchDAGNode(
+                    node_id="account",
+                    node_type=ResearchNodeType.SYNTHESIS,
+                    run_id=case.run_id,
+                    producer="test.compiler",
+                    summary="Summarize the retained claim.",
+                    claim_ids=["snapshot-claim"],
+                )
+            ],
+        )
+        export = compile_decision_grade_export(
+            run_id=case.run_id,
+            audience=OutputAudience.PUBLIC,
+            research_dag=dag,
+            research_dag_ref=persist_research_dag(store, dag),
+            claim_owner=case.claim_owner,
+            claim_owner_key=head.owner_key,
+            continuous_governance_report=build_validity_report(
+                decision_packet_ref=packet, monitor_events=[]
+            ),
+        )
+        saved = persist_decision_grade_export(
+            store, export, claim_owner=case.claim_owner, claim_owner_key=head.owner_key
+        )
+        # Display permission is separate from the two owners of current validity.
+        ref, envelope = _put_controlled_authority_profile_view(
+            store,
+            export.model_dump(mode="json"),
+            boundary_id="current-decision-card",
+            kind=saved.kind,
+            schema_name="polisyos.scientist.DecisionGradeExport",
+            producer=ProducerInfo(component="test.compiler", version="1"),
+            tenant_id=_TENANT,
+            cell_id=case.cell_id,
+            inputs=tuple(decision_grade_export_inputs(export)),
+        )
+        assert ref.artifact_id == saved.artifact_id
+        registry = store.put_json(
+            {"fixture": "export-inspection"},
+            PutOptions(kind="core.registry_bundle", media_type="application/json"),
+        )
+        run = RunContext.start(
+            store=store,
+            registry_bundle=registry,
+            run_id="readback",
+            tenant_id=_TENANT,
+            cell_id=case.cell_id,
+        )
+        run.add_output(ref)
+        run.add_output(envelope)
+        run.finalize(status="completed")
+        case.own_artifacts()
+        case.context.run_index.refresh(force=True)
+
+    responses = {}
+    archive_reads = {}
+    markdown = {}
+    url = f"/api/v1/artifacts/{ref.artifact_id}/content"
+    headers = {"Authorization": f"Bearer {case.bearer}"}
+    with case.client() as client:
+        for stage, expected in (
+            ("valid", None),
+            ("stale", DecisionValidityStatus.STALE),
+            ("withdrawn", DecisionValidityStatus.WITHDRAWN),
+        ):
+            with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+                if expected is not None:
+                    evaluation = case.decision_validity.mark_packet_trigger(
+                        packet_ref=str(packet.artifact_id),
+                        trigger=DecisionTriggerRecord(
+                            trigger_type=DecisionTriggerType.SOURCE_INVALIDATION,
+                            status=expected,
+                            reason=f"retained source now {stage}",
+                        ),
+                    )
+                    assert evaluation.status == expected
+                historical = load_decision_grade_export(store, ref)
+                assert historical.payload["continuous_governance"]["status"] == "valid"
+                projected = historical.current_card(
+                    claim_owner=case.claim_owner,
+                    validity=case.decision_validity,
+                    can_read_packet=lambda target: target == str(packet.artifact_id),
+                )
+                markdown[stage] = projected.render_markdown()
+                assert projected.decision_status == stage, projected.to_dict()
+                assert stage in markdown[stage]
+            response = client.get(
+                url,
+                headers=headers,
+                params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+            )
+            assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "no-store"
+            headers["If-None-Match"] = response.headers["etag"]
+            body = response.json()
+            card = body["artifact"]["preview"]["current_card"]
+            assert card["decision_status"] == stage
+            assert card["source_hash"] == projected.source_hash
+            assert card["decision_version"] == projected.decision_version
+            assert card["decision_can_authorize_action"] is False
+            assert card["verdict"] == ("APPROVE" if stage == "valid" else "REVIEW"), card
+            responses[stage] = body
+            repeat = client.get(
+                url,
+                headers=headers,
+                params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+            )
+            assert repeat.status_code == 200
+            assert repeat.headers["etag"] == response.headers["etag"]
+            assert repeat.json()["artifact"]["preview"]["current_card"] == card
+            for path in ("content", "download"):
+                archive = client.get(
+                    f"/api/v1/artifacts/{ref.artifact_id}/{path}",
+                    headers={**headers, "Accept": "application/octet-stream", "If-None-Match": "*"},
+                    params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+                )
+                assert archive.status_code == 200, archive.text
+                assert archive.headers["cache-control"] == "no-store"
+                assert archive.headers["x-policyos-decision-scope"] == "historical-only"
+                assert "historical-only-" in archive.headers["content-disposition"]
+                assert "etag" not in archive.headers
+                assert archive.json() == export.model_dump(mode="json")
+                archive_reads[f"{stage}/{path}"] = (
+                    archive.status_code,
+                    archive.headers["x-policyos-decision-scope"],
+                    archive.headers["content-disposition"],
+                )
+        assert len(
+            {v["artifact"]["preview"]["current_card"]["source_hash"] for v in responses.values()}
+        ) == len(responses)
+
+
+def test_saved_decision_card_preview_preserves_the_exact_owner_label(runtime_api_env) -> None:
+    """Do not repair malformed historic verdicts at the HTTP representation boundary."""
+    ctx = runtime_api_env["app"].state.runtime_api_ctx
+    client = runtime_api_env["client"]
+    tenant, cell = runtime_api_env["tenant_a"], runtime_api_env["cell_a"]
+    source = AuthorityBoundary(
+        authoritative_for=["dashboard_display"],
+        may_not_use_for=["execution", "publication"],
+        source_authority="deterministic_producer",
+        posture="governed",
+        rule_version_refs=["test.decision_grade.v1"],
+        evidence_kind="measurement",
+        decision_grade="decision_admissible",
+    )
+    grade = source.meet(source).decision_grade
+    limited = source.with_partial_evidence_downgrade(
+        limitation="incomplete source", may_not_use_for=["execution"]
+    ).decision_grade
+    assert grade == "decision_admissible" and limited == "advisory_admissible"
+    labels = {
+        "canonical": grade,
+        "limited": limited,
+        "padded": f" {grade} ",
+        "tab": f"\t{grade}",
+        "newline": f"{grade}\n",
+        "empty": "",
+        "blank": "  ",
+        "future": "future_grade",
+        "withdrawn": "withdrawn",
+    }
+    # The manifest binds the permission to display the test object. It does
+    # not establish the meaning of a separately stored historical verdict.
+    responses = {}
+    for name, label in labels.items():
+        payload = {
+            "run_id": "saved-verdict",
+            "verdict": label,
+            "confidence": "HIGH",
+            "key_metrics": [],
+            "issues": {},
+        }
+        ref, authority = _put_controlled_authority_profile_view(
+            ctx.store,
+            payload,
+            boundary_id=f"saved-decision-{name}",
+            kind="scientist.decision_card",
+            schema_name="scientist.decision_card",
+            producer=ProducerInfo(component="test.saved-decision", version="1"),
+            tenant_id=tenant,
+            cell_id=cell,
+        )
+        _record_fixture_owner(
+            ctx.store,
+            ref,
+            authority,
+            tenant_id=tenant,
+            cell_id=cell,
+            runtime_api_env=runtime_api_env,
+        )
+        result = _runtime_api_request(
+            runtime_api_env,
+            client.get,
+            f"/api/v1/artifacts/{ref.artifact_id}/content",
+            params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+        )
+        assert result.status_code == 200, result.text
+        body = result.json()
+        artifact = body["artifact"]
+        assert artifact["artifact_id"] == str(ref.artifact_id)
+        assert artifact["manifest_profile_sha256"] == ref.manifest_profile_sha256
+        assert artifact["preview"] == payload
+        responses[name] = body
+    assert len({body["artifact"]["artifact_id"] for body in responses.values()}) == len(labels)
+
+
 def test_decision_packet_causal_content_rechecks_linked_report_before_cache(
     runtime_api_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

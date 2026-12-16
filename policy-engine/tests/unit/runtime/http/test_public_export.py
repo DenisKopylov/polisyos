@@ -200,6 +200,7 @@ def _build_publication_case(
     monkeypatch: pytest.MonkeyPatch,
     *,
     selected_profile_evidence: bool = False,
+    selected_packet: bool = False,
 ) -> _PublicationCase:
     """Install real owners and independently signed synthetic test prerequisites."""
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
@@ -250,6 +251,7 @@ def _build_publication_case(
             head_index_root=tmp_path / "heads",
             completed_batches=validity,
             evidence_refs=evidence_refs,
+            selected_packet=selected_packet,
         )
         registry_ref = context.store.put_json(
             {"purpose": "explicit synthetic governed-public HTTP fixture"},
@@ -270,6 +272,7 @@ def _build_publication_case(
         )
         validity.register_decision_packet(
             packet_ref=str(packet_ref.artifact_id),
+            selected_packet_ref=packet_ref if selected_packet else None,
             envelope=envelope,
             baseline=DecisionValidityEvaluation(
                 decision_lineage_key=envelope.decision_lineage_key,

@@ -344,12 +344,16 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         _finalize_fixture_run(run, tenant_id=tenant_a, cell_id=cell.cell_id, status="completed")
 
     def issue(
-        grant_id: str, *, purpose: str = "review", expires_at: datetime = now + timedelta(minutes=5)
+        grant_id: str,
+        *,
+        purpose: str = "review",
+        expires_at: datetime = now + timedelta(minutes=5),
+        actor: int = 0,
     ) -> None:
         journal.issue(
             TemporaryArtifactGrant(
                 grant_id=grant_id,
-                recipient=recipient,
+                recipient=recipient.model_copy(update={"subject": subjects[actor][1]}),
                 artifact_ref=ref,
                 purpose=purpose,
                 issued_at=now - timedelta(minutes=5),
@@ -483,6 +487,20 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
             )
             assert unreconciled[-1].phase == "possibly_started"
 
+        # Same bytes and purpose. Revoking one recipient must leave the other intact.
+        issue("second-recipient", actor=1)
+        second = read("content", "second-recipient", actor=1)
+        assert second.status_code == 200 and second.content == expected_bytes
+        journal.revoke("second-recipient", revoked_by="local-appointment-operator")
+        for surface in ("content", "download"):
+            withheld = read(surface, "second-recipient", actor=1)
+            assert withheld.status_code == 403
+            assert marker.encode() not in withheld.content
+            assert "X-PolicyOS-Delivery-Id" not in withheld.headers
+            kept = read(surface, "active")
+            assert kept.status_code == 200 and kept.content == expected_bytes
+            reconcile_visible_bytes(kept, surface)
+
         prepared = Event()
         continue_to_egress = Event()
         prepared_grants: dict[str, str] = {}
@@ -589,6 +607,9 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         "independent-purpose",
         "active",
         "independent-purpose",
+        "second-recipient",
+        "active",
+        "active",
     ]
     assert all(
         row["appointment_ref"] == f"local-appointment:{row['temporary_grant_id']}"

@@ -6,7 +6,7 @@ import hashlib
 import json
 import mimetypes
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -833,7 +833,7 @@ if router is not None:
                         profile_selected=manifest_profile_sha256 is not None
                         and evidence_ref is None,
                     )
-                    if temporary_read is None
+                    if temporary_read is None and manifest.kind != "scientist.decision_grade_export"
                     else None
                 )
                 if not_modified is not None and not source_delivery_marked(request):
@@ -844,7 +844,7 @@ if router is not None:
                     )
                     return not_modified
                 raw_response = Response(content=payload, media_type=manifest.media_type)
-                if temporary_read is None:
+                if temporary_read is None and manifest.kind != "scientist.decision_grade_export":
                     set_artifact_view_headers(
                         raw_response,
                         etag=etag,
@@ -861,7 +861,9 @@ if router is not None:
                     artifact_id=str(parsed_id),
                     manifest_profile_sha256=selected_profile,
                 )
-                filename = _artifact_filename(str(parsed_id), manifest.kind, manifest.media_type)
+                filename = _raw_delivery_filename(
+                    raw_response, str(parsed_id), manifest.kind, manifest.media_type
+                )
                 raw_response.headers["Content-Disposition"] = f'inline; filename="{filename}"'
                 if temporary_read is not None:
                     raw_response.headers["Cache-Control"] = "no-store"
@@ -945,6 +947,50 @@ if router is not None:
                 can_read_causal_report=can_read_causal_report,
                 candidate_causal_preview=candidate_causal_preview,
             )
+            reads_current_export = manifest.kind == "scientist.decision_grade_export"
+            current_card_etag: tuple[str, ...] = ()
+            if reads_current_export:
+                from polisyos.runtime.http.container import get_runtime_container
+                from polisyos.scientist.publishing import DecisionGradeExport
+
+                container = get_runtime_container(request)
+                validity = ctx.debug.bound_decision_validity_owner
+                if container is None or validity is None or evidence_ref is not None:
+                    raise conflict(
+                        "Current decision owners are required for the card preview",
+                        code="decision_card_current_owners_unavailable",
+                    )
+
+                def can_read_packet(packet_id: str) -> bool:
+                    try:
+                        return can_read_causal_report(ArtifactID.model_validate(packet_id))
+                    except (TypeError, ValueError):
+                        return False
+
+                try:
+                    export = DecisionGradeExport.model_validate(view.preview)
+                    card = export.current_card(
+                        claim_owner=container.claim_ledger_owner,
+                        validity=validity,
+                        can_read_packet=can_read_packet,
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise conflict(
+                        "The selected export cannot establish a decision card",
+                        code="decision_card_export_invalid",
+                    ) from exc
+                # Raw downloads retain the original bytes. Only the bounded,
+                # redacted inspector view carries a live display projection.
+                current_card = replace(card, generated_at=manifest.created_at).to_dict()
+                current_card_etag = (
+                    "decision-card@1:"
+                    + hashlib.sha256(
+                        json.dumps(current_card, sort_keys=True, allow_nan=False).encode()
+                    ).hexdigest(),
+                )
+                view = view.model_copy(
+                    update={"preview": {**view.preview, "current_card": current_card}}
+                )
             packet_sidecar = view.decision_packet_preview
             reads_linked_causal_report = (
                 packet_sidecar is not None and packet_sidecar.causal_projection_status != "absent"
@@ -996,6 +1042,7 @@ if router is not None:
                 selected_profile or "unqualified",
                 *histogram_etag_part,
                 *causal_etag_part,
+                *current_card_etag,
             )
             if candidate_causal_preview or histogram_candidate_admission:
                 _ensure_candidate_descriptive_projection_admission_allowed(
@@ -1033,6 +1080,7 @@ if router is not None:
                     and evidence_ref is None
                     and view.distributional_histogram is None
                     and not reads_linked_causal_report
+                    and not reads_current_export
                 )
                 else None
             )
@@ -1062,6 +1110,7 @@ if router is not None:
             candidate_causal_preview
             or view.distributional_histogram is not None
             or reads_linked_causal_report
+            or reads_current_export
         ):
             response.headers["Cache-Control"] = "no-store"
         add_artifact_link_relations(
@@ -1761,7 +1810,7 @@ if router is not None:
                 last_modified=manifest.created_at,
                 profile_selected=manifest_profile_sha256 is not None,
             )
-            if temporary_read is None
+            if temporary_read is None and manifest.kind != "scientist.decision_grade_export"
             else None
         )
         if not_modified is not None and not source_delivery_marked(request):
@@ -1772,7 +1821,7 @@ if router is not None:
             )
             return not_modified
         response = Response(content=payload, media_type=manifest.media_type)
-        if temporary_read is None:
+        if temporary_read is None and manifest.kind != "scientist.decision_grade_export":
             set_artifact_view_headers(
                 response,
                 etag=etag,
@@ -1784,7 +1833,9 @@ if router is not None:
             artifact_id=str(parsed_id),
             manifest_profile_sha256=resolved_profile,
         )
-        filename = _artifact_filename(str(parsed_id), manifest.kind, manifest.media_type)
+        filename = _raw_delivery_filename(
+            response, str(parsed_id), manifest.kind, manifest.media_type
+        )
         response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
         if temporary_read is not None:
             response.headers["Cache-Control"] = "no-store"
@@ -2070,6 +2121,16 @@ def _prefers_raw_representation(request: Request, *, media_type: str) -> bool:
         "Requested Accept header does not support this artifact representation",
         code="artifact_representation_not_acceptable",
     )
+
+
+def _raw_delivery_filename(response: Response, artifact_id: str, kind: str, media_type: str) -> str:
+    """Identify immutable historical bytes separately from the live inspector view."""
+    filename = _artifact_filename(artifact_id, kind, media_type)
+    if kind == "scientist.decision_grade_export":
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-PolicyOS-Decision-Scope"] = "historical-only"
+        return f"historical-only-{filename}"
+    return filename
 
 
 def _artifact_filename(artifact_id: str, kind: str, media_type: str) -> str:

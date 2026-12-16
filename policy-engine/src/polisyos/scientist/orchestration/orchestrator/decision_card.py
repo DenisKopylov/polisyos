@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -150,6 +151,17 @@ class DecisionCard:
     distributional: DistributionalSummary | None = None
     trust_provenance: TrustProvenanceSummary | None = None
     total_duration_ms: int = 0
+    decision_status: str | None = None
+    decision_status_source: str | None = None
+    decision_version: str | None = None
+    decision_version_source: str | None = None
+    decision_audience: str | None = None
+    decision_suitability: str | None = None
+    decision_freshness: str | None = None
+    decision_next_step: str | None = None
+    decision_warnings: tuple[str, ...] = ()
+    decision_authority_scope: str | None = None
+    decision_can_authorize_action: bool | None = None
     generated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     @classmethod
@@ -212,27 +224,42 @@ class DecisionCard:
         run_id = str(_read(export, "run_id", payload.get("run_id", "unknown")))
         generated_at = _parse_datetime(payload.get("generated_at"))
         trust = _extract_trust_provenance_summary(payload.get("trust_provenance"))
-        blocked_summary = payload.get("blocked_claim_summary")
-        if not isinstance(blocked_summary, dict):
-            blocked_summary = {}
-        blocker_count = int(blocked_summary.get("blocked_count", 0) or 0)
-        warning_count = (
-            1
-            if payload.get("continuous_governance", {}).get("status")
-            in {
-                "review_required",
-                "stale",
-            }
-            else 0
+        blocker_count, blocker_count_known = _decision_blocker_count(payload)
+        audience_value = _enum_or_text(_read(export, "audience", "unknown"))
+        presentation = _decision_grade_presentation(
+            payload,
+            run_id=run_id,
+            audience=audience_value,
+            blocker_count=blocker_count,
+            blocker_count_known=blocker_count_known,
+        )
+        hard_statuses = {"withdrawn", "revoked", "superseded", "reissued"}
+        has_soft_signal = any(
+            warning.rsplit("=", 1)[-1] in _DECISION_LIMITING_SIGNALS
+            for warning in presentation.warnings
+        )
+        warning_count = int(
+            presentation.suitability in {"limited", "unknown"}
+            or not blocker_count_known
+            or has_soft_signal
+            or (
+                presentation.suitability == "blocked"
+                and blocker_count == 0
+                and presentation.status not in hard_statuses
+            )
         )
         issues = IssuesSummary(blocker_count=blocker_count, warning_count=warning_count)
         policy_summary = _compiler_policy_summary(payload)
         claim_count = trust.claim_count if trust is not None else 0
-        audience_label = _enum_or_text(_read(export, "audience", "unknown"))
         badges = [
-            DiagnosticBadge(label=f"compiler:{audience_label}", kind="info"),
+            DiagnosticBadge(label=f"compiler:{presentation.audience}", kind="info"),
             DiagnosticBadge(
-                label=f"claims:{claim_count}", kind="ok" if blocker_count == 0 else "warn"
+                label=f"claims:{claim_count}",
+                kind=(
+                    "ok"
+                    if blocker_count == 0 and presentation.suitability == "admissible"
+                    else "warn"
+                ),
             ),
         ]
         if trust is not None and trust.research_dag_status:
@@ -242,10 +269,20 @@ class DecisionCard:
                     kind="ok" if trust.research_dag_status == "available" else "warn",
                 )
             )
+        verdict = (
+            Verdict.APPROVE
+            if blocker_count == 0 and presentation.suitability == "admissible"
+            else Verdict.REVIEW
+        )
         return cls(
             run_id=run_id,
-            source_hash=_compute_source_hash(payload),
-            verdict=Verdict.REVIEW if blocker_count else Verdict.APPROVE,
+            source_hash=_compute_decision_grade_source_hash(
+                payload,
+                run_id=run_id,
+                audience_value=audience_value,
+                presentation=presentation,
+            ),
+            verdict=verdict,
             confidence=Confidence.from_blocker_count(blocker_count, warning_count),
             policy_summary=policy_summary,
             intervention_count=0,
@@ -253,6 +290,17 @@ class DecisionCard:
             issues=issues,
             trust_provenance=trust,
             generated_at=generated_at,
+            decision_status=presentation.status,
+            decision_status_source=presentation.status_source,
+            decision_version=presentation.version,
+            decision_version_source=presentation.version_source,
+            decision_audience=presentation.audience,
+            decision_suitability=presentation.suitability,
+            decision_freshness=presentation.freshness,
+            decision_next_step=presentation.next_step,
+            decision_warnings=presentation.warnings,
+            decision_authority_scope="internal_export_assessment_only",
+            decision_can_authorize_action=False,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -264,6 +312,7 @@ class DecisionCard:
         payload["verdict"] = self.verdict.value
         payload["confidence"] = self.confidence.value
         payload["generated_at"] = self.generated_at.isoformat()
+        payload["decision_warnings"] = list(self.decision_warnings)
         return payload
 
     def render_markdown(self) -> str:
@@ -282,6 +331,29 @@ class DecisionCard:
         lines.append("")
         lines.append(f"**Confidence:** {self.confidence.value}")
         lines.append("")
+
+        if self.decision_authority_scope is not None:
+            lines.append("## Decision Version")
+            lines.append("")
+            lines.append("| Field | Value |")
+            lines.append("|-------|-------|")
+            lines.append(f"| Status | {self.decision_status or 'unknown'} |")
+            lines.append(f"| Status source | {self.decision_status_source or 'unknown'} |")
+            lines.append(f"| Version | {self.decision_version or 'unknown'} |")
+            lines.append(f"| Version source | {self.decision_version_source or 'unknown'} |")
+            lines.append(f"| Audience | {self.decision_audience or 'unknown'} |")
+            lines.append(f"| Suitability | {self.decision_suitability or 'unknown'} |")
+            lines.append(f"| Freshness | {self.decision_freshness or 'unknown'} |")
+            lines.append(f"| Next step | {self.decision_next_step or 'unknown'} |")
+            if self.decision_warnings:
+                warnings = ", ".join(value.replace("|", "\\|") for value in self.decision_warnings)
+                lines.append(f"| Warnings | {warnings} |")
+            lines.append("")
+            lines.append(
+                "This card reports the internal assessment of this export. "
+                "It does not grant institutional authority or permission to act, execute, or publish."
+            )
+            lines.append("")
 
         if self.diagnostic_badges:
             lines.append("## Diagnostics")
@@ -362,6 +434,328 @@ class DecisionCard:
         lines.append(f"*Duration: {self.total_duration_ms}ms*")
         lines.append("")
         return "\n".join(lines)
+
+
+_DECISION_STATUS_SOURCE = "payload.continuous_governance.status"
+_DECISION_VERSION_SOURCE = "payload.claim_current_head.head_generation+head_content_hash"
+_DECISION_AUDIENCES = frozenset({"public", "reviewer", "expert", "machine"})
+_DECISION_BLOCKING_SIGNALS = frozenset(
+    {"blocked", "refuted", "withdrawn", "revoked", "superseded", "reissued", "invalidated"}
+)
+_DECISION_LIMITING_SIGNALS = frozenset(
+    {
+        "warn",
+        "warning",
+        "partial",
+        "near_binding",
+        "contested",
+        "stale",
+        "review_required",
+        "monitoring",
+        "unsupported",
+        "weakly_supported",
+        "not_evaluable",
+        "not_established",
+    }
+)
+_DECISION_SIGNAL_FIELDS = frozenset(
+    {
+        "status",
+        "support_status",
+        "publishability",
+        "readiness_level",
+        "freshness",
+        "validity",
+        "admissibility",
+        "severity",
+        "kind",
+    }
+)
+
+
+@dataclass(frozen=True)
+class _DecisionGradePresentation:
+    """Typed summary of lifecycle, version identity, and safe next step."""
+
+    status: str
+    status_source: str
+    version: str | None
+    version_source: str
+    audience: str
+    suitability: str
+    freshness: str
+    next_step: str
+    warnings: tuple[str, ...]
+
+
+def _known_decision_status(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    from polisyos.core.contracts.decision_validity import DecisionValidityStatus as PacketStatus
+    from polisyos.scientist.governance.continuous.monitors import DecisionValidityStatus
+
+    if value in {PacketStatus.WARNING.value, PacketStatus.REVOKED.value}:
+        return value
+    try:
+        return DecisionValidityStatus(value).value
+    except ValueError:
+        return None
+
+
+def _decision_blocker_count(payload: dict[str, Any]) -> tuple[int, bool]:
+    """Reconcile the export's blocked count against its existing summary views."""
+
+    summary = payload.get("blocked_claim_summary")
+    if not isinstance(summary, Mapping):
+        return 0, False
+    primary = summary.get("blocked_count")
+    if type(primary) is not int or primary < 0:
+        return 0, False
+
+    counts = [primary]
+    trust = payload.get("trust_provenance")
+    if isinstance(trust, Mapping) and "blocked_claim_count" in trust:
+        value = trust.get("blocked_claim_count")
+        if type(value) is not int or value < 0:
+            return primary, False
+        counts.append(value)
+
+    ledger = payload.get("claim_ledger_summary")
+    if isinstance(ledger, Mapping):
+        publishability = ledger.get("publishability_counts")
+        if isinstance(publishability, Mapping) and "blocked" in publishability:
+            value = publishability.get("blocked")
+            if type(value) is not int or value < 0:
+                return primary, False
+            counts.append(value)
+
+    return max(counts), len(set(counts)) == 1
+
+
+def _decision_grade_presentation(
+    payload: dict[str, Any],
+    *,
+    run_id: str,
+    audience: str,
+    blocker_count: int,
+    blocker_count_known: bool,
+) -> _DecisionGradePresentation:
+    """Project lifecycle and version only from the export's typed owners."""
+
+    payload_run_matches = payload.get("run_id") == run_id
+    payload_audience_matches = payload.get("audience") == audience
+    audience_is_known = audience in _DECISION_AUDIENCES and payload_audience_matches
+    resolved_audience = audience if audience_is_known else "unknown"
+
+    governance = payload.get("continuous_governance")
+    raw_status = governance.get("status") if isinstance(governance, Mapping) else None
+    trust = payload.get("trust_provenance")
+    trust_status_matches = True
+    if isinstance(trust, Mapping) and "continuous_governance_status" in trust:
+        trust_status_matches = trust.get("continuous_governance_status") == raw_status
+    status = "unknown"
+    if payload_run_matches and audience_is_known and trust_status_matches:
+        status = _known_decision_status(raw_status) or "unknown"
+
+    raw_head = payload.get("claim_current_head")
+    current_head: Any | None = None
+    try:
+        from polisyos.scientist import ClaimLedgerCurrentHeadProjection
+
+        current_head = ClaimLedgerCurrentHeadProjection.model_validate(raw_head)
+    except (TypeError, ValueError):
+        current_head = None
+
+    version: str | None = None
+    if (
+        current_head is not None
+        and current_head.run_id == run_id
+        and payload_run_matches
+        and audience_is_known
+    ):
+        version = f"generation={current_head.head_generation} {current_head.head_content_hash}"
+
+    warnings, blocking_signal = _collect_decision_signals(payload)
+    warning_values = set(warnings)
+    if not payload_run_matches:
+        warning_values.add("decision_grade_export.run_id=mismatch")
+    if not payload_audience_matches:
+        warning_values.add("decision_grade_export.audience=mismatch")
+    if not trust_status_matches:
+        warning_values.add("trust_provenance.continuous_governance_status=mismatch")
+
+    if current_head is not None:
+        lifecycle_blocked = False
+        for limitation in current_head.lifecycle_limitations:
+            action = limitation.action
+            if action in _DECISION_BLOCKING_SIGNALS:
+                lifecycle_blocked = True
+            warning_values.add(f"claim_current_head.lifecycle_limitations={action}")
+        head_is_current = (
+            current_head.run_id == run_id
+            and payload_run_matches
+            and audience_is_known
+            and current_head.claim_currentness == "current"
+            and not current_head.claim_bridge_pending
+            and current_head.completed_batch_denominator_established
+            and not current_head.lifecycle_limitations
+        )
+    else:
+        lifecycle_blocked = False
+        head_is_current = False
+
+    ledger_summary = payload.get("claim_ledger_summary")
+    if isinstance(ledger_summary, Mapping):
+        publishability_counts = ledger_summary.get("publishability_counts")
+        if isinstance(publishability_counts, Mapping):
+            review_count = publishability_counts.get("review_required")
+            if type(review_count) is int and review_count > 0:
+                warning_values.add(
+                    f"claim_ledger_summary.publishability_counts.review_required={review_count}"
+                )
+        review_claim_ids = ledger_summary.get("review_required_claim_ids")
+        if isinstance(review_claim_ids, (list, tuple)) and review_claim_ids:
+            warning_values.add("claim_ledger_summary.review_required_claim_ids=present")
+
+    if not blocker_count_known:
+        warning_values.add("blocked_claim_count=unresolved")
+    if not audience_is_known:
+        warning_values.add("decision_grade_export.audience=unknown")
+    if status == "unknown":
+        warning_values.add(f"{_DECISION_STATUS_SOURCE}=unknown")
+    if version is None:
+        warning_values.add(f"{_DECISION_VERSION_SOURCE}=unknown")
+    if status == "valid" and version is not None and not head_is_current:
+        warning_values.add("claim_current_head.currentness=not_established")
+
+    hard_block = (
+        blocker_count > 0
+        or blocking_signal
+        or lifecycle_blocked
+        or status in _DECISION_BLOCKING_SIGNALS
+    )
+    if hard_block:
+        suitability = "blocked"
+    elif status == "unknown" or version is None or not blocker_count_known or not audience_is_known:
+        suitability = "unknown"
+    elif status != "valid" or not head_is_current or warning_values:
+        suitability = "limited"
+    else:
+        suitability = "admissible"
+
+    if status in {"withdrawn", "revoked", "superseded", "reissued"}:
+        next_step = "Use only a separately verified current replacement version."
+    elif hard_block:
+        next_step = "Review the blocked claims and their current lifecycle."
+    elif status == "stale":
+        next_step = "Review the validity report before relying on this version."
+    elif status in {"review_required", "monitoring", "warning"}:
+        next_step = "Complete the required review of the validity report."
+    elif status == "unknown":
+        next_step = "Verify the current validity status and version."
+    elif version is None:
+        next_step = "Verify the current Claim Ledger version."
+    elif not head_is_current:
+        next_step = "Reconcile the current Claim Ledger head before relying on this version."
+    elif warning_values:
+        next_step = "Review the displayed limitations before relying on this version."
+    else:
+        next_step = "Have an authorized person review this current export."
+
+    if status == "valid":
+        if head_is_current:
+            freshness = "current"
+        elif version is None:
+            freshness = "unknown"
+        else:
+            freshness = "not_established"
+    elif status != "unknown":
+        freshness = status
+    else:
+        freshness = "unknown"
+
+    return _DecisionGradePresentation(
+        status=status,
+        status_source=_DECISION_STATUS_SOURCE,
+        version=version,
+        version_source=_DECISION_VERSION_SOURCE,
+        audience=resolved_audience,
+        suitability=suitability,
+        freshness=freshness,
+        next_step=next_step,
+        warnings=tuple(sorted(warning_values)),
+    )
+
+
+def _collect_decision_signals(payload: dict[str, Any]) -> tuple[set[str], bool]:
+    """Collect recognized warning or blocking values from typed status fields."""
+
+    warnings: set[str] = set()
+    blocking = False
+    stack: list[tuple[str, Any]] = [("payload", payload)]
+    while stack:
+        path, value = stack.pop()
+        if isinstance(value, Mapping):
+            for raw_key, nested in value.items():
+                key = str(raw_key)
+                nested_path = f"{path}.{key}"
+                if key in _DECISION_SIGNAL_FIELDS or key.endswith("_status"):
+                    signal = nested.value if isinstance(nested, Enum) else nested
+                    if isinstance(signal, str):
+                        if signal in _DECISION_BLOCKING_SIGNALS:
+                            blocking = True
+                            warnings.add(f"{nested_path}={signal}")
+                        elif signal in _DECISION_LIMITING_SIGNALS:
+                            warnings.add(f"{nested_path}={signal}")
+                stack.append((nested_path, nested))
+        elif isinstance(value, (list, tuple)):
+            stack.extend((f"{path}[{index}]", nested) for index, nested in enumerate(value))
+    return warnings, blocking
+
+
+def _compute_decision_grade_source_hash(
+    payload: dict[str, Any],
+    *,
+    run_id: str,
+    audience_value: str,
+    presentation: _DecisionGradePresentation,
+) -> str:
+    """Bind the card identity to audience, current status, version, and limitations."""
+
+    governance = payload.get("continuous_governance")
+    raw_status = governance.get("status") if isinstance(governance, Mapping) else None
+    head = payload.get("claim_current_head")
+    if not isinstance(head, Mapping):
+        head = {}
+    identity = {
+        "source_hash": _compute_source_hash(payload),
+        "run_id": run_id,
+        "audience": audience_value,
+        "payload_audience": payload.get("audience"),
+        "payload_run_id": payload.get("run_id"),
+        "raw_status": raw_status if isinstance(raw_status, (str, int, bool)) else None,
+        "blocked_count": (
+            payload.get("blocked_claim_summary", {}).get("blocked_count")
+            if isinstance(payload.get("blocked_claim_summary"), Mapping)
+            else None
+        ),
+        "policy_summary": _compiler_policy_summary(payload),
+        "raw_generation": (
+            head.get("head_generation") if type(head.get("head_generation")) is int else None
+        ),
+        "raw_head_content_hash": (
+            head.get("head_content_hash")
+            if isinstance(head.get("head_content_hash"), str)
+            else None
+        ),
+        "status": presentation.status,
+        "version": presentation.version,
+        "suitability": presentation.suitability,
+        "freshness": presentation.freshness,
+        "warnings": list(presentation.warnings),
+    }
+    canonical = json.dumps(identity, sort_keys=True, default=str, ensure_ascii=True)
+    return truncated_hash(canonical, length=16)
 
 
 def _format_interval(metric: KeyMetric) -> str | None:
@@ -1010,9 +1404,7 @@ def _extract_trust_provenance_summary(raw: Any) -> TrustProvenanceSummary | None
             str(raw.get("research_dag_status")) if raw.get("research_dag_status") else None
         ),
         continuous_governance_status=(
-            str(raw.get("continuous_governance_status"))
-            if raw.get("continuous_governance_status")
-            else None
+            _known_decision_status(raw.get("continuous_governance_status"))
         ),
     )
 

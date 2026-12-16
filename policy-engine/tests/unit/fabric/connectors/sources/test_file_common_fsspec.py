@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from collections.abc import Callable
 from types import TracebackType
 from typing import NoReturn, cast
 
@@ -16,10 +19,15 @@ class _FakeBinaryReader:
     def __init__(self, payload: bytes, requested_sizes: list[int]) -> None:
         self.payload = payload
         self.requested_sizes = requested_sizes
+        self.after_read: Callable[[], None] | None = None
 
     def read(self, size: int = -1) -> bytes:
         self.requested_sizes.append(size)
-        return self.payload if size < 0 else self.payload[:size]
+        result = self.payload if size < 0 else self.payload[:size]
+        self.payload = self.payload[len(result) :]
+        if self.after_read is not None:
+            self.after_read()
+        return result
 
 
 class _FakeOpenFile:
@@ -88,9 +96,9 @@ async def test_remote_fsspec_reader_preserves_metadata_and_bounded_read(
         "Last-Modified": "2026-10-19T00:00:00Z",
     }
     assert adapter.resolved_urls == ["s3://bucket/object.csv"]
-    assert adapter.filesystem.info_paths == ["bucket/object.csv"]
+    assert adapter.filesystem.info_paths == ["bucket/object.csv", "bucket/object.csv"]
     assert adapter.open_calls == [("s3://bucket/object.csv", "rb")]
-    assert adapter.requested_sizes == [9]
+    assert adapter.requested_sizes == [9, 4]
 
 
 @pytest.mark.asyncio
@@ -138,7 +146,10 @@ async def test_remote_fsspec_reader_uses_default_when_max_bytes_is_absent(
     )
 
     assert payload == b"1234"
-    assert adapter.requested_sizes == [_file_common._DEFAULT_MAX_LOCATION_BYTES + 1]
+    assert adapter.requested_sizes == [
+        _file_common._DEFAULT_MAX_LOCATION_BYTES + 1,
+        _file_common._DEFAULT_MAX_LOCATION_BYTES - 3,
+    ]
 
 
 @pytest.mark.parametrize(
@@ -163,7 +174,7 @@ async def test_remote_fsspec_reader_preserves_max_bytes_prefix_order(
     )
 
     assert payload == b"1234"
-    assert adapter.requested_sizes == [expected_max_bytes + 1]
+    assert adapter.requested_sizes == [expected_max_bytes + 1, expected_max_bytes - 3]
 
 
 @pytest.mark.parametrize(
@@ -187,7 +198,7 @@ async def test_remote_fsspec_reader_preserves_integer_string_grammar(
     )
 
     assert payload == b"1234"
-    assert adapter.requested_sizes == [expected_max_bytes + 1]
+    assert adapter.requested_sizes == [expected_max_bytes + 1, expected_max_bytes - 3]
 
 
 @pytest.mark.parametrize(
@@ -272,5 +283,92 @@ async def test_object_storage_health_check_uses_object_max_bytes_prefix(
         assert adapter.open_calls == []
         assert adapter.requested_sizes == []
     else:
-        assert adapter.requested_sizes == [expected_read_size]
+        assert adapter.requested_sizes == [expected_read_size, expected_read_size - 4]
         assert adapter.open_calls == [("s3://bucket/object.csv", "rb")]
+
+
+@pytest.mark.asyncio
+async def test_remote_fsspec_reader_refuses_validator_change_during_body_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(
+        b"id\n1\n",
+        {"size": 5, "etag": "etag-v1", "LastModified": "2026-10-19T00:00:00Z"},
+    )
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+
+    def change_validator() -> None:
+        adapter.filesystem.details["etag"] = "etag-v2"
+
+    adapter.reader.after_read = change_validator
+    with pytest.raises(ValueError, match="fabric_remote_source_changed_during_read"):
+        await _file_common.read_location_bytes(
+            ConnectionConfig(url="s3://bucket/object.csv", headers={})
+        )
+
+    assert adapter.filesystem.info_paths == ["bucket/object.csv", "bucket/object.csv"]
+    assert adapter.open_calls == [("s3://bucket/object.csv", "rb")]
+    assert adapter.requested_sizes == [
+        _file_common._DEFAULT_MAX_LOCATION_BYTES + 1,
+        _file_common._DEFAULT_MAX_LOCATION_BYTES - 4,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_remote_short_eof_with_stable_validator_is_not_a_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(b"{}\n", {"size": 6, "etag": "same"})
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+    with pytest.raises(ValueError, match="source_size_mismatch"):
+        await _file_common.read_location_bytes(ConnectionConfig(url="s3://bucket/events.jsonl"))
+
+
+@pytest.mark.asyncio
+async def test_remote_repeated_short_reads_accumulate_until_eof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(b"abcdef", {})
+    read = adapter.reader.read
+    monkeypatch.setattr(adapter.reader, "read", lambda size: read(min(2, size)))
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+    data, headers = await _file_common.read_location_bytes(
+        ConnectionConfig(url="s3://bucket/events.jsonl")
+    )
+    assert (data, headers) == (b"abcdef", {})
+    assert adapter.requested_sizes == [2, 2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_remote_reader_does_not_request_more_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(b"12345", {})
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+    reading, release, exited = threading.Event(), threading.Event(), threading.Event()
+    real_read = adapter.reader.read
+
+    def read(size: int) -> bytes:
+        reading.set()
+        assert release.wait(5)
+        return real_read(min(size, 2))
+
+    class Open(_FakeOpenFile):
+        def __exit__(self, *_args: object) -> bool:
+            exited.set()
+            return False
+
+    monkeypatch.setattr(adapter.reader, "read", read)
+    monkeypatch.setattr(adapter, "open", lambda *_: Open(adapter.reader))
+    task = asyncio.create_task(
+        _file_common.read_location_bytes(ConnectionConfig(url="s3://bucket/events.jsonl"))
+    )
+    try:
+        assert await asyncio.to_thread(reading.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    assert await asyncio.to_thread(exited.wait, 5)
+    assert adapter.requested_sizes == [2]

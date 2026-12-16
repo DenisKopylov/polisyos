@@ -3,7 +3,8 @@ FetchResult serialization / deserialization for the connector cache.
 
 Strategy:
 - DataFrames  -> Parquet (compact, preserves types)
-- Dicts/Lists -> Canonical JSON (deterministic)
+- Direct event rows -> verified source JSONL bytes
+- Other dicts/lists -> Canonical JSON (deterministic)
 - Other       -> Pickle with HMAC (fallback, tamper-proof)
 
 Wire format::
@@ -27,6 +28,7 @@ from typing import Any
 import pandas as pd
 
 from polisyos.core.canon.canon_json import from_canonical_bytes, to_canonical_bytes
+from polisyos.fabric.connectors._event_stream_rows import EventStreamRows
 from polisyos.fabric.connectors.base import FetchResult
 from polisyos.ir.connectors import DataVersion, PIIScanSummary, QualityTier
 
@@ -59,8 +61,14 @@ class ResultSerializer:
 
     @staticmethod
     def serialize(result: FetchResult[Any]) -> tuple[bytes, str]:
-        # Detect data type and serialize payload
-        if isinstance(result.data, pd.DataFrame):
+        # Derived lists (including redacted or quarantined rows) use canonical
+        # JSON. Only the unchanged source capture may claim byte identity.
+        if isinstance(result.data, EventStreamRows):
+            data_bytes = result.data.verified_payload(result.version)
+            if result.bytes_transferred != len(data_bytes) or result.row_count != len(result.data):
+                raise ValueError("event_stream_payload_dimensions_mismatch")
+            data_media_type = "application/x-ndjson"
+        elif isinstance(result.data, pd.DataFrame):
             buffer = io.BytesIO()
             result.data.to_parquet(buffer, compression="snappy")
             data_bytes = buffer.getvalue()
@@ -97,6 +105,9 @@ class ResultSerializer:
             "pii_scan": result.pii_scan.model_dump(mode="json") if result.pii_scan else None,
         }
 
+        if "stream_source" in result.quality_flags and data_media_type != "application/x-ndjson":
+            # Derived payloads retain upstream provenance. Their own digest is distinct.
+            envelope["derived_payload_sha256"] = hashlib.sha256(data_bytes).hexdigest()
         envelope_bytes = to_canonical_bytes(envelope, _canon_spec_allow_floats())
         combined = len(envelope_bytes).to_bytes(4, "big") + envelope_bytes + data_bytes
         media_type = f"application/vnd.polisyos.cached-result+{data_media_type}"
@@ -111,7 +122,21 @@ class ResultSerializer:
         envelope = from_canonical_bytes(envelope_bytes)
         data_media_type = envelope.get("data_media_type")
 
-        if data_media_type == "application/parquet":
+        version = DataVersion(**envelope["version"])
+        if (
+            "stream_source" in envelope["quality_flags"]
+            and data_media_type != "application/x-ndjson"
+            and envelope.get("derived_payload_sha256") != hashlib.sha256(payload_bytes).hexdigest()
+        ):
+            raise ValueError("event_stream_derived_payload_unverified")
+        data: Any
+        if data_media_type == "application/x-ndjson":
+            data = EventStreamRows.from_payload(payload_bytes, version)
+            if envelope["bytes_transferred"] != len(payload_bytes) or envelope["row_count"] != len(
+                data
+            ):
+                raise ValueError("event_stream_payload_dimensions_mismatch")
+        elif data_media_type == "application/parquet":
             data = pd.read_parquet(io.BytesIO(payload_bytes))
         elif data_media_type == "application/json":
             data = from_canonical_bytes(payload_bytes)
@@ -158,7 +183,7 @@ class ResultSerializer:
             row_count=envelope["row_count"],
             schema_id=envelope["schema_id"],
             schema_version=envelope["schema_version"],
-            version=DataVersion(**envelope["version"]),
+            version=version,
             fetched_at=envelope["fetched_at"],
             source_updated_at=envelope.get("source_updated_at"),
             evidence_ref=evidence_ref,

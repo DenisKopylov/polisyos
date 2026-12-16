@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import stat
+import threading
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -55,6 +57,51 @@ def _remote_size_bytes(value: object) -> int:
     if isinstance(value, (str, bytes, bytearray, SupportsInt, SupportsIndex)):
         return int(value)
     raise TypeError(f"Remote file size does not support integer conversion: {type(value).__name__}")
+
+
+def _local_version_signature(file_stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Return descriptor metadata used to detect mutation during a local read."""
+    return (
+        file_stat.st_dev,
+        file_stat.st_ino,
+        file_stat.st_size,
+        file_stat.st_mtime_ns,
+        file_stat.st_ctime_ns,
+    )
+
+
+def _remote_version_snapshot(
+    info: Mapping[str, object],
+) -> tuple[int | None, str | None, str | None]:
+    """Extract size and transport validators from one fsspec metadata response."""
+    size_value = info.get("size")
+    if size_value is None:
+        size_value = info.get("Size")
+    size = _remote_size_bytes(size_value) if size_value is not None else None
+    etag = info.get("etag")
+    if not etag:
+        etag = info.get("ETag")
+    modified = info.get("LastModified")
+    if not modified:
+        modified = info.get("last_modified") or info.get("mtime") or info.get("updated")
+    return (
+        size,
+        str(etag) if etag else None,
+        str(modified) if modified else None,
+    )
+
+
+def _remote_version_headers(
+    snapshot: tuple[int | None, str | None, str | None],
+) -> dict[str, str]:
+    """Project only version validators confirmed before and after the body read."""
+    _size, etag, modified = snapshot
+    headers: dict[str, str] = {}
+    if etag is not None:
+        headers["ETag"] = etag
+    if modified is not None:
+        headers["Last-Modified"] = modified
+    return headers
 
 
 _DEFAULT_MAX_LOCATION_BYTES = 50 * 1024 * 1024
@@ -232,6 +279,62 @@ def _bind_bounded_local_file_read(
             _BOUNDED_LOCAL_FILE_READ.reset(token)
 
 
+def _read_remote_snapshot(
+    url: str, scheme: str, max_bytes: int, cancelled: threading.Event
+) -> tuple[bytes, dict[str, str]]:
+    """Finish a bounded synchronous object read before returning any rows to the caller."""
+    try:
+        fsspec = _load_fsspec()
+    except ModuleNotFoundError as exc:  # pragma: no cover - optional dependency
+        raise RuntimeError(
+            f"Reading {scheme}:// locations requires optional dependency 'fsspec'"
+        ) from exc
+
+    fs = None
+    paths: list[str] = []
+    info_before: Mapping[str, object] | None = None
+    snapshot_before: tuple[int | None, str | None, str | None] | None = None
+    try:
+        fs, _token, paths = fsspec.get_fs_token_paths(url)
+        info_before = fs.info(paths[0])
+    except Exception:
+        fs = None
+        paths = []
+        info_before = None
+    if info_before is not None:
+        snapshot_before = _remote_version_snapshot(info_before)
+    size = snapshot_before[0] if snapshot_before is not None else None
+    if size is not None:
+        _ensure_byte_limit(size, max_bytes=max_bytes, location=url)
+    if cancelled.is_set():
+        raise InterruptedError("remote snapshot cancelled")
+    buffer = bytearray()
+    with fsspec.open(url, "rb") as handle:
+        while chunk := handle.read(max_bytes + 1 - len(buffer)):
+            if cancelled.is_set():
+                raise InterruptedError("remote snapshot cancelled")
+            buffer.extend(chunk)
+            _ensure_byte_limit(len(buffer), max_bytes=max_bytes, location=url)
+    if cancelled.is_set():
+        raise InterruptedError("remote snapshot cancelled")
+    if size is not None and len(buffer) != size:
+        raise ValueError("fabric_remote_source_size_mismatch")
+    data = bytes(buffer)
+    headers: dict[str, str] = {}
+    if fs is not None and paths and info_before is not None and snapshot_before is not None:
+        try:
+            info_after = fs.info(paths[0])
+            snapshot_after = _remote_version_snapshot(info_after)
+        except Exception as exc:
+            if snapshot_before[1] is not None or snapshot_before[2] is not None:
+                raise ValueError("fabric_remote_source_version_unavailable_after_read") from exc
+        else:
+            if snapshot_after != snapshot_before:
+                raise ValueError("fabric_remote_source_changed_during_read")
+            headers = _remote_version_headers(snapshot_after)
+    return data, headers
+
+
 async def read_location_bytes(
     config: ConnectionConfig, *, prefixes: tuple[str, ...] = _DEFAULT_HEADER_PREFIXES
 ) -> tuple[bytes, dict[str, str]]:
@@ -245,57 +348,42 @@ async def read_location_bytes(
     if bounded is not None or scheme in {"", "file"}:
         if bounded is None:
             path = _safe_local_path(url, scheme=scheme)
-            file_stat = path.stat()
-            _ensure_byte_limit(file_stat.st_size, max_bytes=max_bytes, location=url)
-            data = path.read_bytes()
-            _ensure_byte_limit(len(data), max_bytes=max_bytes, location=url)
+            with path.open("rb") as stream:
+                before = os.fstat(stream.fileno())
+                if not stat.S_ISREG(before.st_mode):
+                    raise ValueError("fabric_local_source_not_regular_file")
+                _ensure_byte_limit(before.st_size, max_bytes=max_bytes, location=url)
+                data = stream.read(max_bytes + 1)
+                after = os.fstat(stream.fileno())
         else:
             if config.cache_scope_fingerprint != bounded.config_fingerprint:
                 raise ValueError("fabric_fetch_capture_local_config_changed")
-            file_stat = os.fstat(bounded.stream.fileno())
-            _ensure_byte_limit(file_stat.st_size, max_bytes=max_bytes, location=url)
+            before = os.fstat(bounded.stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError("fabric_local_source_not_regular_file")
+            _ensure_byte_limit(before.st_size, max_bytes=max_bytes, location=url)
             bounded.stream.seek(0)
-            data = bounded.stream.read(file_stat.st_size + 1)
-            if len(data) != file_stat.st_size:
-                raise ValueError("fabric_fetch_capture_local_file_size_changed")
+            data = bounded.stream.read(max_bytes + 1)
+            after = os.fstat(bounded.stream.fileno())
+        if _local_version_signature(before) != _local_version_signature(after):
+            raise ValueError("fabric_local_source_changed_during_read")
+        if len(data) != before.st_size:
+            raise ValueError("fabric_local_source_size_changed_during_read")
+        _ensure_byte_limit(len(data), max_bytes=max_bytes, location=url)
         return data, {
             "Last-Modified": datetime.fromtimestamp(
-                file_stat.st_mtime,
+                after.st_mtime,
                 tz=UTC,
             ).isoformat(),
         }
     if scheme in {"s3", "gs", "gcs", "az", "azure", "abfs", "adl"}:
+        cancelled = threading.Event()
         try:
-            fsspec = _load_fsspec()
-        except ModuleNotFoundError as exc:  # pragma: no cover - optional dependency
-            raise RuntimeError(
-                f"Reading {scheme}:// locations requires optional dependency 'fsspec'"
-            ) from exc
-
-        headers: dict[str, str] = {}
-        try:
-            fs, _token, paths = fsspec.get_fs_token_paths(url)
-            info = fs.info(paths[0])
-            size = info.get("size") or info.get("Size")
-            if size is not None:
-                _ensure_byte_limit(_remote_size_bytes(size), max_bytes=max_bytes, location=url)
-            etag = info.get("etag") or info.get("ETag")
-            modified = (
-                info.get("LastModified")
-                or info.get("last_modified")
-                or info.get("mtime")
-                or info.get("updated")
-            )
-            if etag:
-                headers["ETag"] = str(etag)
-            if modified:
-                headers["Last-Modified"] = str(modified)
-        except Exception:
-            headers = {}
-        with fsspec.open(url, "rb") as handle:
-            data = handle.read(max_bytes + 1)
-        _ensure_byte_limit(len(data), max_bytes=max_bytes, location=url)
-        return data, headers
+            return await asyncio.to_thread(_read_remote_snapshot, url, scheme, max_bytes, cancelled)
+        except asyncio.CancelledError:
+            # An in-flight synchronous read can return later. Never request another chunk.
+            cancelled.set()
+            raise
 
     transport_headers = _strip_internal_headers(dict(config.headers), prefixes=prefixes)
     timeout = aiohttp.ClientTimeout(total=config.timeout_seconds)
@@ -304,6 +392,15 @@ async def read_location_bytes(
         session.get(url, headers=transport_headers) as response,
     ):
         response.raise_for_status()
+        if response.status == 206 or "Content-Range" in response.headers:
+            raise ValueError("fabric_partial_location_response")
+        headers = dict(response.headers)
+        for key in ("ETag", "Last-Modified"):
+            validators = response.headers.getall(key, [])
+            if len(validators) > 1:
+                raise ValueError("fabric_ambiguous_location_validator")
+            if validators:
+                headers[key] = validators[0]
         data = await read_bounded_response_body(
             response,
             connector_id="files.location",
@@ -311,7 +408,7 @@ async def read_location_bytes(
             max_response_bytes=max_bytes,
             max_decompressed_bytes=max_bytes,
         )
-        return data, dict(response.headers)
+        return data, headers
 
 
 def dataframe_from_bytes(

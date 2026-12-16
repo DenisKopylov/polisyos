@@ -7,6 +7,7 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from polisyos.fabric.connectors._event_stream_rows import EventStreamRows
 from polisyos.fabric.connectors.base import (
     BaseConnector,
     ConnectionConfig,
@@ -114,43 +115,41 @@ class EventStreamConnector(BaseConnector[Any]):
             metadata={"stream_url": handle.config.url},
         )
 
+    async def _read_rows(self, handle: ConnectionHandle) -> EventStreamRows:
+        payload, headers = await read_location_bytes(handle.config, prefixes=("X-Stream-",))
+        version = content_version(
+            data=payload,
+            etag=headers.get("ETag"),
+            last_modified=headers.get("Last-Modified"),
+        )
+        return EventStreamRows.from_payload(payload, version)
+
     async def fetch_stream(
         self,
         handle: ConnectionHandle,
         request: FetchRequest,
     ) -> AsyncIterator[DataChunk[Any]]:
         del request
-        payload, _headers = await read_location_bytes(handle.config, prefixes=("X-Stream-",))
+        rows = await self._read_rows(handle)
         chunk_size = self._chunk_size(handle.config)
-        messages: list[dict[str, Any]] = []
-        for line in payload.decode("utf-8").splitlines():
-            raw = line.strip()
-            if not raw:
-                continue
-            message = json.loads(raw)
-            if not isinstance(message, dict):
-                message = {"value": message}
-            messages.append(message)
 
-        for chunk_index in range(0, len(messages), chunk_size):
-            chunk = messages[chunk_index : chunk_index + chunk_size]
+        for chunk_index in range(0, len(rows), chunk_size):
+            chunk = rows[chunk_index : chunk_index + chunk_size]
             yield DataChunk(
                 data=chunk,
                 chunk_index=chunk_index // chunk_size,
                 row_count=len(chunk),
                 bytes_size=len(json.dumps(chunk, sort_keys=True).encode("utf-8")),
                 is_first=chunk_index == 0,
-                is_last=(chunk_index + chunk_size) >= len(messages),
+                is_last=(chunk_index + chunk_size) >= len(rows),
             )
 
     async def fetch(self, handle: ConnectionHandle, request: FetchRequest) -> FetchResult[Any]:
         import pandas as pd
 
         started = time.monotonic()
-        payload, headers = await read_location_bytes(handle.config, prefixes=("X-Stream-",))
-        messages: list[dict[str, Any]] = []
-        async for chunk in self.fetch_stream(handle, request):
-            messages.extend(chunk.data)
+        rows = await self._read_rows(handle)
+        messages = rows
 
         schema_id = make_schema_id(
             self.connector_id,
@@ -180,13 +179,9 @@ class EventStreamConnector(BaseConnector[Any]):
         }
         handle._set_typed_state(_SCHEMA_CACHE_STATE_KEY, {"schema_by_dataset": schema_by_dataset})
 
-        version = content_version(
-            data=payload,
-            etag=headers.get("ETag"),
-            last_modified=headers.get("Last-Modified"),
-        )
+        version = rows.version
         return FetchResult(
-            data=messages,
+            data=rows,
             row_count=len(messages),
             schema_id=schema_id,
             schema_version="1.0.0",
@@ -196,7 +191,7 @@ class EventStreamConnector(BaseConnector[Any]):
             quality_tier=QualityTier.SILVER,
             quality_flags=frozenset({"stream_source"}),
             fetch_duration_ms=round((time.monotonic() - started) * 1000, 2),
-            bytes_transferred=len(payload),
+            bytes_transferred=len(rows.raw_payload),
         )
 
     async def get_dataset_schema(

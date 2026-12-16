@@ -60,6 +60,15 @@ projections. Nested `DataVersion` timestamps use their JSON-mode representation,
 so the request can be hashed, indexed, and reconstructed after the SQLite index is
 reopened without changing its request or query identity.
 
+For direct JSONL fetches, the cache envelope carries an
+`application/x-ndjson` body. Its SHA-256 covers exactly the bytes parsed into
+rows, including input spacing and line endings. A derived result retains the
+source version and has its own `derived_payload_sha256`. Old `stream_source`
+JSON entries without that binding are cache misses and require a fresh read.
+The cache index version stays unchanged. A cancelled object-store read can
+finish its current blocking call. The caller receives no result and must
+start a complete fetch on retry.
+
 ## Depends On / Depended On By
 
 - Depends on: `polisyos.ir.connectors`, `polisyos.core.components`, and the

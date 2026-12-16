@@ -37,11 +37,12 @@ def status_for_authority_profile(
     profile: UniversalAuthorityProfile,
     *,
     blocked: bool,
+    has_candidate: bool,
 ) -> UniversalPolicyGrammarStatus:
     """Return the local grammar status implied by blockers and source classification."""
     if blocked:
         return "blocked"
-    if profile.source_classification.startswith("llm_"):
+    if has_candidate or profile.source_classification.startswith("llm_"):
         return "candidate_unverified"
     return "compiled"
 

@@ -16,6 +16,9 @@ if TYPE_CHECKING:
     from .schema import PolicyGrammarIntent
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_QUALIFIED_RENTERS_RE = re.compile(
+    r"(?<![a-z0-9_])low[-_\s]+income[-_\s]+renters(?![a-z0-9_])", re.IGNORECASE
+)
 _ALL_RESIDENTS_PHRASE_RE = re.compile(r"(?<![a-z0-9_])all\s+residents(?![a-z0-9_])", re.IGNORECASE)
 
 
@@ -28,6 +31,8 @@ class NormalizedPolicyIntent(BaseModel):
 
     intent_id: str = Field(min_length=1)
     tokens: tuple[str, ...] = Field(default=())
+    narrative_tokens: tuple[str, ...] = Field(default=())
+    income_qualified_renters: bool = False
     domain: ProblemDomain | None = None
     intervention_kinds: tuple[str, ...] = Field(default=())
     target_population_terms: tuple[str, ...] = Field(default=())
@@ -98,9 +103,18 @@ def normalise_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
             text_parts.append(intent.candidate.target_population.geography)
 
     tokens = tuple(_TOKEN_RE.findall(" ".join(text_parts).lower().replace("-", "_")))
+    phrase_sources = _narrative_sources(intent)
     normalized = NormalizedPolicyIntent(
         intent_id=intent.intent_id,
         tokens=tokens,
+        income_qualified_renters=any(
+            _QUALIFIED_RENTERS_RE.search(source) for source in phrase_sources
+        ),
+        narrative_tokens=tuple(
+            token
+            for source in phrase_sources
+            for token in _TOKEN_RE.findall(source.lower().replace("-", "_"))
+        ),
         domain=intent.domain or (intent.problem_frame.domain if intent.problem_frame else None),
         intervention_kinds=tuple(_dedupe(intervention_kinds)),
         target_population_terms=tuple(_dedupe(target_population_terms)),
@@ -108,7 +122,6 @@ def normalise_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
         identification_modes=tuple(_dedupe(identification_modes)),
         source_contract_refs=_source_contract_refs(intent),
     )
-    phrase_sources = _all_residents_phrase_sources(intent)
     normalized._has_explicit_all_residents_phrase = any(
         _ALL_RESIDENTS_PHRASE_RE.search(source) is not None for source in phrase_sources
     )
@@ -119,7 +132,7 @@ def normalise_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
     return normalized
 
 
-def _all_residents_phrase_sources(intent: PolicyGrammarIntent) -> tuple[str, ...]:
+def _narrative_sources(intent: PolicyGrammarIntent) -> tuple[str, ...]:
     """Return original free-text parts without joining adjacent contract fields."""
     sources: list[str] = []
     if intent.text and intent.text != _structured_text_projection(intent):

@@ -294,6 +294,7 @@ UniversalPopulationPredicate = Literal[
     "children",
     "firms",
     "msmes",
+    "renters",
     "low_income_renters",
     "workers",
     "patients",

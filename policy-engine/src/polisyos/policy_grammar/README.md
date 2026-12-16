@@ -23,3 +23,17 @@ compilation-only `UniversalPolicyDesignCase`.
 - `facets.py` - controlled facet derivation and reuse evidence.
 - `consumer.py` - downstream fail-closed readers.
 - `artifacts.py` - CAS persistence for compiled cases.
+
+## Target scope
+
+A single explicit intervention uses the same component-local inputs as a joint
+policy. A declared region must resolve to one supported geographic category.
+Empty, opaque or conflicting identifiers leave a blocker with the declarations
+and the next check. The authority level describes the issuer. It cannot fill
+an absent territory. Text-only compilation can propose a geographic category
+from a controlled word, with no authority to validate it.
+
+Renting and satisfying an income test are distinct predicates. A service for
+renters keeps its instrument and categorical target. A declaration of
+`low_income_renters` additionally requires means testing. The source intervention
+and any predicted effects remain proposals until verified by their owners.

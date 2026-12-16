@@ -317,7 +317,7 @@ def test_compile_and_persist_writes_cas_artifact_and_consumer_reads_it(tmp_path)
         store=store,
         intent=PolicyGrammarIntent(
             intent_id="persisted_msme",
-            text="Create a concessional credit programme for MSMEs in 2026.",
+            text="Create a national concessional credit programme for MSMEs in 2026.",
             domain=ProblemDomain.FISCAL,
         ),
         authority_profile=_authority_profile(PolicyLayerLevel.FEDERAL),
@@ -340,7 +340,7 @@ def test_llm_candidate_authority_profile_cannot_satisfy_authority_slots() -> Non
     compiled = PolicyGrammarCompiler().compile(
         intent=PolicyGrammarIntent(
             intent_id="llm_credit",
-            text="Create a concessional credit programme for MSMEs in 2026.",
+            text="Create a national concessional credit programme for MSMEs in 2026.",
             domain=ProblemDomain.FISCAL,
         ),
         authority_profile=UniversalAuthorityProfile(
@@ -358,6 +358,50 @@ def test_llm_candidate_authority_profile_cannot_satisfy_authority_slots() -> Non
     assert "closeout_authority" in compiled.authority_envelope.may_not_use_for
     with pytest.raises(PolicyGrammarConsumerError, match="candidate_unverified"):
         assert_authority_slot_eligible(compiled, "legal_authority")
+
+
+@pytest.mark.parametrize(
+    ("group", "population", "targeting"),
+    [
+        ("renters", "renters", "categorical"),
+        ("low-income renters", "low_income_renters", "means_tested"),
+        ("low income renters", "low_income_renters", "means_tested"),
+    ],
+)
+def test_renter_service_requires_an_explicit_income_condition(
+    group: str,
+    population: str,
+    targeting: str,
+) -> None:
+    case = PolicyGrammarCompiler().compile(
+        intent=PolicyGrammarIntent(
+            intent_id="housing-service",
+            text=f"Provide an annual public service for rural {group} with budget funding.",
+        ),
+        authority_profile=_authority_profile(PolicyLayerLevel.FEDERAL),
+        concept_spine_refs=_concept_spine_refs("housing-service"),
+    )
+    assert case.facets is not None
+    assert case.facets.population_predicate.value == population
+    assert case.facets.targeting_type.value == targeting
+    assert case.facets.instrument_type.value == "service"
+
+
+def test_opaque_problem_id_cannot_declare_territory() -> None:
+    case = PolicyGrammarCompiler().compile(
+        intent=PolicyGrammarIntent(
+            intent_id="unscoped",
+            problem_frame=ProblemFrame(
+                problem_id="national",
+                domain=ProblemDomain.HEALTHCARE,
+                narrative="Provide annual public services to patients with budget funding.",
+            ),
+        ),
+        authority_profile=_authority_profile(PolicyLayerLevel.FEDERAL),
+        concept_spine_refs=_concept_spine_refs("unscoped"),
+    )
+    assert case.status == "blocked"
+    assert case.blockers[0].facet_name == "geography_predicate"
 
 
 def test_authority_profile_rejects_llm_candidate_authoritative_legal_claim() -> None:

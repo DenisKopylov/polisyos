@@ -350,7 +350,9 @@ def test_singleton_v1_wire_keeps_legacy_shape_and_reader(tmp_path: Path) -> None
 
 
 def test_explicit_empty_action_set_cannot_borrow_lexical_actions(tmp_path: Path) -> None:
-    text = "Create a concessional credit programme for MSMEs in 2026 to preserve employment."
+    text = (
+        "Create a national concessional credit programme for MSMEs in 2026 to preserve employment."
+    )
     problem = ProblemFrame(problem_id="shared_problem", domain=ProblemDomain.CUSTOM, narrative=text)
     intent = PolicyGrammarIntent(
         intent_id="action_set_intent", text=text, domain=problem.domain, problem_frame=problem
@@ -501,7 +503,11 @@ def test_unstructured_competing_population_choices_refuse_hybrid_projection(text
         for record in population_records
     )
     assert all(
-        record["rule_ref"].startswith("policyos.policy_grammar.facet_derivation.v1:")
+        record["rule_ref"].startswith(
+            "policyos.policy_grammar.facet_derivation.v2:instrument_type:"
+            if record["facet_name"] == "instrument_type"
+            else "policyos.policy_grammar.facet_derivation.v1:delivery_channel:"
+        )
         for record in records
         if record["facet_name"] != "population_predicate"
     )
@@ -545,7 +551,7 @@ def test_unstructured_all_residents_requires_complete_controlled_match(
     )
     assert (
         case.facets.instrument_type.derivation_rule_ref
-        == "policyos.policy_grammar.facet_derivation.v1:instrument_type"
+        == "policyos.policy_grammar.facet_derivation.v2:instrument_type"
     )
 
 
@@ -654,7 +660,7 @@ def test_structured_all_residents_aliases_remain_explicit(population: str) -> No
     ("text", "facet_name", "value"),
     [
         (
-            "Create a concessional credit programme for MSMEs in 2026 to preserve employment.",
+            "Create a national concessional credit programme for MSMEs in 2026 to preserve employment.",
             "population_predicate",
             "msmes",
         ),
@@ -730,7 +736,7 @@ def test_scalar_v2_cannot_lose_its_only_representation() -> None:
     scalar = _compile(
         PolicyGrammarIntent(
             intent_id="scalar_projection",
-            text="Create annual concessional credit for MSMEs to preserve employment.",
+            text="Create annual national concessional credit for MSMEs to preserve employment.",
         )
     )
     assert scalar.schema_version == "policyos.universal_policy_design_case.v2"
@@ -891,3 +897,268 @@ def test_generic_or_unknown_method_rule_does_not_establish_explicit_origin(rule_
     assert row["value"] == "point_identified"
     assert row["metadata"]["identification_mode_origin"] == "not_established"
     assert identification_mode_origin_for_rule(rule_ref) == "not_established"
+
+
+def _typed_policy_intent(
+    policy_id: str,
+    interventions: list[InterventionSpec],
+    *,
+    narrative: str,
+) -> PolicyGrammarIntent:
+    frame = ProblemFrame(
+        problem_id=f"{policy_id}_problem",
+        domain=ProblemDomain.CUSTOM,
+        narrative=narrative,
+    )
+    policy = PolicySpec(policy_id=policy_id, interventions=interventions)
+    return PolicyGrammarIntent.from_problem_policy(
+        intent_id=policy_id,
+        problem_frame=frame,
+        policy_spec=policy,
+    )
+
+
+def _assert_unestablished_geography(case: UniversalPolicyDesignCase) -> None:
+    assert case.status == "blocked"
+    assert case.facets is None
+    assert case.components == ()
+    blocker = next(
+        blocker for blocker in case.blockers if blocker.facet_name == "geography_predicate"
+    )
+    assert blocker.details["semantic_scope_provenance"] == "not_established"
+
+
+def test_typed_geography_keeps_declared_scope_over_shared_narrative() -> None:
+    scalar = _compile(
+        _typed_policy_intent(
+            "typed_scalar_scope",
+            [
+                _intervention(
+                    "delivery",
+                    kind="service",
+                    population="children",
+                    region="urban",
+                    mode=IdentificationMode.POINT_IDENTIFIED,
+                )
+            ],
+            narrative="The proposal serves rural children across the nation.",
+        )
+    )
+    assert scalar.status == "compiled"
+    assert scalar.facets is not None
+    assert scalar.facets.geography_predicate.value == "urban"
+
+    compound = _compile(
+        _typed_policy_intent(
+            "typed_compound_scope",
+            [
+                _intervention(
+                    "delivery",
+                    kind="service",
+                    population="children",
+                    region="rural",
+                    mode=IdentificationMode.POINT_IDENTIFIED,
+                ),
+                _intervention(
+                    "financing",
+                    kind="credit",
+                    population="msmes",
+                    region="urban",
+                    mode=IdentificationMode.BOUNDS_ONLY,
+                ),
+            ],
+            narrative="Children receive urban services while small businesses receive rural credit.",
+        )
+    )
+    assert compound.status == "compiled"
+    assert {
+        component.component_id: component.facets.geography_predicate.value
+        for component in compound.components
+    } == {"delivery": "rural", "financing": "urban"}
+
+
+@pytest.mark.parametrize(
+    ("regions", "case_id"),
+    [
+        ([], "missing"),
+        (["unknown_region"], "unknown"),
+        (["rural", "urban"], "conflicting"),
+        (["  "], "blank"),
+    ],
+)
+@pytest.mark.parametrize("compound", [False, True], ids=["single", "compound"])
+def test_unestablished_typed_geography_blocks_cas_consumers(
+    regions: list[str], case_id: str, compound: bool, tmp_path: Path
+) -> None:
+    invalid = _intervention(
+        "delivery",
+        kind="service",
+        population="patients",
+        region="rural",
+        mode=IdentificationMode.POINT_IDENTIFIED,
+    ).model_copy(update={"target_region_ids": regions})
+    actions = [invalid]
+    if compound:
+        actions.append(
+            _intervention(
+                "financing",
+                kind="credit",
+                population="msmes",
+                region="national",
+                mode=IdentificationMode.BOUNDS_ONLY,
+            )
+        )
+    intent = _typed_policy_intent(
+        f"unestablished_{case_id}_{'compound' if compound else 'single'}",
+        actions,
+        narrative="Improve access to healthcare and local livelihoods.",
+    )
+    cas_root = tmp_path / "cas"
+    saved = PolicyGrammarCompiler().compile_and_persist(
+        store=FileSystemCAS(cas_root),
+        intent=intent,
+        authority_profile=_authority(),
+        concept_spine_refs=_refs(),
+    )
+    loaded = load_universal_policy_design_case(
+        FileSystemCAS.open_existing_read_only(cas_root), saved.artifact_ref
+    )
+
+    assert loaded == saved.case
+    _assert_unestablished_geography(loaded)
+    with pytest.raises(PolicyGrammarConsumerError, match="blocked"):
+        facet_snapshots_for_obligation_graph(loaded)
+    with pytest.raises(PolicyGrammarConsumerError, match="blocked"):
+        assert_authority_slot_eligible(loaded, "compilation_facets")
+
+
+@pytest.mark.parametrize(
+    "authority_type",
+    [PolicyLayerLevel.FEDERAL, PolicyLayerLevel.LOCAL, PolicyLayerLevel.STATE],
+)
+def test_typed_action_without_region_does_not_infer_it_from_authority(
+    authority_type: PolicyLayerLevel,
+) -> None:
+    intent = _typed_policy_intent(
+        f"regionless_{authority_type.value}",
+        [
+            _intervention(
+                "delivery",
+                kind="service",
+                population="patients",
+                region="rural",
+                mode=IdentificationMode.POINT_IDENTIFIED,
+            ).model_copy(update={"target_region_ids": []})
+        ],
+        narrative="Improve access to healthcare.",
+    )
+    authority = _authority().model_copy(
+        update={
+            "profile_id": f"{authority_type.value}_profile",
+            "authority_type": authority_type,
+        }
+    )
+    case = PolicyGrammarCompiler().compile(
+        intent=intent,
+        authority_profile=authority,
+        concept_spine_refs=_refs(),
+    )
+
+    _assert_unestablished_geography(case)
+
+
+@pytest.mark.parametrize(
+    ("population", "expected_population", "expected_targeting"),
+    [
+        ("renters", "renters", "categorical"),
+        ("low_income_renters", "low_income_renters", "means_tested"),
+    ],
+)
+def test_typed_renters_and_means_tested_renters_remain_distinct(
+    population: str, expected_population: str, expected_targeting: str
+) -> None:
+    case = _compile(
+        _typed_policy_intent(
+            f"service_{population}",
+            [
+                _intervention(
+                    "delivery",
+                    kind="service",
+                    population=population,
+                    region="urban",
+                    mode=IdentificationMode.POINT_IDENTIFIED,
+                )
+            ],
+            narrative="A separate rent subsidy is outside this service.",
+        )
+    )
+
+    assert case.status == "compiled"
+    assert case.facets is not None
+    assert case.facets.instrument_type.value == "service"
+    assert case.facets.targeting_type.value == expected_targeting
+    assert case.facets.population_predicate.value == expected_population
+
+
+def test_shared_means_tested_renter_context_does_not_change_children_component() -> None:
+    intent = _intent()
+    assert intent.problem_frame is not None
+    intent = intent.model_copy(
+        update={
+            "problem_frame": intent.problem_frame.model_copy(
+                update={
+                    "narrative": (
+                        "Use a means-tested housing subsidy for low-income urban renters."
+                    )
+                }
+            )
+        }
+    )
+    case = _compile(intent)
+    components = {component.component_id: component.facets for component in case.components}
+
+    assert components["delivery"].instrument_type.value == "service"
+    assert components["delivery"].targeting_type.value == "categorical"
+    assert components["delivery"].population_predicate.value == "children"
+    assert components["delivery"].geography_predicate.value == "rural"
+
+
+def test_deterministic_profile_cannot_admit_candidate_geography(tmp_path: Path) -> None:
+    from polisyos.ir.trinity import ModelSpec, TrinityBundle
+    from polisyos.scientist.policy_design import PolicyCandidateSchema, TargetPopulationSpec
+
+    source = _intent()
+    assert source.problem_frame is not None and source.policy_spec is not None
+    proposal = PolicyCandidateSchema(
+        candidate_id="service_candidate",
+        trinity_bundle=TrinityBundle(
+            problem_frame=source.problem_frame,
+            policy_spec=source.policy_spec,
+            model_spec=ModelSpec(model_id="example", data_snapshot_ref="sha256:" + "7" * 64),
+        ),
+        target_population=TargetPopulationSpec(
+            population_id="renters",
+            description="Renters",
+            geography="urban",
+        ),
+    )
+    intent = PolicyGrammarIntent(
+        intent_id="candidate_geo",
+        text="Offer an annual public service to renters with budget funding.",
+        candidate=proposal,
+    )
+    saved = PolicyGrammarCompiler().compile_and_persist(
+        store=FileSystemCAS(tmp_path),
+        intent=intent,
+        authority_profile=_authority(),
+        concept_spine_refs=_refs(),
+    )
+    read = load_universal_policy_design_case(
+        FileSystemCAS.open_existing_read_only(tmp_path), saved.artifact_ref
+    )
+    assert read.status == "candidate_unverified" and read.source_intent_sha256
+    assert read.facets and read.facets.geography_predicate.value == "urban"
+    with pytest.raises(PolicyGrammarConsumerError, match="candidate_unverified"):
+        assert_authority_slot_eligible(read, "compilation_facets")
+    with pytest.raises(PolicyGrammarConsumerError, match="candidate_unverified"):
+        facet_snapshots_for_obligation_graph(read)

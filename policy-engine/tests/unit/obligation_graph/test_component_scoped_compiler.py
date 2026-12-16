@@ -247,7 +247,9 @@ def test_legacy_facets_keep_default_bundle_wire_without_component_fields() -> No
 def test_v1_bridge_carries_selected_case_refs_and_relevant_grammar_limitations() -> None:
     intent = PolicyGrammarIntent(
         intent_id="v1-warning-transport",
-        text=("Create a concessional credit programme for MSMEs in 2026 to preserve employment."),
+        text=(
+            "Create a national concessional credit programme for MSMEs in 2026 to preserve employment."
+        ),
     )
     case = PolicyGrammarCompiler().compile(
         intent=intent,

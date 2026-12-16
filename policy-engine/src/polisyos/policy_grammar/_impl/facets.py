@@ -59,6 +59,9 @@ FACET_NAMES: tuple[UniversalPolicyFacetName, ...] = (
 )
 _FACET_RULE_VERSION = "policyos.policy_grammar.facet_derivation.v1"
 _POPULATION_FACET_RULE_VERSION = "policyos.policy_grammar.facet_derivation.v2:population_predicate"
+_GEOGRAPHY_RULE = "policyos.policy_grammar.facet_derivation.v2:geography_predicate"
+_INSTRUMENT_RULE = "policyos.policy_grammar.facet_derivation.v2:instrument_type"
+_RENTER_RULE = "policyos.policy_grammar.facet_derivation.v3:population_predicate"
 _IR_OUTCOME_REF = "polisyos.ir.governance.problem_frame.NormativeOutcomeChannel"
 _IR_AUTHORITY_REF = "polisyos.ir.governance.policy_composition.PolicyLayerLevel"
 _IR_METHOD_REF = "polisyos.ir.observation.contracts.IdentificationMode"
@@ -68,7 +71,7 @@ _CANDIDATE_REF = "polisyos.scientist.policy_design.schema.PolicyCandidateSchema"
 _CRITIC_REF = "polisyos.scientist.policy_design.critic.ConstraintCritic"
 _CHALLENGE_REF = "polisyos.scientist.evals.challenge_factory.ChallengeClass"
 _INSTRUMENT_RULES: tuple[tuple[UniversalPolicyInstrumentType, tuple[str, ...]], ...] = (
-    ("subsidy", ("subsidy", "voucher", "rent")),
+    ("subsidy", ("subsidy", "voucher")),
     ("service", ("service", "clinic", "vaccination", "vaccine")),
     ("credit", ("credit", "loan", "guarantee", "msme")),
     ("tax", ("tax",)),
@@ -94,7 +97,8 @@ _POPULATION_RULES: tuple[
     tuple[UniversalPopulationPredicate, tuple[str, ...], tuple[str, ...]], ...
 ] = (
     ("msmes", ("msme", "msmes"), ()),
-    ("low_income_renters", ("low_income", "renters"), ("low_income",)),
+    ("low_income_renters", ("low_income_renters",), ()),
+    ("renters", ("renters",), ()),
     ("children", ("children",), ()),
     ("patients", ("patients",), ()),
     ("students", ("students",), ()),
@@ -193,19 +197,40 @@ def derive_facets(
     funding = _funding_channel(normalized)
     risk = _risk_facet(normalized)
     population = _population_predicate(normalized)
-    geography = _geography_predicate(normalized, authority_type)
+    geography = _geography_predicate(normalized)
     time_predicate = _time_predicate(normalized)
     method_need, method_rule_ref = _method_need(normalized)
-    if None in {
-        instrument,
-        targeting,
-        delivery,
-        funding,
-        risk,
-        population,
-        geography,
-        time_predicate,
-    }:
+    if geography is None and (normalized.intervention_kinds or population is not None):
+        return FacetDerivationResult(
+            facets=None,
+            blockers=(
+                UniversalPolicyGrammarBlocker(
+                    code="policy_grammar_geography_not_established",
+                    message=(
+                        "Declare one supported territory for the action or split its "
+                        "scopes into explicit components before compiling obligations."
+                    ),
+                    facet_name="geography_predicate",
+                    pattern_refs=("P05", "P10", "P37"),
+                    missing_capability_label="verification_missing",
+                    details={
+                        "semantic_scope_provenance": "not_established",
+                        "declared_regions": list(normalized.target_region_terms),
+                        "derivation_rule_ref": _GEOGRAPHY_RULE,
+                    },
+                ),
+            ),
+        )
+    if (
+        instrument is None
+        or targeting is None
+        or delivery is None
+        or funding is None
+        or risk is None
+        or population is None
+        or geography is None
+        or time_predicate is None
+    ):
         return FacetDerivationResult(
             facets=None,
             blockers=(
@@ -224,7 +249,7 @@ def derive_facets(
                 value=instrument,
                 concept_spine_refs=concept_spine_refs.refs_for("instrument_type"),
                 source_vocabulary_refs=(_POLICY_SPEC_REF, _CANDIDATE_REF),
-                derivation_rule_ref=f"{_FACET_RULE_VERSION}:instrument_type",
+                derivation_rule_ref=_INSTRUMENT_RULE,
             ),
             targeting_type=UniversalPolicyTargetingTypeFacet(
                 value=targeting,
@@ -272,13 +297,13 @@ def derive_facets(
                 value=population,
                 concept_spine_refs=concept_spine_refs.refs_for("population_predicate"),
                 source_vocabulary_refs=(_POLICY_SPEC_REF, _CANDIDATE_REF),
-                derivation_rule_ref=_facet_derivation_rule_ref("population_predicate"),
+                derivation_rule_ref=_population_rule_ref(population),
             ),
             geography_predicate=UniversalPolicyGeographyPredicateFacet(
                 value=geography,
                 concept_spine_refs=concept_spine_refs.refs_for("geography_predicate"),
-                source_vocabulary_refs=(_POLICY_SPEC_REF, _IR_TEMPORAL_REF),
-                derivation_rule_ref=f"{_FACET_RULE_VERSION}:geography_predicate",
+                source_vocabulary_refs=(_POLICY_SPEC_REF, _CANDIDATE_REF),
+                derivation_rule_ref=_GEOGRAPHY_RULE,
             ),
             time_predicate=UniversalPolicyTimePredicateFacet(
                 value=time_predicate,
@@ -301,7 +326,15 @@ def _instrument_type(normalized: NormalizedPolicyIntent) -> UniversalPolicyInstr
 
 
 def _targeting_type(normalized: NormalizedPolicyIntent) -> UniversalPolicyTargetingType | None:
-    if normalized.has_any("means_tested", "low_income", "poverty"):
+    if normalized.intervention_kinds:
+        target = _population_predicate(normalized)
+        if target == "renters":
+            return "categorical"
+        if target == "low_income_renters":
+            return "means_tested"
+    if normalized.income_qualified_renters or normalized.has_any(
+        "means_tested", "low_income", "poverty"
+    ):
         return "means_tested"
     if normalized.has_any("msme", "msmes", "children", "renters", "patients", "students"):
         return "categorical"
@@ -380,10 +413,22 @@ def _population_predicate(
 
 def _population_match_terms(
     normalized: NormalizedPolicyIntent,
-    value: UniversalPopulationPredicate,
+    value: str,
     terms: tuple[str, ...],
 ) -> tuple[str, ...]:
     """Match a population without promoting ambiguous universal qualifiers."""
+    if normalized.intervention_kinds and value != "all_residents":
+        for declared in normalized.target_population_terms:
+            name = "_".join(declared.casefold().replace("-", " ").split())
+            if name == value or (name == "msme" and value == "msmes"):
+                return (name,)
+        return ()
+    if value in {"renters", "low_income_renters"}:
+        tokens = normalized.narrative_tokens
+        qualified = normalized.income_qualified_renters
+        if value == "low_income_renters":
+            return ("low_income_renters",) if qualified else ()
+        return ("renters",) if "renters" in tokens and not qualified else ()
     if value != "all_residents":
         return tuple(term for term in terms if normalized.has_any(term))
 
@@ -433,7 +478,7 @@ def _selector_disclosures(
             {
                 "facet_name": facet_name,
                 "candidate_value": value,
-                "matched_terms": matched_terms,
+                "matched_terms": [*matched_terms],
                 "rule_ref": _facet_selector_rule_ref(facet_name, value),
                 "evidence_role": role,
             }
@@ -441,15 +486,19 @@ def _selector_disclosures(
     return tuple(disclosures)
 
 
-def _facet_derivation_rule_ref(facet_name: UniversalPolicyFacetName) -> str:
-    if facet_name == "population_predicate":
-        return _POPULATION_FACET_RULE_VERSION
-    return f"{_FACET_RULE_VERSION}:{facet_name}"
+def _population_rule_ref(value: str) -> str:
+    return (
+        _RENTER_RULE
+        if value in {"renters", "low_income_renters"}
+        else _POPULATION_FACET_RULE_VERSION
+    )
 
 
 def _facet_selector_rule_ref(facet_name: str, value: str) -> str:
     if facet_name == "population_predicate":
-        return f"{_POPULATION_FACET_RULE_VERSION}:{value}"
+        return f"{_population_rule_ref(value)}:{value}"
+    if facet_name == "instrument_type":
+        return f"{_INSTRUMENT_RULE}:{value}"
     return f"{_FACET_RULE_VERSION}:{facet_name}:{value}"
 
 
@@ -485,28 +534,54 @@ def _ambiguity_warnings(
     return tuple(warnings)
 
 
-def _geography_predicate(
-    normalized: NormalizedPolicyIntent,
-    authority_type: PolicyLayerLevel,
-) -> UniversalGeographyPredicate | None:
-    if normalized.has_any("rural"):
-        return "rural"
-    if normalized.has_any("urban"):
-        return "urban"
-    if normalized.has_any("municipal", "city"):
-        return "municipal"
-    if normalized.has_any("oblast", "region", "regions", "northern", "state"):
-        return "state_or_region"
-    if normalized.has_any("displaced", "displacement"):
+_REGION_ALIASES: dict[str, UniversalGeographyPredicate] = {
+    "rural": "rural",
+    "rural_regions": "rural",
+    "urban": "urban",
+    "urban_regions": "urban",
+    "municipal": "municipal",
+    "city": "municipal",
+    "state_or_region": "state_or_region",
+    "oblast": "state_or_region",
+    "region": "state_or_region",
+    "regions": "state_or_region",
+    "state": "state_or_region",
+    "displacement_affected": "displacement_affected",
+    "national": "national",
+}
+
+
+def _geography_predicate(normalized: NormalizedPolicyIntent) -> UniversalGeographyPredicate | None:
+    """Keep jurisdiction, geographic scope and narrative hints separate."""
+    if (
+        normalized.intervention_kinds
+        or normalized.target_population_terms
+        or normalized.target_region_terms
+    ):
+        declarations = {
+            _REGION_ALIASES.get(term.strip().casefold()) for term in normalized.target_region_terms
+        }
+        return declarations.pop() if len(declarations) == 1 else None
+
+    # Text-only profiles support compilation hints, never issuer-derived scope.
+    if len({"rural", "urban", "national"}.intersection(normalized.narrative_tokens)) > 1:
+        return None
+    for token in (
+        "rural",
+        "urban",
+        "municipal",
+        "city",
+        "oblast",
+        "region",
+        "regions",
+        "state",
+        "national",
+        "displacement_affected",
+    ):
+        if token in normalized.narrative_tokens:
+            return _REGION_ALIASES[token]
+    if {"displaced", "displacement"}.intersection(normalized.narrative_tokens):
         return "displacement_affected"
-    if normalized.has_any("national", "federal"):
-        return "national"
-    if authority_type is PolicyLayerLevel.FEDERAL:
-        return "national"
-    if authority_type is PolicyLayerLevel.LOCAL:
-        return "municipal"
-    if authority_type is PolicyLayerLevel.STATE:
-        return "state_or_region"
     return None
 
 

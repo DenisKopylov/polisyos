@@ -20,6 +20,8 @@ def require_compiled_universal_policy_design_case(
     """Return a case only when W6.A facets are present and consumer-safe."""
     if case.status == "blocked":
         raise PolicyGrammarConsumerError("universal policy design case is blocked")
+    if case.status == "candidate_unverified":
+        raise PolicyGrammarConsumerError("candidate_unverified case cannot feed obligations")
     if case.facets is None and not case.components:
         raise PolicyGrammarConsumerError("universal policy design case has no compiled facets")
     return case
@@ -140,10 +142,7 @@ def assert_authority_slot_eligible(
     purpose: UniversalPolicyAuthorityPurpose,
 ) -> UniversalPolicyDesignCase:
     """Fail closed when a compiled case is read as unsupported authority."""
-    if case.status == "candidate_unverified":
-        raise PolicyGrammarConsumerError(
-            f"candidate_unverified case cannot satisfy {purpose} authority"
-        )
+    require_compiled_universal_policy_design_case(case)
     if purpose in case.authority_envelope.may_not_use_for:
         raise PolicyGrammarConsumerError(f"case may_not_use_for {purpose}")
     if purpose not in case.authority_envelope.authoritative_for:

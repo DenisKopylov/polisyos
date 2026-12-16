@@ -46,7 +46,11 @@ class PolicyGrammarCompiler:
                 authority_profile=authority_profile,
                 concept_spine_refs=concept_spine_refs,
             )
-        normalized = normalise_intent(intent)
+        normalized = (
+            normalise_component_intent(intent, intervention=intent.policy_spec.interventions[0])
+            if intent.policy_spec is not None
+            else normalise_intent(intent)
+        )
         envelope = bind_authority_profile(authority_profile)
         derivation = derive_facets(
             normalized=normalized,
@@ -56,6 +60,7 @@ class PolicyGrammarCompiler:
         status = status_for_authority_profile(
             authority_profile,
             blocked=any(blocker.severity == "blocked" for blocker in derivation.blockers),
+            has_candidate=intent.candidate is not None,
         )
         case_id = _case_id(
             intent_id=intent.intent_id,
@@ -67,7 +72,15 @@ class PolicyGrammarCompiler:
             "policyos.universal_policy_design_case.v2",
         ] = "policyos.universal_policy_design_case.v1"
         source_fields: dict[str, str] = {}
-        if any("details" in blocker.model_fields_set for blocker in derivation.blockers):
+        if (
+            intent.candidate is not None
+            or (intent.policy_spec is not None and (intent.text or intent.problem_frame))
+            or (
+                derivation.facets is not None
+                and derivation.facets.population_predicate.value == "renters"
+            )
+            or any("details" in blocker.model_fields_set for blocker in derivation.blockers)
+        ):
             schema_version = "policyos.universal_policy_design_case.v2"
             case_id, source_intent_sha256 = _extended_case_identity(
                 intent=intent,
@@ -209,7 +222,9 @@ class PolicyGrammarCompiler:
         blocked = any(blocker.severity == "blocked" for blocker in blockers)
         if blocked:
             components.clear()
-        status = status_for_authority_profile(authority_profile, blocked=blocked)
+        status = status_for_authority_profile(
+            authority_profile, blocked=blocked, has_candidate=intent.candidate is not None
+        )
         case_id, source_intent_sha256 = _extended_case_identity(
             intent=intent,
             authority_profile=authority_profile,

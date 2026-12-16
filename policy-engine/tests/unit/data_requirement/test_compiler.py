@@ -2064,7 +2064,7 @@ def test_obligation_basis_compiler_preserves_inputs_and_candidate_status() -> No
     compiler = DataRequirementCompiler()
     intent = PolicyGrammarIntent(
         intent_id="runtime-constraint-stage",
-        text="Create a concessional credit programme for MSMEs in 2026.",
+        text="Create a national concessional credit programme for MSMEs in 2026.",
         domain=ProblemDomain.FISCAL,
     )
     profile = UniversalAuthorityProfile(
@@ -2114,6 +2114,40 @@ def test_obligation_basis_compiler_preserves_inputs_and_candidate_status() -> No
     assert admitted.obligation_graph.run_id == "runtime-constraint-stage"
     assert admitted.obligation_graph.generated_at == NOW
     assert admitted.obligation_graph.facets
+
+
+@pytest.mark.parametrize(
+    "level", [PolicyLayerLevel.FEDERAL, PolicyLayerLevel.STATE, PolicyLayerLevel.LOCAL]
+)
+@pytest.mark.parametrize(
+    "scope",
+    ["", " in an unknown_region", " for international partners", " with rural and national scope"],
+)
+def test_missing_scope_never_inherits_authority_jurisdiction(
+    level: PolicyLayerLevel, scope: str
+) -> None:
+    intent = PolicyGrammarIntent(
+        intent_id="unscoped-credit",
+        text=f"Create a concessional credit programme for MSMEs in 2026{scope}.",
+        domain=ProblemDomain.FISCAL,
+    )
+    result = DataRequirementCompiler().compile_obligation_basis(
+        intent=intent,
+        authority_profile=UniversalAuthorityProfile(profile_id="admin", authority_type=level),
+        concept_spine_refs=PolicyGrammarConceptSpineRefs(
+            concept_spine_ref="cas://concept-spine/unscoped",
+            jurisdiction_spine_ref="cas://jurisdiction/unscoped",
+            canonical_concept_refs=("concept://unscoped",),
+        ),
+        run_id="unscoped-credit",
+        generated_at=NOW,
+        intent_text=intent.text,
+    )
+
+    assert result.case.status == "blocked"
+    assert result.case.blockers[0].facet_name == "geography_predicate"
+    assert result.case.blockers[0].details["semantic_scope_provenance"] == "not_established"
+    assert result.facets is None and result.rule_catalog is None and result.obligation_graph is None
 
 
 def test_legacy_scenario_fallback_preserves_scope_profile_declaration(
@@ -3734,3 +3768,36 @@ def test_world_slot_receiver_reconciles_calendar_scope_after_valid_rehash(
     )
     assert bool(matches) is compatible
     assert rebound.candidate_discovery.satisfies_claim_evidence is False
+
+
+@pytest.mark.parametrize("group", ["renters", "low_income_renters"])
+def test_service_target_reaches_data_compiler_without_inventing_income_rules(group: str) -> None:
+    compiler = DataRequirementCompiler()
+    profile = UniversalAuthorityProfile(profile_id="service", authority_type=PolicyLayerLevel.LOCAL)
+    intent = PolicyGrammarIntent(
+        intent_id="service",
+        text=f"Provide annual public service to urban {group} with budget funding.",
+    )
+    basis = compiler.compile_obligation_basis(
+        intent=intent,
+        authority_profile=profile,
+        concept_spine_refs=PolicyGrammarConceptSpineRefs(
+            concept_spine_ref="cas://concept-spine/service",
+            jurisdiction_spine_ref="cas://jurisdiction/service",
+            canonical_concept_refs=("concept://service",),
+        ),
+        run_id="service",
+        generated_at=NOW,
+        intent_text=intent.text,
+    )
+    assert basis.facets and basis.obligation_graph
+    assert {row["scope"] for row in basis.facets} == {f"{group}:urban"}
+    assert {row.scope for row in basis.obligation_graph.facets} == {f"{group}:urban"}
+    report = compiler.compile_for_claim_ledger(
+        run_id="service",
+        claim_ledger={"claims": []},
+        facet_snapshots=basis.facets,
+    )
+    proposals = report.metadata["candidate_construct_proposals"]
+    assert ("housing_rent_burden" in proposals) is (group == "low_income_renters")
+    assert not report.specs

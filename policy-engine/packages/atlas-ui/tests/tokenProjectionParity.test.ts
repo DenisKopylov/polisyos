@@ -196,6 +196,28 @@ describe("DTCG token projection parity", () => {
     });
   });
 
+  it("isolates the revision for native printing only while the print article is mounted", () => {
+    const page = document.implementation.createHTMLDocument();
+    const workspace = page.createElement("main");
+    const edition = page.createElement("article");
+    edition.dataset.policyRevisionPrint = "true";
+    const hidden = () =>
+      Array.from(
+        page.querySelectorAll(
+          printModeDescriptors.export.hideSelectors.join(", "),
+        ),
+      );
+
+    page.body.append(workspace);
+    expect(hidden()).toEqual([]);
+    workspace.append(edition);
+    expect(hidden()).toEqual([]);
+    page.body.append(edition);
+    expect(hidden()).toEqual([workspace]);
+    edition.remove();
+    expect(hidden()).toEqual([]);
+  });
+
   it("projects print tokens and export behavior", () => {
     expect(printModeDescriptors.export).toMatchObject({
       mediaQuery: "print",

@@ -26,6 +26,13 @@ from polisyos.scientist.methods.search.transfer_context import (
     TransferTenantScopeStatus,
     anonymize_tenant_id,
 )
+from polisyos.scientist.policy_design.objectives import (
+    ConstraintStatus,
+    ObjectiveChannelValue,
+    ObjectiveDirection,
+    ObjectiveKind,
+    PolicyEvaluationVector,
+)
 
 from .test_objective_availability import _runtime_vector
 
@@ -112,6 +119,171 @@ def _assert_required_nullable_fields_are_serialized(
                         serialized[index],
                         path=f"{field_path}[{index}]",
                     )
+
+
+def _evaluation_with_risk_constraint(
+    candidate_id: str,
+    *,
+    risk: float,
+    threshold: float,
+    status: ConstraintStatus | None,
+    claimed_feasible: bool,
+) -> tuple[str, dict[str, str], PolicyEvaluationVector]:
+    subject = {"candidate_id": candidate_id}
+    candidate_hash = policy_candidate_hash(subject)
+    vector, _ = _runtime_vector(values={"policy_value": 1.0})
+    risk_channel = ObjectiveChannelValue(
+        name="risk_limit",
+        kind=ObjectiveKind.HARD_CONSTRAINT,
+        value=risk,
+        direction=ObjectiveDirection.MINIMIZE,
+        threshold=threshold,
+        status=status,
+        source="risk_model",
+    )
+    evaluation = vector.model_copy(
+        update={
+            "candidate_id": candidate_id,
+            "hard_constraints": {"risk_limit": risk_channel},
+            "feasible": claimed_feasible,
+            "blocking_reasons": [],
+            "metadata": {**vector.metadata, "candidate_hash": candidate_hash},
+        }
+    )
+    return candidate_hash, subject, evaluation
+
+
+@pytest.mark.parametrize("claimed_feasible", [True, False])
+@pytest.mark.parametrize(
+    ("risk", "status", "expected_feasible"),
+    [
+        (40.0, ConstraintStatus.FEASIBLE, True),
+        (65.0, ConstraintStatus.NEAR_BINDING, True),
+        (96.0, ConstraintStatus.VIOLATED, False),
+    ],
+)
+def test_policy_vector_reconciles_threshold_status_and_feasible_marker(
+    claimed_feasible: bool,
+    risk: float,
+    status: ConstraintStatus,
+    expected_feasible: bool,
+) -> None:
+    _, _, supplied = _evaluation_with_risk_constraint(
+        "risk-candidate",
+        risk=risk,
+        threshold=65.0,
+        status=status,
+        claimed_feasible=claimed_feasible,
+    )
+
+    reopened = PolicyEvaluationVector.model_validate(supplied.model_dump(mode="python"))
+
+    assert reopened.constraints_admissible == (claimed_feasible and expected_feasible)
+    if risk > 65.0:
+        assert (
+            "hard_constraint_threshold_violated:risk_limit" in reopened.admission_blocking_reasons
+        )
+    if not claimed_feasible and risk <= 65.0:
+        assert "feasibility_declared_false" in reopened.admission_blocking_reasons
+
+
+def test_policy_vector_fails_closed_for_unknown_status_and_changed_threshold() -> None:
+    _, _, unknown = _evaluation_with_risk_constraint(
+        "unknown-risk-status",
+        risk=64.0,
+        threshold=65.0,
+        status=None,
+        claimed_feasible=True,
+    )
+    unknown_reopened = PolicyEvaluationVector.model_validate(unknown.model_dump(mode="python"))
+    assert not unknown_reopened.constraints_admissible
+    assert "hard_constraint_status_unestablished:risk_limit" in (
+        unknown_reopened.admission_blocking_reasons
+    )
+
+    _, _, stale_status = _evaluation_with_risk_constraint(
+        "changed-risk-threshold",
+        risk=96.0,
+        threshold=96.0,
+        status=ConstraintStatus.VIOLATED,
+        claimed_feasible=True,
+    )
+    stale_reopened = PolicyEvaluationVector.model_validate(stale_status.model_dump(mode="python"))
+    assert not stale_reopened.constraints_admissible
+    assert "hard_constraint_status_threshold_conflict:risk_limit" in (
+        stale_reopened.admission_blocking_reasons
+    )
+
+    stale_positive, _, stale_positive_evaluation = _evaluation_with_risk_constraint(
+        "threshold-violation-with-positive-status",
+        risk=96.0,
+        threshold=65.0,
+        status=ConstraintStatus.FEASIBLE,
+        claimed_feasible=True,
+    )
+    assert stale_positive
+    stale_positive_reopened = PolicyEvaluationVector.model_validate(
+        stale_positive_evaluation.model_dump(mode="python")
+    )
+    assert not stale_positive_reopened.constraints_admissible
+    assert "hard_constraint_status_threshold_conflict:risk_limit" in (
+        stale_positive_reopened.admission_blocking_reasons
+    )
+
+
+@pytest.mark.parametrize("stored_feasible", [True, False])
+@pytest.mark.parametrize("stored_status", [ConstraintStatus.VIOLATED, ConstraintStatus.FEASIBLE])
+def test_registry_reopens_conflicting_feasible_snapshot_without_losing_valid_candidate(
+    tmp_path: Path,
+    stored_feasible: bool,
+    stored_status: ConstraintStatus,
+) -> None:
+    root = tmp_path / "pareto"
+    context = TransferContext(task_family="policy", domain="fiscal", run_id="risk-run")
+    registry = ParetoRegistry(root=root)
+    valid_hash = _write_diagnostic_candidate(registry, context, "risk-valid", 2.0)
+    risk_hash, subject, risk_evaluation = _evaluation_with_risk_constraint(
+        "risk-invalid",
+        risk=96.0,
+        threshold=65.0,
+        status=ConstraintStatus.VIOLATED,
+        claimed_feasible=True,
+    )
+    registry.update(
+        "risk-run",
+        candidate_hash=risk_hash,
+        evaluation=risk_evaluation,
+        seed_payload=subject,
+        transfer_context=context,
+    )
+
+    path = registry._snapshot_path("risk-run")
+    legacy = json.loads(path.read_text(encoding="utf-8"))
+    legacy_evaluation = legacy["entries"][risk_hash]["evaluation"]
+    legacy_evaluation["feasible"] = stored_feasible
+    legacy_evaluation["hard_constraints"]["risk_limit"]["status"] = stored_status.value
+    legacy_evaluation["blocking_reasons"] = []
+    legacy["frontiers"][ParetoView.GLOBAL_FEASIBLE.value] = [valid_hash, risk_hash]
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    reopened = ParetoRegistry(root=root).get_snapshot("risk-run", transfer_context=context)
+    persisted_risk = reopened.entries[risk_hash].evaluation
+    assert reopened.entries[risk_hash].seed_payload == subject
+    assert persisted_risk.hard_constraints["risk_limit"].status is stored_status
+    assert not persisted_risk.constraints_admissible
+    assert "hard_constraint_threshold_violated:risk_limit" in (
+        persisted_risk.admission_blocking_reasons
+    )
+    assert persisted_risk.hard_constraints["risk_limit"].source == "risk_model"
+    assert reopened.frontiers[ParetoView.GLOBAL_FEASIBLE.value] == [valid_hash]
+    voi = ParetoRegistry(root=root).to_voi_snapshot("risk-run", transfer_context=context)
+    assert risk_hash not in voi.dominated_candidate_hashes
+    assert voi.position_for(risk_hash) == "unknown"
+
+    target = TransferContext(task_family="policy", domain="fiscal", run_id="target-run")
+    bundle = ParetoRegistry(root=root).get_seed_bundle(target)
+    assert [entry.candidate_hash for entry in bundle.entries] == [valid_hash]
+    assert all(entry.candidate_hash != risk_hash for entry in bundle.entries)
 
 
 def test_registry_recomputes_distinct_tied_entries_with_a_shared_ref(tmp_path: Path) -> None:

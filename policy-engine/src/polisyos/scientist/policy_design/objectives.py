@@ -115,6 +115,65 @@ class ObjectiveChannelValue(BaseModel):
         return self.threshold - self.value
 
 
+def _hard_constraint_admission_blockers(hard_constraints: object) -> tuple[str, ...]:
+    """Reconcile hard-constraint status with its value and declared threshold."""
+    if not isinstance(hard_constraints, Mapping):
+        return ()
+
+    blockers: set[str] = set()
+    for name, channel in hard_constraints.items():
+        if not isinstance(name, str) or not name:
+            continue
+        if isinstance(channel, Mapping):
+            status = channel.get("status")
+            value = channel.get("value")
+            threshold = channel.get("threshold")
+            direction = channel.get("direction")
+        else:
+            status = getattr(channel, "status", None)
+            value = getattr(channel, "value", None)
+            threshold = getattr(channel, "threshold", None)
+            direction = getattr(channel, "direction", None)
+
+        status_value = getattr(status, "value", status)
+        direction_value = getattr(direction, "value", direction)
+        if status_value is None or status_value == ConstraintStatus.NOT_ASSESSED.value:
+            blockers.add(f"hard_constraint_status_unestablished:{name}")
+        elif status_value == ConstraintStatus.VIOLATED.value:
+            blockers.add(f"hard_constraint_violated:{name}")
+
+        if threshold is None:
+            continue
+        try:
+            numeric_value = float(value)
+            numeric_threshold = float(threshold)
+        except (TypeError, ValueError, OverflowError):
+            blockers.add(f"hard_constraint_threshold_unverifiable:{name}")
+            continue
+        if not math.isfinite(numeric_value) or not math.isfinite(numeric_threshold):
+            blockers.add(f"hard_constraint_threshold_unverifiable:{name}")
+            continue
+
+        if direction_value == ObjectiveDirection.MINIMIZE.value:
+            threshold_violated = numeric_value > numeric_threshold
+        elif direction_value == ObjectiveDirection.MAXIMIZE.value:
+            threshold_violated = numeric_value < numeric_threshold
+        else:
+            continue
+
+        if threshold_violated:
+            blockers.add(f"hard_constraint_threshold_violated:{name}")
+            if status_value in {
+                ConstraintStatus.FEASIBLE.value,
+                ConstraintStatus.NEAR_BINDING.value,
+            }:
+                blockers.add(f"hard_constraint_status_threshold_conflict:{name}")
+        elif status_value == ConstraintStatus.VIOLATED.value:
+            blockers.add(f"hard_constraint_status_threshold_conflict:{name}")
+
+    return tuple(sorted(blockers))
+
+
 class PolicyEvaluationBundle(BaseModel):
     """Canonical typed inputs for policy objective extraction."""
 
@@ -152,13 +211,46 @@ class PolicyEvaluationVector(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def require_absent_method_metric_field_when_empty(cls, value: Any) -> Any:
-        """Encode no method metrics by field absence; reject null and empty carriers."""
-        if isinstance(value, Mapping) and "method_metric_observations" in value:
+    def reconcile_admission_and_method_metric_presence(cls, value: Any) -> Any:
+        """Normalize admission from hard constraints and reject empty metric carriers."""
+        if not isinstance(value, Mapping):
+            return value
+        if "method_metric_observations" in value:
             observations = value["method_metric_observations"]
             if observations is None or observations == () or observations == []:
                 raise ValueError("method_metric_observations_must_be_nonempty_or_absent")
-        return value
+
+        payload = dict(value)
+        raw_reasons = payload.get("blocking_reasons", [])
+        reasons_are_valid = isinstance(raw_reasons, (list, tuple)) and all(
+            isinstance(reason, str) for reason in raw_reasons
+        )
+        reasons = set(raw_reasons) if reasons_are_valid else set()
+        reasons.update(_hard_constraint_admission_blockers(payload.get("hard_constraints", {})))
+        declared_feasible = payload.get("feasible", True)
+        if declared_feasible is False and not reasons:
+            reasons.add("feasibility_declared_false")
+        if reasons:
+            payload["feasible"] = False
+            if reasons_are_valid:
+                payload["blocking_reasons"] = sorted(reasons)
+        elif reasons_are_valid and "blocking_reasons" in payload:
+            payload["blocking_reasons"] = sorted(reasons)
+        return payload
+
+    @property
+    def admission_blocking_reasons(self) -> tuple[str, ...]:
+        """Return the reasons this vector cannot enter a feasible search view."""
+        reasons = set(self.blocking_reasons)
+        reasons.update(_hard_constraint_admission_blockers(self.hard_constraints))
+        if not self.feasible and not reasons:
+            reasons.add("feasibility_declared_false")
+        return tuple(sorted(reasons))
+
+    @property
+    def constraints_admissible(self) -> bool:
+        """Whether constraints permit candidate comparison, without execution authority."""
+        return self.feasible and not self.admission_blocking_reasons
 
     @model_validator(mode="after")
     def validate_method_metric_source_tuple(self) -> PolicyEvaluationVector:

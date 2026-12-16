@@ -197,7 +197,7 @@ class ParetoRegistrySnapshot(BaseModel):
                 {
                     entry.candidate_hash
                     for entry in self.entries.values()
-                    if entry.evaluation.feasible
+                    if entry.evaluation.constraints_admissible
                     and not entry.seed_only
                     and (
                         view is not ParetoView.POLICY_FAMILY or entry.policy_family == policy_family
@@ -211,7 +211,7 @@ class ParetoRegistrySnapshot(BaseModel):
             eligible_hashes = sorted(
                 candidate_hash
                 for candidate_hash, entry in self.entries.items()
-                if entry.evaluation.feasible
+                if entry.evaluation.constraints_admissible
                 and not entry.seed_only
                 and (view is not ParetoView.POLICY_FAMILY or entry.policy_family == policy_family)
             )
@@ -255,7 +255,7 @@ class ParetoRegistrySnapshot(BaseModel):
                 1
                 for entry_key, entry in self.entries.items()
                 if catalog_identities[entry_key] is not None
-                and entry.evaluation.feasible
+                and entry.evaluation.constraints_admissible
                 and not entry.seed_only
                 and (view is not ParetoView.POLICY_FAMILY or entry.policy_family == policy_family)
             )
@@ -423,6 +423,20 @@ class ParetoSeedBundle(BaseModel):
     seed_domains: list[str] = Field(default_factory=list)
     cross_domain_seed_count: int = 0
     scope_refusals: list[TransferScopeRefusal] = Field(default_factory=list)
+
+
+def _validate_finite_metrics(candidate_hash: str, evaluation: PolicyEvaluationVector) -> None:
+    """Reject invalid channels before any scoring or persistence hashes are computed."""
+    for channel_group in ("primary", "hard_constraints", "secondary", "penalties"):
+        channels = getattr(evaluation, channel_group)
+        for channel_id, channel in channels.items():
+            for field_name in ("value", "weight", "threshold"):
+                value = getattr(channel, field_name)
+                if value is not None and not math.isfinite(value):
+                    raise ValueError(
+                        "cannot persist non-finite Pareto metric "
+                        f"{candidate_hash}.{channel_group}.{channel_id}.{field_name}"
+                    )
 
 
 def _scope_refusal(path: Path, reason: TransferScopeRefusalReason) -> TransferScopeRefusal:
@@ -829,6 +843,7 @@ class ParetoRegistry:
         transfer_context: TransferContext | None = None,
         objective_basis_by_view: dict[str, ParetoBasisScope] | None = None,
     ) -> FrontierDelta:
+        _validate_finite_metrics(candidate_hash, evaluation)
         evaluation = _normalize_policy_evaluation_vector(evaluation)
         seed_payload = deepcopy(seed_payload)
         candidate_proposal = deepcopy(candidate_proposal)
@@ -1038,7 +1053,7 @@ class ParetoRegistry:
         }
         for candidate_hash in frontier_hashes:
             entry = local_snapshot.entries.get(candidate_hash)
-            if entry is None or not entry.evaluation.feasible or entry.seed_only:
+            if entry is None or not entry.evaluation.constraints_admissible or entry.seed_only:
                 continue
             catalog_key = _catalog_entry_key(
                 active_context.task_family,
@@ -1070,7 +1085,7 @@ class ParetoRegistry:
             if (
                 identity is None
                 or catalog_identity_counts[identity] != 1
-                or not entry.evaluation.feasible
+                or not entry.evaluation.constraints_admissible
                 or entry.seed_only
             ):
                 continue
@@ -1167,7 +1182,10 @@ class ParetoRegistry:
                 identity = catalog_identities[entry_key]
                 if identity is None or identity_counts.get(identity) != 1:
                     continue
-                if entry.task_family != target_context.task_family or not entry.evaluation.feasible:
+                if (
+                    entry.task_family != target_context.task_family
+                    or not entry.evaluation.constraints_admissible
+                ):
                     continue
                 source_context = source_scope.context(
                     run_id=entry.source_loop_id or snapshot.loop_id
@@ -1283,12 +1301,14 @@ class ParetoRegistry:
                         else None
                     ),
                     "objective_value": _diagnostic_policy_objective(entry.evaluation),
-                    "is_promising": bool(entry.evaluation.feasible),
+                    "is_promising": bool(entry.evaluation.constraints_admissible),
                     "stage_b_result": {
                         "policy_evaluation": entry.evaluation.model_dump(mode="json"),
                         "candidate_hash": entry.candidate_hash,
                         "feedback": {
-                            "verdict": "APPROVE" if entry.evaluation.feasible else "REJECT",
+                            "verdict": "APPROVE"
+                            if entry.evaluation.constraints_admissible
+                            else "REJECT",
                             "seed_only": True,
                             "seed_domain": entry.domain,
                         },
@@ -1321,7 +1341,7 @@ class ParetoRegistry:
             unassessed = {
                 candidate_hash
                 for candidate_hash, entry in snapshot.entries.items()
-                if entry.evaluation.feasible and not entry.seed_only
+                if entry.evaluation.constraints_admissible and not entry.seed_only
             }
         frontier_entries = [
             snapshot.entries[candidate_hash]
@@ -1333,7 +1353,7 @@ class ParetoRegistry:
             for key, entry in snapshot.entries.items()
             if key not in frontier
             and key not in unassessed
-            and entry.evaluation.feasible
+            and entry.evaluation.constraints_admissible
             and not entry.seed_only
         ]
         near_frontier = sorted(
@@ -1346,12 +1366,9 @@ class ParetoRegistry:
         )[:5]
         near_frontier_hashes = {entry.candidate_hash for entry in near_frontier}
         dominated = {
-            key
-            for key, entry in snapshot.entries.items()
-            if key not in frontier
-            and key not in near_frontier_hashes
-            and key not in unassessed
-            and not entry.seed_only
+            entry.candidate_hash
+            for entry in feasible_non_frontier
+            if entry.candidate_hash not in near_frontier_hashes
         }
         return ParetoSnapshot(
             frontier_candidate_hashes=frozenset(frontier),
@@ -1396,7 +1413,9 @@ class ParetoRegistry:
         view_assessments: dict[str, ParetoViewAssessment] = {}
 
         feasible_entries = [
-            entry for entry in entries.values() if entry.evaluation.feasible and not entry.seed_only
+            entry
+            for entry in entries.values()
+            if entry.evaluation.constraints_admissible and not entry.seed_only
         ]
         (
             frontiers[ParetoView.GLOBAL_FEASIBLE.value],
@@ -1503,7 +1522,7 @@ class ParetoRegistry:
                 update={
                     "view_membership": membership,
                     "dominance_metadata": {
-                        "feasible": entry.evaluation.feasible,
+                        "feasible": entry.evaluation.constraints_admissible,
                         "diagnostic_objective_value": _diagnostic_policy_objective(
                             entry.evaluation
                         ),
@@ -1679,16 +1698,7 @@ class ParetoRegistry:
                 elif key != entry.candidate_hash:
                     raise CandidateIdentityUnavailableError("candidate_registry_key_mismatch")
         for candidate_hash, entry in snapshot.entries.items():
-            for channel_group in ("primary", "hard_constraints", "secondary", "penalties"):
-                channels = getattr(entry.evaluation, channel_group)
-                for channel_id, channel in channels.items():
-                    for field_name in ("value", "weight", "threshold"):
-                        value = getattr(channel, field_name)
-                        if value is not None and not math.isfinite(value):
-                            raise ValueError(
-                                "cannot persist non-finite Pareto metric "
-                                f"{candidate_hash}.{channel_group}.{channel_id}.{field_name}"
-                            )
+            _validate_finite_metrics(candidate_hash, entry.evaluation)
         for view_key, value in snapshot.hypervolume_by_view.items():
             if not math.isfinite(value):
                 raise ValueError(f"cannot persist non-finite Pareto hypervolume: {view_key}")
@@ -1753,7 +1763,7 @@ def _benchmark_eval(
         candidate_ref=entry.candidate_ref or _placeholder_ref(entry.candidate_hash),
         selection_metrics=dict(objectives),
         holdout_metrics=dict(objectives),
-        promotable=entry.evaluation.feasible,
+        promotable=entry.evaluation.constraints_admissible,
         metadata={"candidate_hash": entry.candidate_hash},
     )
 
@@ -1853,7 +1863,7 @@ def _diagnostic_policy_objective(evaluation: PolicyEvaluationVector) -> float:
     if not objectives:
         return float("inf")
     score = -sum(float(value) for value in objectives.values())
-    if not evaluation.feasible:
+    if not evaluation.constraints_admissible:
         score += 1_000_000.0 + (1000.0 * float(len(evaluation.blocking_reasons)))
     return float(score)
 

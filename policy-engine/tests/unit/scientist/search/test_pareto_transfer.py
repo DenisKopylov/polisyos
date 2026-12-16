@@ -5,6 +5,7 @@ import json
 import math
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,10 +22,13 @@ from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.model_layer.types import OptimizationDirection, SelectorOperator
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.methods.search.contracts import ParetoBasisScope
+from polisyos.scientist.methods.search.frontier import policy_candidate_hash
 from polisyos.scientist.methods.search.pareto_registry import (
+    CandidateIdentityUnavailableError,
     ParetoRegistry,
     ParetoRegistrySnapshot,
     ParetoView,
+    _catalog_entry_key,
 )
 from polisyos.scientist.methods.search.transfer_context import (
     TransferContext,
@@ -110,15 +114,24 @@ def _candidate_ref(label: str) -> ArtifactRef:
     )
 
 
+def _candidate_identity(candidate: PolicyCandidateSchema) -> tuple[dict[str, Any], str]:
+    """Return the exact serialized subject and its registry-owned identity."""
+    subject = candidate.model_dump(mode="json")
+    return subject, policy_candidate_hash(subject)
+
+
 def _evaluation_vector(
     candidate: PolicyCandidateSchema, *, employment: float | None = None
 ) -> PolicyEvaluationVector:
+    fixture_unit = "fixture-policy-unit"
     primary = {
         "policy_value": ObjectiveChannelValue(
             name="policy_value",
             kind=ObjectiveKind.PRIMARY,
             value=1.2,
             direction=ObjectiveDirection.MAXIMIZE,
+            source="controlled-test-evaluation",
+            expected_unit=fixture_unit,
         )
     }
     if employment is not None:
@@ -128,8 +141,10 @@ def _evaluation_vector(
             value=employment,
             direction=ObjectiveDirection.MAXIMIZE,
             source="controlled-test-evaluation",
+            expected_unit=fixture_unit,
         )
-    return PolicyEvaluationVector(
+    _, candidate_hash = _candidate_identity(candidate)
+    vector = PolicyEvaluationVector(
         candidate_id=candidate.candidate_id,
         primary=primary,
         hard_constraints={
@@ -146,14 +161,24 @@ def _evaluation_vector(
         penalties={},
         feasible=True,
         blocking_reasons=[],
-        metadata={"policy_family": "core_family", "candidate_hash": candidate.candidate_hash()},
+        metadata={"policy_family": "core_family", "candidate_hash": candidate_hash},
     )
+    source = {
+        "objective_channels": {
+            channel.name: channel.value for channel in vector.all_channels().values()
+        },
+        "metric_units": {f"channel:primary:{name}": fixture_unit for name in primary},
+        "feasible": vector.feasible,
+        "blocking_reasons": list(vector.blocking_reasons),
+    }
+    return vector.with_score_source_results(source)
 
 
 def test_publish_transfer_surface_produces_seed_only_bundle(tmp_path) -> None:
     registry = ParetoRegistry(tmp_path / "registry")
     candidate = _candidate()
     evaluation = _evaluation_vector(candidate)
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     source = TransferContext(
         task_family="policy",
         domain="fiscal",
@@ -169,11 +194,11 @@ def test_publish_transfer_surface_produces_seed_only_bundle(tmp_path) -> None:
 
     registry.update(
         "loop-source",
-        candidate_hash=candidate.candidate_hash(),
+        candidate_hash=candidate_hash,
         evaluation=evaluation,
         candidate_id=candidate.candidate_id,
         policy_family="core_family",
-        seed_payload=candidate.model_dump(mode="json"),
+        seed_payload=seed_payload,
         transfer_context=source,
     )
 
@@ -190,15 +215,17 @@ def test_publish_transfer_surface_produces_seed_only_bundle(tmp_path) -> None:
 
 def test_same_domain_seed_sorting_precedes_cross_domain(tmp_path) -> None:
     registry = ParetoRegistry(tmp_path / "registry")
-    candidate = _candidate()
-    evaluation = _evaluation_vector(candidate)
+    fiscal_candidate = _candidate().model_copy(update={"candidate_id": "candidate_fiscal"})
+    fiscal_payload, fiscal_hash = _candidate_identity(fiscal_candidate)
+    labor_candidate = _candidate().model_copy(update={"candidate_id": "candidate_labor"})
+    labor_payload, labor_hash = _candidate_identity(labor_candidate)
     registry.update(
         "loop-fiscal",
-        candidate_hash=f"{candidate.candidate_hash()}::fiscal",
-        evaluation=evaluation.model_copy(update={"candidate_id": "candidate_fiscal"}),
-        candidate_id="candidate_fiscal",
+        candidate_hash=fiscal_hash,
+        evaluation=_evaluation_vector(fiscal_candidate),
+        candidate_id=fiscal_candidate.candidate_id,
         policy_family="core_family",
-        seed_payload=candidate.model_dump(mode="json"),
+        seed_payload=fiscal_payload,
         transfer_context=TransferContext(
             task_family="policy",
             domain="fiscal",
@@ -208,11 +235,11 @@ def test_same_domain_seed_sorting_precedes_cross_domain(tmp_path) -> None:
     )
     registry.update(
         "loop-labor",
-        candidate_hash=f"{candidate.candidate_hash()}::labor",
-        evaluation=evaluation.model_copy(update={"candidate_id": "candidate_labor"}),
-        candidate_id="candidate_labor",
+        candidate_hash=labor_hash,
+        evaluation=_evaluation_vector(labor_candidate),
+        candidate_id=labor_candidate.candidate_id,
         policy_family="core_family",
-        seed_payload=candidate.model_dump(mode="json"),
+        seed_payload=labor_payload,
         transfer_context=TransferContext(
             task_family="policy",
             domain="labor",
@@ -258,28 +285,35 @@ def test_partial_registry_persists_status_withholds_rank_and_keeps_candidate_see
         basis_ref="test:partial-pareto-basis.v1",
     )
     measured_candidate = _candidate()
-    measured_hash = measured_candidate.candidate_hash()
+    measured_payload, measured_hash = _candidate_identity(measured_candidate)
     registry.update(
         source.run_id,
         candidate_hash=measured_hash,
         evaluation=_evaluation_vector(measured_candidate, employment=0.7),
-        seed_payload=measured_candidate.model_dump(mode="json"),
+        seed_payload=measured_payload,
         transfer_context=source,
         objective_basis_by_view={ParetoView.GLOBAL_FEASIBLE.value: declared_basis},
     )
     complete_snapshot = registry.get_snapshot(source.run_id, transfer_context=source)
-    assert complete_snapshot.view_assessments[ParetoView.GLOBAL_FEASIBLE.value].status == "complete"
-    assert ParetoView.GLOBAL_FEASIBLE.value in complete_snapshot.hypervolume_by_view
+    view_key = ParetoView.GLOBAL_FEASIBLE.value
+    complete_projection = complete_snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
+    assert complete_snapshot.view_assessments[view_key].status == "no_usable_inputs"
+    assert complete_snapshot.view_assessments[view_key].coverage_status == "no_usable_inputs"
+    assert complete_snapshot.candidate_assessments_by_view[view_key].status == "complete"
+    assert complete_projection.eligible_candidate_hashes == (measured_hash,)
+    assert complete_projection.candidate_frontier_hashes == (measured_hash,)
+    assert complete_projection.ranked_frontier_hashes == ()
+    assert view_key not in complete_snapshot.hypervolume_by_view
 
     missing_candidate = _candidate().model_copy(
         update={"candidate_id": "candidate_missing_employment"}
     )
-    missing_hash = missing_candidate.candidate_hash()
+    missing_payload, missing_hash = _candidate_identity(missing_candidate)
     registry.update(
         source.run_id,
         candidate_hash=missing_hash,
         evaluation=_evaluation_vector(missing_candidate),
-        seed_payload=missing_candidate.model_dump(mode="json"),
+        seed_payload=missing_payload,
         transfer_context=source,
         objective_basis_by_view={ParetoView.GLOBAL_FEASIBLE.value: declared_basis},
     )
@@ -288,14 +322,22 @@ def test_partial_registry_persists_status_withholds_rank_and_keeps_candidate_see
     snapshot = fresh_reader.get_snapshot(source.run_id, transfer_context=source)
     projection = snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
     assessment = projection.assessment
-    assert assessment.status == "partial"
+    candidate_assessment = projection.candidate_assessment
+    assert assessment.status == "no_usable_inputs"
+    assert assessment.coverage_status == "no_usable_inputs"
     assert assessment.input_count == 2
-    assert assessment.assessed_count == 1
-    assert assessment.unassessed_candidate_hashes == [missing_hash]
-    assert set(assessment.missing_coordinate_ids_by_candidate_hash) == {missing_hash}
+    assert assessment.assessed_count == 0
+    assert set(assessment.unassessed_candidate_hashes) == {measured_hash, missing_hash}
+    assert candidate_assessment is not None
+    assert candidate_assessment.status == "partial"
+    assert candidate_assessment.input_count == 2
+    assert candidate_assessment.assessed_count == 1
+    assert candidate_assessment.unassessed_candidate_hashes == [missing_hash]
+    assert set(candidate_assessment.missing_coordinate_ids_by_candidate_hash) == {missing_hash}
+    assert projection.eligible_candidate_hashes == tuple(sorted((measured_hash, missing_hash)))
     assert projection.candidate_frontier_hashes == (measured_hash,)
     assert projection.ranked_frontier_hashes == ()
-    assert projection.unassessed_candidate_hashes == (missing_hash,)
+    assert set(projection.unassessed_candidate_hashes) == {measured_hash, missing_hash}
     assert ParetoView.GLOBAL_FEASIBLE.value not in snapshot.hypervolume_by_view
 
     catalog = fresh_reader._load_snapshot(fresh_reader._catalog_path(source))
@@ -303,7 +345,8 @@ def test_partial_registry_persists_status_withholds_rank_and_keeps_candidate_see
     catalog_entry_ids = tuple(sorted(catalog.entries))
     assert len(catalog_entry_ids) == 1
     catalog_entry_id = catalog_entry_ids[0]
-    assert catalog.schema_version == "3.0"
+    assert catalog.schema_version == "3.1"
+    assert catalog.identity_rule == "candidate_subject_v2"
     assert catalog.entries[catalog_entry_id].candidate_hash == measured_hash
     assert catalog.entries[catalog_entry_id].source_loop_id == source.run_id
     assert catalog_projection.assessment.status == "basis_limited"
@@ -321,7 +364,7 @@ def test_partial_registry_persists_status_withholds_rank_and_keeps_candidate_see
     assert all(entry.seed_only for entry in seed_bundle.entries)
 
 
-@pytest.mark.parametrize("unknown_version", ["0.9", "3.1", "4.0", "9.9"])
+@pytest.mark.parametrize("unknown_version", ["0.9", "3.2", "4.0", "9.9"])
 def test_pareto_fresh_reader_refuses_unknown_persisted_schema(
     tmp_path: Path, unknown_version: str
 ) -> None:
@@ -351,11 +394,13 @@ def test_pareto_writer_refuses_malformed_context_before_persist(tmp_path) -> Non
     registry = ParetoRegistry(tmp_path / "registry")
     candidate = _candidate()
 
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     with pytest.raises(TransferScopeRefusedError) as captured:
         registry.update(
             "loop-invalid",
-            candidate_hash=candidate.candidate_hash(),
+            candidate_hash=candidate_hash,
             evaluation=_evaluation_vector(candidate),
+            seed_payload=seed_payload,
             transfer_context=[],  # type: ignore[arg-type]
         )
 
@@ -372,17 +417,51 @@ def test_pareto_consumer_refuses_malformed_context_before_catalog_scan(tmp_path)
     assert captured.value.refusals[0].reason is TransferScopeRefusalReason.INVALID_REQUEST_SCOPE
 
 
+def _write_unbound_historical_snapshot(
+    registry: ParetoRegistry,
+    path: Path,
+    snapshot: ParetoRegistrySnapshot,
+    *,
+    schema_version: str,
+) -> None:
+    """Persist a real legacy schema without modern identity or scope fields."""
+    legacy_entries = {}
+    for key, entry in snapshot.entries.items():
+        payload = entry.model_dump(mode="python", exclude_none=True)
+        for field_name in ("candidate_proposal", "identity_origin", "evaluation_ref"):
+            payload.pop(field_name, None)
+        legacy_entries[key] = type(entry).model_validate(payload)
+    legacy = ParetoRegistrySnapshot(
+        schema_version=schema_version,
+        loop_id=snapshot.loop_id,
+        task_family=snapshot.task_family,
+        domain=snapshot.domain,
+        source_scope=None,
+        updated_at=snapshot.updated_at,
+        entries=legacy_entries,
+        frontiers=snapshot.frontiers,
+        hypervolume_by_view=snapshot.hypervolume_by_view,
+        view_assessments=snapshot.view_assessments,
+        objective_basis_by_view=snapshot.objective_basis_by_view,
+    )
+    registry._write_json(path, legacy)
+    raw_payload = json.loads(path.read_text(encoding="utf-8"))
+    raw_payload.pop("source_scope", None)
+    path.write_text(json.dumps(raw_payload), encoding="utf-8")
+
+
 def _publish_source_for_legacy_reader_test(
     registry: ParetoRegistry, source: TransferContext
 ) -> None:
     candidate = _candidate()
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     registry.update(
         source.run_id,
-        candidate_hash=candidate.candidate_hash(),
+        candidate_hash=candidate_hash,
         evaluation=_evaluation_vector(candidate),
         candidate_id=candidate.candidate_id,
         policy_family="core_family",
-        seed_payload=candidate.model_dump(mode="json"),
+        seed_payload=seed_payload,
         transfer_context=source,
     )
 
@@ -401,13 +480,24 @@ def test_pareto_parser_recognizes_but_fresh_reader_refuses_unbound_history(
     )
     _publish_source_for_legacy_reader_test(registry, source)
     snapshot_path = registry._snapshot_path(source.run_id)
+    current_snapshot = ParetoRegistrySnapshot.model_validate_json(
+        snapshot_path.read_text(encoding="utf-8")
+    )
+    assert current_snapshot.source_scope is not None
+    assert current_snapshot.source_scope.tenant_hash == "tenant-a"
+    _write_unbound_historical_snapshot(
+        registry, snapshot_path, current_snapshot, schema_version=legacy_version
+    )
     payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    assert payload["source_scope"]["tenant_hash"] == "tenant-a"
-    payload.pop("source_scope")
-    payload["schema_version"] = legacy_version
-    snapshot_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert payload["schema_version"] == legacy_version
+    assert "source_scope" not in payload
+    assert "identity_rule" not in payload
+    assert all(
+        not {"candidate_proposal", "identity_origin", "evaluation_ref"}.intersection(entry)
+        for entry in payload["entries"].values()
+    )
 
-    parsed = registry._load_snapshot(snapshot_path)
+    parsed = ParetoRegistrySnapshot.model_validate_json(snapshot_path.read_text(encoding="utf-8"))
     assert parsed.schema_version == legacy_version
     assert parsed.source_scope is None
 
@@ -437,12 +527,23 @@ def test_pareto_fresh_seed_reader_withholds_unbound_historical_catalog(tmp_path:
     assert valid_control.entries
 
     catalog_path = registry._catalog_path(source)
-    payload = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert payload["entries"]
-    assert payload["source_scope"]["tenant_hash"] == "tenant-a"
-    payload.pop("source_scope")
-    payload["schema_version"] = "2.1"
-    catalog_path.write_text(json.dumps(payload), encoding="utf-8")
+    current_catalog = ParetoRegistrySnapshot.model_validate_json(
+        catalog_path.read_text(encoding="utf-8")
+    )
+    assert current_catalog.entries
+    assert current_catalog.source_scope is not None
+    assert current_catalog.source_scope.tenant_hash == "tenant-a"
+    _write_unbound_historical_snapshot(
+        registry, catalog_path, current_catalog, schema_version="2.1"
+    )
+    historical_payload = json.loads(catalog_path.read_text(encoding="utf-8"))
+    assert historical_payload["schema_version"] == "2.1"
+    assert "source_scope" not in historical_payload
+    assert "identity_rule" not in historical_payload
+    assert all(
+        not {"candidate_proposal", "identity_origin", "evaluation_ref"}.intersection(entry)
+        for entry in historical_payload["entries"].values()
+    )
 
     bundle = ParetoRegistry(registry_root).get_seed_bundle(target)
     assert not bundle.entries
@@ -456,8 +557,14 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
     registry_root = tmp_path / "registry"
     registry = ParetoRegistry(registry_root)
     candidate = _candidate()
-    candidate_hash = candidate.candidate_hash()
-    base_evaluation = _evaluation_vector(candidate)
+    source_candidates = (
+        candidate,
+        candidate,
+        _candidate().model_copy(update={"candidate_id": "candidate_source_a"}),
+        _candidate().model_copy(update={"candidate_id": "candidate_source_b"}),
+    )
+    source_subjects = tuple(_candidate_identity(item) for item in source_candidates)
+    candidate_hashes = tuple(candidate_hash for _, candidate_hash in source_subjects)
     source_contexts = [
         TransferContext(
             task_family="policy",
@@ -467,23 +574,17 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
         )
         for run_id in ("loop-one", "loop-two", "a", "a:b")
     ]
-    candidate_hashes = (candidate_hash, candidate_hash, "b:c", "c")
     candidate_refs = tuple(_candidate_ref(f"source-{index}") for index in range(4))
-    seed_payload = candidate.model_dump(mode="json")
 
-    for source, source_candidate_hash, candidate_ref in zip(
-        source_contexts, candidate_hashes, candidate_refs, strict=True
+    for source, source_candidate, (seed_payload, source_candidate_hash), candidate_ref in zip(
+        source_contexts, source_candidates, source_subjects, candidate_refs, strict=True
     ):
-        evaluation = base_evaluation.model_copy(
-            update={
-                "metadata": {**base_evaluation.metadata, "candidate_hash": source_candidate_hash}
-            }
-        )
+        evaluation = _evaluation_vector(source_candidate)
         registry.update(
             source.run_id,
             candidate_hash=source_candidate_hash,
             evaluation=evaluation,
-            candidate_id=candidate.candidate_id,
+            candidate_id=source_candidate.candidate_id,
             candidate_ref=candidate_ref,
             seed_payload=seed_payload,
             transfer_context=source,
@@ -499,9 +600,22 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
     )
     catalog = fresh_reader._load_snapshot(fresh_reader._catalog_path(first_source))
     assert len(catalog.entries) == 4
-    # The old delimiter join aliases these two distinct source/hash pairs.
-    assert f"{source_contexts[2].run_id}:{candidate_hashes[2]}" == (
-        f"{source_contexts[3].run_id}:{candidate_hashes[3]}"
+    # Repeated subjects across runs stay distinct from genuinely changed subjects.
+    assert candidate_hashes[0] == candidate_hashes[1]
+    assert candidate_hashes[2] != candidate_hashes[3]
+    # The old delimiter form collides for these arbitrary string components.
+    assert f"{source_contexts[2].run_id}:b:c" == f"{source_contexts[3].run_id}:c"
+    assert _catalog_entry_key("policy", "fiscal", "a", "b:c") != _catalog_entry_key(
+        "policy", "fiscal", "a:b", "c"
+    )
+    assert (
+        len(
+            {
+                (source.run_id, source_hash)
+                for source, source_hash in zip(source_contexts, candidate_hashes, strict=True)
+            }
+        )
+        == 4
     )
     assert len(set(catalog.entries)) == 4
 
@@ -526,9 +640,9 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
         for entry in catalog.entries.values()
     }
     expected_occurrences = {
-        (source.run_id, source_hash, candidate.candidate_id, ref.model_dump_json())
-        for source, source_hash, ref in zip(
-            source_contexts, candidate_hashes, candidate_refs, strict=True
+        (source.run_id, source_hash, source_candidate.candidate_id, ref.model_dump_json())
+        for source, source_hash, source_candidate, ref in zip(
+            source_contexts, candidate_hashes, source_candidates, candidate_refs, strict=True
         )
     }
     assert catalog_occurrences == expected_occurrences
@@ -545,9 +659,9 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
         for entry in seed_bundle.entries
     }
     expected_seed_occurrences = {
-        (source.run_id, source_hash, candidate.candidate_id, ref.model_dump_json(), True)
-        for source, source_hash, ref in zip(
-            source_contexts, candidate_hashes, candidate_refs, strict=True
+        (source.run_id, source_hash, source_candidate.candidate_id, ref.model_dump_json(), True)
+        for source, source_hash, source_candidate, ref in zip(
+            source_contexts, candidate_hashes, source_candidates, candidate_refs, strict=True
         )
     }
     assert seed_occurrences == expected_seed_occurrences
@@ -563,20 +677,31 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
     legacy_assessment = catalog.view_assessments[ParetoView.GLOBAL_FEASIBLE.value].model_copy(
         update={"unassessed_candidate_hashes": legacy_ids, "input_count": 2}
     )
-    legacy_catalog = catalog.model_copy(
-        update={
-            "schema_version": "2.0",
-            "entries": legacy_entries,
-            "frontiers": {ParetoView.GLOBAL_FEASIBLE.value: legacy_ids},
-            "view_assessments": {ParetoView.GLOBAL_FEASIBLE.value: legacy_assessment},
-        }
+    historical_entries = {}
+    for key, entry in legacy_entries.items():
+        legacy_payload = entry.model_dump(mode="python", exclude_none=True)
+        for field_name in ("candidate_proposal", "identity_origin", "evaluation_ref"):
+            legacy_payload.pop(field_name, None)
+        historical_entries[key] = type(entry).model_validate(legacy_payload)
+    legacy_catalog = ParetoRegistrySnapshot(
+        schema_version="2.0",
+        loop_id=catalog.loop_id,
+        task_family=catalog.task_family,
+        domain=catalog.domain,
+        source_scope=catalog.source_scope,
+        updated_at=catalog.updated_at,
+        entries=historical_entries,
+        frontiers={ParetoView.GLOBAL_FEASIBLE.value: legacy_ids},
+        view_assessments={ParetoView.GLOBAL_FEASIBLE.value: legacy_assessment},
+        objective_basis_by_view=catalog.objective_basis_by_view,
     )
     legacy_projection = legacy_catalog.project_view(ParetoView.GLOBAL_FEASIBLE)
-    assert legacy_projection.assessment.status == "basis_limited"
+    assert legacy_projection.assessment.status == "legacy_limited"
     assert legacy_projection.eligible_candidate_hashes == (candidate_hashes[0],)
+    assert legacy_projection.ranked_frontier_hashes == ()
     assert legacy_projection.assessment.input_count == 1
     assert legacy_projection.assessment.unassessed_candidate_hashes == [candidate_hashes[0]]
-    assert legacy_projection.candidate_frontier_hashes == (candidate_hashes[0],)
+    assert legacy_projection.candidate_frontier_hashes == ()
 
     # Keep every status/frontier marker while replacing only the selected source key.
     bad_source = source_contexts[0]
@@ -589,17 +714,24 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
     assert bad_entry.source_loop_id == bad_source.run_id
     bad_entries[bad_key] = bad_entry
     bad_catalog = catalog.model_copy(update={"entries": bad_entries})
-    fresh_reader._write_catalog_snapshot(first_source, bad_catalog)
+    path = fresh_reader._catalog_path(first_source)
+    original = path.read_bytes()
+    with pytest.raises(CandidateIdentityUnavailableError, match="candidate_catalog_key_mismatch"):
+        fresh_reader._write_catalog_snapshot(first_source, bad_catalog)
+    assert path.read_bytes() == original
+    # Also challenge a fresh reader with a corrupted file the writer refused.
+    path.write_text(bad_catalog.model_dump_json(), encoding="utf-8")
     bad_reader = ParetoRegistry(registry_root)
     bad_snapshot = bad_reader._load_snapshot(bad_reader._catalog_path(first_source))
     bad_projection = bad_snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
     assert bad_projection.assessment.status == "legacy_limited"
     assert bad_projection.candidate_frontier_hashes == ()
     bad_seeds = bad_reader.get_seed_bundle(target, max_seeds=10)
-    expected_bad_seed_sources = {
-        source.run_id for source in source_contexts if source.run_id != bad_source.run_id
-    }
-    assert {entry.source_loop_id for entry in bad_seeds.entries} == expected_bad_seed_sources
+    assert bad_seeds.entries == []
+    assert any(
+        refusal.reason is TransferScopeRefusalReason.INVALID_SOURCE_BODY
+        for refusal in bad_seeds.scope_refusals
+    )
 
     # A correct key with a foreign unit scope also withholds projection and seed use.
     scope_source = source_contexts[1]
@@ -609,7 +741,9 @@ def test_catalog_projection_and_seed_preserve_source_occurrence_identity(tmp_pat
     scoped_entries = dict(catalog.entries)
     scoped_entries[scope_key] = scoped_entries[scope_key].model_copy(update={"domain": "other"})
     wrong_scope_catalog = catalog.model_copy(update={"entries": scoped_entries})
-    fresh_reader._write_catalog_snapshot(first_source, wrong_scope_catalog)
+    with pytest.raises(CandidateIdentityUnavailableError, match="candidate_catalog_key_mismatch"):
+        fresh_reader._write_catalog_snapshot(first_source, wrong_scope_catalog)
+    path.write_text(wrong_scope_catalog.model_dump_json(), encoding="utf-8")
     scope_reader = ParetoRegistry(registry_root)
     scope_snapshot = scope_reader._load_snapshot(scope_reader._catalog_path(first_source))
     scope_projection = scope_snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
@@ -628,6 +762,7 @@ def test_versioned_pareto_scope_keeps_none_global_and_foreign_distinct(tmp_path:
     registry = ParetoRegistry(root)
     candidate = _candidate()
     evaluation = _evaluation_vector(candidate)
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     with pytest.raises(ValueError, match="tenant hash must be a non-empty identity"):
         TransferContext(
             task_family="policy", domain="fiscal", run_id="invalid-empty", tenant_hash=""
@@ -639,9 +774,9 @@ def test_versioned_pareto_scope_keeps_none_global_and_foreign_distinct(tmp_path:
     for source in sources:
         registry.update(
             source.run_id,
-            candidate_hash=f"{candidate.candidate_hash()}-{source.run_id}",
-            evaluation=evaluation.model_copy(update={"candidate_id": source.run_id}),
-            seed_payload=candidate.model_dump(mode="json"),
+            candidate_hash=candidate_hash,
+            evaluation=evaluation,
+            seed_payload=seed_payload,
             transfer_context=source,
         )
     fresh = ParetoRegistry(root)
@@ -651,9 +786,9 @@ def test_versioned_pareto_scope_keeps_none_global_and_foreign_distinct(tmp_path:
         isolated = ParetoRegistry(tmp_path / f"isolated-{index}")
         isolated.update(
             source.run_id,
-            candidate_hash=f"{candidate.candidate_hash()}-{source.run_id}",
-            evaluation=evaluation.model_copy(update={"candidate_id": source.run_id}),
-            seed_payload=candidate.model_dump(mode="json"),
+            candidate_hash=candidate_hash,
+            evaluation=evaluation,
+            seed_payload=seed_payload,
             transfer_context=source,
         )
         bundle = ParetoRegistry(tmp_path / f"isolated-{index}").get_seed_bundle(
@@ -696,6 +831,7 @@ def test_versioned_pareto_scope_keeps_none_global_and_foreign_distinct(tmp_path:
 def test_pareto_writer_and_fresh_reader_reconcile_access_scope(tmp_path) -> None:
     registry = ParetoRegistry(tmp_path / "registry")
     candidate = _candidate()
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     expected = anonymize_tenant_id("tenant-a")
     access = AccessScope.for_service(
         tenant_id="tenant-a",
@@ -714,9 +850,9 @@ def test_pareto_writer_and_fresh_reader_reconcile_access_scope(tmp_path) -> None
         )
         registry.update(
             source.run_id,
-            candidate_hash=candidate.candidate_hash(),
+            candidate_hash=candidate_hash,
             evaluation=_evaluation_vector(candidate),
-            seed_payload=candidate.model_dump(mode="json"),
+            seed_payload=seed_payload,
             transfer_context=source,
         )
         snapshot = registry.get_snapshot(source.run_id, transfer_context=source)
@@ -766,27 +902,40 @@ def test_pareto_writer_and_fresh_reader_reconcile_access_scope(tmp_path) -> None
         reset_current_access_scope(wrong_token)
 
 
-def test_pareto_local_loop_id_reads_require_the_matching_tenant(tmp_path: Path) -> None:
+def test_pareto_local_loop_id_candidate_reads_require_the_matching_tenant(tmp_path: Path) -> None:
     registry = ParetoRegistry(tmp_path / "local")
     candidate = _candidate()
     source = TransferContext(
         task_family="policy", domain="fiscal", run_id="loop-1", tenant_hash="tenant-a"
     )
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     registry.update(
         source.run_id,
-        candidate_hash=candidate.candidate_hash(),
+        candidate_hash=candidate_hash,
         evaluation=_evaluation_vector(candidate),
+        seed_payload=seed_payload,
         transfer_context=source,
     )
     fresh = ParetoRegistry(tmp_path / "local")
-    assert fresh.get_frontier("loop-1", transfer_context=source)
-    with pytest.raises(TransferScopeRefusedError):
+    same_tenant_snapshot = fresh.get_snapshot("loop-1", transfer_context=source)
+    assert same_tenant_snapshot.entries[candidate_hash].seed_payload == seed_payload
+    projection = same_tenant_snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
+    assert projection.assessment.status == "basis_limited"
+    assert projection.assessment.coverage_status == "no_usable_inputs"
+    assert projection.eligible_candidate_hashes == (candidate_hash,)
+    assert projection.candidate_frontier_hashes == (candidate_hash,)
+    assert projection.ranked_frontier_hashes == ()
+    assert fresh.get_frontier("loop-1", transfer_context=source) == []
+    with pytest.raises(TransferScopeRefusedError) as refused:
         fresh.get_frontier(
             "loop-1",
             transfer_context=TransferContext(
-                task_family="policy", domain="fiscal", run_id="reader", tenant_hash="tenant-b"
+                task_family="policy", domain="fiscal", run_id=source.run_id, tenant_hash="tenant-b"
             ),
         )
+    assert (
+        refused.value.refusals[0].reason is TransferScopeRefusalReason.CROSS_TENANT_NOT_AUTHORIZED
+    )
 
 
 def test_pareto_fresh_reader_refuses_path_body_mismatch_and_legacy_namespace(
@@ -798,11 +947,12 @@ def test_pareto_fresh_reader_refuses_path_body_mismatch_and_legacy_namespace(
     source = TransferContext(
         task_family="policy", domain="fiscal", run_id="source", tenant_hash="global"
     )
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     registry.update(
         source.run_id,
-        candidate_hash=candidate.candidate_hash(),
+        candidate_hash=candidate_hash,
         evaluation=_evaluation_vector(candidate),
-        seed_payload=candidate.model_dump(mode="json"),
+        seed_payload=seed_payload,
         transfer_context=source,
     )
     catalog_path = registry._catalog_path(source)
@@ -864,7 +1014,7 @@ def test_registry_refuses_non_finite_metrics_before_persisted_json(
     registry_root = tmp_path / "registry"
     registry = ParetoRegistry(registry_root)
     candidate = _candidate()
-    candidate_hash = candidate.candidate_hash()
+    seed_payload, candidate_hash = _candidate_identity(candidate)
     evaluation = _evaluation_vector(candidate)
     transfer_context = TransferContext(
         task_family="policy",
@@ -876,7 +1026,7 @@ def test_registry_refuses_non_finite_metrics_before_persisted_json(
         "loop-finite",
         candidate_hash=candidate_hash,
         evaluation=evaluation,
-        seed_payload=candidate.model_dump(mode="json"),
+        seed_payload=seed_payload,
         transfer_context=transfer_context,
     )
     snapshot_path = registry._snapshot_path("loop-finite")
@@ -885,7 +1035,15 @@ def test_registry_refuses_non_finite_metrics_before_persisted_json(
     invalid_primary["policy_value"] = invalid_primary["policy_value"].model_copy(
         update={"value": invalid_value}
     )
-    invalid_evaluation = evaluation.model_copy(update={"primary": invalid_primary})
+    invalid_candidate = candidate.model_copy(update={"candidate_id": "candidate_non_finite"})
+    invalid_payload, invalid_hash = _candidate_identity(invalid_candidate)
+    invalid_evaluation = evaluation.model_copy(
+        update={
+            "primary": invalid_primary,
+            "candidate_id": invalid_candidate.candidate_id,
+            "metadata": {**evaluation.metadata, "candidate_hash": invalid_hash},
+        }
+    )
 
     with pytest.raises(
         ValueError,
@@ -893,9 +1051,9 @@ def test_registry_refuses_non_finite_metrics_before_persisted_json(
     ):
         registry.update(
             "loop-finite",
-            candidate_hash=f"{candidate_hash}-invalid",
+            candidate_hash=invalid_hash,
             evaluation=invalid_evaluation,
-            seed_payload=candidate.model_dump(mode="json"),
+            seed_payload=invalid_payload,
             transfer_context=transfer_context,
         )
 
@@ -925,13 +1083,15 @@ def test_registry_refuses_non_finite_hypervolume_before_file_creation(tmp_path: 
 def test_update_uses_typed_task_scope_and_rejects_empty_declaration(tmp_path) -> None:
     candidate = _candidate()
     registry = ParetoRegistry(tmp_path / "registry")
+    seed_payload, candidate_hash = _candidate_identity(candidate)
+    evaluation = _evaluation_vector(candidate)
     declared = TransferContext(task_family="discovery", domain="fiscal", run_id="loop-discovery")
 
     registry.update(
         "loop-discovery",
-        candidate_hash=candidate.candidate_hash(),
-        evaluation=_evaluation_vector(candidate),
-        seed_payload=candidate.model_dump(mode="json"),
+        candidate_hash=candidate_hash,
+        evaluation=evaluation,
+        seed_payload=seed_payload,
         transfer_context=declared,
     )
     assert registry.get_snapshot("loop-discovery").task_family == "discovery"
@@ -939,9 +1099,9 @@ def test_update_uses_typed_task_scope_and_rejects_empty_declaration(tmp_path) ->
     with pytest.raises(TransferScopeRefusedError):
         registry.update(
             "loop-invalid",
-            candidate_hash=candidate.candidate_hash(),
-            evaluation=_evaluation_vector(candidate),
-            seed_payload=candidate.model_dump(mode="json"),
+            candidate_hash=candidate_hash,
+            evaluation=evaluation,
+            seed_payload=seed_payload,
             task_family="",
             transfer_context=TransferContext(
                 task_family="policy", domain="fiscal", run_id="loop-invalid"

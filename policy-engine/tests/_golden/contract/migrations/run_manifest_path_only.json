@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "run_id": "fixture-run-0813",
+  "status": "completed",
+  "started_at": "2026-10-16T09:00:00Z",
+  "finished_at": "2026-10-16T09:00:01Z",
+  "run_root": ".",
+  "artifacts": [
+    {
+      "artifact_type": "synthetic_payload",
+      "path": "tests/_data/migrations/run_manifest_root/payload.json",
+      "relative_path": "tests/_data/migrations/run_manifest_root/payload.json",
+      "media_type": "application/json",
+      "schema_version": "1.0",
+      "step": "migration-fixture",
+      "created_at": "2026-10-16T09:00:01Z"
+    }
+  ]
+}

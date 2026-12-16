@@ -1,0 +1,354 @@
+{
+  "schema_version": "1.0",
+  "manifest_id": "policyos.migration-fixtures.08.13.v1",
+  "owner": "team-quality",
+  "purpose": "Repository-local exact migration fixtures; synthetic only, no portability claim.",
+  "license_notice": {
+    "path": "LICENSE",
+    "sha256": "c27179a1aec698f3f8cc3236fe3dc39378440271bdbfef4af9c2a637d7ccba53",
+    "schema_version": null
+  },
+  "fixtures": [
+    {
+      "fixture_id": "mig0813.dataset-manifest.working.v1",
+      "control_set": "working",
+      "family": "dataset_manifest",
+      "route": "polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0",
+      "owner": "team-fabric",
+      "schema_from": "0.9",
+      "schema_to": "1.0",
+      "rule_version": null,
+      "source": {
+        "path": "tests/_data/migrations/dataset_manifest_0_9.json",
+        "sha256": "0e52afa1c2c2e6aacc127b77b105d6822bec604cabe83964601f8e0b369fa88d",
+        "schema_version": "0.9",
+        "source_kind": "hand_authored_synthetic",
+        "seed": "not_applicable_static_or_deterministic",
+        "rights_basis": "repository_owner_authorized_internal_synthetic_test",
+        "provenance_path": null,
+        "provenance_sha256": null
+      },
+      "expected": {
+        "path": "tests/_golden/contract/migrations/dataset_manifest_1_0.json",
+        "sha256": "d9f4ea823c9990271068e5a34232486114b5a526a0badec0375ebf795a39230b",
+        "schema_version": "1.0"
+      },
+      "supporting_sources": [
+        {
+          "path": "tests/_data/migrations/dataset_manifest_rows.json",
+          "sha256": "2dc0a2153a8acaf930ce080b73fbd55852416225c7964f0798b7017493caabdf",
+          "schema_version": null
+        }
+      ],
+      "license_id": "PolicyOS proprietary all-rights-reserved; owner-authorized internal test use",
+      "license_notice_sha256": "c27179a1aec698f3f8cc3236fe3dc39378440271bdbfef4af9c2a637d7ccba53",
+      "purpose": "Exact alias conversion and current DTO admission only.",
+      "allowed_use": [
+        "repository-local migration tests"
+      ],
+      "prohibited_use": [
+        "client data",
+        "production inputs",
+        "public benchmark substitution",
+        "external redistribution"
+      ],
+      "population": null,
+      "estimand": null,
+      "identity_sha256": "7f2a052949cde82ccca093e09967f93a47d93d3e57ac2109bd0865745a39ee5f"
+    },
+    {
+      "fixture_id": "mig0813.run-manifest.path-only.working.v1",
+      "control_set": "working",
+      "family": "run_manifest",
+      "route": "polisyos.runtime.manifest_migrations.migrate_run_manifest_paths",
+      "owner": "team-runtime",
+      "schema_from": "1.0",
+      "schema_to": "1.0",
+      "rule_version": null,
+      "source": {
+        "path": "tests/_data/migrations/run_manifest_v1.json",
+        "sha256": "cb850496f45c67c9317f63c8cb24d5b71e3c06d749b635054275d8470fca8c9b",
+        "schema_version": "1.0",
+        "source_kind": "hand_authored_synthetic",
+        "seed": "not_applicable_static_or_deterministic",
+        "rights_basis": "repository_owner_authorized_internal_synthetic_test",
+        "provenance_path": null,
+        "provenance_sha256": null
+      },
+      "expected": {
+        "path": "tests/_golden/contract/migrations/run_manifest_path_only.json",
+        "sha256": "e02e397bae3bda25d6cd3a6da3fafbc5fae5ce9f88562a42371accc65ece1129",
+        "schema_version": "1.0"
+      },
+      "supporting_sources": [
+        {
+          "path": "tests/_data/migrations/run_manifest_root/payload.json",
+          "sha256": "d57fe268c59fcf573b08a7f21558ca730bffcbaaa3341d06424c9c6b4aa7e529",
+          "schema_version": null
+        }
+      ],
+      "license_id": "PolicyOS proprietary all-rights-reserved; owner-authorized internal test use",
+      "license_notice_sha256": "c27179a1aec698f3f8cc3236fe3dc39378440271bdbfef4af9c2a637d7ccba53",
+      "purpose": "Path-only identity preservation through the selected Runtime reader.",
+      "allowed_use": [
+        "repository-local migration tests"
+      ],
+      "prohibited_use": [
+        "client data",
+        "production inputs",
+        "public benchmark substitution",
+        "external redistribution"
+      ],
+      "population": null,
+      "estimand": null,
+      "identity_sha256": "5cc4b6bed7e6b8750e8a857d784ccf159493603ea4333768a62e2779fae19ada"
+    },
+    {
+      "fixture_id": "mig0813.policy-ir.current.working.v1",
+      "control_set": "working",
+      "family": "policy_ir",
+      "route": "polisyos.ir.migrations.migrate_policy_ir",
+      "owner": "team-ir",
+      "schema_from": "1.0",
+      "schema_to": "1.0",
+      "rule_version": null,
+      "source": {
+        "path": "tests/_data/migrations/policy_ir_current_1_0.json",
+        "sha256": "de4eadcaee51f6733b304b67700cb3c37df6137766c984be49dafe2215920ec8",
+        "schema_version": "1.0",
+        "source_kind": "reused_existing_deterministic_test_corpus",
+        "seed": "not_applicable_static_or_deterministic",
+        "rights_basis": "repository_owner_authorized_internal_synthetic_test",
+        "provenance_path": "tests/unit/remediation/test_mig_05.py::_canonical_trinity_payload",
+        "provenance_sha256": "f58f29410a9c0ee5b68a29ea8c684c90930d50d4b0fd8a660debffb68f4667e1"
+      },
+      "expected": {
+        "path": "tests/_golden/contract/migrations/policy_ir_current_1_0.json",
+        "sha256": "de4eadcaee51f6733b304b67700cb3c37df6137766c984be49dafe2215920ec8",
+        "schema_version": "1.0"
+      },
+      "supporting_sources": [],
+      "license_id": "PolicyOS proprietary all-rights-reserved; owner-authorized internal test use",
+      "license_notice_sha256": "c27179a1aec698f3f8cc3236fe3dc39378440271bdbfef4af9c2a637d7ccba53",
+      "purpose": "Current Trinity identity/read validation; not an older-version conversion.",
+      "allowed_use": [
+        "repository-local migration tests"
+      ],
+      "prohibited_use": [
+        "client data",
+        "production inputs",
+        "public benchmark substitution",
+        "external redistribution"
+      ],
+      "population": null,
+      "estimand": null,
+      "identity_sha256": "625aadfcd5bb303d2efc94283e4aa0d2aaadb498f26d0f0927c14f47bef7c8f7"
+    },
+    {
+      "fixture_id": "mig0813.record-session.1-to-2.working.v1",
+      "control_set": "working",
+      "family": "record_session",
+      "route": "polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2",
+      "owner": "team-fabric",
+      "schema_from": "1.0",
+      "schema_to": "2.0",
+      "rule_version": "request-identity/1",
+      "source": {
+        "path": "tests/_data/fabric/migrations/record_session_v1.json",
+        "sha256": "c910d1f5202c27c469cdb630674ac653e1c6da8f54fc1b7b507be30ece17a68d",
+        "schema_version": "1.0",
+        "source_kind": "coordinator_authored_synthetic",
+        "seed": "not_applicable_static_or_deterministic",
+        "rights_basis": "repository_owner_authorized_internal_synthetic_test",
+        "provenance_path": null,
+        "provenance_sha256": null
+      },
+      "expected": {
+        "path": "tests/_golden/contract/migrations/record_session_v2.json",
+        "sha256": "21f2b58374894dad5e322f571a1effae46a4e5454b2ea053752591f5e94e55a8",
+        "schema_version": "2.0"
+      },
+      "supporting_sources": [],
+      "license_id": "PolicyOS proprietary all-rights-reserved; owner-authorized internal test use",
+      "license_notice_sha256": "c27179a1aec698f3f8cc3236fe3dc39378440271bdbfef4af9c2a637d7ccba53",
+      "purpose": "Replay the six mixed status records through the current reader.",
+      "allowed_use": [
+        "repository-local migration tests"
+      ],
+      "prohibited_use": [
+        "client data",
+        "production inputs",
+        "public benchmark substitution",
+        "external redistribution"
+      ],
+      "population": null,
+      "estimand": null,
+      "identity_sha256": "658751bc1f604c224abf2707855bcb2e96d65c887605aecb4d9b8431b2854e85"
+    },
+    {
+      "fixture_id": "mig0813.record-session.1-to-2.held-out.v1",
+      "control_set": "held_out",
+      "family": "record_session",
+      "route": "polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2",
+      "owner": "team-fabric",
+      "schema_from": "1.0",
+      "schema_to": "2.0",
+      "rule_version": "request-identity/1",
+      "source": {
+        "path": "tests/_data/migrations/blind_session_v1.json",
+        "sha256": "6b3cc2249d9196f3639eac45523d37e8a38bd21af979e2ab27f7a06cdcb328ca",
+        "schema_version": "1.0",
+        "source_kind": "independent_legacy_wire_example",
+        "seed": "not_applicable_static_or_deterministic",
+        "rights_basis": "repository_owner_authorized_internal_synthetic_test",
+        "provenance_path": null,
+        "provenance_sha256": null
+      },
+      "expected": {
+        "path": "tests/_golden/contract/migrations/blind_session_v2.json",
+        "sha256": "a59572cb106fbccbf2a896ea008ce6bbd834ebaef7c508284acf2dab0f3453b7",
+        "schema_version": "2.0"
+      },
+      "supporting_sources": [],
+      "license_id": "PolicyOS proprietary all-rights-reserved; owner-authorized internal test use",
+      "license_notice_sha256": "c27179a1aec698f3f8cc3236fe3dc39378440271bdbfef4af9c2a637d7ccba53",
+      "purpose": "Independent legacy-wire example prepared without the converter, working captures or tests.",
+      "allowed_use": [
+        "repository-local migration tests"
+      ],
+      "prohibited_use": [
+        "client data",
+        "production inputs",
+        "public benchmark substitution",
+        "external redistribution"
+      ],
+      "population": null,
+      "estimand": null,
+      "identity_sha256": "9ce438ebe344d85bdf0b4c91575b1bdff5e7299175a39ae694322909a4cbc625"
+    },
+    {
+      "fixture_id": "mig0813.macro-history.working.v1",
+      "control_set": "working",
+      "family": "duckdb_to_postgresql",
+      "route": "tools.ops_runners.migrations.migrate_duckdb_to_pg",
+      "owner": "team-platform",
+      "schema_from": "macro_history.duckdb.test/1",
+      "schema_to": "macro_history.postgresql.test/1",
+      "rule_version": null,
+      "source": {
+        "path": "tests/_data/migrations/macro_history_duckdb.json",
+        "sha256": "cebcab64c279b90a4c9a8af6b1054f8211568e82c753dd10dd9c20d334df30b3",
+        "schema_version": "macro_history.duckdb.test/1",
+        "source_kind": "synthetic_relational_rows",
+        "seed": "not_applicable_static_or_deterministic",
+        "rights_basis": "repository_owner_authorized_internal_synthetic_test",
+        "provenance_path": null,
+        "provenance_sha256": null
+      },
+      "expected": {
+        "path": "tests/_golden/contract/migrations/macro_history_postgresql.json",
+        "sha256": "00fc8d0506be4c3281bc9c6f40e7bb77c33524195c1ecbf4d470d776b7ffbe53",
+        "schema_version": "macro_history.postgresql.test/1"
+      },
+      "supporting_sources": [],
+      "license_id": "PolicyOS proprietary all-rights-reserved; owner-authorized internal test use",
+      "license_notice_sha256": "c27179a1aec698f3f8cc3236fe3dc39378440271bdbfef4af9c2a637d7ccba53",
+      "purpose": "Compare a private tenant copy against exact typed rows in a disposable local database.",
+      "allowed_use": [
+        "repository-local migration tests"
+      ],
+      "prohibited_use": [
+        "client data",
+        "production inputs",
+        "public benchmark substitution",
+        "external redistribution"
+      ],
+      "population": null,
+      "estimand": null,
+      "identity_sha256": "e880e0ef185f379a750103b702cf325860db4de4d0af5310cf0e65119e9826e5"
+    }
+  ],
+  "routes": [
+    {
+      "artifact": "dataset_manifest",
+      "owner": "team-fabric",
+      "route_kind": "versioned",
+      "implementation": "polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0",
+      "source_version_field": "schema_version",
+      "version_pairs": [
+        [
+          "0.9",
+          "1.0"
+        ],
+        [
+          "1.0",
+          "1.0"
+        ]
+      ],
+      "coverage_status": "fixture_ready",
+      "fixture_id": "mig0813.dataset-manifest.working.v1"
+    },
+    {
+      "artifact": "duckdb_to_postgresql",
+      "owner": "team-platform",
+      "route_kind": "database_copy",
+      "implementation": "tools.ops_runners.migrations.migrate_duckdb_to_pg",
+      "source_version_field": null,
+      "version_pairs": [],
+      "coverage_status": "fixture_ready",
+      "fixture_id": "mig0813.macro-history.working.v1"
+    },
+    {
+      "artifact": "policy_ir",
+      "owner": "team-ir",
+      "route_kind": "versioned",
+      "implementation": "polisyos.ir.migrations.migrate_policy_ir",
+      "source_version_field": "schema_version",
+      "version_pairs": [
+        [
+          "1.0",
+          "1.0"
+        ]
+      ],
+      "coverage_status": "fixture_ready",
+      "fixture_id": "mig0813.policy-ir.current.working.v1"
+    },
+    {
+      "artifact": "record_session",
+      "owner": "team-fabric",
+      "route_kind": "owner_rule",
+      "implementation": "polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2",
+      "source_version_field": "selected artifact schema",
+      "version_pairs": [
+        [
+          "1.0",
+          "2.0"
+        ]
+      ],
+      "coverage_status": "fixture_ready",
+      "fixture_id": "mig0813.record-session.1-to-2.working.v1"
+    },
+    {
+      "artifact": "run_manifest",
+      "owner": "team-runtime",
+      "route_kind": "path_only",
+      "implementation": "polisyos.runtime.manifest_migrations.migrate_run_manifest_paths",
+      "source_version_field": null,
+      "version_pairs": [],
+      "coverage_status": "fixture_ready",
+      "fixture_id": "mig0813.run-manifest.path-only.working.v1"
+    }
+  ],
+  "data_forge_absence": {
+    "owner": "team-data-forge",
+    "registry_class": "polisyos.data_forge.kernel.schemas.migrations.SchemaMigrationRegistry",
+    "status": "no_default_registered_edges",
+    "registered_edges": [],
+    "source": {
+      "path": "src/polisyos/data_forge/kernel/schemas/migrations.py",
+      "sha256": "51fc6ebacfdbe3c310ccc45ac152fd484c9d97fd13dd3e5c4f5107531051d4b2",
+      "schema_version": null
+    },
+    "purpose": "A new instance requires an explicit owner-supplied edge; absence must refuse."
+  }
+}

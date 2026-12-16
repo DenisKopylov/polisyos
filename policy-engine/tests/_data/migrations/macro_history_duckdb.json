@@ -1,0 +1,8 @@
+{
+  "table": "public.macro_history",
+  "columns": ["tenant_id VARCHAR", "series_id VARCHAR", "period DATE", "value DOUBLE"],
+  "rows": [
+    ["41000000-0000-4000-8000-000000000001", "series-a", "2025-01-01", 101.25],
+    ["41000000-0000-4000-8000-000000000001", "series-b", "2025-02-01", 17.5]
+  ]
+}

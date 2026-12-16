@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0",
+  "problem_frame": {
+    "schema_version": "1.0",
+    "problem_id": "pf_mig05",
+    "domain": "custom",
+    "objectives": [],
+    "kpis": [],
+    "success_criteria": [],
+    "hard_constraints": [],
+    "soft_constraints": [],
+    "stakeholders": [],
+    "labels": [],
+    "notes": []
+  },
+  "policy_spec": {
+    "schema_version": "1.0",
+    "policy_id": "ps_mig05",
+    "interventions": [],
+    "mechanism_bindings": [],
+    "parameters": [],
+    "labels": [],
+    "notes": []
+  },
+  "model_spec": {
+    "schema_version": "1.0",
+    "model_id": "ms_mig05",
+    "data_snapshot_ref": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "registry_bundle_ref": null,
+    "assumptions": [],
+    "labels": [],
+    "notes": []
+  }
+}

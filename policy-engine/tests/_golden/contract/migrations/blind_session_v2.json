@@ -1,0 +1,22 @@
+{
+  "session_id": "synthetic-session-blind-0813",
+  "fixtures": [
+    {
+      "status_code": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": "eyJlbnZlbG9wZSI6eyJvYnNlcnZhdGlvbiI6eyJhdXRob3JpdHkiOnsicHVycG9zZSI6ImNhbmRpZGF0ZV9vYnNlcnZhdGlvbiIsInJvbGUiOiJzb3VyY2Vfb2JzZXJ2ZXIifSwiaWQiOiJzeW50aGV0aWMtb2JzZXJ2YXRpb24tMDgxMy0wMSIsImtub3duIjp7InRpZGVfaGVpZ2h0X2NtIjoxODN9LCJtaXNzaW5nIjpbInN0YXRpb25fY292ZXJhZ2UiXSwic2NvcGUiOnsiaWQiOiJzeW50aGV0aWMtem9uZS13ZXN0Iiwia2luZCI6ImFnZ3JlZ2F0ZV90aWRlX3ZpZXcifSwic3RhdHVzIjoicGFydGlhbCIsInRpbWUiOnsib2JzZXJ2ZWRfYXQiOiIyMDI2LTEyLTAxVDA5OjE1OjAwWiIsInJlY29yZGVkX2F0IjoiMjAyNi0xMi0wMVQwOToxNjowMFoiLCJ2YWxpZF9hdCI6IjIwMjYtMTItMDFUMDg6MDA6MDBaIn19LCJyZXZpZXciOnsiYXV0aG9yaXR5Ijp7InB1cnBvc2UiOiJtZXRob2RfcmV2aWV3Iiwicm9sZSI6ImluZGVwZW5kZW50X3Jldmlld2VyIn0sImRpc2FncmVlbWVudCI6eyJmaWVsZCI6InRpZGVfaGVpZ2h0X2NtIiwicmVhc29uX2NvZGUiOiJzeW50aGV0aWNfdGltZV9hbGlnbm1lbnQifSwiaWQiOiJzeW50aGV0aWMtcmV2aWV3LTA4MTMtMDEiLCJzdGF0dXMiOiJjb250ZXN0ZWQiLCJ0aW1lIjp7InJlY29yZGVkX2F0IjoiMjAyNi0xMi0wMVQwOTozMTowMFoiLCJyZXZpZXdlZF9hdCI6IjIwMjYtMTItMDFUMDk6MzA6MDBaIn19fX0=",
+      "captured_at": "2026-12-01T09:32:00Z",
+      "request_url": "https://api.synthetic.invalid/v1/observations?status=contested&since=2026-12-01",
+      "request_method": "get",
+      "request_hash": "5c9b9bdcfbd3902ea98aab33623c24186dc8f54779d3fff7afd73174550afca6",
+      "connector_id": "synthetic_status_observer",
+      "dataset_id": "aggregate_tide_status",
+      "request_body_kind": "none",
+      "request_body": ""
+    }
+  ],
+  "connector_datasets": [],
+  "recorded_at": "2026-12-01T09:33:00Z"
+}

@@ -1,0 +1,9 @@
+{
+  "records": [
+    {
+      "id": "payload-1",
+      "role": "evidence",
+      "status": "partial"
+    }
+  ]
+}

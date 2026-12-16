@@ -50,6 +50,7 @@ import pandas as pd
 
 from polisyos.common.logger import get_logger
 from polisyos.core.canon import content_hash as compute_content_hash
+from polisyos.fabric.connectors._http_date import parse_http_datetime
 from polisyos.fabric.connectors.base import (
     BaseConnector,
     ConnectionConfig,
@@ -188,25 +189,6 @@ def _join_url(base: str, *parts: str) -> str:
     cleaned = [base.rstrip("/")]
     cleaned.extend(p.strip("/") for p in parts if p)
     return "/".join(cleaned)
-
-
-def _parse_http_datetime(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        from email.utils import parsedate_to_datetime
-
-        parsed = parsedate_to_datetime(value)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return parsed
-    except (TypeError, ValueError):
-        logger.debug(
-            "Failed to parse HTTP datetime value %r",
-            value,
-            exc_info=True,
-        )
-        return None
 
 
 def _dimension_values(dim: dict[str, Any]) -> list[str]:
@@ -529,7 +511,7 @@ class SDMXConnector(BaseConnector[pd.DataFrame]):
                 content_hash=content_hash,
             )
         elif last_modified:
-            parsed_last_modified = _parse_http_datetime(last_modified)
+            parsed_last_modified = parse_http_datetime(last_modified)
             version = DataVersion(
                 strategy=VersionStrategy.TIMESTAMP,
                 value=parsed_last_modified.isoformat() if parsed_last_modified else last_modified,

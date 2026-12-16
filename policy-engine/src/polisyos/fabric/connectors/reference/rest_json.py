@@ -58,6 +58,7 @@ from multidict import CIMultiDict
 
 from polisyos.common.logger import get_logger
 from polisyos.core.canon import streaming_hash
+from polisyos.fabric.connectors._http_date import parse_http_datetime
 from polisyos.fabric.connectors.base import (
     BaseConnector,
     ConnectionConfig,
@@ -136,25 +137,6 @@ def _positive_int_header(
             field=header_name,
         )
     return value
-
-
-def _parse_http_datetime(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        from email.utils import parsedate_to_datetime
-
-        parsed = parsedate_to_datetime(value)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return parsed
-    except (TypeError, ValueError):
-        logger.debug(
-            "Failed to parse HTTP datetime value %r",
-            value,
-            exc_info=True,
-        )
-        return None
 
 
 def _extract_nested(obj: JsonValue, path: str | tuple[str, ...]) -> JsonValue:
@@ -608,7 +590,7 @@ class GenericRESTConnector(BaseConnector[list[dict[str, Any]]]):
                 content_hash=content_hash,
             )
 
-        parsed_last_modified = _parse_http_datetime(last_modified)
+        parsed_last_modified = parse_http_datetime(last_modified)
         if parsed_last_modified is not None:
             return DataVersion(
                 strategy=VersionStrategy.TIMESTAMP,

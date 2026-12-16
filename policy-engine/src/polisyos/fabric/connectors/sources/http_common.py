@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, SupportsFloat, SupportsIndex, SupportsInt
 
-from polisyos.common.logger import get_logger
+from polisyos.fabric.connectors._http_date import parse_http_datetime
 from polisyos.fabric.connectors.http_limits import (
     DEFAULT_READ_CHUNK_SIZE,
     read_bounded_response_body,
@@ -18,8 +17,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     import pandas as pd
-
-logger = get_logger(__name__)
 
 FRESHNESS_SOURCE_TIMESTAMP_MISSING = "freshness:source_timestamp_missing"
 
@@ -60,24 +57,6 @@ def frame_completeness(frame: pd.DataFrame) -> float:
         return 1.0
     null_ratio = float(frame.isna().sum().sum()) / float(frame.size)
     return 1.0 - null_ratio
-
-
-def parse_http_datetime(value: str | None) -> datetime | None:
-    """Parse http datetime helper."""
-    if not value:
-        return None
-    try:
-        parsed = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
-        logger.debug(
-            "Failed to parse HTTP datetime value %r",
-            value,
-            exc_info=True,
-        )
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed
 
 
 def retry_after_seconds(headers: Mapping[str, str]) -> float | None:

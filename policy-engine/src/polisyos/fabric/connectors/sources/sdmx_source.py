@@ -170,20 +170,6 @@ def _sdmx_path_parts(*parts: str) -> list[str]:
     return [part for part in parts if part]
 
 
-def _parse_http_datetime(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        from email.utils import parsedate_to_datetime
-
-        parsed = parsedate_to_datetime(value)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return parsed
-    except Exception:
-        return None
-
-
 def _structure_payload_root(body: dict[str, Any]) -> dict[str, Any]:
     structure = body.get("structure")
     if isinstance(structure, dict):

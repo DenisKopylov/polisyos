@@ -360,6 +360,16 @@ class ExplanationOrchestrator:
     ) -> tuple[MethodExplanation, AttributionVector | None]:
         try:
             raw = adapter.explain(model, request.x, context)
+            scope = _scope_from_raw(raw)
+            if scope == "diagnostic":
+                declared_scope = raw.assumptions["scope"]
+                return (
+                    _diagnostic_method(
+                        requested_method_id,
+                        f"unrecognized explicit scope: {declared_scope!r}",
+                    ),
+                    None,
+                )
             records = build_heldout_records(
                 model=model,
                 x=request.x,
@@ -428,7 +438,7 @@ class ExplanationOrchestrator:
             fallback_reason=raw_fallback_reason,
             library="polisyos.berl",
             library_version="1.0.0",
-            scope=_scope_from_raw(raw),
+            scope=scope,
             params=params,
             assumptions=dict(raw.assumptions),
             attributions=feature_attributions,
@@ -483,15 +493,24 @@ class ExplanationOrchestrator:
             return None
         summary = compare_attribution_vectors(vectors, top_k=min(5, len(request.feature_names)))
         flags = list(summary.flags)
+        clustered_features = (
+            frozenset(
+                feature
+                for cluster in detect_redundancy_clusters(request.background_rows)
+                for feature in cluster.features
+            )
+            if request.background_rows
+            else frozenset()
+        )
         redundancy_adjusted_conflicts = [
             feature
             for feature in summary.sign_conflict_features
-            if not _feature_in_redundancy_cluster(feature, request.background_rows)
+            if not _feature_in_redundancy_cluster(feature, clustered_features)
         ]
         top_feature = _top_feature_from_vectors(vectors)
         if top_feature is not None and _feature_in_redundancy_cluster(
             top_feature,
-            request.background_rows,
+            clustered_features,
         ):
             flags.append("feature_level_non_identifiable")
         return DisagreementReport(

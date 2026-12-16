@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from polisyos.berl.metrics.infidelity import PerturbationRecord
+from polisyos.berl.metrics.infidelity import PerturbationRecord, model_output_delta
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -30,7 +30,10 @@ def build_heldout_records(
     original_output = float(model(x))
     records: list[PerturbationRecord] = []
     for point in perturbations:
-        actual_delta = original_output - float(model(point.features))
+        actual_delta = model_output_delta(
+            original_output=original_output,
+            perturbed_output=float(model(point.features)),
+        )
         reconstructed_delta = adapter.reconstruct_delta(explanation, point.deltas)
         records.append(
             PerturbationRecord(

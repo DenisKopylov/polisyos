@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
 from polisyos.berl.metrics.analytical import (
@@ -7,9 +9,11 @@ from polisyos.berl.metrics.analytical import (
     taylor_curvature_infidelity_bound,
 )
 from polisyos.berl.metrics.empirical_bounds import (
+    BoundType,
     adjust_confidence_for_union,
     empirical_bernstein_upper_bound,
     hoeffding_upper_bound,
+    upper_bound_from_losses,
 )
 from polisyos.berl.metrics.infidelity import (
     PerturbationRecord,
@@ -36,6 +40,52 @@ def test_bounds_return_zero_point_estimate_for_exact_reconstruction() -> None:
 def test_hoeffding_rejects_losses_above_declared_cap() -> None:
     with pytest.raises(ValueError, match="loss exceeds"):
         hoeffding_upper_bound([0.2, 1.2], confidence=0.95, residual_cap=1.0)
+
+
+@pytest.mark.parametrize(
+    "bound_type",
+    [
+        pytest.param("hoeffding", id="hoeffding"),
+        pytest.param("empirical_bernstein", id="empirical-bernstein"),
+    ],
+)
+def test_bound_dispatch_preserves_each_declared_numerical_method(
+    bound_type: BoundType,
+) -> None:
+    losses = (0.05, 0.2, 0.4)
+    confidence = 0.9
+    residual_cap = 1.0
+
+    dispatched = upper_bound_from_losses(
+        losses,
+        confidence=confidence,
+        residual_cap=residual_cap,
+        bound_type=bound_type,
+    )
+    if bound_type == "hoeffding":
+        direct = hoeffding_upper_bound(
+            losses,
+            confidence=confidence,
+            residual_cap=residual_cap,
+        )
+    else:
+        direct = empirical_bernstein_upper_bound(
+            losses,
+            confidence=confidence,
+            residual_cap=residual_cap,
+        )
+
+    assert dispatched == direct
+
+
+def test_bound_dispatch_rejects_unknown_method_instead_of_falling_back() -> None:
+    with pytest.raises(ValueError, match="unsupported bound_type"):
+        upper_bound_from_losses(
+            (0.1, 0.2),
+            confidence=0.9,
+            residual_cap=1.0,
+            bound_type=cast("BoundType", "empirical_bernstein_typo"),
+        )
 
 
 def test_union_bound_confidence_adjustment() -> None:

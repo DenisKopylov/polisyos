@@ -97,11 +97,13 @@ def upper_bound_from_losses(
             confidence=confidence,
             residual_cap=residual_cap,
         )
-    return empirical_bernstein_upper_bound(
-        losses,
-        confidence=confidence,
-        residual_cap=residual_cap,
-    )
+    if bound_type == "empirical_bernstein":
+        return empirical_bernstein_upper_bound(
+            losses,
+            confidence=confidence,
+            residual_cap=residual_cap,
+        )
+    raise ValueError(f"unsupported bound_type: {bound_type!r}")
 
 
 def adjust_confidence_for_union(*, global_confidence: float, claim_count: int) -> float:

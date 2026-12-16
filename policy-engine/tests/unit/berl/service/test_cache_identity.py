@@ -17,8 +17,11 @@ from polisyos.berl.adapters.protocol import (
     UnavailableAdapter,
 )
 from polisyos.berl.adapters.shap_kernel import KernelSHAPAdapter
+from polisyos.berl.adapters.shap_tree import TREE_SHAP_FALLBACK_REASON, TreeSHAPAdapter
+from polisyos.berl.contracts.explanation_bundle import MethodExplanation
 from polisyos.berl.service import ExplanationOrchestrator, ExplanationRequest
 from polisyos.berl.service.cache_identity import _adapter_cache_identity
+from polisyos.berl.service.results import _reidentify_method
 
 
 class _PreResultFailureAdapter(UnavailableAdapter):
@@ -358,3 +361,63 @@ def test_selected_execution_identity_overrides_mislabeled_raw_result() -> None:
     assert method.effective_method_id == "kernel_shap"
     assert method.params["effective_method_id"] == "kernel_shap"
     assert "payload_claimed_effective" not in method.model_dump_json()
+
+
+def test_method_reidentification_special_cases_remain_exact_type_only() -> None:
+    tree_method = MethodExplanation(method_id="cached_method")
+    tree_reidentified = _reidentify_method(
+        tree_method,
+        adapter=TreeSHAPAdapter(),
+        requested_method_id="tree_shap",
+        effective_method_id="kernel_shap",
+        reused_method_index=0,
+    )
+
+    class _CustomTreeSubclass(TreeSHAPAdapter):
+        pass
+
+    tree_subclass = _reidentify_method(
+        tree_method,
+        adapter=_CustomTreeSubclass(),
+        requested_method_id="tree_shap",
+        effective_method_id="kernel_shap",
+        reused_method_index=0,
+    )
+
+    assert tree_reidentified.fallback is True
+    assert tree_reidentified.fallback_reason == TREE_SHAP_FALLBACK_REASON
+    assert tree_reidentified.assumptions["tree_exactness_claimed"] is False
+    assert tree_subclass.fallback is False
+    assert tree_subclass.fallback_reason is None
+    assert "tree_exactness_claimed" not in tree_subclass.assumptions
+
+    kernel_method = MethodExplanation(
+        method_id="cached_method",
+        fallback=True,
+        fallback_reason="cached fallback",
+        params={"fallback": True, "fallback_reason": "cached fallback"},
+        assumptions={"tree_exactness_claimed": False, "fallback_reason": "cached fallback"},
+    )
+    kernel_reidentified = _reidentify_method(
+        kernel_method,
+        adapter=KernelSHAPAdapter(method_id="kernel_shap_marginal"),
+        requested_method_id="kernel_shap_marginal",
+        effective_method_id="kernel_shap",
+        reused_method_index=0,
+    )
+    kernel_subclass = _reidentify_method(
+        kernel_method,
+        adapter=_CustomKernelSubclass(method_id="kernel_shap_marginal"),
+        requested_method_id="kernel_shap_marginal",
+        effective_method_id="kernel_shap",
+        reused_method_index=0,
+    )
+
+    assert kernel_reidentified.fallback is False
+    assert kernel_reidentified.fallback_reason is None
+    assert kernel_reidentified.params["fallback"] is False
+    assert "fallback_reason" not in kernel_reidentified.params
+    assert "tree_exactness_claimed" not in kernel_reidentified.assumptions
+    assert kernel_subclass.fallback is True
+    assert kernel_subclass.fallback_reason == "cached fallback"
+    assert kernel_subclass.assumptions["tree_exactness_claimed"] is False

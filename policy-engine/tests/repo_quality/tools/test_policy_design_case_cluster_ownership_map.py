@@ -164,7 +164,7 @@ def test_architecture_core_top_level_packages_are_all_mapped() -> None:
     actual_packages = {
         path.relative_to(REPO_ROOT).as_posix()
         for path in (REPO_ROOT / "src/polisyos").iterdir()
-        if path.is_dir() and not path.name.startswith("__")
+        if cluster_map._is_package_path(path)
     }
     mapped_packages = {
         str(path)
@@ -195,9 +195,47 @@ def test_architecture_core_split_required_packages_cover_immediate_subpackages()
         actual_subpackages = {
             path.relative_to(REPO_ROOT).as_posix()
             for path in package_path.iterdir()
-            if path.is_dir() and not path.name.startswith("__")
+            if cluster_map._is_package_path(path)
         }
         assert actual_subpackages <= mapped_subpackages, package
+
+
+def test_cache_remnant_does_not_hide_unassigned_source(tmp_path: Path) -> None:
+    payload = cluster_map.load_cluster_ownership_map(REPO_ROOT)
+    core = payload["architecture_core"]
+    for group in [*core["package_group"], *core["subpackage_group"]]:
+        for path in group["paths"]:
+            (tmp_path / path).mkdir(exist_ok=True, parents=True)
+
+    def check() -> list[str]:
+        issues: list[dict[str, str]] = []
+        states = cluster_map._load_ratchet_states(
+            REPO_ROOT / cluster_map.DEFAULT_RATCHET_REPORT_PATH, issues
+        )
+        cells = cluster_map._flatten_cells(payload["cell"], issues)
+        cluster_map._validate_architecture_core_assignments(
+            payload,
+            issues,
+            repo_root=tmp_path,
+            ratchet_states=states,
+            cell_keys={(str(cell["cluster"]), str(cell["axis"])) for cell in cells},
+        )
+        return sorted(issue["code"] for issue in issues)
+
+    root = tmp_path / "src/polisyos"
+    candidates = [root / "orphan", root / "ir" / "orphan"]
+    for directory in candidates:
+        cache = directory / "__pycache__"
+        cache.mkdir(parents=True)
+        (cache / "__init__.cpython-314.pyc").touch()
+
+    assert check() == []
+    (candidates[0] / "__pycache__" / "schema.json").touch()
+    (candidates[1] / "reader.py").touch()
+    assert check() == [
+        "cluster_ownership_architecture_core_package_missing",
+        "cluster_ownership_architecture_core_subpackage_missing",
+    ]
 
 
 def test_cluster_ownership_validator_rejects_open_cell_without_gap() -> None:

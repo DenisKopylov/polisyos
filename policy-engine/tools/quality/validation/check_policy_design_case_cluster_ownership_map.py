@@ -870,6 +870,21 @@ def _validate_firewall_refs(
             )
 
 
+def _is_package_path(path: Path) -> bool:
+    """Count immediate package directories except isolated bytecode remnants."""
+    if path.name.startswith("__") or not path.is_dir():
+        return False
+    cache = path / "__pycache__"
+    if path.is_symlink() or cache.is_symlink() or not cache.is_dir():
+        return True
+    if any(child != cache for child in path.iterdir()):
+        return True
+    return any(
+        child.is_symlink() or child.suffix != ".pyc" or not child.is_file()
+        for child in cache.iterdir()
+    )
+
+
 def _validate_architecture_core_assignments(
     payload: dict[str, Any],
     issues: list[dict[str, str]],
@@ -928,7 +943,7 @@ def _validate_architecture_core_assignments(
     actual_packages = {
         path.relative_to(repo_root).as_posix()
         for path in (repo_root / REQUIRED_ARCHITECTURE_CORE_ROOT).iterdir()
-        if path.is_dir() and not path.name.startswith("__")
+        if _is_package_path(path)
     }
     missing_packages = actual_packages - package_paths
     extra_packages = package_paths - actual_packages
@@ -976,7 +991,7 @@ def _validate_architecture_core_assignments(
         actual_subpackages = {
             path.relative_to(repo_root).as_posix()
             for path in (repo_root / package_path).iterdir()
-            if path.is_dir() and not path.name.startswith("__")
+            if _is_package_path(path)
         }
         assigned_subpackages = {
             path for path in subpackage_paths if path.startswith(package_path_str + "/")

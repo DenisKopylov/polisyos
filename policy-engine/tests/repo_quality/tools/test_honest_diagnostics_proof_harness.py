@@ -91,6 +91,83 @@ def test_actual_repository_proof_harness_passes() -> None:
     assert payload["summary"]["violation_count"] == 0
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("", ""),
+        ("report_gate_specs.items()", "unrelated.items()"),
+        ("gates.append(", "unrelated.append("),
+        ("return gates", "return []"),
+        ("*_report_gates()", "*other()"),
+        ('"quality_gates": gates', '"quality_gates": []'),
+        ("return payload", "return {}"),
+        ("return _build_quality_scorecard_impl()", "return {}"),
+        ('report_gate_specs["report"]', "report_gate_specs[dynamic]"),
+        ("if enabled:", "if False:"),
+        (
+            '    gates = [*_report_gates()]\n    payload = {"quality_gates": gates}',
+            '    if False:\n        gates = [*_report_gates()]\n        payload = {"quality_gates": gates}',
+        ),
+        ("    return payload", '    payload["quality_gates"] = []\n    return payload'),
+        ("    return payload", "    gates.clear()\n    return payload"),
+        ("    return payload", "    return {}\n    return payload"),
+        ("        gates.append(", "        gate_name = 'other'\n        gates.append("),
+        ("    gates = []", "    report_gate_specs.clear()\n    gates = []"),
+    ],
+)
+def test_report_gate_must_reach_the_scorecard(tmp_path: Path, before: str, after: str) -> None:
+    repo_root = _write_minimal_hds_repo(tmp_path)
+    source = f'''
+QUALITY_REPORT_GATE_METADATA = {{"report": ("{SCORECARD_GATE}", "ops", "runtime")}}
+
+def _report_gates():
+    report_gate_specs = {{}}
+    if enabled:
+        report_gate_specs["report"] = ("{SCORECARD_GATE}", "ops", "runtime", "ok", "next")
+    gates = []
+    for key, (gate_name, stage, layer, message, action) in report_gate_specs.items():
+        gates.append(_gate(name=gate_name, stage=stage, message=message))
+    return gates
+
+def _build_quality_scorecard_impl():
+    gates = [*_report_gates()]
+    payload = {{"quality_gates": gates}}
+    return payload
+
+def build_quality_scorecard():
+    return _build_quality_scorecard_impl()
+'''
+    if before:
+        assert source.count(before) == 1
+        source = source.replace(before, after)
+    compile(source, "scorecard.py", "exec")
+    (repo_root / harness.DEFAULT_SCORECARD_SOURCE).write_text(source, encoding="utf-8")
+
+    payload = harness.build_proof_payload(
+        repo_root=repo_root,
+        minimum_closeout_gates=MINIMAL_MCG_CATALOG,
+    )
+
+    if before:
+        assert payload["status"] == "fail"
+        assert _violation_codes(payload) == {"hds_proof_missing_scorecard_gate"}
+    else:
+        assert payload["status"] == "pass", payload["violations"]
+
+
+def test_proof_harness_rejects_non_object_static_inventory(tmp_path: Path) -> None:
+    repo_root = _write_minimal_hds_repo(tmp_path)
+    (repo_root / harness.DEFAULT_STATIC_INVENTORY).write_text("[]", encoding="utf-8")
+
+    payload = harness.build_proof_payload(
+        repo_root=repo_root,
+        minimum_closeout_gates=MINIMAL_MCG_CATALOG,
+    )
+
+    assert payload["status"] == "fail"
+    assert _violation_codes(payload) == {"hds_registry_invalid"}
+
+
 def test_proof_harness_accepts_complete_minimum_closeout_gate(tmp_path: Path) -> None:
     repo_root = _write_minimal_hds_repo(tmp_path)
 

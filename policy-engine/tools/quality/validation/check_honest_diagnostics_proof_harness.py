@@ -303,7 +303,12 @@ def discover_test_manifest(repo_root: Path) -> dict[str, TestManifestEntry]:
 
 
 def discover_scorecard_gate_names(repo_root: Path) -> set[str]:
-    """Discover scorecard gate names emitted by the runtime scorecard source."""
+    """Inventory literal gate calls and supported report registrations.
+
+    This structural check reads scorecard.py only. Report registrations must
+    reach the returned quality_gates list in the supported builder shape.
+    Runtime branch selection and the truth of gate outcomes remain unverified.
+    """
 
     path = repo_root / DEFAULT_SCORECARD_SOURCE
     if not path.exists():
@@ -320,21 +325,7 @@ def discover_scorecard_gate_names(repo_root: Path) -> set[str]:
             gate_name = _keyword_string(node, "name")
             if gate_name:
                 gate_names.add(gate_name)
-            continue
-        if isinstance(node, ast.Assign):
-            target_names = _assignment_target_names(node.targets)
-            if target_names & {"QUALITY_REPORT_GATE_METADATA", "report_gate_specs"}:
-                gate_names.update(_gate_names_from_mapping_node(node.value))
-            continue
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "update"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "report_gate_specs"
-            and node.args
-        ):
-            gate_names.update(_gate_names_from_mapping_node(node.args[0]))
+    gate_names.update(_report_spec_gate_names(tree))
     return gate_names
 
 
@@ -743,7 +734,10 @@ def _load_json(
     violations: list[ProofViolation],
 ) -> dict[str, Any]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        payload: object = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("expected an inventory object")
+        return payload
     except FileNotFoundError:
         violations.append(
             ProofViolation(
@@ -756,7 +750,7 @@ def _load_json(
                 evidence={"path": str(path)},
             )
         )
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         violations.append(
             ProofViolation(
                 code="hds_registry_invalid",
@@ -764,7 +758,7 @@ def _load_json(
                 invariant_id=None,
                 pql_id=None,
                 minimum_closeout_gate=None,
-                message=f"Required HDS static inventory is invalid JSON: {exc}",
+                message=f"Required HDS static inventory is invalid: {exc}",
                 evidence={"path": str(path)},
             )
         )
@@ -925,29 +919,189 @@ def _keyword_string(node: ast.Call, keyword_name: str) -> str:
     return ""
 
 
-def _assignment_target_names(targets: Sequence[ast.expr]) -> set[str]:
-    names: set[str] = set()
-    for target in targets:
-        if isinstance(target, ast.Name):
-            names.add(target.id)
-        elif isinstance(target, ast.Tuple | ast.List):
-            names.update(_assignment_target_names(target.elts))
-    return names
+def _report_spec_gate_names(tree: ast.Module) -> set[str]:
+    """Read the supported literal report registrations on the scorecard's output path."""
+    functions = {}
+    for name in ("build_quality_scorecard", "_build_quality_scorecard_impl", "_report_gates"):
+        definitions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
+        if len(definitions) != 1:
+            return set()
+        function = definitions[0]
+        if not _report_output_intact(function):
+            return set()
+        functions[name] = function
 
-
-def _gate_names_from_mapping_node(node: ast.AST) -> set[str]:
-    if not isinstance(node, ast.Dict):
+    wrapper = functions["build_quality_scorecard"]
+    match wrapper.body[-1]:
+        case ast.Return(value=ast.Call(func=ast.Name(id="_build_quality_scorecard_impl"))):
+            pass
+        case _:
+            return set()
+    if not _publishes_report_gates(functions["_build_quality_scorecard_impl"]):
         return set()
-    gate_names: set[str] = set()
-    for value in node.values:
-        if not isinstance(value, ast.Tuple | ast.List) or not value.elts:
+
+    producer = functions["_report_gates"]
+    match producer.body:
+        case [*before, ast.For() as loop, ast.Return(value=ast.Name(id="gates"))]:
+            pass
+        case _:
+            return set()
+    match loop:
+        case ast.For(
+            target=ast.Tuple(elts=[_, ast.Tuple(elts=[ast.Name(id="gate_name"), _, _, _, _])]),
+            iter=ast.Call(
+                func=ast.Attribute(value=ast.Name(id="report_gate_specs"), attr="items"),
+                args=[],
+                keywords=[],
+            ),
+            orelse=[],
+        ):
+            pass
+        case _:
+            return set()
+    if any(
+        isinstance(node, ast.Name)
+        and node.id in {"gate_name", "gates"}
+        and isinstance(node.ctx, ast.Store | ast.Del)
+        for statement in loop.body
+        for node in ast.walk(statement)
+    ):
+        return set()
+    match loop.body[-1]:
+        case ast.Expr(
+            value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id="gates"), attr="append"),
+                args=[ast.Call(func=ast.Name(id="_gate"), keywords=keywords)],
+            )
+        ):
+            if not any(
+                k.arg == "name" and isinstance(k.value, ast.Name) and k.value.id == "gate_name"
+                for k in keywords
+            ):
+                return set()
+        case _:
+            return set()
+    if not isinstance(_single_assignment(before, "gates"), ast.List):
+        return set()
+    return _literal_report_specs(before)
+
+
+def _report_output_intact(function: ast.FunctionDef) -> bool:
+    """Exclude early exits and destructive writes to the supported report output."""
+    for node in ast.walk(function):
+        if isinstance(node, ast.Return) and node is not function.body[-1]:
+            return False
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id == "gates" and node.attr not in {"append", "extend"}:
+                return False
+            if node.value.id == "payload":
+                return False
+        if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
             continue
-        first = value.elts[0]
-        if isinstance(first, ast.Constant):
-            gate_name = _text(first.value)
-            if gate_name:
-                gate_names.add(gate_name)
-    return gate_names
+        if node.value.id == "gates":
+            return False
+        if node.value.id == "payload" and (
+            not isinstance(node.slice, ast.Constant) or node.slice.value == "quality_gates"
+        ):
+            return False
+    return True
+
+
+def _single_assignment(body: Sequence[ast.stmt], name: str) -> ast.expr | None:
+    """Require one direct binding and reject a second store inside a branch."""
+    stores = [
+        n
+        for stmt in body
+        for n in ast.walk(stmt)
+        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store | ast.Del)
+    ]
+    if len(stores) != 1:
+        return None
+    for statement in body:
+        match statement:
+            case (
+                ast.Assign(targets=[target], value=value)
+                | ast.AnnAssign(target=target, value=value)
+            ):
+                if target is stores[0]:
+                    return value
+    return None
+
+
+def _publishes_report_gates(function: ast.FunctionDef) -> bool:
+    """Require gate list expansion, payload membership and the returned payload in order."""
+    gates = _single_assignment(function.body, "gates")
+    payload = _single_assignment(function.body, "payload")
+    if not isinstance(gates, ast.List) or not isinstance(payload, ast.Dict):
+        return False
+    match function.body[-1]:
+        case ast.Return(value=ast.Name(id="payload")) if gates.lineno < payload.lineno:
+            pass
+        case _:
+            return False
+    projected = [
+        value
+        for key, value in zip(payload.keys, payload.values, strict=True)
+        if isinstance(key, ast.Constant) and key.value == "quality_gates"
+    ]
+    if len(projected) != 1 or not isinstance(projected[0], ast.Name) or projected[0].id != "gates":
+        return False
+    return any(
+        isinstance(item, ast.Starred)
+        and isinstance(item.value, ast.Call)
+        and isinstance(item.value.func, ast.Name)
+        and item.value.func.id == "_report_gates"
+        for item in gates.elts
+    )
+
+
+def _literal_report_specs(before: Sequence[ast.stmt]) -> set[str]:
+    """Recognize the base dictionary and conditional literal additions before iteration."""
+    initial = _single_assignment(before, "report_gate_specs")
+    if not isinstance(initial, ast.Dict):
+        return set()
+    entries = list(zip(initial.keys, initial.values, strict=True))
+    for statement in before:
+        if isinstance(statement, ast.If) and not isinstance(statement.test, ast.Constant):
+            candidates = statement.body
+        else:
+            candidates = [statement]
+        for candidate in candidates:
+            match candidate:
+                case ast.Assign(
+                    targets=[ast.Subscript(value=ast.Name(id="report_gate_specs"), slice=key)],
+                    value=value,
+                ):
+                    entries.append((key, value))
+                case ast.Expr(
+                    value=ast.Call(
+                        func=ast.Attribute(value=ast.Name(id="report_gate_specs"), attr="update"),
+                        args=[ast.Dict() as mapping],
+                        keywords=[],
+                    )
+                ):
+                    entries.extend(zip(mapping.keys, mapping.values, strict=True))
+                case _:
+                    if any(
+                        isinstance(n, ast.Name)
+                        and n.id == "report_gate_specs"
+                        and isinstance(n.ctx, ast.Load)
+                        for n in ast.walk(candidate)
+                    ):
+                        return set()
+
+    by_key: dict[str, str] = {}
+    for slot_node, value in entries:
+        match slot_node, value:
+            case ast.Constant(value=str() as slot), ast.Tuple(
+                elts=[ast.Constant(value=str() as gate), _, _, _, _]
+            ):
+                if not slot.strip() or slot in by_key or not gate.strip():
+                    return set()
+                by_key[slot] = gate
+            case _:
+                return set()
+    return set(by_key.values())
 
 
 def _marker_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:

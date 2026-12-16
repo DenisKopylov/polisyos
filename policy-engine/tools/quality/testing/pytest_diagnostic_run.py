@@ -61,7 +61,7 @@ def _read(path: Path) -> dict[str, Any]:
     return data
 
 
-def _phases(reports: Sequence[Mapping[str, Any]]) -> str:
+def classify_node_phases(reports: Sequence[Mapping[str, Any]]) -> str:
     """Classify one selected invocation without inferring a call from setup."""
     if not reports:
         return "unrun"
@@ -247,7 +247,7 @@ def _reconcile(
         grouped[row["node_id"]].append(row)
     if grouped.keys() - set(selected):
         problems.append("unselected_phase")
-    states = {node: _phases(grouped.get(node, [])) for node in selected}
+    states = {node: classify_node_phases(grouped.get(node, [])) for node in selected}
     collect_only = attempt["collect_only"]
     if "incomplete" in states.values() or (collect_only and grouped):
         problems.append("inconsistent_phases")

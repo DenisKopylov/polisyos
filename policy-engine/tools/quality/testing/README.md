@@ -81,6 +81,29 @@ What it does:
 - checks `/health`, the dashboard root page, and proxy health at `/api/v1/health`;
 - in `smoke` mode, runs `corepack pnpm run test:e2e:smoke` and then shuts down the stack cleanly.
 
+### Reusing local diagnostic attempts
+
+Keep the selected revision, tree, lock, measured environment, declared inputs,
+profile and job together in `DiagnosticScope`. Run each attempt in its own
+scratch directory. Before scratch expires, use `replay_attempt` and
+`record_from_observation` to obtain a detailed projection. Bind the JUnit
+digest from the replay's source evidence separately, along with the phase and
+collection digests. A refused preflight has no execution reports.
+
+Retain `receipt_digest` with the scope and owner in an independently admitted
+manifest. Compare later deliveries with these pins using
+`verify_diagnostic_receipts`. Rebuilding pins from the incoming batch defeats
+the comparison. The verifier reports missing or changed attempt IDs for
+selective replay. Run each replacement under a fresh ID and keep the earlier
+attempt accessible. A real failure stays visible in its owner's results.
+
+`complete` describes receipt coverage. A complete batch can contain a timeout,
+a failure, a conflicting message or an unrun attempt. It grants no release
+authority. Compact CI projections cover collection, ordinary pass or call
+failure totals, and missing selectors. Supply detailed records for other
+outcomes. Only detailed records contribute to unique node counts. Compact
+occurrences include repeats and cannot establish the total number of tests.
+
 ### Test economics report
 
 ```bash

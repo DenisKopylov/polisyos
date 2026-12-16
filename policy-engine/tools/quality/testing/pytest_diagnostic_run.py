@@ -291,11 +291,131 @@ def _reconcile(
     }
 
 
+def _data_check(
+    request: Mapping[str, str], attempt_id: str, selectors: Sequence[str]
+) -> tuple[dict[str, Any], tuple[Path, ...]]:
+    """Read the selected profile without affecting unrelated or generic jobs."""
+    from tools.quality.testing.pytest_data_preflight import check_data_profile
+
+    result = check_data_profile(
+        root=Path(request["root"]),
+        expected_version=request["version"],
+        dataset_id=request["dataset_id"],
+    )
+    return {
+        "schema_version": "policyos.pytest.data_preflight.v1",
+        "attempt_id": attempt_id,
+        "selectors": list(selectors),
+        "request": dict(request),
+        "status": result.status,
+        "observation": result.as_dict(),
+    }, tuple(result.paths)
+
+
+def _child_entry(request: Mapping[str, str] | None) -> str:
+    if request is None:
+        return _CHILD
+    return (
+        "import os; os.environ['POLISYOS_PRODUCTION_DATA_ROOT'] = "
+        + repr(request["root"])
+        + "; "
+        + _CHILD
+    )
+
+
+def _required_input_check(
+    parent: Mapping[str, Any],
+    attempt_id: str,
+    selectors: Sequence[str],
+    profile: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Stop the entire dependent selection once for unresolved required files."""
+    unavailable = [
+        {"path": row["logical_path"], "status": row["status"]}
+        for row in parent["inputs"]
+        if row["status"] != "read"
+    ]
+    if not unavailable:
+        return profile
+    return {
+        "schema_version": "policyos.pytest.required_inputs.v1",
+        "attempt_id": attempt_id,
+        "selectors": list(selectors),
+        "status": "required_input_unavailable",
+        "inputs": unavailable,
+        "profile": profile,
+    }
+
+
+def _replay_data_check(path: Path, attempt: dict[str, Any]) -> dict[str, Any] | None:
+    """Refuse changed input before consuming any previous result."""
+    request = attempt.get("data_profile")
+    if "preflight_sha256" not in attempt:
+        if request is not None or (path / "preflight.json").exists():
+            raise ValueError("missing preflight binding")
+        return None
+    file = path / "preflight.json"
+    if _digest(file) != attempt["preflight_sha256"]:
+        raise ValueError("changed preflight receipt")
+    observed, paths = (
+        _data_check(request, attempt["attempt_id"], attempt["selectors"])
+        if request is not None
+        else (None, ())
+    )
+    grounds = attempt["parent_identity"]
+    observed = _required_input_check(grounds, attempt["attempt_id"], attempt["selectors"], observed)
+    if observed is None or _read(file) != observed:
+        raise ValueError("changed preflight input")
+    if observed["status"] == "ready":
+        if attempt["argv"][3] != _child_entry(request) or not set(map(str, paths)) <= set(
+            attempt["parent_identity"]["input_paths"]
+        ):
+            raise ValueError("unbound preflight input")
+        return None
+    latest = parent_identity(
+        cwd=Path(attempt["cwd"]),
+        selected=attempt["selected"],
+        inputs=[Path(name) for name in grounds["input_paths"]],
+    )
+    if latest != grounds:
+        raise ValueError("changed preflight input identity")
+    return {
+        **{k: attempt[k] for k in ("attempt_id", "profile", "job", "repeat", "selected")},
+        "status": "unrun",
+        "unrun_reason": observed["status"],
+        "preflight_sha256": attempt["preflight_sha256"],
+        "unrun_selectors": observed["selectors"],
+        "exit": None,
+        "nodes": {},
+        "inventory": [],
+        "process_stop": None,
+        "problems": ["data_preflight_refused"],
+        "unresolved_by_construction": [
+            "No collection, process, test phases or product verdict for a refused selection"
+        ],
+    }
+
+
 def replay_attempt(directory: Path, *, attempt_id: str) -> dict[str, Any]:
     """Reopen observed files against the original selected inputs before counting."""
     path = directory.resolve(strict=True)
     receipt = _read(path / "receipt.json")
-    if receipt["attempt_id"] != attempt_id or set(receipt["evidence"]) != set(_FILES):
+    if receipt["attempt_id"] != attempt_id:
+        raise ValueError("foreign attempt")
+    if receipt.get("preflight_only") is True:
+        attempt = _read(path / "attempt.json")
+        if (
+            receipt["evidence"] != {"attempt.json": _digest(path / "attempt.json")}
+            or attempt["attempt_id"] != attempt_id
+            or attempt["directory"] != str(path)
+            or (path / "process").exists()
+        ):
+            raise ValueError("invalid preflight-only attempt")
+        rejected = _replay_data_check(path, attempt)
+        if rejected is None:
+            raise ValueError("preflight does not establish refusal")
+        return rejected
+    if set(receipt["evidence"]) != set(_FILES):
         raise ValueError("foreign attempt or incomplete file inventory")
     problems: list[str] = []
     available = set()
@@ -310,6 +430,8 @@ def replay_attempt(directory: Path, *, attempt_id: str) -> dict[str, Any]:
     if not {"attempt.json", "process/result.json"} <= available:
         raise ValueError("cannot establish attempt or process identity")
     attempt = _read(path / "attempt.json")
+    if _replay_data_check(path, attempt) is not None:
+        raise ValueError("executed an unready profile")
     process = _read(path / "process/result.json")
     if (
         attempt["attempt_id"] != attempt_id
@@ -424,6 +546,9 @@ def run_attempt(
     repeat: int = 1,
     candidate_batch: int | None = None,
     at_commit: str | None = None,
+    production_root: Path | None = None,
+    dataset_version: str | None = None,
+    dataset_id: str | None = None,
     inputs: Sequence[Path] = (),
     collect_only: bool = False,
     deselect: Sequence[str] = (),
@@ -452,7 +577,26 @@ def run_attempt(
             or source.suffix != ".py"
         ):
             raise ValueError(f"expected relative Python file in the selected tree: {name}")
+    attempt_id = uuid.uuid4().hex
+    request = None
+    preflight = None
+    if any(value is not None for value in (production_root, dataset_version, dataset_id)):
+        if (
+            production_root is None
+            or not (dataset_version and dataset_version.strip())
+            or not (dataset_id and dataset_id.strip())
+        ):
+            raise ValueError("require an explicit root, version and dataset ID together")
+        request = {
+            "root": str(production_root.absolute()),
+            "version": dataset_version,
+            "dataset_id": dataset_id,
+        }
+        preflight, paths = _data_check(request, attempt_id, selectors)
+        if preflight["status"] == "ready":
+            inputs = tuple(dict.fromkeys([*inputs, *paths]))
     grounds = parent_identity(cwd=cwd, selected=files, inputs=inputs)
+    preflight = _required_input_check(grounds, attempt_id, selectors, preflight)
     if batch and (
         grounds["repository"]["head"] != at_commit
         or any(row["git_status"] != "clean" for row in grounds["selected"])
@@ -466,12 +610,11 @@ def run_attempt(
     ):
         raise ValueError("use a fresh external diagnostic directory")
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
-    attempt_id = uuid.uuid4().hex
     argv = [
         sys.executable,
         "-B",
         "-c",
-        _CHILD,
+        _child_entry(request),
         str(_ROOT),
         "-p",
         _PLUGIN,
@@ -505,8 +648,24 @@ def run_attempt(
         },
     }
     attempt["input_witness"] = {"identity_sha256": attempt["parent_identity"]["identity_sha256"]}
+    if preflight is not None:
+        _save(directory / "preflight.json", preflight)
+        attempt["data_profile"] = request
+        attempt["preflight_sha256"] = _digest(directory / "preflight.json")
     _save(directory / "attempt.json", attempt)
     original = _digest(directory / "attempt.json")
+    if preflight is not None and preflight["status"] != "ready":
+        _save(
+            directory / "receipt.json",
+            {
+                "attempt_id": attempt_id,
+                "preflight_only": True,
+                "evidence": {"attempt.json": original},
+            },
+        )
+        result = replay_attempt(directory, attempt_id=attempt_id)
+        _save(directory / "observation.json", result)
+        return result
     run_command(
         argv,
         cwd=cwd,
@@ -537,6 +696,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--job", required=True)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--input", dest="inputs", action="append", type=Path, default=[])
+    parser.add_argument("--production-root", type=Path)
+    parser.add_argument("--dataset-version")
+    parser.add_argument("--dataset-id")
     parser.add_argument("--deselect", action="append", default=[])
     parser.add_argument("--wall-seconds", type=float, required=True)
     parser.add_argument("--max-rss-bytes", type=int, required=True)

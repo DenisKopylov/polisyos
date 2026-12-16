@@ -243,3 +243,87 @@ def test_junit_counts_teardown_error_events_separately(workspace: Path) -> None:
         assert report["status"] == status, report["problems"]
         assert report["nodes"] == {selector: status}
         assert report["exit"] == 1
+
+
+def test_required_profile_refuses_all_dependents_before_collecting(workspace: Path) -> None:
+    """One absent or unusable input blocks only this selection, before module import."""
+    test = "tests/test_dependent.py"
+    (workspace / test).write_text(
+        "from pathlib import Path\nPath('launched').touch()\n"
+        "def test_one(): pass\ndef test_two(): pass\n",
+        encoding="utf-8",
+    )
+    profile = workspace.parent / "production_data"
+    profile.mkdir()
+    selection = [test + "::test_one", test + "::test_two"]
+    for name, content, reason in [
+        ("absent", None, "manifest_missing"),
+        ("broken", b"{", "manifest_invalid_json"),
+        ("wrong", b'{"schema_version":"0"}', "manifest_invalid_schema"),
+    ]:
+        if content is not None:
+            (profile / "manifest.json").write_bytes(content)
+        result = _run(
+            workspace,
+            name,
+            *selection,
+            production_root=profile,
+            dataset_version="datasets-v1",
+            dataset_id="fixture-dataset",
+        )
+        assert result["status"] == "unrun" and result["unrun_reason"] == reason
+        assert result["unrun_selectors"] == selection and result["nodes"] == {}
+        assert result["exit"] is None and not (workspace / "launched").exists()
+        assert not (workspace.parent / name / "process").exists()
+        assert replay_attempt(workspace.parent / name, attempt_id=result["attempt_id"]) == result
+    old = workspace.parent / "absent"
+    with pytest.raises(ValueError, match="changed preflight input"):
+        replay_attempt(
+            old, attempt_id=json.loads((old / "attempt.json").read_bytes())["attempt_id"]
+        )
+    independent = _run(workspace, "independent", selection[0])
+    assert independent["status"] == "passed" and (workspace / "launched").is_file()
+
+
+def test_ready_profile_reaches_the_selected_child_and_cannot_be_reused(workspace: Path) -> None:
+    """The real child resolves the checked dataset, without an ambient fallback."""
+    from tests.repo_quality.tools.test_pytest_data_preflight import build_native_data_profile_root
+
+    root = workspace.parent / "production_data"
+    build_native_data_profile_root(root)
+    test = "tests/test_selected_data.py"
+    (workspace / test).write_text(
+        "from pathlib import Path\nimport os\ndef test_actual_root():\n"
+        "    root=Path(os.environ['POLISYOS_PRODUCTION_DATA_ROOT'])\n"
+        "    assert root==Path.cwd().parent/'production_data'\n"
+        "    assert (root/'manifest.json').is_file()\n",
+        encoding="utf-8",
+    )
+    result = _run(
+        workspace,
+        "selected",
+        test,
+        production_root=root,
+        dataset_version="datasets-v1",
+        dataset_id="fixture-dataset",
+    )
+    assert result["status"] == "passed", result["problems"]
+    directory = workspace.parent / "selected"
+    assert replay_attempt(directory, attempt_id=result["attempt_id"]) == result
+    missing = root / "manifest.json"
+    assert missing.stat().st_nlink == 1
+    missing.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="changed preflight input"):
+        replay_attempt(directory, attempt_id=result["attempt_id"])
+
+
+def test_unavailable_required_file_is_a_prelaunch_refusal(workspace: Path) -> None:
+    test = "tests/test_no_input.py"
+    (workspace / test).write_text("raise RuntimeError('must not import')\n", encoding="utf-8")
+    missing = Path("needed.json")
+    report = _run(workspace, "no-input", test, inputs=[missing])
+    assert report["status"] == "unrun" and report["unrun_reason"] == "required_input_unavailable"
+    assert not (workspace.parent / "no-input" / "process").exists()
+    (workspace / missing).write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="changed preflight input"):
+        replay_attempt(workspace.parent / "no-input", attempt_id=report["attempt_id"])

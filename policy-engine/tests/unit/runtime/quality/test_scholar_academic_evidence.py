@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime
+from typing import Any
 
 from polisyos.runtime.quality.scholar_academic_evidence import (
     build_scholar_academic_evidence_boundary_record,
@@ -187,6 +188,130 @@ def _scholar_academic_evidence() -> dict[str, object]:
             "literature:msme-survival-review": "academic_peer_reviewed:journal"
         },
     }
+
+
+_NOT_PROVIDED = object()
+
+
+def _scholar_bundle_for_scope_admission(
+    *,
+    bundle_id: str = "bundle-general-population",
+    brief_scoped_query: object = _NOT_PROVIDED,
+    graph_scoped_query: object = _NOT_PROVIDED,
+    scoped_discovery: object = _NOT_PROVIDED,
+    claim_population_scope: str | None = None,
+) -> dict[str, Any]:
+    question = "Do credit guarantees improve survival for small businesses?"
+    brief: dict[str, Any] = {
+        "question": question,
+        "domain": "small_business_credit",
+        "jurisdictions": ["UA"],
+        "required_source_types": ["academic"],
+    }
+    if brief_scoped_query is not _NOT_PROVIDED:
+        brief["scoped_query"] = brief_scoped_query
+    graph_brief: dict[str, Any] = {"question": question}
+    if graph_scoped_query is not _NOT_PROVIDED:
+        graph_brief["scoped_query"] = graph_scoped_query
+    support_metadata: dict[str, Any] = {"support_status": "supported"}
+    if scoped_discovery is not _NOT_PROVIDED:
+        support_metadata["scoped_discovery"] = scoped_discovery
+    support: dict[str, Any] = {
+        "claim_id": "rec_1",
+        "claim_text": "Credit guarantees improve small business survival.",
+        "snippet_ids": ["snippet:population-study:1"],
+        "source_ids": ["literature:population-study"],
+        "support_score": 0.9,
+        "support_status": "supported",
+        "conflict_score": 0.0,
+        "metadata": support_metadata,
+    }
+    if claim_population_scope is not None:
+        support["population_scope"] = claim_population_scope
+        support_metadata["population_scope"] = claim_population_scope
+    return {
+        "bundle_id": bundle_id,
+        "brief": brief,
+        "query_graph": {
+            "brief": graph_brief,
+            "nodes": [
+                {
+                    "node_id": "q1",
+                    "query": question,
+                    "perspective": "academic evidence",
+                    "status": "searched",
+                    "hit_count": 1,
+                }
+            ],
+            "root_node_ids": ["q1"],
+        },
+        "query_traces": [
+            {
+                "query_node_id": "q1",
+                "query": question,
+                "perspective": "academic evidence",
+                "provider": "fixture",
+                "hit_count": 1,
+            }
+        ],
+        "sources": [
+            {
+                "source_id": "literature:population-study",
+                "url": "https://example.org/population-study",
+                "title": "Credit guarantees and business survival",
+                "domain": "example.org",
+                "source_type": "academic",
+                "publication_tier": "peer_reviewed",
+                "underlying_study_id": "study:population-study-2026",
+                "declared_study_id": "study:population-study-2026",
+                "published_at": "2026-01-01T00:00:00+00:00",
+                "page_age_days": 30,
+                "citation_network_refs": ["citation:a", "citation:b"],
+                "content_sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "quality_score": 0.95,
+            }
+        ],
+        "snippets": [
+            {
+                "snippet_id": "snippet:population-study:1",
+                "source_id": "literature:population-study",
+                "url": "https://example.org/population-study",
+                "query_node_id": "q1",
+                "perspective": "academic evidence",
+                "text": "The peer-reviewed study reports higher business survival.",
+                "start_char": 0,
+                "end_char": 58,
+                "relevance_score": 0.9,
+            }
+        ],
+        "claim_supports": [support],
+    }
+
+
+def _scope_requirement(population_scope: str) -> ScholarSupportRequirementSpec:
+    return ScholarSupportRequirementSpec(
+        requirement_id="scholar-support:run:rec_1",
+        claim_id="rec_1",
+        claim_text="Credit guarantees improve small business survival.",
+        population_scope=population_scope,
+        required_publication_tier="peer_reviewed",
+        recency_days=365,
+        required_replication_count=1,
+        required_independence_breadth=1,
+        required_citation_network_depth=2,
+        dependent_corpus_collapse_rules=[
+            {"rule_id": "collapse:study", "collapse_on": "underlying_study_id"}
+        ],
+    )
+
+
+def _scorecard_with_scholar_report(report: dict[str, Any]) -> dict[str, Any]:
+    evidence = complete_quality_evidence()
+    evidence["scholar_evidence"] = report
+    return scorecard_for(
+        job_payload=complete_job_payload(),
+        quality_evidence=evidence,
+    )
 
 
 def test_scholar_academic_evidence_missing_is_producer_owned_boundary() -> None:
@@ -820,6 +945,147 @@ def test_scholar_adapter_blocks_requirement_support_inflation_from_dependent_cor
         "policy_design_scholar_requirement_replication_unmet",
         "policy_design_scholar_requirement_independence_unmet",
     }
+
+
+def test_scoped_discovery_hits_remain_candidates_through_the_literature_gate() -> None:
+    scoped_query = {
+        "population_scope": "affected-small-business-owners",
+        "query_variant": "SME credit guarantees Ukraine",
+    }
+    bundle = _scholar_bundle_for_scope_admission(
+        bundle_id="webkb.scoped.ua-small-businesses",
+        brief_scoped_query=scoped_query,
+        graph_scoped_query=scoped_query,
+        scoped_discovery={"population_scope": "affected-small-business-owners"},
+        claim_population_scope="affected-small-business-owners",
+    )
+
+    report = build_scholar_academic_evidence_report_from_web_bundle(
+        scholar_evidence_ref=sha("scoped-candidate-only"),
+        bundle=bundle,
+        corpus_snapshot_ref=sha("a"),
+        lineage_ref=sha("b"),
+    )
+
+    assert report["status"] == "blocked"
+    assert "policy_design_scholar_scoped_discovery_candidate_only" in {
+        blocker["code"] for blocker in report["literature_deficit_blockers"]
+    }
+    support = report["support_links"][0]
+    assert support["support_status"] == "unsupported"
+    assert support["support_score"] == 0.0
+    assert support["source_ids"] == []
+    assert support["snippet_ids"] == []
+    assert support["citation_ids"] == []
+    assert support["metadata"]["support_status"] == "unsupported"
+
+    scorecard = _scorecard_with_scholar_report(report)
+    assert "policy_design_scholar_literature_deficit_blocker" in blocking_codes(scorecard)
+
+
+def test_scoped_discovery_is_detected_without_metadata_and_with_missing_scope() -> None:
+    mismatched_descriptor_bundle = _scholar_bundle_for_scope_admission(
+        bundle_id="bundle-with-descriptor-only",
+        brief_scoped_query={"population_scope": "affected-msme-owners"},
+        graph_scoped_query={"population_scope": "large-enterprises"},
+    )
+    missing_population_bundle = _scholar_bundle_for_scope_admission(
+        bundle_id="webkb.scoped.missing-population",
+        brief_scoped_query=None,
+        graph_scoped_query=None,
+    )
+
+    for bundle in (mismatched_descriptor_bundle, missing_population_bundle):
+        report = build_scholar_academic_evidence_report_from_web_bundle(
+            scholar_evidence_ref=sha("scoped-missing-or-mismatched-population"),
+            bundle=bundle,
+            corpus_snapshot_ref=sha("a"),
+            lineage_ref=sha("b"),
+        )
+        assert report["status"] == "blocked"
+        assert "policy_design_scholar_scoped_discovery_candidate_only" in {
+            blocker["code"] for blocker in report["literature_deficit_blockers"]
+        }
+        assert report["support_links"][0]["support_status"] == "unsupported"
+        assert report["support_links"][0]["source_ids"] == []
+        if bundle is mismatched_descriptor_bundle:
+            assert "policy_design_scholar_literature_deficit_blocker" in blocking_codes(
+                _scorecard_with_scholar_report(report)
+            )
+
+
+def test_concrete_population_requirement_blocks_copied_scope_with_general_control() -> None:
+    bundle = _scholar_bundle_for_scope_admission(
+        bundle_id="bundle-ordinary-search",
+        claim_population_scope="affected-small-business-owners",
+    )
+    concrete_requirement = _scope_requirement("affected-small-business-owners")
+    scoped_report = build_scholar_academic_evidence_report_from_web_bundle(
+        scholar_evidence_ref=sha("concrete-population-not-established"),
+        bundle=bundle,
+        corpus_snapshot_ref=sha("a"),
+        lineage_ref=sha("b"),
+        requirement_specs=[concrete_requirement],
+    )
+
+    assert scoped_report["status"] == "blocked"
+    scope_blocker = next(
+        blocker
+        for blocker in scoped_report["literature_deficit_blockers"]
+        if blocker["code"] == "policy_design_scholar_requirement_population_scope_unestablished"
+    )
+    assert scope_blocker["observed"] == "not_established"
+    assert scope_blocker["required"] == "affected-small-business-owners"
+    assert scoped_report["support_links"][0]["population_scope"] == (
+        "affected-small-business-owners"
+    )
+    assert scoped_report["support_links"][0]["support_status"] == "unsupported"
+    assert scoped_report["support_links"][0]["source_ids"] == []
+    assert "policy_design_scholar_literature_deficit_blocker" in blocking_codes(
+        _scorecard_with_scholar_report(scoped_report)
+    )
+
+    general_bundle = _scholar_bundle_for_scope_admission(bundle_id="bundle-legacy-general")
+    general_report = build_scholar_academic_evidence_report_from_web_bundle(
+        scholar_evidence_ref=sha("general-population-control"),
+        bundle=general_bundle,
+        corpus_snapshot_ref=sha("a"),
+        lineage_ref=sha("b"),
+        requirement_specs=[_scope_requirement("general_population")],
+    )
+
+    assert general_report["status"] == "pass"
+    assert general_report["literature_deficit_blockers"] == []
+    assert general_report["support_links"][0]["support_status"] == "supported"
+    assert general_report["support_links"][0]["source_ids"] == ["literature:population-study"]
+    assert "policy_design_scholar_literature_deficit_blocker" not in blocking_codes(
+        _scorecard_with_scholar_report(general_report)
+    )
+
+
+def test_general_requirement_does_not_adopt_negated_or_narrower_evidence_by_id() -> None:
+    """Changing only polarity or population cannot make a study support a broader claim."""
+    spec = _scope_requirement("general_population")
+    for changed in (
+        {"claim_text": "Credit guarantees do not improve small business survival."},
+        {"population_scope": "large-enterprises"},
+        {"support_status": "unsupported"},
+        {"metadata": {"support_status": "contested"}},
+        {"snippet_ids": ["snippet:another-study:1"]},
+    ):
+        bundle = _scholar_bundle_for_scope_admission()
+        bundle["claim_supports"][0].update(changed)
+        report = build_scholar_academic_evidence_report_from_web_bundle(
+            scholar_evidence_ref=sha("binding"),
+            bundle=bundle,
+            corpus_snapshot_ref=sha("a"),
+            lineage_ref=sha("b"),
+            requirement_specs=[spec],
+        )
+        assert report["status"] == "blocked"
+        assert report["support_links"][0]["effective_support_count"] == 0
+        assert report["support_links"][0]["support_status"] == "unsupported"
+        assert report["literature_deficit_blockers"]
 
 
 def test_scholar_requirement_satisfied_by_claim_source_has_no_deficit_blockers() -> None:

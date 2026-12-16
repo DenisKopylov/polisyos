@@ -1,22 +1,36 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
+
+import pytest
 
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import content_hash
+from polisyos.fabric.entity_resolution import EntityRecord
 from polisyos.scholar.search.cache import UrlFetchCache
 from polisyos.scholar.search.fetcher import _extract_title_and_text, source_id_from_url
+from polisyos.scholar.search.jobs import DeepResearchJobManager
 from polisyos.scholar.search.models import (
     FetchResult,
+    FetchSafetyEvent,
     QueryGraph,
     ResearchBrief,
+    SearchBudgetControls,
+    SearchConstraints,
     WebEvidenceBundle,
     WebSearchHit,
 )
+from polisyos.scholar.search.scoped import ScopedCitation, ScopedSearchRequest
 from polisyos.scholar.search.scoring import build_source_metadata, compress_page_to_snippets
 from polisyos.scholar.search.security import sanitize_untrusted_text
+from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scholar.search.source_binding import validate_web_evidence_source_binding
 from polisyos.scientist.evidence.verifier import verify_web_evidence_bundle
+from polisyos.scientist.methods.research_dag.models import ResearchEdgeType
+from polisyos.scientist.methods.research_dag.projections import (
+    project_web_evidence_bundle_to_research_dag,
+)
 
 
 def _bundle_for_source(
@@ -244,3 +258,281 @@ def test_source_binding_legacy_id_uses_only_the_default_manifest_view(
 
     assert result.passed is True
     assert f"source_artifact_profileless_default:{source.source_id}" in result.warnings
+
+
+def _job_request(cas: FileSystemCAS, service: ScholarDeepSearchService) -> ScopedSearchRequest:
+    corpus = _bundle_for_source(cas)
+    ref = service.persist_bundle(corpus)
+    assert ref.manifest_profile_sha256 is not None
+    entity = EntityRecord(
+        source="benefits",
+        namespace="programs",
+        entity_id="A-3",
+        territory="UA",
+        canonical_name="Minimum wage",
+        name_locale="en",
+        provenance_ref="source:terminology-3",
+        valid_from=date(2023, 1, 1),
+        valid_until=date(2026, 1, 1),
+    )
+    return ScopedSearchRequest(
+        original_question="Що змінилося після перегляду ставки?",
+        gap="Change in earnings among low-wage workers",
+        source=entity.source,
+        namespace="programs",
+        entity_id=entity.entity_id,
+        jurisdiction="UA",
+        as_of=date(2025, 3, 1),
+        population_scope="low-wage workers",
+        negated=False,
+        corpus_ref=ref,
+        owner_names=(
+            entity.model_copy(
+                update={
+                    "canonical_name": "Оплата праці",
+                    "name_locale": "uk",
+                }
+            ),
+            entity,
+        ),
+        citations=(
+            ScopedCitation(
+                source_id=corpus.sources[0].source_id,
+                snippet_id=corpus.snippets[0].snippet_id,
+                entity=entity,
+                population_scope="low-wage workers",
+                negated=False,
+            ),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_scoped_job_reopens_selected_corpus_without_inflating_claim_support(
+    tmp_path: Path,
+) -> None:
+    """A later exact name drives discovery, never a positive verification edge."""
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    constraints = SearchConstraints(scoped_query=request, locale="uk")
+    manager = DeepResearchJobManager(service=service, cas=cas, status_root=tmp_path / "jobs")
+    job = manager.submit(question=request.original_question, constraints=constraints)
+    status = await manager.wait(job, deadline_s=10)
+    assert status.status == "completed", status.error
+    assert status.checkpoint_artifact_id
+    result = status.result_bundle
+    assert result and len(result.snippets) == 1
+    row = result.claim_supports[0].metadata["scoped_discovery"]["candidates"][0]
+    assert row["quote_locale"] is None and row["locale"] == "en"
+    assert row["query"] == request.owner_names[1].canonical_name
+    assert verify_web_evidence_bundle(result, cas=cas).passed
+    verification = verify_web_evidence_bundle(result, cas=cas, require_claim_support=True)
+    assert not verification.passed and "claim_support_required" in verification.violations
+    assert verification.metadata["claim_support_count"] == 0
+    dag = project_web_evidence_bundle_to_research_dag(result, run_id="scope-test")
+    query = next(
+        n
+        for n in dag.nodes
+        if n.metadata.get("query_node_id") == row["node_id"] and n.producer == "scholar.query_graph"
+    )
+    source = next(n for n in dag.nodes if n.producer == "scholar.fetch")
+    assert [e.source_node_id for e in dag.edges if e.target_node_id == source.node_id] == [
+        query.node_id
+    ]
+    assert not any(e.edge_type == ResearchEdgeType.SUPPORTS for e in dag.edges)
+    assert dag.metadata["claim_support_count"] == 0
+    assert any(n.metadata.get("authority_purpose") == "candidate_discovery" for n in dag.nodes)
+    replay = manager.read_current_support(job)
+    assert replay["status"] == "blocked"
+    restored = await manager.resume(checkpoint_artifact_id=status.checkpoint_artifact_id)
+    after = await manager.wait(restored, deadline_s=10)
+    assert after.status == "completed", after.error
+    assert after.result_bundle is not None and after.result_bundle.bundle_id == result.bundle_id
+
+    spoof = result.model_copy(deep=True)
+    spoof.claim_supports[0].metadata["scoped_discovery"]["candidates"][0]["query"] = "Other"
+    with pytest.raises(ValueError, match="scoped search replay mismatch"):
+        service.persist_bundle(spoof)
+    with pytest.raises(ValueError, match="different query"):
+        await service.deep_search(
+            question=request.original_question,
+            resume_bundle=result,
+            constraints=SearchConstraints(
+                locale="uk", scoped_query=request.model_copy(update={"negated": True})
+            ),
+        )
+    blocked = await service.deep_search(
+        question=request.original_question,
+        constraints=constraints.model_copy(update={"blocked_domains": ["agency.gov"]}),
+    )
+    assert not blocked.snippets and not blocked.sources
+    assert not verify_web_evidence_bundle(blocked, cas=cas, require_claim_support=True).passed
+    assert (
+        "blocked_domain"
+        in blocked.claim_supports[0].metadata["scoped_discovery"]["excluded"][0]["reasons"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_raw_page", [False, True])
+async def test_scoped_job_retries_initial_corpus_read_after_restart(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    missing_raw_page: bool,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    constraints = SearchConstraints(scoped_query=request, locale="uk")
+    manager = DeepResearchJobManager(service=service, cas=cas, status_root=tmp_path / "jobs")
+    read = cas.get_bytes
+
+    def temporarily_unavailable(ref, *args, **kwargs):
+        if (ref == request.corpus_ref and not missing_raw_page) or (
+            missing_raw_page and getattr(ref, "kind", None) == "scholar.web_fetch_payload"
+        ):
+            raise OSError("temporary read failure")
+        return read(ref, *args, **kwargs)
+
+    with monkeypatch.context() as transient:
+        transient.setattr(cas, "get_bytes", temporarily_unavailable)
+        job = manager.submit(question=request.original_question, constraints=constraints)
+        failed = await manager.wait(job, deadline_s=10)
+        assert failed.status == "failed" and failed.checkpoint_artifact_id
+        assert "corpus unavailable" in (failed.error or "")
+    restored = DeepResearchJobManager(service=service, cas=cas, status_root=tmp_path / "jobs")
+    resumed = await restored.resume(checkpoint_artifact_id=failed.checkpoint_artifact_id)
+    status = await restored.wait(resumed, deadline_s=10)
+    assert status.status == "completed", status.error
+    assert status.result_bundle and status.result_bundle.brief.scoped_query == request
+    assert len(status.result_bundle.snippets) == 1
+    assert restored.read_current_support(resumed)["status"] == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_scoped_job_rejects_claim_substitution_and_preserves_owner_distinctions(
+    tmp_path: Path,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    other = request.owner_names[1].model_copy(update={"provenance_ref": "source:alternative"})
+    request = request.model_copy(update={"owner_names": (*request.owner_names, other)})
+    constraints = SearchConstraints(scoped_query=request, locale="uk")
+    for supplied in (["Different proposition"], [request.original_question, "Additional claim"]):
+        with pytest.raises(ValueError, match="scoped search claim"):
+            await service.deep_search(
+                question=request.original_question,
+                constraints=constraints,
+                claim_texts=supplied,
+            )
+    result = await service.deep_search(question=request.original_question, constraints=constraints)
+    assert len(result.snippets) == 1
+    assert len({node.node_id for node in result.query_graph.nodes}) == len(result.query_graph.nodes)
+    assert {node.rationale for node in result.query_graph.nodes} == {
+        request.owner_names[0].provenance_ref,
+        other.provenance_ref,
+    }
+
+
+@pytest.mark.asyncio
+async def test_scoped_job_does_not_expand_past_budget_or_discard_a_source_block(
+    tmp_path: Path,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    limited = await service.deep_search(
+        question=request.original_question,
+        constraints=SearchConstraints(scoped_query=request, locale="uk"),
+        budgets=SearchBudgetControls(max_search_queries=1),
+    )
+    assert limited.partial and not limited.snippets and len(limited.query_traces) == 1
+    assert limited.query_graph.nodes[1].status == "pending"
+
+    corpus = _bundle_for_source(cas)
+    event = FetchSafetyEvent(
+        event_id="blocked:1",
+        url=str(corpus.sources[0].url),
+        event_type="robots_or_policy_block",
+        severity="block",
+        message="Source unavailable for use",
+    )
+    corpus.fetch_safety_events = [event]
+    restricted = request.model_copy(update={"corpus_ref": service.persist_bundle(corpus)})
+    denied = await service.deep_search(
+        question=request.original_question,
+        constraints=SearchConstraints(scoped_query=restricted, locale="uk"),
+    )
+    assert not denied.sources and not denied.snippets
+    assert denied.fetch_safety_events == [event]
+    row = denied.claim_supports[0].metadata["scoped_discovery"]["excluded"][0]
+    assert row["reasons"] == ["archived_source_block"]
+
+
+@pytest.mark.asyncio
+async def test_scoped_program_rename_uses_the_active_name_for_the_original_gap(
+    tmp_path: Path,
+) -> None:
+    """An old question can find a new name only for the same program on its active dates."""
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    seed = _job_request(cas, service)
+    old = seed.owner_names[1].model_copy(
+        update={
+            "canonical_name": "First Shift",
+            "valid_until": date(2024, 12, 31),
+            "provenance_ref": "example:program-register:old",
+        }
+    )
+    current = old.model_copy(
+        update={
+            "canonical_name": "Early Start",
+            "valid_from": date(2025, 1, 1),
+            "valid_until": date(2026, 1, 1),
+            "provenance_ref": "example:program-register:renamed",
+        }
+    )
+    corpus = _bundle_for_source(cas, text="Early Start participants reported a change in earnings.")
+    citation = seed.citations[0].model_copy(
+        update={
+            "entity": current.model_copy(update={"provenance_ref": "example:study:2025"}),
+            "quote_locale": "en",
+            "source_id": corpus.sources[0].source_id,
+            "snippet_id": corpus.snippets[0].snippet_id,
+        }
+    )
+    question = "How did First Shift affect earnings?"
+    request = seed.model_copy(
+        update={
+            "original_question": question,
+            "owner_names": (old, current),
+            "corpus_ref": service.persist_bundle(corpus),
+            "citations": (citation,),
+        }
+    )
+
+    async def lookup(on_date: date) -> WebEvidenceBundle:
+        return await service.deep_search(
+            question=question,
+            constraints=SearchConstraints(
+                locale="en",
+                scoped_query=request.model_copy(update={"as_of": on_date}),
+            ),
+        )
+
+    before = await lookup(date(2024, 12, 31))
+    after = await lookup(date(2025, 1, 1))
+    assert before.brief.question == after.brief.question == question
+    assert [trace.query for trace in before.query_traces] == ["First Shift"]
+    assert not before.snippets
+    assert [trace.query for trace in after.query_traces] == ["Early Start"]
+    assert [item.snippet_id for item in after.snippets] == [citation.snippet_id]
+    assert old.entity_id == current.entity_id
+    assert after.claim_supports[0].metadata["support_status"] == "unsupported"
+    assert (
+        after.claim_supports[0].metadata["scoped_discovery"]["annotation_basis"]
+        == "consumer_asserted"
+    )
+    assert not verify_web_evidence_bundle(after, cas=cas, require_claim_support=True).passed

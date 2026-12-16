@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from polisyos.core.artifacts import ArtifactRef  # Pydantic field type
+from polisyos.scholar.search.scoped import ScopedSearchRequest
 
 
 class SearchBudgetControls(BaseModel):
@@ -44,11 +45,20 @@ class SearchConstraints(BaseModel):
     publication_date_start: date | None = None
     publication_date_end: date | None = None
     locale: str = "en-US"
+    scoped_query: ScopedSearchRequest | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     user_location: str | None = None
     allow_private_networks: bool = False
     allowed_content_types: list[str] = Field(
         default_factory=lambda: ["text/html", "text/plain", "application/pdf"],
     )
+
+    def require_web_search(self) -> None:
+        """Prevent a fixed-corpus question or its annotations from leaving local search."""
+        if self.scoped_query is not None:
+            raise ValueError("scoped search is local only")
 
     @model_validator(mode="after")
     def _valid_publication_window(self) -> SearchConstraints:
@@ -82,6 +92,10 @@ class ResearchBrief(BaseModel):
     time_window_start: str | None = None
     time_window_end: str | None = None
     locale: str = "en-US"
+    scoped_query: ScopedSearchRequest | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     perspectives: list[str] = Field(default_factory=list)
     required_source_types: list[str] = Field(default_factory=list)
     preferred_domains: list[str] = Field(default_factory=list)
@@ -565,8 +579,47 @@ class WebEvidenceBundle(BaseModel):
     partial: bool = False
     checkpoint_artifact_id: str | None = None
 
+    @property
+    def is_scoped_discovery(self) -> bool:
+        """Retain the candidate boundary even for incomplete, unvalidated copies."""
+        return (
+            self.brief.scoped_query is not None
+            or self.query_graph.brief.scoped_query is not None
+            or self.bundle_id.startswith("webkb.scoped.")
+            or any("scoped_discovery" in link.metadata for link in self.claim_supports)
+        )
+
     @model_validator(mode="after")
     def _validate_evidence_links(self) -> WebEvidenceBundle:
+        request = self.brief.scoped_query
+        if self.query_graph.brief.scoped_query != request:
+            raise ValueError("scoped search brief mismatch")
+        if request is not None:
+            if (
+                self.brief.question != request.original_question
+                or self.brief != self.query_graph.brief
+            ):
+                raise ValueError("scoped search question mismatch")
+            if len(self.claim_supports) != 1:
+                raise ValueError("scoped search requires one open claim gap")
+            link = self.claim_supports[0]
+            discovery = link.metadata.get("scoped_discovery")
+            if (
+                not self.bundle_id.startswith("webkb.scoped.")
+                or link.claim_id != request.claim_id
+                or link.source_ids
+                or link.snippet_ids
+                or link.support_score != 0
+                or link.conflict_score != 0
+                or link.metadata.get("support_status") != "unsupported"
+                or not isinstance(discovery, dict)
+                or discovery.get("authority_purpose") != "candidate_discovery"
+                or discovery.get("rule_version") != request.rule_version
+                or discovery.get("gap") != request.gap
+            ):
+                raise ValueError("scoped discovery cannot establish claim support")
+        elif self.is_scoped_discovery:
+            raise ValueError("missing scoped search request")
         if self.schema_version == "1.0" and any(
             trace.provider_attempts is not None for trace in self.query_traces
         ):
@@ -666,6 +719,10 @@ class ResearchJobCheckpoint(BaseModel):
 
     job_id: str
     status: Literal["pending", "running", "completed", "failed"]
+    retryable_read: Literal["scoped_corpus"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     brief: ResearchBrief
     query_graph: QueryGraph
     constraints: SearchConstraints | None = None

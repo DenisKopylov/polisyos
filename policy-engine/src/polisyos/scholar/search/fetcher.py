@@ -44,6 +44,7 @@ async def fetch_open_page(
     # Freeze the actual acquisition policy before an asynchronous handoff. A caller
     # mutating its DTO while the request runs cannot change the recorded profile.
     constraints = SearchConstraints.model_validate(constraints.model_dump(mode="python"))
+    constraints.require_web_search()
     normalized_mimes = sorted(
         {mime.strip().lower() for mime in constraints.allowed_content_types if mime.strip()}
     )
@@ -148,9 +149,10 @@ def _admit_cached_page(
     ):
         raise ValueError("cache-ineligible: acquisition profile unknown or unsupported")
     saved_constraints = profile.get("constraints")
-    if not isinstance(saved_constraints, dict) or set(saved_constraints) != set(
-        SearchConstraints.model_fields
-    ):
+    # The fixed-corpus selector is never a web acquisition field. Keep the
+    # original v1 denominator, including every transport and disclosure limit.
+    web_fields = SearchConstraints.model_fields.keys() - {"scoped_query"}
+    if not isinstance(saved_constraints, dict) or set(saved_constraints) != web_fields:
         raise ValueError("cache-ineligible: acquisition constraints unknown")
     try:
         acquisition = SearchConstraints.model_validate(saved_constraints, strict=True)

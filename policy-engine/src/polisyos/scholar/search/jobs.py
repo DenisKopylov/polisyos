@@ -32,6 +32,10 @@ from polisyos.scholar import (
     SCHOLAR_ACADEMIC_EVIDENCE_SCHEMA_VERSION,
     build_scholar_academic_evidence_report_from_web_bundle,
 )
+from polisyos.scholar.search._scoped_retrieval import (
+    ScopedCorpusUnavailableError,
+    verify_scoped_replay,
+)
 from polisyos.scholar.search.models import (
     QueryGraph,
     ResearchBrief,
@@ -145,6 +149,29 @@ class DeepResearchJobManager:
         checkpoint = ResearchJobCheckpoint.model_validate(payload)
         resumed_bundle = checkpoint.bundle._validated_schema_1_1_candidate()
         job_id = str(checkpoint.job_id)
+        # Only a failed, empty initial checkpoint can lack the scoped result.
+        # Reopen the original request, never repurpose an unscoped search.
+        retry_initial = (
+            checkpoint.constraints is not None
+            and checkpoint.constraints.scoped_query is not None
+            and not resumed_bundle.is_scoped_discovery
+        )
+        if retry_initial and not (
+            checkpoint.status == "failed"
+            and checkpoint.retryable_read == "scoped_corpus"
+            and not checkpoint.progress_events
+            and resumed_bundle.partial
+            and resumed_bundle.bundle_id == job_id
+            and not (
+                resumed_bundle.sources
+                or resumed_bundle.snippets
+                or resumed_bundle.claim_supports
+                or resumed_bundle.query_graph.nodes
+            )
+            and checkpoint.brief == resumed_bundle.brief
+            and checkpoint.query_graph == resumed_bundle.query_graph
+        ):
+            raise ValueError("scoped search checkpoint lacks the original discovery")
         self._jobs[job_id] = _JobRecord(
             status=ResearchJobStatus(
                 job_id=job_id,
@@ -160,14 +187,18 @@ class DeepResearchJobManager:
             self._run_job(
                 job_id=job_id,
                 question=checkpoint.brief.question,
-                brief=checkpoint.brief,
-                query_graph=checkpoint.query_graph,
-                claim_texts=[item.claim_text for item in resumed_bundle.claim_supports]
-                or [checkpoint.brief.question],
+                brief=None if retry_initial else checkpoint.brief,
+                query_graph=None if retry_initial else checkpoint.query_graph,
+                claim_texts=None
+                if retry_initial
+                else (
+                    [item.claim_text for item in resumed_bundle.claim_supports]
+                    or [checkpoint.brief.question]
+                ),
                 requirement_specs=checkpoint.requirement_specs,
                 constraints=checkpoint.constraints,
                 budgets=checkpoint.budgets,
-                resume_bundle=resumed_bundle,
+                resume_bundle=None if retry_initial else resumed_bundle,
             )
         )
         return job_id
@@ -218,6 +249,15 @@ class DeepResearchJobManager:
         )
         if checkpoint.job_id != job_id or checkpoint.status != "completed":
             raise ValueError("scholar_support_checkpoint_mismatch")
+        if checkpoint.bundle.brief.scoped_query is not None:
+            if (
+                checkpoint.constraints is None
+                or checkpoint.constraints.scoped_query != checkpoint.bundle.brief.scoped_query
+                or checkpoint.brief != checkpoint.bundle.brief
+                or checkpoint.query_graph != checkpoint.bundle.query_graph
+            ):
+                raise ValueError("scoped search checkpoint mismatch")
+            verify_scoped_replay(self._cas, checkpoint.bundle)
         binding = validate_web_evidence_source_binding(
             checkpoint.bundle, cas=self._cas, require_all_sources=True
         )
@@ -297,8 +337,17 @@ class DeepResearchJobManager:
             requirement.model_dump(mode="json") for requirement in scholar_requirements
         ]
 
-        brief_for_checkpoint = brief or ResearchBrief(question=question or "research")
-        graph_for_checkpoint = query_graph or QueryGraph(brief=brief_for_checkpoint)
+        # Until the fixed-corpus lookup has completed there is no discovery
+        # result to attach. Keep the request in checkpoint.constraints.
+        if resume_bundle is None and constraints and constraints.scoped_query is not None:
+            brief_for_checkpoint = ResearchBrief(
+                question=question or constraints.scoped_query.original_question,
+                locale=constraints.locale,
+            )
+            graph_for_checkpoint = QueryGraph(brief=brief_for_checkpoint)
+        else:
+            brief_for_checkpoint = brief or ResearchBrief(question=question or "research")
+            graph_for_checkpoint = query_graph or QueryGraph(brief=brief_for_checkpoint)
         bundle_for_checkpoint = resume_bundle or WebEvidenceBundle(
             bundle_id=job_id,
             brief=brief_for_checkpoint,
@@ -389,6 +438,9 @@ class DeepResearchJobManager:
                 ResearchJobCheckpoint(
                     job_id=job_id,
                     status="failed",
+                    retryable_read="scoped_corpus"
+                    if isinstance(exc, ScopedCorpusUnavailableError)
+                    else None,
                     brief=brief_for_checkpoint,
                     query_graph=graph_for_checkpoint,
                     constraints=constraints,

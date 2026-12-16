@@ -49,7 +49,18 @@ def verify_web_evidence_bundle(
     warnings.extend(source_binding.warnings)
     violations.extend(validate_claim_support_links(bundle))
 
-    if require_claim_support and bundle.snippets and not bundle.claim_supports:
+    scoped = bundle.is_scoped_discovery
+    if scoped:
+        warnings.append("scoped_discovery_candidate_only")
+    if require_claim_support and (
+        scoped
+        or not any(
+            link.snippet_ids
+            and link.support_score > 0
+            and link.metadata.get("support_status") in {"supported", "weakly_supported"}
+            for link in bundle.claim_supports
+        )
+    ):
         violations.append("claim_support_required")
 
     safety_event_types = {event.event_type for event in bundle.fetch_safety_events}
@@ -72,7 +83,7 @@ def verify_web_evidence_bundle(
         metadata={
             "source_count": len(bundle.sources),
             "snippet_count": len(bundle.snippets),
-            "claim_support_count": len(bundle.claim_supports),
+            "claim_support_count": 0 if scoped else len(bundle.claim_supports),
             "fetch_safety_event_count": len(bundle.fetch_safety_events),
             "source_quality_signal_count": len(bundle.source_quality_signals),
             "source_binding_status": (

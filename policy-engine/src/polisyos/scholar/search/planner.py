@@ -155,6 +155,30 @@ def plan_query_graph(
     if per_perspective_queries < 1:
         raise ValueError("per_perspective_queries must be >= 1")
 
+    if brief.scoped_query is not None:
+        # These nodes are exact lookups in one selected corpus. They are never
+        # reformulated or offered to the public web provider chain.
+        if brief.question != brief.scoped_query.original_question:
+            raise ValueError("scoped search question mismatch")
+        variants = brief.scoped_query.variants()
+        scoped_nodes = [
+            QueryNode(
+                node_id=_node_id(
+                    variant.model_dump_json(),
+                    perspective="exact",
+                    depth=0,
+                    parent_id=None,
+                ),
+                query=variant.query,
+                perspective=f"exact:{variant.locale}",
+                rationale=variant.provenance_ref,
+            )
+            for variant in variants
+        ]
+        return QueryGraph(
+            brief=brief, nodes=scoped_nodes, root_node_ids=[node.node_id for node in scoped_nodes]
+        )
+
     root_query = _compose_query(
         brief.question,
         jurisdiction=None,
@@ -215,6 +239,8 @@ def apply_adaptive_query_reformulation(
     max_children: int = 2,
 ) -> list[QueryNode]:
     """Expand a low-yield query node with broader and domain-focused reformulations."""
+    if graph.brief.scoped_query is not None:
+        return []
     node = graph.node_by_id(node_id)
     if node.hit_count >= min_hit_count or node.depth >= 8:
         return []

@@ -57,6 +57,32 @@ payloads are not persisted. Legacy public search calls retain their error text.
 This does not add a supported Python facade symbol or HTTP endpoint. It is not evidence of a complete provider roster,
 global search exhaustion, or absence of relevant knowledge.
 
+## Local discovery for a named program
+
+For one evidence gap, pass a `ScopedSearchRequest` from `search.scoped` through
+`SearchConstraints.scoped_query` to `ScholarDeepSearchService.deep_search`.
+Use the exact original question and the profiled reference returned by
+`persist_bundle` for the input corpus. Record the program's source, namespace,
+ID, jurisdiction, population, polarity and date. Attach the relevant Fabric
+`EntityRecord` names and cite source and snippet IDs from that corpus.
+The selected language, each name's language and the quote language are separate.
+An alias with no language has code `und`. An unknown quote language stays absent.
+
+The local lookup reopens the selected raw pages and checks the original text
+spans. It uses the requested subset of citations only. The input annotations
+remain caller assertions even when the text matches. The `scoped_discovery`
+record on the claim link explains which quotes were selected or excluded.
+The evidence gap remains open and the literature gate stays blocked until
+separate claim-bound evidence is available. Missing names or a limited search
+budget cannot establish absence. Neither these requests nor their local
+annotations are web provider inputs or part of a saved URL acquisition policy.
+
+To repeat the search, reuse the stored request or resume its job checkpoint.
+Recording a scoped result verifies the selection again. Reading a completed
+job also checks its sources and academic report. Historical 1.0 and ordinary
+1.1 bundles omit the optional scoped fields. A reader of a scoped candidate
+needs the matching search contract. Publication approval remains separate.
+
 ## Shared HTTP Fetch Route
 
 Candidate behavior: `polisyos.scholar.discover.fetch_url` and `polisyos.scholar.search.fetch_open_page` retain their

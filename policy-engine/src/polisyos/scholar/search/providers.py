@@ -135,6 +135,7 @@ class ProviderFailoverPolicy:
         returns ``stopped:max_wall_time_s`` separately from observed provider errors;
         an unstarted attempt is never added to the trace.
         """
+        constraints.require_web_search()
         last_error: str | None = None
         attempts: list[ProviderAttemptTrace] = []
         for provider in self._providers:
@@ -280,6 +281,7 @@ class BraveSearchProvider:
         max_results: int,
         timeout_s: float,
     ) -> _ProviderSearchOutcome:
+        constraints.require_web_search()
         params = {
             "q": _apply_constraint_query_terms(query, constraints),
             "count": str(max(1, min(int(max_results), 20))),
@@ -438,6 +440,7 @@ class OpenAlexWorksProvider:
     ) -> OpenAlexWorksResult:
         """Fetch once and preserve complete work content for candidate consumers."""
 
+        constraints.require_web_search()
         from polisyos.ir.analytics.literature import OpenAlexWorkText
 
         if constraints.source_types and "academic" not in constraints.source_types:
@@ -580,6 +583,7 @@ class DuckDuckGoHtmlSearchProvider:
         max_results: int,
         timeout_s: float,
     ) -> _ProviderSearchOutcome:
+        constraints.require_web_search()
         params = {"q": _apply_constraint_query_terms(query, constraints)}
         url = f"{self._endpoint}?{urllib.parse.urlencode(params)}"
         payload = await _read_url_text(
@@ -637,6 +641,7 @@ class WikipediaOpenSearchProvider:
         max_results: int,
         timeout_s: float,
     ) -> _ProviderSearchOutcome:
+        constraints.require_web_search()
         params = {
             "action": "query",
             "list": "search",

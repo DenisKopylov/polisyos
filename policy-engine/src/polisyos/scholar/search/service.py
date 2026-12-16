@@ -11,6 +11,10 @@ from typing import TYPE_CHECKING, Any, cast
 from polisyos.core.artifacts.manifest import ArtifactRef, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, content_hash
+from polisyos.scholar.search._scoped_retrieval import (
+    retrieve_scoped_candidates,
+    verify_scoped_replay,
+)
 from polisyos.scholar.search.cache import UrlFetchCache
 from polisyos.scholar.search.fetcher import fetch_open_page, find_in_page, source_id_from_url
 from polisyos.scholar.search.models import (
@@ -229,6 +233,37 @@ class ScholarDeepSearchService:
         """Run one resumable deep-search job and return a citation-ready bundle."""
         search_budgets = budgets or SearchBudgetControls()
         scholar_requirements = normalize_scholar_support_requirement_specs(requirement_specs)
+        if (
+            (constraints is not None and constraints.scoped_query is not None)
+            or (brief is not None and brief.scoped_query is not None)
+            or (query_graph is not None and query_graph.brief.scoped_query is not None)
+            or (resume_bundle is not None and resume_bundle.is_scoped_discovery)
+        ):
+            if intent is not None:
+                raise ValueError("scoped search requires the original question, not another intent")
+            result = await asyncio.to_thread(
+                retrieve_scoped_candidates,
+                self._cas,
+                question=question,
+                brief=brief,
+                constraints=constraints,
+                budgets=search_budgets,
+                requirements=scholar_requirements,
+                claim_texts=claim_texts,
+                graph=query_graph,
+                resume=resume_bundle,
+            )
+            await _emit_progress(
+                progress_callback,
+                ResearchProgressEvent(
+                    job_id=result.bundle_id,
+                    phase="finalize",
+                    message="Local candidates inspected. Claim gap remains open.",
+                    progress=1.0,
+                ),
+                result,
+            )
+            return result
         active_claim_texts = (
             list(claim_texts)
             if claim_texts is not None
@@ -510,6 +545,8 @@ class ScholarDeepSearchService:
         if self._cas is None:
             raise ValueError("persist_bundle requires a CAS-backed ScholarDeepSearchService")
         persistable_bundle = bundle._validated_schema_1_1_candidate()
+        if persistable_bundle.brief.scoped_query is not None:
+            verify_scoped_replay(self._cas, persistable_bundle)
         return self._cas.put_json(
             persistable_bundle.model_dump(mode="json", exclude_none=True),
             ArtifactWriteOptions(
@@ -522,6 +559,7 @@ class ScholarDeepSearchService:
                 producer=ProducerInfo(component="polisyos.scholar.search.service", version="1.0.0"),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
         )
 
     async def fetch_and_rank_hit(

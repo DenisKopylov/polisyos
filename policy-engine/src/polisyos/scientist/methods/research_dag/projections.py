@@ -382,6 +382,7 @@ def project_web_evidence_bundle_to_research_dag(
         },
     )
     brief = getattr(bundle, "brief", None)
+    scoped = bool(getattr(bundle, "is_scoped_discovery", False))
     question_text = str(getattr(brief, "question", "") or "Deep research evidence request.")
     question = builder.add_node(
         node_type=ResearchNodeType.QUESTION,
@@ -443,10 +444,21 @@ def project_web_evidence_bundle_to_research_dag(
             ),
         )
         source_node_by_id[str(getattr(source, "source_id", ""))] = node.node_id
-        query_parent = _source_query_parent_node(source, query_node_by_id)
-        if query_parent is not None:
+        if scoped:
+            # One archived source can be selected by several different names.
+            # Its original search_query is unrelated to this retrieval.
+            parents = {
+                query_node_by_id[snippet.query_node_id]
+                for snippet in bundle.snippets
+                if snippet.source_id == source.source_id
+                and snippet.query_node_id in query_node_by_id
+            }
+        else:
+            query_parent = _source_query_parent_node(source, query_node_by_id)
+            parents = {query_parent} if query_parent is not None else set()
+        for parent_id in sorted(parents):
             builder.add_edge(
-                source_node_id=query_parent,
+                source_node_id=parent_id,
                 target_node_id=node.node_id,
                 edge_type=ResearchEdgeType.DERIVES,
             )
@@ -480,6 +492,28 @@ def project_web_evidence_bundle_to_research_dag(
     for support in getattr(bundle, "claim_supports", []) or []:
         claim_id = str(getattr(support, "claim_id", ""))
         metadata = getattr(support, "metadata", {}) or {}
+        if scoped:
+            gap = builder.add_node(
+                node_type=ResearchNodeType.VERIFICATION,
+                producer="scholar.scoped_discovery",
+                summary="Candidate discovery only. The evidence gap remains open.",
+                node_id=f"{workflow_id}:gap:{claim_id}",
+                claim_ids=[claim_id] if claim_id else [],
+                metadata={
+                    "claim_id": claim_id,
+                    "support_status": "unsupported",
+                    "authority_purpose": "candidate_discovery",
+                    "candidate_count": len(snippet_node_by_id),
+                },
+                input_fingerprint=stable_fingerprint(metadata.get("scoped_discovery")),
+            )
+            for parent_id in list(snippet_node_by_id.values()) or [question.node_id]:
+                builder.add_edge(
+                    source_node_id=parent_id,
+                    target_node_id=gap.node_id,
+                    edge_type=ResearchEdgeType.DEPENDS_ON,
+                )
+            continue
         node = builder.add_node(
             node_type=ResearchNodeType.VERIFICATION,
             producer="scholar.claim_support",
@@ -542,7 +576,9 @@ def project_web_evidence_bundle_to_research_dag(
         metadata={
             "source_count": len(getattr(bundle, "sources", []) or []),
             "snippet_count": len(getattr(bundle, "snippets", []) or []),
-            "claim_support_count": len(getattr(bundle, "claim_supports", []) or []),
+            "claim_support_count": 0
+            if scoped
+            else len(getattr(bundle, "claim_supports", []) or []),
         }
     )
 

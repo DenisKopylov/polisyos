@@ -247,10 +247,26 @@ def build_scholar_academic_evidence_report_from_web_bundle(
         for snippet in snippets
         if (snippet_id := _text(snippet.get("snippet_id"))) and (source_id := _source_id(snippet))
     ]
-    support_links = [
-        _support_link_from_bundle(row, requirements_by_claim=requirements_by_claim)
-        for row in claim_supports
-    ]
+    scoped_discovery = _bundle_has_scoped_discovery(
+        bundle_id=bundle_id,
+        brief=brief,
+        query_graph=query_graph,
+        claim_supports=claim_supports,
+    )
+    source_by_snippet = {
+        _text(snippet.get("snippet_id")): _source_id(snippet) for snippet in snippets
+    }
+    support_links: list[dict[str, Any]] = []
+    for row in claim_supports:
+        link = _support_link_from_bundle(row, requirements_by_claim=requirements_by_claim)
+        requirement = requirements_by_claim.get(_claim_id(row) or "")
+        if scoped_discovery:
+            link = _candidate_only_support_link(link, reason="scoped_discovery_candidate_only")
+        elif requirement is not None:
+            reason = _unbound_requirement_reason(row, requirement, source_by_snippet)
+            if reason:
+                link = _candidate_only_support_link(link, reason=reason)
+        support_links.append(link)
     effective_support_by_claim = _effective_support_by_claim(
         support_links=support_links,
         selected_sources=selected_sources,
@@ -275,6 +291,10 @@ def build_scholar_academic_evidence_report_from_web_bundle(
         support_links=support_links,
         selected_sources=selected_sources,
     )
+    if scoped_discovery:
+        literature_deficit_blockers.append(
+            _scoped_discovery_candidate_only_blocker(bundle_id=bundle_id)
+        )
     return build_scholar_academic_evidence_report(
         scholar_evidence_ref=scholar_evidence_ref,
         cas_ref=cas_ref,
@@ -1337,6 +1357,94 @@ def _source_independence_score(
     return round(1.0 / raw_count, 6)
 
 
+def _bundle_has_scoped_discovery(
+    *,
+    bundle_id: str,
+    brief: Mapping[str, Any],
+    query_graph: Mapping[str, Any],
+    claim_supports: Sequence[Mapping[str, Any]],
+) -> bool:
+    """Return whether any consumer-visible marker identifies a scoped search."""
+    graph_brief = _mapping(query_graph.get("brief"))
+    descriptor_present = "scoped_query" in brief or "scoped_query" in graph_brief
+    metadata_present = any(
+        "scoped_discovery" in _mapping(row.get("metadata")) for row in claim_supports
+    )
+    return descriptor_present or metadata_present or bundle_id.startswith("webkb.scoped.")
+
+
+def _has_concrete_population_scope(population_scope: object) -> bool:
+    """Return whether a requirement names a population beyond the legacy default."""
+    scope = _text(population_scope)
+    normalized = (scope or "").casefold().replace("_", "-").replace(" ", "-")
+    return normalized != "general-population"
+
+
+def _unbound_requirement_reason(
+    row: Mapping[str, Any],
+    requirement: ScholarSupportRequirementSpec,
+    source_by_snippet: Mapping[str | None, str | None],
+) -> str | None:
+    """Check the originating claim before projecting the requested scope onto a link."""
+    if _has_concrete_population_scope(requirement.population_scope):
+        return "population_scope_not_established"
+    if _text(row.get("claim_text")) != requirement.claim_text.strip():
+        return "claim_text_mismatch"
+    statuses = []
+    for record in (row, _mapping(row.get("metadata"))):
+        if "population_scope" in record and _has_concrete_population_scope(
+            record["population_scope"]
+        ):
+            return "population_scope_mismatch"
+        if "support_status" in record:
+            statuses.append(_text(record["support_status"]))
+    if not statuses or any(status not in {"supported", "weakly_supported"} for status in statuses):
+        return "claim_support_not_established"
+    cited = {source_by_snippet.get(key) for key in _text_list(row.get("snippet_ids"))}
+    if not cited or None in cited or cited != set(_text_list(row.get("source_ids"))):
+        return "claim_source_mismatch"
+    return None
+
+
+def _candidate_only_support_link(
+    link: Mapping[str, Any],
+    *,
+    reason: str,
+) -> dict[str, Any]:
+    """Strip candidate source links so they cannot satisfy Scholar support requirements."""
+    payload = dict(link)
+    metadata = _mapping(payload.get("metadata"))
+    metadata["support_status"] = "unsupported"
+    metadata["candidate_only_reason"] = reason
+    payload.update(
+        {
+            "source_ids": [],
+            "snippet_ids": [],
+            "citation_ids": [],
+            "support_score": 0.0,
+            "support_status": "unsupported",
+            "metadata": metadata,
+        }
+    )
+    return payload
+
+
+def _scoped_discovery_candidate_only_blocker(*, bundle_id: str) -> dict[str, Any]:
+    """Keep a scoped search visible as a deficit until claim-bound evidence exists."""
+    return {
+        "blocker_id": "scholar-scoped-discovery-candidate-only",
+        "code": "policy_design_scholar_scoped_discovery_candidate_only",
+        "severity": "block",
+        "dimension": "scoped_discovery",
+        "observed": "candidate_only",
+        "required": "claim_bound_source_evidence",
+        "bundle_id": bundle_id,
+        "next_action": (
+            "Review a source against the original claim before counting it as support."
+        ),
+    }
+
+
 def _support_link_from_bundle(
     row: Mapping[str, Any],
     *,
@@ -1348,27 +1456,28 @@ def _support_link_from_bundle(
     snippet_ids = _text_list(row.get("snippet_ids"))
     source_ids = _text_list(row.get("source_ids"))
     requested_use = (
-        _claim_use(row)
-        or _claim_use(metadata)
-        or (requirement.participation_claim_use_requested if requirement else "")
-        or "academic_support"
+        (requirement.claim_use or requirement.participation_claim_use_requested)
+        if requirement is not None
+        else (_claim_use(row) or _claim_use(metadata) or "academic_support")
     )
     payload = {
         "link_id": _text(row.get("link_id")) or f"support:{claim_id}",
         "claim_id": claim_id,
-        "claim_text": _text(row.get("claim_text")) or "",
+        "claim_text": (
+            requirement.claim_text if requirement else (_text(row.get("claim_text")) or "")
+        ),
         "claim_use_requested": requested_use,
-        "claim_use_allowed": _claim_use_allowed(row)
+        "claim_use_allowed": (requirement.participation_claim_use_allowed if requirement else "")
+        or _claim_use_allowed(row)
         or _claim_use_allowed(metadata)
-        or (requirement.participation_claim_use_allowed if requirement else "")
         or "academic_support",
-        "authority_level": _text(row.get("authority_level"))
+        "authority_level": (requirement.authority_level if requirement else "")
+        or _text(row.get("authority_level"))
         or _text(metadata.get("authority_level"))
-        or (requirement.authority_level if requirement else "")
         or "research",
-        "population_scope": _text(row.get("population_scope"))
+        "population_scope": (requirement.population_scope if requirement else "")
+        or _text(row.get("population_scope"))
         or _text(metadata.get("population_scope"))
-        or (requirement.population_scope if requirement else "")
         or "general_population",
         "source_ids": source_ids,
         "snippet_ids": snippet_ids,
@@ -1662,6 +1771,26 @@ def _requirement_deficit_blockers(
         effective_count = _int(link.get("effective_support_count")) if link else 0
         effective_count = effective_count or 0
         claim_sources = _requirement_source_rows(link, selected_by_id)
+        # The current Scholar source contracts do not bind a population scope to a source.
+        # A copied population string on a support row is therefore not a scope witness.
+        if _has_concrete_population_scope(requirement.population_scope):
+            blockers.append(
+                {
+                    "blocker_id": (
+                        f"scholar-requirement-blocker:{requirement.requirement_id}:population_scope"
+                    ),
+                    "code": "policy_design_scholar_requirement_population_scope_unestablished",
+                    "severity": "block",
+                    "requirement_id": requirement.requirement_id,
+                    "claim_id": requirement.claim_id,
+                    "dimension": "population_scope",
+                    "observed": "not_established",
+                    "required": requirement.population_scope,
+                    "next_action": (
+                        "Bind source-derived population scope evidence before counting support."
+                    ),
+                }
+            )
         if effective_count < requirement.required_replication_count:
             blockers.append(
                 _requirement_blocker(

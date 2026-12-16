@@ -44,6 +44,7 @@ class PublicIndexSearchProvider:
         self, query: str, *, constraints: SearchConstraints, max_results: int, timeout_s: float
     ) -> _ProviderSearchOutcome:
         """Count the actual bounded page and normalize source-specific identifiers."""
+        constraints.require_web_search()
         if self._family == "media":
             endpoint, population_key = _GDELT_ENDPOINT, "articles"
             # DOC indexes English terms. The original source language is applied separately.
@@ -189,6 +190,7 @@ class CheckNewsSearchProvider:
         self, query: str, *, constraints: SearchConstraints, max_results: int, timeout_s: float
     ) -> _ProviderSearchOutcome:
         """Keep publisher headlines and typed locators without article contents."""
+        constraints.require_web_search()
         locale = constraints.locale.split("-")[0]
         params = {
             "q": query,

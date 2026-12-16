@@ -34,10 +34,10 @@ def _bound_read(monkeypatch, *, selected=True, use_alias=True):
     control = _ControlOwner()
 
     class AliasIndex(_SourceRunIndex):
-        def get_run(self, run_id):
+        def get_run_metadata(self, run_id):
             if run_id == control.job.run_id:
                 raise KeyError(run_id)
-            return super().get_run(run_id)
+            return super().get_run_metadata(run_id)
 
     ctx = SimpleNamespace(run_index=AliasIndex(control.terminal))
     monkeypatch.setattr(resource_binding, "_require_runtime_context", lambda request: ctx)
@@ -80,6 +80,7 @@ def _bound_read(monkeypatch, *, selected=True, use_alias=True):
         granted_permissions=(requirement.permission,),
     )
     bound = resource_binding.bind_authorization_resource(request, requirement, b"")
+    assert ctx.run_index.live_reads == []
     request.state.authz_bound_resource = bound
     return request, ctx, control, run_id, bound
 

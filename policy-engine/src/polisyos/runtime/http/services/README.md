@@ -276,6 +276,11 @@ for supported carriers, compatibility, and verification requirements.
   the existing CAS/event writer and durable one-live-record reservation. Public
   gate results remain non-authoritative projections; operational consumers
   must re-resolve the concrete deployment-attested packet.
+  `HumanDecisionGateResponse` owns the wire shape. Its `x-policyos` schema
+  annotation identifies the projection, audience, tenant, source and resolution
+  time. Both producers must emit `operational_authority=false`. Generate the
+  SDK and dashboard validators from Runtime OpenAPI. The dashboard separately
+  checks reason precedence, exposure and selector consistency at read time.
 - **Pre-N9 epoch-validity strangle** - after the candidate denominator is frozen, the control
   service persists an owner-derived subject, reconciles it through the same Decision Validity
   owner used by direct generation, and passes only sealed positive gate evidence to N9. Missing

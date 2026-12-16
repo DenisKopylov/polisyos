@@ -1,0 +1,38 @@
+id = "human-decision-gate-projection"
+title = "Require the authority boundary on every human decision gate response"
+type = "changed"
+component = "runtime-http"
+owner = "team-policyos-runtime"
+summary = "The gate and its missing-producer response explicitly carry operational_authority=false. The SDK and dashboard derive the response structure from the same OpenAPI contract."
+change_class = "schema-openapi-abi"
+surface_classification = "public_experimental: Runtime API v1 human decision gate, generated client types and dashboard decoder"
+compatibility = "The server already returns false. Producers omitting the field must supply it explicitly. Consumers reject missing or elevated authority. A review projection never authorizes execution."
+migration = "Regenerate both TypeScript surfaces and the dashboard validator with the server schema. Recheck strict response fixtures before enabling the new consumer."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = ["docs/runbooks/migration-release-promotion.md"]
+evidence = ["tests/unit/runtime/http/routes/test_human_decisions.py", "tests/unit/runtime/http/test_runtime_api_contract_hardening.py", "apps/runtime-dashboard/src/api/validators.test.ts"]
+limitations = "This checks the selected gate and its nested contracts. Release inventory and deployed client adoption require separate evidence."
+
+[[compatibility_change]]
+id = "human-decision-response-authority"
+change_class = "schema-openapi-abi"
+impact = "breaking"
+surface = "GET /api/v1/runs/{run_id}/human-decision-gate and Python response constructors"
+owner = "team-policyos-runtime"
+version_owner = "team-runtime"
+deprecation_window = "No draft alias. Update producers and strict consumers together before activation."
+release_note = "Omitted authority and malformed evidence digests are rejected. Emit the existing explicit false value and retain the selected digest and time."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "human-decision-response-decoding"
+change_class = "js-package-api"
+impact = "breaking"
+surface = "Runtime dashboard human decision gate decoder"
+owner = "team-frontend"
+version_owner = "team-frontend"
+deprecation_window = "Coordinated upgrade before activation."
+release_note = "The dashboard rejects invalid wire times and accepts only the documented gate, exposure and replay fields."
+generated_client_compatibility = "requires_regeneration"

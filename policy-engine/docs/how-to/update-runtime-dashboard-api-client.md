@@ -19,7 +19,10 @@ There are two distinct generated consumer families:
   `canonicalRuntimeApiClient.{ts,js}` form the shared package client surface.
   The reference shell and other non-dashboard consumers use this package.
 - `apps/runtime-dashboard/src/api/types.ts` is a separate generated dashboard
-  compatibility output. The dashboard's normal transport is its local
+  compatibility output. Its companion `humanDecision.generated.ts` compiles
+  the gate and its referenced components into strict Zod schemas. The
+  dashboard applies cross-field checks in `validators.ts` after decoding.
+  The dashboard's normal transport is its local
   `openapi-fetch` client in `apps/runtime-dashboard/src/api/client.ts`, which
   binds those generated `paths` types to `authAwareRuntimeFetch`; it does not
   use the shared package client as its normal transport. Some feature DTOs may
@@ -51,7 +54,7 @@ registries before changing ownership or promotion policy.
    corepack pnpm --dir packages/runtime-api-client run generate -- --openapi schemas/runtime_api_v1.openapi.json
    ```
 
-4. Regenerate the dashboard-local API types separately:
+4. Regenerate the dashboard API types and gate validator together.
 
    ```bash
    corepack pnpm --dir apps/runtime-dashboard run generate:api -- --openapi schemas/runtime_api_v1.openapi.json

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence  # noqa: TC003 - public runtime validator annotation
 from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from polisyos.core import canon
 from polisyos.core.artifacts import ArtifactRef  # noqa: TC001 - public Pydantic field
@@ -521,7 +521,7 @@ class HumanDecisionMandateSurface(Layer2ReadinessModel):
     mandate_record_ref: str = Field(min_length=1, max_length=300)
     mandate_owner_ref: str = Field(min_length=1, max_length=300)
     operation_id: str = Field(min_length=1, max_length=200)
-    action_kind: str = Field(min_length=1, max_length=120)
+    action_kind: str = Field(pattern=_ACTION_KIND_PATTERN, max_length=120)
     valid_from: AwareDatetime
     valid_until: AwareDatetime
 
@@ -530,8 +530,8 @@ class HumanDecisionExposureSurface(Layer2ReadinessModel):
     """Exact evidence-session and completed-delivery projection."""
 
     exposure_session_ref: str | None = Field(default=None, pattern=_SHA256_PATTERN)
-    required_artifact_digests: tuple[str, ...]
-    completed_artifact_digests: tuple[str, ...]
+    required_artifact_digests: tuple[Annotated[str, Field(pattern=_SHA256_PATTERN)], ...]
+    completed_artifact_digests: tuple[Annotated[str, Field(pattern=_SHA256_PATTERN)], ...]
     renderer_id: str | None = Field(default=None, min_length=1, max_length=240)
     renderer_version: str | None = Field(default=None, min_length=1, max_length=80)
     channel: str | None = Field(default=None, min_length=1, max_length=160)
@@ -621,13 +621,28 @@ class HumanDecisionSubmissionSurface(Layer2ReadinessModel):
 class HumanDecisionGateResponse(Layer2ReadinessModel):
     """REVIEWER/EXPERT/MACHINE projection of one freshly resolved gate."""
 
+    model_config = ConfigDict(
+        json_schema_extra={
+            "x-policyos": {
+                "contract": "policyos.runtime.human_decision_gate.v1",
+                "purpose": "review_projection",
+                "audience": ["reviewer", "expert", "machine"],
+                "tenant": "tenant_id",
+                "provenance": ["source_kind", "source_ref", "run_id", "verifier_epoch"],
+                "resolution_time": "resolved_at",
+                "decision_status": "status",
+                "authority": "operational_authority",
+            }
+        }
+    )
+
     status: HumanDecisionGateStatus
     reasons: tuple[HumanDecisionGateReason, ...]
-    reason_codes: tuple[str, ...]
+    reason_codes: tuple[Annotated[str, Field(min_length=1)], ...]
     source_kind: HumanDecisionSourceKind
     source_ref: str | None = Field(default=None, pattern=_SHA256_PATTERN)
-    tenant_id: str
-    run_id: str
+    tenant_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
     decision_request_ref: str | None
     decision_request_digest: str | None = Field(default=None, pattern=_SHA256_PATTERN)
     governed_action_key: str | None = Field(default=None, pattern=_SHA256_PATTERN)
@@ -638,8 +653,8 @@ class HumanDecisionGateResponse(Layer2ReadinessModel):
     continuation: HumanDecisionReplaySelector | None = None
     submission: HumanDecisionSubmissionSurface | None = None
     resolved_at: AwareDatetime
-    verifier_epoch: str
-    operational_authority: Literal[False] = False
+    verifier_epoch: str = Field(min_length=1)
+    operational_authority: Literal[False]
 
     @model_validator(mode="after")
     def _surface_matches_gate(self) -> Self:

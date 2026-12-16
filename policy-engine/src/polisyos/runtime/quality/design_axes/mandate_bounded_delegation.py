@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, cast, get_args
+from typing import TYPE_CHECKING, Annotated, Literal, cast, get_args
 
 from pydantic import (
     AwareDatetime,
@@ -431,7 +431,7 @@ class DecisionOption(Layer2ReadinessModel):
 class FiveRightsRequirement(Layer2ReadinessModel):
     """Required S7 five-rights dimensions for a human decision request."""
 
-    schema_version: str = LAYER2_S7_DELEGATION_SCHEMA_VERSION
+    schema_version: str = Field(default=LAYER2_S7_DELEGATION_SCHEMA_VERSION, min_length=1)
     right_decision: str = Field(..., min_length=1, max_length=300)
     right_person: str = Field(..., min_length=1, max_length=300)
     right_information: str = Field(..., min_length=1, max_length=500)
@@ -442,11 +442,15 @@ class FiveRightsRequirement(Layer2ReadinessModel):
 class HumanDecisionFiveRightsBinding(Layer2ReadinessModel):
     """Typed signed inputs used to reconcile the five rights without prose parsing."""
 
-    schema_version: str = LAYER2_S7_AGENT_ACTION_DELEGATION_SCHEMA_VERSION
+    schema_version: str = Field(
+        default=LAYER2_S7_AGENT_ACTION_DELEGATION_SCHEMA_VERSION, min_length=1
+    )
     decision_class_id: str = Field(..., min_length=1, max_length=120)
     decision_rights_matrix_ref: str = Field(..., min_length=1, max_length=300)
     required_role: DecisionRole
-    required_information_refs: tuple[str, ...] = Field(default=(), max_length=20)
+    required_information_refs: tuple[Annotated[str, Field(min_length=1)], ...] = Field(
+        default=(), max_length=20
+    )
     required_channel: FiveRightsChannel
     required_representation: FiveRightsRepresentation
     time_rule: FiveRightsTimeRule

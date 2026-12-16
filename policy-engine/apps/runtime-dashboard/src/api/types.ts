@@ -15043,7 +15043,6 @@ export interface components {
       mandate?: components["schemas"]["HumanDecisionMandateSurface"] | null;
       /**
        * Operational Authority
-       * @default false
        * @constant
        */
       operational_authority: false;

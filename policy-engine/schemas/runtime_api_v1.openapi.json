@@ -25972,6 +25972,7 @@
           },
           "schema_version": {
             "default": "policyos.policy_design_case.layer2_s7_delegation.v1",
+            "minLength": 1,
             "title": "Schema Version",
             "type": "string"
           }
@@ -28202,6 +28203,7 @@
           },
           "completed_artifact_digests": {
             "items": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
             },
             "title": "Completed Artifact Digests",
@@ -28263,6 +28265,7 @@
           },
           "required_artifact_digests": {
             "items": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
               "type": "string"
             },
             "title": "Required Artifact Digests",
@@ -28303,6 +28306,7 @@
           "required_information_refs": {
             "default": [],
             "items": {
+              "minLength": 1,
               "type": "string"
             },
             "maxItems": 20,
@@ -28332,6 +28336,7 @@
           },
           "schema_version": {
             "default": "policyos.policy_design_case.layer2_s7_delegation.v2",
+            "minLength": 1,
             "title": "Schema Version",
             "type": "string"
           },
@@ -28488,12 +28493,12 @@
           },
           "operational_authority": {
             "const": false,
-            "default": false,
             "title": "Operational Authority",
             "type": "boolean"
           },
           "reason_codes": {
             "items": {
+              "minLength": 1,
               "type": "string"
             },
             "title": "Reason Codes",
@@ -28512,6 +28517,7 @@
             "type": "string"
           },
           "run_id": {
+            "minLength": 1,
             "title": "Run Id",
             "type": "string"
           },
@@ -28558,10 +28564,12 @@
             ]
           },
           "tenant_id": {
+            "minLength": 1,
             "title": "Tenant Id",
             "type": "string"
           },
           "verifier_epoch": {
+            "minLength": 1,
             "title": "Verifier Epoch",
             "type": "string"
           }
@@ -28576,10 +28584,30 @@
           "decision_request_ref",
           "exposure",
           "resolved_at",
-          "verifier_epoch"
+          "verifier_epoch",
+          "operational_authority"
         ],
         "title": "HumanDecisionGateResponse",
-        "type": "object"
+        "type": "object",
+        "x-policyos": {
+          "audience": [
+            "reviewer",
+            "expert",
+            "machine"
+          ],
+          "authority": "operational_authority",
+          "contract": "policyos.runtime.human_decision_gate.v1",
+          "decision_status": "status",
+          "provenance": [
+            "source_kind",
+            "source_ref",
+            "run_id",
+            "verifier_epoch"
+          ],
+          "purpose": "review_projection",
+          "resolution_time": "resolved_at",
+          "tenant": "tenant_id"
+        }
       },
       "HumanDecisionMandateSurface": {
         "additionalProperties": false,
@@ -28587,7 +28615,7 @@
         "properties": {
           "action_kind": {
             "maxLength": 120,
-            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_.:-]*$",
             "title": "Action Kind",
             "type": "string"
           },

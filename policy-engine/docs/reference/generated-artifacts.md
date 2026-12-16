@@ -24,7 +24,7 @@ Every committed generated artifact family must have a source of truth, a regener
 | `Fabric connector contract registry` | `generated_committed` | `committed` | `automated` | `team-polisyos` | `schemas/snapshots/fabric/connector_contract_registry.json`<br/>`schemas/snapshots/fabric/source_contracts_v2.json`<br/>`schemas/snapshots/fabric/source_scorecards.json` |
 | `Runtime OpenAPI snapshot` | `generated_committed` | `committed` | `automated` | `team-polisyos` | `schemas/runtime_api_v1.openapi.json` |
 | `Generated runtime API client` | `generated_committed` | `committed` | `automated` | `team-polisyos` | `packages/runtime-api-client/types.ts`<br/>`packages/runtime-api-client/canonicalRuntimeApiClient.ts`<br/>`packages/runtime-api-client/canonicalRuntimeApiClient.js` |
-| `Runtime dashboard generated API types` | `generated_committed` | `committed` | `automated` | `team-polisyos` | `apps/runtime-dashboard/src/api/types.ts` |
+| `Runtime dashboard generated API types` | `generated_committed` | `committed` | `automated` | `team-polisyos` | `apps/runtime-dashboard/src/api/types.ts`<br/>`apps/runtime-dashboard/src/api/humanDecision.generated.ts` |
 | `Recorded connector fixtures` | `generated_committed` | `committed` | `manual_review` | `team-polisyos` | `tests/_data/fabric/connectors/sources` |
 | `Catalog relevant topics domain fixtures` | `generated_committed` | `committed` | `manual_review` | `team-data-forge` | `src/polisyos/data_forge/domains/catalog/fixtures/relevant_topics_domain_files` |
 | `Runtime dashboard contract fixtures` | `generated_committed` | `committed` | `manual_review` | `team-polisyos` | `apps/runtime-dashboard/src/test/contracts/fixtures` |
@@ -827,7 +827,7 @@ corepack pnpm --filter @polisyos/runtime-api-client run generate -- --openapi sc
 - Verifier: verifier declared by check_command, drift_gate, workflow, or manual review policy
 - Promotion target: registered committed outputs listed in outputs
 - Commit policy: `committed`
-- Freshness rule: Regenerate and commit whenever runtime OpenAPI changes affect dashboard-facing types.
+- Freshness rule: Regenerate and commit dashboard types and the human decision response validator from the same runtime OpenAPI snapshot.
 - Stale output behavior: `fail`
 - Drift gate: `automated`
 - Owner: `team-polisyos`
@@ -840,6 +840,7 @@ corepack pnpm --filter @polisyos/runtime-api-client run generate -- --openapi sc
 - Generator-observed output probe: `corepack pnpm --filter @polisyos/runtime-dashboard run generate:api -- --openapi schemas/runtime_api_v1.openapi.json --output-root '{output_root}'`
 - Outputs:
   - `apps/runtime-dashboard/src/api/types.ts`
+  - `apps/runtime-dashboard/src/api/humanDecision.generated.ts`
 
 Canonical regeneration commands:
 

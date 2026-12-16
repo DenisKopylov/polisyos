@@ -38,9 +38,12 @@ JSON payload fixtures directly under `src/api/`.
 
 ## Generated File Policy
 
-`types.ts` is generated from `schemas/runtime_api_v1.openapi.json` by
-`pnpm --filter @polisyos/runtime-dashboard run generate:api`. Do not edit it by
-hand.
+The dashboard generator writes `types.ts` and `humanDecision.generated.ts`
+from `schemas/runtime_api_v1.openapi.json`. Run
+`corepack pnpm --filter @polisyos/runtime-dashboard run generate:api`.
+Edit the Python response model to change the wire shape. Keep reason ordering,
+exposure and cross-reference checks in `validators.ts`. Never edit the
+generated files by hand.
 
 ## Extension Points
 

@@ -7,6 +7,12 @@ import type {
   RunTerminality,
 } from "@polisyos/runtime-api-client";
 
+import {
+  HumanDecisionAllowedDecisionStructure,
+  HumanDecisionPA2ReplaySelectorStructure,
+  humanDecisionGateStructure,
+  humanDecisionReplaySelectorStructure,
+} from "./humanDecision.generated";
 import type { components } from "./types";
 import {
   coreArtifactRefSchema,
@@ -8366,166 +8372,12 @@ export const lineageExportResponseSchema = z.object({
   payload: z.record(z.string(), z.unknown()),
 });
 
-export const humanDecisionDigestSchema = z
-  .string()
-  .regex(/^sha256:[0-9a-f]{64}$/);
-const humanDecisionSourceKindSchema = z.enum([
-  "agent_action_authority",
-  "production_approval",
-]);
-const humanDecisionStatusSchema = z.enum([
-  "invalid_source",
-  "artifact_missing",
-  "producer_missing",
-  "revalidation_required",
-  "blocked",
-  "available",
-]);
-const humanDecisionActionSchema = z.enum([
-  "request_evidence",
-  "approve",
-  "reject",
-  "revise_scope",
-  "escalate",
-]);
-const humanDecisionModeSchema = z.enum(["ordinary", "override", "blocking"]);
-const humanDecisionActionKindSchema = z
-  .string()
-  .regex(/^[a-z][a-z0-9_.:-]*$/)
-  .max(120);
-const humanDecisionRoleSchema = z.enum([
-  "principal",
-  "mandate_owner",
-  "legal_approver",
-  "budget_owner",
-  "data_steward",
-  "affected_person_representative",
-  "domain_expert",
-  "governance_board",
-  "policy_design_governance_reviewer",
-  "technical_reviewer",
-]);
-
-const humanDecisionCommonSelectorSchema = z.object({
-  basis_digest: humanDecisionDigestSchema,
-  basis_ref: z.string().min(1),
-  decision_request_digest: humanDecisionDigestSchema,
-  decision_request_ref: z.string().min(1),
-  exposure_session_ref: humanDecisionDigestSchema,
-  operational_authority: z.literal(false),
-  presentation_contract_ref: humanDecisionDigestSchema,
-  principal_binding_ref: humanDecisionDigestSchema,
-  reviewer_separation_ref: humanDecisionDigestSchema,
-  source_ref: humanDecisionDigestSchema,
-});
-
-export const humanDecisionReplaySelectorSchema = z.discriminatedUnion(
-  "source_kind",
-  [
-    humanDecisionCommonSelectorSchema
-      .extend({
-        action_kind: humanDecisionActionKindSchema,
-        source_kind: z.literal("agent_action_authority"),
-      })
-      .strict(),
-    humanDecisionCommonSelectorSchema
-      .extend({ source_kind: z.literal("production_approval") })
-      .strict(),
-  ],
-);
-
-const humanDecisionFiveRightsRequirementSchema = z
-  .object({
-    right_decision: z.string().min(1),
-    right_format_channel: z.string().min(1),
-    right_information: z.string().min(1),
-    right_person: z.string().min(1),
-    right_time: z.string().min(1),
-    schema_version: z.string().min(1),
-  })
-  .strict();
-
-const humanDecisionFiveRightsBindingSchema = z
-  .object({
-    decision_class_id: z.string().min(1),
-    decision_rights_matrix_ref: z.string().min(1),
-    required_channel: z.enum(["reviewer_console", "governed_review"]),
-    required_information_refs: z.array(z.string().min(1)),
-    required_representation: z.literal("full"),
-    required_role: humanDecisionRoleSchema,
-    schema_version: z.string().min(1),
-    time_rule: z.literal(
-      "intersection_of_signed_validity_intervals_pre_action",
-    ),
-  })
-  .strict();
-
-const humanDecisionRequestSurfaceSchema = z
-  .object({
-    available_actions: z.array(humanDecisionActionSchema),
-    case_id: z.string().min(1),
-    decidable_until: z.string().nullable().optional(),
-    decision_due_at: z.string().nullable().optional(),
-    decision_rights_matrix_ref: z.string().min(1),
-    delegation_contract_ref: z.string().min(1),
-    five_rights_binding: humanDecisionFiveRightsBindingSchema,
-    five_rights_requirements: humanDecisionFiveRightsRequirementSchema,
-    requested_at: z.string().min(1),
-    required_role: humanDecisionRoleSchema,
-  })
-  .strict();
-
-const humanDecisionMandateSurfaceSchema = z
-  .object({
-    action_kind: humanDecisionActionKindSchema,
-    mandate_owner_ref: z.string().min(1),
-    mandate_record_ref: z.string().min(1),
-    operation_id: z.string().min(1),
-    valid_from: z.string().min(1),
-    valid_until: z.string().min(1),
-  })
-  .strict();
-
-const humanDecisionExposureSurfaceSchema = z
-  .object({
-    channel: z.string().nullable().optional(),
-    completed_artifact_digests: z.array(humanDecisionDigestSchema),
-    exposure_session_ref: humanDecisionDigestSchema.nullable().optional(),
-    renderer_id: z.string().nullable().optional(),
-    renderer_version: z.string().nullable().optional(),
-    representation: z
-      .enum(["full", "redacted", "truncated"])
-      .nullable()
-      .optional(),
-    required_artifact_digests: z.array(humanDecisionDigestSchema),
-  })
-  .strict();
-
-const humanDecisionContestabilitySurfaceSchema = z
-  .object({
-    case_id: z.string().min(1),
-    href: z.string().min(1),
-    source_ref: humanDecisionDigestSchema,
-  })
-  .strict();
-
-const humanDecisionSubmissionSurfaceSchema = z
-  .object({
-    allowed_decisions: z
-      .array(
-        z
-          .object({
-            action: humanDecisionActionSchema,
-            decision_modes: z.array(humanDecisionModeSchema).min(1),
-          })
-          .strict(),
-      )
-      .min(1)
-      .max(5),
-    operational_authority: z.literal(false),
-    selector: humanDecisionReplaySelectorSchema,
-  })
-  .strict();
+export const humanDecisionDigestSchema =
+  HumanDecisionPA2ReplaySelectorStructure.shape.source_ref;
+const humanDecisionActionSchema =
+  HumanDecisionAllowedDecisionStructure.shape.action;
+export const humanDecisionReplaySelectorSchema =
+  humanDecisionReplaySelectorStructure;
 
 const humanDecisionGatePrecedence = [
   "invalid_source",
@@ -8560,40 +8412,8 @@ function humanDecisionMultisetEquals(left: string[], right: string[]) {
   );
 }
 
-export const humanDecisionGateResponseSchema = z
-  .object({
-    contestability: humanDecisionContestabilitySurfaceSchema
-      .nullable()
-      .optional(),
-    continuation: humanDecisionReplaySelectorSchema.nullable().optional(),
-    decision_request: humanDecisionRequestSurfaceSchema.nullable().optional(),
-    decision_request_digest: humanDecisionDigestSchema.nullable().optional(),
-    decision_request_ref: z.string().nullable(),
-    exposure: humanDecisionExposureSurfaceSchema,
-    governed_action_key: z.string().nullable().optional(),
-    mandate: humanDecisionMandateSurfaceSchema.nullable().optional(),
-    operational_authority: z.literal(false),
-    reason_codes: z.array(z.string().min(1)),
-    reasons: z.array(
-      z
-        .object({
-          code: z.string().min(1),
-          message: z.string().min(1),
-          status: humanDecisionStatusSchema,
-        })
-        .strict(),
-    ),
-    resolved_at: z.string().min(1),
-    run_id: z.string().min(1),
-    source_kind: humanDecisionSourceKindSchema,
-    source_ref: humanDecisionDigestSchema.nullable().optional(),
-    status: humanDecisionStatusSchema,
-    submission: humanDecisionSubmissionSurfaceSchema.nullable().optional(),
-    tenant_id: z.string().min(1),
-    verifier_epoch: z.string().min(1),
-  })
-  .strict()
-  .superRefine((value, context) => {
+export const humanDecisionGateResponseSchema =
+  humanDecisionGateStructure.superRefine((value, context) => {
     const surfacedCodes = value.reasons.map((reason) => reason.code);
     const expectedStatus =
       value.reasons.length === 0

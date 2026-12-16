@@ -11,6 +11,7 @@ import {
   artifactSchemaSchema,
   distributionalHistogramPreviewSchema,
   humanDecisionGateResponseSchema,
+  humanDecisionReplaySelectorSchema,
   humanDecisionReviewEffectivenessSchema,
   lexSearchRequestSchema,
   lexSearchProfileResponseSchema,
@@ -4642,6 +4643,66 @@ describe("runtime API validators", () => {
     expect(projection).not.toHaveProperty("fail_closed_codes");
   });
 
+  it("uses the generated strict gate and selector structures", () => {
+    const valid = availableHumanDecisionGate();
+    expect(humanDecisionGateResponseSchema.safeParse(valid).success).toBe(true);
+
+    for (const key of [
+      "gate",
+      "continuation",
+      "submission",
+      "selector",
+    ] as const) {
+      const packet = structuredClone(valid);
+      const submission = mutableRecord(packet.submission);
+      const owner = {
+        gate: packet,
+        continuation: packet.continuation,
+        submission,
+        selector: submission.selector,
+      }[key];
+      delete mutableRecord(owner).operational_authority;
+      expect(humanDecisionGateResponseSchema.safeParse(packet).success).toBe(
+        false,
+      );
+    }
+
+    expect(
+      humanDecisionGateResponseSchema.safeParse({
+        ...valid,
+        operational_authority: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      humanDecisionGateResponseSchema.safeParse({
+        ...valid,
+        status: "approved",
+      }).success,
+    ).toBe(false);
+    expect(
+      humanDecisionGateResponseSchema.safeParse({
+        ...valid,
+        unexpected_wire_field: "must be rejected",
+      }).success,
+    ).toBe(false);
+
+    const nestedExtra = structuredClone(valid);
+    mutableRecord(nestedExtra.exposure).unexpected = true;
+    expect(humanDecisionGateResponseSchema.safeParse(nestedExtra).success).toBe(
+      false,
+    );
+    const invalidProductionSelector = structuredClone(valid.continuation);
+    mutableRecord(invalidProductionSelector).source_kind =
+      "production_approval";
+    expect(
+      humanDecisionReplaySelectorSchema.safeParse(invalidProductionSelector)
+        .success,
+    ).toBe(false);
+    expect(humanDecisionReplaySelectorSchema.safeParse(null).success).toBe(
+      false,
+    );
+  });
+
   it("rejects human-decision gate semantic counterexamples", () => {
     expect(
       humanDecisionGateResponseSchema.safeParse(availableHumanDecisionGate())
@@ -4817,6 +4878,13 @@ describe("runtime API validators", () => {
       humanDecisionGateResponseSchema.safeParse(productionCandidate()).success,
     ).toBe(true);
 
+    const productionSelector = mutableRecord(
+      productionCandidate().continuation,
+    );
+    delete productionSelector.operational_authority;
+    expect(
+      humanDecisionReplaySelectorSchema.safeParse(productionSelector).success,
+    ).toBe(false);
     for (const changedField of ["basis_ref", "basis_digest"] as const) {
       const candidate = productionCandidate();
       const continuation = mutableRecord(candidate.continuation);

@@ -84,6 +84,7 @@ def test_production_gate_get_binds_source_ref_as_the_exact_basis_ref(
     def gate_response(gate_input, *, bound_permission):
         del bound_permission
         return HumanDecisionGateResponse(
+            operational_authority=False,
             status="producer_missing",
             reasons=(reason,),
             reason_codes=(reason.code,),

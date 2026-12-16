@@ -30,6 +30,8 @@ def test_producer_missing_gate_response_keeps_run_tenant_and_actor_in_access_aud
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["status"] == "producer_missing"
+    assert payload["operational_authority"] is False
+    assert payload["verifier_epoch"] == "producer-missing"
     assert payload["tenant_id"] == tenant_id
     assert payload["run_id"] == run_id
 
@@ -238,6 +240,16 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
 
     response_loss = _DropFirstCreateBody(app)
     with TestClient(response_loss, raise_server_exceptions=False) as client:
+        # Recovery accepts the same strict request body without consuming the
+        # create step-up assertion. The exact body succeeds below.
+        forged = client.post(
+            recovery_url,
+            content=json.dumps({**body, "operational_authority": True}).encode(),
+            headers=recovery_headers,
+        )
+        assert forged.status_code == 422, forged.text
+        assert not create_receipts
+        assert not cases._human_decision_record_ids(fixture.store)
         with ThreadPoolExecutor(max_workers=1) as executor:
             create_request = executor.submit(
                 client.post,

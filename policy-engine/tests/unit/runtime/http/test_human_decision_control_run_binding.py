@@ -642,7 +642,7 @@ def test_post_authorization_refuses_ambiguous_control_owner_swap(monkeypatch) ->
         def refresh(self, *, force: bool = False) -> None:
             assert force is True
 
-        def get_run(self, run_id: str):
+        def get_run_metadata(self, run_id: str):
             assert run_id == "R_control-alias"
             raise KeyError(run_id)
 
@@ -714,18 +714,23 @@ class _UnusedRunIndex:
     def refresh(self, *, force: bool = False) -> None:
         raise AssertionError("scope refusals must not inspect Core run rows")
 
-    def get_run(self, _run_id: str):
+    def get_run_metadata(self, _run_id: str):
         raise AssertionError("scope refusals must not inspect Core run rows")
 
 
 class _SourceRunIndex:
     def __init__(self, terminal) -> None:
         self.terminal = terminal
+        self.live_reads: list[str] = []
+
+    def get_run(self, run_id: str):
+        self.live_reads.append(run_id)
+        return self.get_run_metadata(run_id)
 
     def refresh(self, *, force: bool = False) -> None:
         assert force is True
 
-    def get_run(self, run_id: str):
+    def get_run_metadata(self, run_id: str):
         assert run_id == self.terminal.run_id
         return SimpleNamespace(
             run_id=run_id,

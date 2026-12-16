@@ -849,10 +849,23 @@ def test_model_dispatched_success_examples_match_schema_and_reject_field_drift(
         "limited_not_measured_candidate"
     ]["value"]
     assert predictive_example["measurement_status"] == "not_measured"
-    assert predictive_example["reason_code"] == "no_evaluated_intervals"
-    assert len(predictive_example["scenarios"]) == 1
-    assert predictive_example["scenarios"][0]["interval_requested_count"] == 1
-    assert predictive_example["scenarios"][0]["interval_evaluated_count"] == 0
+    # Conformant report bytes do not reconcile the selected forecast with
+    # held-out observations. Even zero evaluated intervals would be a claim.
+    assert predictive_example["canon_read_status"] == "declared_bytes_conformant"
+    assert predictive_example["reason_code"] == "unsupported_report_scope"
+    assert predictive_example["scenarios"] == []
+    assert predictive_example["assessment"] == "limited"
+    assert predictive_example["producer_attestation_status"] == "not_established"
+    assert predictive_example["causal_effect_status"] == "not_established"
+    assert set(predictive_example["may_not_use_for"]) == {
+        "promotion",
+        "publication",
+        "policy_selection",
+        "causal_effect_claim",
+    }
+    path = "/api/v1/artifacts/{artifact_id}/predictive-coverage-diagnostic"
+    media = schema["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]
+    assert media["examples"]["limited_not_measured_candidate"]["value"] == predictive_example
 
 
 def test_lineage_batch_openapi_schema_drift_is_rejected_against_route_dto() -> None:
@@ -2485,6 +2498,77 @@ def _render_openapi_typescript(repo_root: Path, spec_path: Path, output_path: Pa
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+def test_human_decision_decoder_rejects_a_stale_authority_marker(tmp_path: Path) -> None:
+    """Exercise the real decoder generator on an incomplete source DTO."""
+    from pydantic import create_model
+
+    from polisyos.runtime.http.services.human_decision_contracts import HumanDecisionGateResponse
+
+    root = Path(__file__).resolve().parents[4]
+    spec = json.loads((root / "schemas/runtime_api_v1.openapi.json").read_bytes())
+    components = spec["components"]["schemas"]
+    gate = HumanDecisionGateResponse
+    name = gate.__name__
+    ref_template = "#/components/schemas/{model}"
+    authored = gate.model_json_schema(mode="serialization", ref_template=ref_template)
+    definitions = authored.pop("$defs")
+    for key, definition in {**definitions, name: authored}.items():
+        # FastAPI omits null defaults. Presence and nullability are separate.
+        for field in definition["properties"].values():
+            if field.get("default") is None:
+                field.pop("default", None)
+        assert definition == components[key], key
+        assert definition["additionalProperties"] is False
+
+    path = tmp_path / "runtime.openapi.json"
+    output = tmp_path / "gate.ts"
+
+    def compile_gate() -> subprocess.CompletedProcess[str]:
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        return subprocess.run(
+            [
+                "node",
+                "apps/runtime-dashboard/scripts/generate-human-decision.mjs",
+                "--openapi",
+                str(path),
+                "--output",
+                str(output),
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    before = compile_gate()
+    assert before.returncode == 0, before.stderr
+    previous = output.read_bytes()
+    authority = authored["x-policyos"]["authority"]
+    assert authority == "operational_authority"
+    assert authority in authored["required"]
+    assert authored["properties"][authority]["const"] is False
+    # Remove a field at the Pydantic source. The advertised contract ID,
+    # OpenAPI operation, reference, and all neighboring declarations survive.
+    incomplete = create_model(
+        name,
+        __config__=gate.model_config,
+        **{
+            field_name: (field.annotation, field)
+            for field_name, field in gate.model_fields.items()
+            if field_name != authority
+        },
+    )
+    broken = incomplete.model_json_schema(mode="serialization", ref_template=ref_template)
+    broken.pop("$defs")
+    assert broken["x-policyos"] == authored["x-policyos"]
+    assert authority not in broken["properties"]
+    components[name] = broken
+    after = compile_gate()
+    assert after.returncode != 0
+    assert "authority" in after.stderr.lower()
+    assert output.read_bytes() == previous
+
+
 def test_shared_client_generation_is_package_owned_and_version_pinned() -> None:
     repo_root = Path(__file__).resolve().parents[4]
     client_root = repo_root / "packages" / "runtime-api-client"
@@ -2538,10 +2622,13 @@ def test_client_package_entrypoints_generate_only_in_scratch(tmp_path: Path) -> 
         "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
         "packages/runtime-api-client/canonicalRuntimeApiClient.js",
     }
-    dashboard_output = "apps/runtime-dashboard/src/api/types.ts"
+    dashboard_outputs = {
+        "apps/runtime-dashboard/src/api/types.ts",
+        "apps/runtime-dashboard/src/api/humanDecision.generated.ts",
+    }
     tracked_outputs = {
         relative: (repo_root / relative).read_bytes()
-        for relative in package_outputs | {dashboard_output}
+        for relative in package_outputs | dashboard_outputs
     }
 
     for package, script in (
@@ -2575,7 +2662,7 @@ def test_client_package_entrypoints_generate_only_in_scratch(tmp_path: Path) -> 
         for path in output_root.rglob("*")
         if path.is_file()
     }
-    assert observed == package_outputs | {dashboard_output}
+    assert observed == package_outputs | dashboard_outputs
     assert {
         relative: (repo_root / relative).read_bytes() for relative in tracked_outputs
     } == tracked_outputs

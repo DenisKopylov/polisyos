@@ -53,5 +53,9 @@ PNPM=(corepack pnpm --dir "${PROJECT_ROOT}/apps/runtime-dashboard")
 node "${PROJECT_ROOT}/packages/runtime-api-client/scripts/generate-openapi-types.mjs" \
   --openapi "${OPENAPI_FILE}" \
   --output "${OUT_FILE}"
-"${PNPM[@]}" exec prettier --write "${OUT_FILE}"
+GATE_OUT="${OUTPUT_ROOT}/apps/runtime-dashboard/src/api/humanDecision.generated.ts"
+node "${SCRIPT_DIR}/generate-human-decision.mjs" \
+  --openapi "${OPENAPI_FILE}" \
+  --output "${GATE_OUT}"
+"${PNPM[@]}" exec prettier --write "${OUT_FILE}" "${GATE_OUT}"
 echo "Generated ${OUT_FILE}"

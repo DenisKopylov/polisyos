@@ -510,6 +510,7 @@ if router is not None:
                 outcome="human_decision_gate_producer_missing",
             )
             return HumanDecisionGateResponse(
+                operational_authority=False,
                 status="producer_missing",
                 reasons=(reason,),
                 reason_codes=(reason.code,),

@@ -24,7 +24,8 @@ in feature modules.
 | `hooks/`                           | React Query hooks by runtime endpoint/domain. |
 | `queryKeys.ts`, `queryClient.ts`   | Cache key and client policy.                  |
 | `types.ts`                         | Generated OpenAPI type surface.               |
-| `validators.ts`                    | Runtime payload validation.                   |
+| `humanDecision.generated.ts`       | Generated gate and nested response schemas.   |
+| `validators.ts`                    | Runtime validation and cross-field checks.    |
 | `stream.ts`, `runtimeApiEvents.ts` | Streaming and event helpers.                  |
 
 ## Extension Points

@@ -1103,6 +1103,7 @@ class HumanDecisionService:
             else None
         )
         return HumanDecisionGateResponse(
+            operational_authority=False,
             status=projection.status,
             reasons=projection.reasons,
             reason_codes=tuple(reason.code for reason in projection.reasons),

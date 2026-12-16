@@ -938,10 +938,13 @@ probe_runtime_paths = [
   "packages/runtime-api-client/node_modules",
   "apps/runtime-dashboard/node_modules",
 ]
-outputs = ["apps/runtime-dashboard/src/api/types.ts"]
+outputs = [
+  "apps/runtime-dashboard/src/api/types.ts",
+  "apps/runtime-dashboard/src/api/humanDecision.generated.ts",
+]
 regenerate_commands = ["corepack pnpm --filter @polisyos/runtime-dashboard run generate:api -- --openapi schemas/runtime_api_v1.openapi.json"]
 commit_policy = "committed"
-freshness_rule = "Regenerate and commit whenever runtime OpenAPI changes affect dashboard-facing types."
+freshness_rule = "Regenerate and commit dashboard types and the human decision response validator from the same runtime OpenAPI snapshot."
 compatibility_class = "js-package-api"
 version_owner = "team-frontend"
 deprecation_window = "2 minor releases"
@@ -951,7 +954,7 @@ drift_gate = "automated"
 workflow = "ops/ci/templates/workflows/arch.yml"
 check_cwd = "apps/runtime-dashboard"
 check_command = ["corepack", "pnpm", "run", "generate:api"]
-check_git_diff_paths = ["src/api/types.ts"]
+check_git_diff_paths = ["src/api/types.ts", "src/api/humanDecision.generated.ts"]
 default_freshness_check = true
 output_probe_command = [
   "corepack",

@@ -17,7 +17,7 @@
     "test": "corepack pnpm run test:components",
     "test:components": "vitest run",
     "test:components:watch": "vitest",
-    "test:contracts": "vitest run src/test/contracts/contractFixtures.test.ts",
+    "test:contracts": "node --test ./scripts/generate-human-decision.test.mjs && vitest run src/test/contracts/contractFixtures.test.ts",
     "test:glyph-vocabulary": "node ./scripts/check-glyph-vocabulary.mjs",
     "test:watch": "corepack pnpm run test:components:watch",
     "test:coverage": "vitest run --coverage --maxWorkers=1 --testTimeout=20000 --hookTimeout=20000 && node ./scripts/check-coverage-ratchet.mjs",

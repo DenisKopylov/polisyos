@@ -216,6 +216,7 @@ def derive_facets(
                     details={
                         "semantic_scope_provenance": "not_established",
                         "declared_regions": list(normalized.target_region_terms),
+                        "conflicting_region_terms": _conflicting_region_terms(normalized),
                         "derivation_rule_ref": _GEOGRAPHY_RULE,
                     },
                 ),
@@ -551,6 +552,22 @@ _REGION_ALIASES: dict[str, UniversalGeographyPredicate] = {
 }
 
 
+def _conflicting_region_terms(normalized: NormalizedPolicyIntent) -> list[str]:
+    """Preserve the difference between a missing territory and conflicting hints."""
+    if (
+        normalized.intervention_kinds
+        or normalized.target_population_terms
+        or normalized.target_region_terms
+    ):
+        terms = {
+            _REGION_ALIASES.get(term.strip().casefold()) for term in normalized.target_region_terms
+        }
+        known = {term for term in terms if term is not None}
+    else:
+        known = {"rural", "urban", "national"}.intersection(normalized.narrative_tokens)
+    return sorted(known) if len(known) > 1 else []
+
+
 def _geography_predicate(normalized: NormalizedPolicyIntent) -> UniversalGeographyPredicate | None:
     """Keep jurisdiction, geographic scope and narrative hints separate."""
     if (
@@ -564,7 +581,7 @@ def _geography_predicate(normalized: NormalizedPolicyIntent) -> UniversalGeograp
         return declarations.pop() if len(declarations) == 1 else None
 
     # Text-only profiles support compilation hints, never issuer-derived scope.
-    if len({"rural", "urban", "national"}.intersection(normalized.narrative_tokens)) > 1:
+    if _conflicting_region_terms(normalized):
         return None
     for token in (
         "rural",

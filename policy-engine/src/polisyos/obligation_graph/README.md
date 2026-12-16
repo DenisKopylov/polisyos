@@ -31,3 +31,19 @@ internal consistency only. The source owners remain responsible for admission.
 The rule scope and case scope answer different questions. Neither overwrites
 the other. Equal-priority selection uses the rule coordinates before any
 case-specific digest so a new case id cannot reorder unrelated obligations.
+
+On the two live data compiler routes, the catalog owner checks the full
+governed selection and its logic digests before the graph applies predicates.
+Graph telemetry records the governed ids, which ids did not match the supplied
+inputs, and a digest of the full catalog including ownership and scope. The
+existing catalog reference alone covers only ids, status and logic. A missing
+match establishes neither non-applicability nor fulfillment. It does not verify an institution or establish whether
+a norm is in force. A direct graph built from a subset has no catalog guarantee.
+
+Each bundle must have exactly one matching frontier or deferral record.
+A budget postpones work. Mandatory duties outside the frontier still block
+Phase 2 promotion, including when only the full stored constraint basis fits.
+The data report records selection issues and binds the budget and deferred
+duties into its input digest. Its specifications remain usable as candidate
+requirements. Claim support, source access, applicable law and method validity
+still need their respective evidence owners.

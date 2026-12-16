@@ -320,6 +320,45 @@ def _load_governed_scenario_family_construct_rows() -> tuple[
     return tuple(normalized)
 
 
+def _compile_catalog_graph(
+    *,
+    run_id: str,
+    facets: Sequence[Mapping[str, Any]],
+    source_case: contracts.UniversalPolicyDesignCase,
+    catalog: ObligationRuleCatalog,
+    intent_text: str,
+    generated_at: datetime | None = None,
+    complexity_budget: ComplexityBudget | None = None,
+) -> ObligationGraph:
+    """Bind both live routes to the complete input before any facet pruning."""
+    selected = select_governed_rules(catalog)
+    catalog.require_complete_selection(selected)
+    graph = compile_obligation_graph(
+        run_id=run_id,
+        facets=facets,
+        source_case=source_case,
+        governed_rules=tuple(rule.model_dump(mode="json") for rule in selected),
+        generated_at=generated_at,
+        complexity_budget=complexity_budget,
+        intent_text=intent_text,
+    )
+    matched = {row.metadata["governed_rule_id"] for row in graph.candidate_ledger}
+    governed = {rule.rule_id for rule in selected}
+    return graph.model_copy(
+        update={
+            "telemetry": {
+                **graph.telemetry,
+                "rule_catalog_ref": catalog.catalog_ref,
+                "rule_catalog_version": catalog.catalog_version,
+                "governed_rule_ids": sorted(governed),
+                "unmatched_governed_rule_ids": sorted(governed - matched),
+                # The original catalog ref covers rule ids, status and logic only.
+                "rule_catalog_content_sha256": _sha256_json_value(catalog.model_dump(mode="json")),
+            }
+        }
+    )
+
+
 class DataRequirementCompiler:
     """Compile claim-bound Fabric data needs from W6 facets and claim records."""
 
@@ -744,7 +783,9 @@ class DataRequirementCompiler:
             capability_resolutions=capability_resolutions,
             scenario_family_construct_rows=self._scenario_family_construct_rows,
         )
+        selection = _obligation_selection(obligation_graph)
         input_content_hash = _data_requirement_input_content_hash(
+            selection=selection,
             run_id=run_id,
             scenario_id=scenario_id,
             claims=claims,
@@ -778,6 +819,7 @@ class DataRequirementCompiler:
             authority_boundary=data_requirement_authority_boundary(),
             metadata={
                 "producer": "data_requirement_compiler",
+                "obligation_selection": selection,
                 "reuse_classification": "wire_existing",
                 "consumes": [
                     "policy_grammar.facet_snapshots_for_obligation_graph",
@@ -831,11 +873,11 @@ class DataRequirementCompiler:
 
         facets = facet_snapshots_for_obligation_graph(case)
         rule_catalog = build_seed_obligation_rule_catalog()
-        obligation_graph = compile_obligation_graph(
+        obligation_graph = _compile_catalog_graph(
             run_id=run_id,
             facets=facets,
             source_case=case,
-            governed_rules=select_governed_rules(rule_catalog),
+            catalog=rule_catalog,
             generated_at=generated_at,
             intent_text=intent_text,
         )
@@ -882,11 +924,11 @@ class DataRequirementCompiler:
                 report, scenario=scenario, domain_resolution=adapter_input.domain_resolution
             )
         facets = facet_snapshots_for_obligation_graph(case)
-        graph = compile_obligation_graph(
+        graph = _compile_catalog_graph(
             run_id=f"scenario-{scenario_id}",
             facets=facets,
             source_case=case,
-            governed_rules=build_seed_obligation_rule_catalog().rules,
+            catalog=build_seed_obligation_rule_catalog(),
             complexity_budget=ComplexityBudget(max_frontier_items=8),
             intent_text=text,
         )
@@ -2654,8 +2696,51 @@ def _data_requirement_rule_refs(
     return tuple(dict.fromkeys(refs))
 
 
+def _obligation_selection(value: object) -> dict[str, Any]:
+    """Expose structural omissions without granting evidence or closeout authority."""
+    if isinstance(value, ObligationGraph):
+        graph = value
+    elif isinstance(value, Mapping) and "bundle_ledger" in value:
+        graph = ObligationGraph.model_validate(value)
+    else:
+        return {"issues": ["obligation_ledger_not_established"]}
+    issues = []
+    catalog_digest = graph.telemetry.get("rule_catalog_content_sha256")
+    if not catalog_digest or not graph.telemetry.get("rule_catalog_ref"):
+        issues.append("catalog_basis_not_established")
+    if not graph.selection_partition_complete:
+        issues.append("obligation_partition_incomplete")
+    if not graph.bundle_ledger:
+        issues.append("no_matched_obligations")
+    if graph.unselected_mandatory:
+        issues.append("mandatory_duty_unselected")
+    return {
+        "issues": issues,
+        "graph_ref": graph.graph_id,
+        "rule_catalog_ref": graph.telemetry.get("rule_catalog_ref"),
+        "rule_catalog_content_sha256": catalog_digest,
+        "unselected_mandatory_ids": [row.bundle_id for row in graph.unselected_mandatory],
+        "selection_sha256": _sha256_json_value(
+            {
+                "candidates": [
+                    row.model_dump(mode="json", exclude={"observed_at"})
+                    for row in graph.candidate_ledger
+                ],
+                "budget": graph.complexity_budget.model_dump(mode="json"),
+                "governed": graph.telemetry.get("governed_rule_ids"),
+                "unmatched": graph.telemetry.get("unmatched_governed_rule_ids"),
+                "deferred_or_rejected": [
+                    row.model_dump(mode="json", exclude={"observed_at"})
+                    for row in graph.deferred_or_rejected
+                ],
+            }
+        ),
+    }
+
+
 def _data_requirement_input_content_hash(
     *,
+    selection: Mapping[str, Any],
     run_id: str,
     scenario_id: str | None,
     claims: Sequence[Any],
@@ -2750,6 +2835,7 @@ def _data_requirement_input_content_hash(
         "claims": claim_rows,
         "facets": facets,
         "obligation_frontier": obligation_rows,
+        "obligation_selection": selection,
         "authority_profile_refs": authority_profile_refs,
         "scope_profile": scope,
         "required_constructs": resolution_inputs.required_constructs,
@@ -2856,7 +2942,7 @@ def _scope_facets_for_claim(
     """Fill scope axes from the linked component or an unambiguous legacy scope."""
 
     selected = _facets_for_claim(claim, facet_index=facet_index)
-    axes = {"population_predicate", "geography_predicate", "time_predicate"}
+    axes = ("population_predicate", "geography_predicate", "time_predicate")
     selected_types = {_text(facet.get("facet_type")) for facet in selected.values()}
     component_ids = _component_ids_for_facets(selected)
     if len(component_ids) > 1:
@@ -2884,7 +2970,9 @@ def _scope_facets_for_claim(
                 "component_facet_lineage_incomplete",
                 f"claims[{claim.claim_id}].facet_refs",
             )
-    for facet_type in axes - selected_types:
+    for facet_type in axes:
+        if facet_type in selected_types:
+            continue
         source_facets = component_facets if component_id is not None else facet_index
         matching = [
             (facet_id, facet)
@@ -2898,12 +2986,8 @@ def _scope_facets_for_claim(
                 f"claims[{claim.claim_id}].facet_refs.{facet_type}",
             )
         if len(values) == 1:
-            selected_ref, selected_facet = next(
-                iter(matching),
-                (None, None),
-            )
-            if selected_ref is not None and selected_facet is not None:
-                selected[selected_ref] = selected_facet
+            selected_ref, selected_facet = min(matching, key=lambda row: row[0])
+            selected[selected_ref] = selected_facet
         elif component_id is not None and not (
             facet_type == "population_predicate" and scope_profile and scope_profile.population
         ):

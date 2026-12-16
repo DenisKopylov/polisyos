@@ -1562,29 +1562,34 @@ class ConstraintStoreIngestor:
                 parents.append({"artifact_id": graph_ref, "role": "obligation_graph"})
                 bundle_by_id = {item.bundle_id: item for item in graph.bundle_ledger}
                 frontier_by_bundle = {item.bundle_id: item for item in graph.blocking_frontier}
-                deferred_by_bundle = {item.bundle_id: item for item in graph.deferred_or_rejected}
-                if (
-                    len(bundle_by_id) != len(graph.bundle_ledger)
-                    or len(frontier_by_bundle) != len(graph.blocking_frontier)
-                    or len(deferred_by_bundle) != len(graph.deferred_or_rejected)
-                    or set(frontier_by_bundle) & set(deferred_by_bundle)
-                    or set(bundle_by_id) != set(frontier_by_bundle) | set(deferred_by_bundle)
-                ):
+                if not graph.selection_partition_complete:
                     raise ValueError("constraint_obligation_population_mismatch")
+                unselected = {item.bundle_id: item for item in graph.unselected_mandatory}
+                if unselected:
+                    # Keep the reason visible even when the full snapshot exceeds its DTO limit.
+                    missing.append("constraint_mandatory_obligations_deferred")
+                if not bundle_by_id:
+                    missing.append("constraint_obligation_applicability_not_established")
                 population["obligation"] = sorted(bundle_by_id)
                 for bundle_id, bundle in sorted(bundle_by_id.items()):
+                    blocked = bundle_id in frontier_by_bundle or bundle_id in unselected
+                    if bundle_id in unselected:
+                        pending = unselected[bundle_id]
+                        reason = (
+                            f"Mandatory duty remains open ({pending.reason}). "
+                            f"Reopen on {pending.reopen_trigger}. "
+                        )
+                    elif bundle_id in frontier_by_bundle:
+                        reason = "Owner-derived frontier requirement needs domain evidence. "
+                    else:
+                        reason = "Deferred candidate remains visible. "
                     entries.append(
                         _constraint_entry(
                             source_kind="obligation",
                             identity=bundle_id,
-                            status="block" if bundle_id in frontier_by_bundle else "warn",
+                            status="block" if blocked else "warn",
                             source_ref=graph_ref,
-                            reason=(
-                                "Owner-derived frontier requirement needs domain evidence; "
-                                if bundle_id in frontier_by_bundle
-                                else "Owner-derived deferred/candidate obligation remains visible; "
-                            )
-                            + bundle.canonical_obligation_text,
+                            reason=reason + bundle.canonical_obligation_text,
                         )
                     )
                 # The claim owner requires actual obligations. Never create one just

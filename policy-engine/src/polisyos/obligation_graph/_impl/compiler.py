@@ -837,7 +837,7 @@ def _facet_predicate_matches(
 
 def _candidate_metadata_for_rule(rule: GovernedObligationRule) -> dict[str, Any]:
     logic = _model_mapping(rule.logic)
-    metadata = dict(rule.metadata)
+    metadata = {**rule.metadata, "governed_rule_id": rule.rule_id}
     for key in (
         "annotation_obligation_id",
         "case_refs",

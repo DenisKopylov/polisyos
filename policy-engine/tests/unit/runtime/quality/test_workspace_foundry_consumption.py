@@ -2986,3 +2986,70 @@ def test_plain_text_default_point_does_not_reject_real_did_as_explicit_mode() ->
         row["reason_code"] == "identification_mode_unsupported"
         for row in selector_removal["rejected_methods"]
     )
+
+
+def test_constraint_store_blocks_budget_deferred_mandatory_rules(tmp_path):
+    """A stored deferral is still a duty even if other blockers were resolved."""
+    from polisyos.core.canon import from_canonical_bytes
+    from polisyos.ir.governance import PolicyLayerLevel
+    from tests.unit.policy_grammar.test_universal_policy_grammar_compiler import (
+        _authority_profile,
+        _concept_spine_refs,
+    )
+    from tests.unit.runtime.quality.test_design_problem import _design_problem
+
+    problem = _design_problem(
+        domain="fiscal",
+        problem_statement="Provide a national concessional credit programme for MSMEs in 2026.",
+    )
+    store = FileSystemCAS(tmp_path / "constraints")
+    owner = ConstraintStoreIngestor(store=store)
+    result = owner.produce(
+        workspace_id="ws-mandatory",
+        design_problem=problem,
+        basis=constraint_owner.Phase2RequirementBasis(
+            authority_profile=_authority_profile(PolicyLayerLevel.LOCAL),
+            concept_spine_refs=_concept_spine_refs(problem.design_problem_id),
+        ),
+    )
+    packet = from_canonical_bytes(owner.require(result, workspace_id=result.workspace_id))
+    parents = {row["role"]: row["artifact_id"] for row in packet["parent_refs"]}
+    assert "obligation_graph" in parents, packet["missing_basis"]
+    graph = from_canonical_bytes(store.get_bytes(parents["obligation_graph"]))["source_payload"]
+    catalog = from_canonical_bytes(store.get_bytes(parents["rule_catalog"]))["source_payload"]
+    deferred = {
+        row["bundle_id"]
+        for row in graph["deferred_or_rejected"]
+        if row["priority_class"] in {"mandatory", "authority_level_mandatory"}
+        and row["reason"] == "complexity_budget_exceeded"
+    }
+    assert deferred and graph["blocking_frontier"]
+    assert deferred.isdisjoint(row["bundle_id"] for row in graph["blocking_frontier"])
+    snapshot = from_canonical_bytes(store.get_bytes(parents["constraint_snapshot_basis"]))[
+        "source_payload"
+    ]
+    records = {r["constraint_id"]: r for r in snapshot["constraint_records"]}
+    if packet["snapshot"] is None:
+        assert packet["failure"]["actual_count"] == len(records) > packet["failure"]["max_items"]
+        assert packet["failure"]["snapshot_basis_ref"] == parents["constraint_snapshot_basis"]
+        assert "constraint_population_budget_exceeded" in packet["missing_basis"]
+    for bundle_id in sorted(deferred):
+        identity = "phase2.obligation." + hashlib.sha256(bundle_id.encode()).hexdigest()
+        record = records[identity]
+        assert record["source_ref"] == parents["obligation_graph"]
+        assert record["status"] == "block"
+        assert "complexity_budget_exceeded" in record["reason"]
+        assert identity in snapshot["hard_constraint_ids"]
+        if packet["snapshot"] is not None:
+            assert identity in packet["decision"]["blocking_constraint_ids"]
+        assert identity not in packet["decision"]["warning_constraint_ids"]
+    assert (
+        "constraint_mandatory_obligations_deferred" in packet["decision"]["blocking_constraint_ids"]
+    )
+    census = graph["telemetry"]
+    assert census["rule_catalog_ref"] == catalog["catalog_ref"]
+    governed = {r["rule_id"] for r in catalog["rules"] if r["status"] == "governed"}
+    matched = {r["metadata"]["governed_rule_id"] for r in graph["candidate_ledger"]}
+    assert census["governed_rule_ids"] == sorted(governed)
+    assert census["unmatched_governed_rule_ids"] == sorted(governed - matched)
+    assert matched <= governed

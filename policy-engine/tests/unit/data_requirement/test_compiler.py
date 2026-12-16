@@ -748,13 +748,17 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
             for spec in specs
         )
         assert all(spec.scope.time == "annual" for spec in specs)
-        expected_scope_refs = {
-            row["facet_id"]
-            for row in component_rows[component_id]
-            if row["facet_type"]
-            in {"outcome_channel", "population_predicate", "geography_predicate", "time_predicate"}
-        }
-        assert all(set(spec.facet_refs) == expected_scope_refs for spec in specs)
+        refs_by_role = {row["facet_type"]: row["facet_id"] for row in component_rows[component_id]}
+        expected_scope_refs = tuple(
+            refs_by_role[role]
+            for role in (
+                "outcome_channel",
+                "population_predicate",
+                "geography_predicate",
+                "time_predicate",
+            )
+        )
+        assert all(spec.facet_refs == expected_scope_refs for spec in specs)
         component_obligations = {
             item.frontier_id
             for item in basis.obligation_graph.blocking_frontier
@@ -2147,6 +2151,8 @@ def test_missing_scope_never_inherits_authority_jurisdiction(
     assert result.case.status == "blocked"
     assert result.case.blockers[0].facet_name == "geography_predicate"
     assert result.case.blockers[0].details["semantic_scope_provenance"] == "not_established"
+    terms = result.case.blockers[0].details.get("conflicting_region_terms", [])
+    assert terms == (["national", "rural"] if "rural and national" in scope else [])
     assert result.facets is None and result.rule_catalog is None and result.obligation_graph is None
 
 
@@ -3852,3 +3858,144 @@ def test_obligation_basis_checks_projected_facets_against_its_source_case(
             generated_at=NOW,
             intent_text=intent.text,
         )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["drop", "substitute", "relabel", "strip_all", "remove_catalog_row", "unmatched_owner"],
+)
+def test_obligation_selection_must_match_the_full_governed_catalog(
+    mutation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.obligation_rules import ObligationRuleGovernanceError
+
+    intent = PolicyGrammarIntent(
+        intent_id="catalog-scope",
+        text="Create a national concessional credit programme for MSMEs in 2026.",
+        domain=ProblemDomain.FISCAL,
+    )
+    compiler = DataRequirementCompiler()
+
+    def compile_credit():
+        return compiler.compile_obligation_basis(
+            intent=intent,
+            authority_profile=UniversalAuthorityProfile(
+                profile_id="scope", authority_type=PolicyLayerLevel.LOCAL
+            ),
+            concept_spine_refs=PolicyGrammarConceptSpineRefs(
+                concept_spine_ref="cas://concept-spine/credit",
+                jurisdiction_spine_ref="cas://jurisdiction/credit",
+                canonical_concept_refs=("concept://credit",),
+            ),
+            run_id="catalog-scope",
+            generated_at=NOW,
+            intent_text=intent.text,
+        )
+
+    original = compile_credit()
+    graph = original.obligation_graph
+    assert graph is not None and original.rule_catalog is not None
+    selected = compiler_module.select_governed_rules(original.rule_catalog)
+    target = next(
+        rule
+        for rule in selected
+        if any(row.candidate_id == f"rule:{rule.rule_id}" for row in graph.candidate_ledger)
+    )
+    others = tuple(rule for rule in selected if rule != target)
+    if mutation == "unmatched_owner":
+        unmatched = next(
+            rule
+            for rule in selected
+            if all(row.candidate_id != f"rule:{rule.rule_id}" for row in graph.candidate_ledger)
+        )
+        changed_rules = tuple(
+            rule.model_copy(update={"owner": "other"}) if rule == unmatched else rule
+            for rule in selected
+        )
+        changed_catalog = original.rule_catalog.model_copy(update={"rules": changed_rules})
+        monkeypatch.setattr(
+            compiler_module, "build_seed_obligation_rule_catalog", lambda: changed_catalog
+        )
+        changed_graph = compile_credit().obligation_graph
+        assert changed_graph is not None
+        assert changed_graph.candidate_ledger == graph.candidate_ledger
+
+        def audit(obligations):
+            return DataRequirementCompiler(
+                capability_resolver=_fake_resolver()
+            ).compile_for_claim_ledger(
+                run_id="catalog-scope",
+                claim_ledger={"claims": []},
+                facet_snapshots=original.facets,
+                obligation_graph=obligations,
+            )
+
+        before, after = audit(graph), audit(changed_graph)
+        assert before.input_content_hash != after.input_content_hash
+        assert unmatched.rule_id in changed_graph.telemetry["unmatched_governed_rule_ids"]
+        return
+    if mutation == "remove_catalog_row":
+        altered = original.rule_catalog.model_copy(update={"rules": others})
+        monkeypatch.setattr(compiler_module, "build_seed_obligation_rule_catalog", lambda: altered)
+    else:
+        changed = {
+            "drop": others,
+            "strip_all": (),
+            "substitute": (*others, others[0]),
+            "relabel": (*others, target.model_copy(update={"owner": "other"})),
+        }[mutation]
+        monkeypatch.setattr(compiler_module, "select_governed_rules", lambda catalog: changed)
+    with pytest.raises(ObligationRuleGovernanceError, match="catalog"):
+        compile_credit()
+
+
+def test_budget_cannot_hide_a_new_mandatory_rule_from_the_data_audit() -> None:
+    case, facets, _, ledger = _compiled_msme_credit_case()
+    catalog = build_seed_obligation_rule_catalog()
+
+    def graph_for(rules):
+        return compile_obligation_graph(
+            run_id="run-msme-credit",
+            facets=facets,
+            source_case=case,
+            governed_rules=rules,
+            complexity_budget=ComplexityBudget(max_frontier_items=1),
+            generated_at=NOW,
+        )
+
+    # Use the actual governed priority ordering. Start with its first winner
+    # and then add one applicable mandatory rule outside the same budget.
+    full = graph_for(catalog.rules)
+    first = full.blocking_frontier[0].candidate_refs[0]
+    other = full.unselected_mandatory[0].candidate_refs[0]
+    by_id = {f"rule:{rule.rule_id}": rule for rule in catalog.rules}
+    before = graph_for((by_id[first],))
+    after = graph_for((by_id[first], by_id[other]))
+    assert before.blocking_frontier == after.blocking_frontier
+    assert len(after.unselected_mandatory) == 1
+
+    def summarize(graph):
+        report = DataRequirementCompiler(
+            capability_resolver=_fake_resolver()
+        ).compile_for_claim_ledger(
+            run_id="run-msme-credit",
+            scenario_id="ukraine_msme_wartime_credit_support",
+            claim_ledger=ledger,
+            facet_snapshots=facets,
+            obligation_graph=graph,
+        )
+        return data_requirement_compilation_audit_surface(report.model_dump_json())
+
+    one, two = summarize(before), summarize(after)
+    assert one["specs"] == two["specs"]
+    assert one["input_content_hash"] != two["input_content_hash"]
+    coverage = two["metadata"]["obligation_selection"]
+    assert coverage["unselected_mandatory_ids"] == [after.unselected_mandatory[0].bundle_id]
+    assert coverage["issues"] == ["catalog_basis_not_established", "mandatory_duty_unselected"]
+    assert summarize(after.model_dump(mode="json")) == two
+    missing = summarize(after.model_copy(update={"deferred_or_rejected": ()}))
+    assert (
+        "obligation_partition_incomplete" in missing["metadata"]["obligation_selection"]["issues"]
+    )
+    empty = summarize(graph_for(()))
+    assert "no_matched_obligations" in empty["metadata"]["obligation_selection"]["issues"]

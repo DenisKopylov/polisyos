@@ -482,6 +482,30 @@ class ObligationGraph(BaseModel):
     authority_boundary: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     surface: Literal["obligation_graph.audit_surface"] = "obligation_graph.audit_surface"
 
+    @property
+    def selection_partition_complete(self) -> bool:
+        """Check that each bundle has exactly one faithful selection outcome."""
+        bundles = {bundle.bundle_id: bundle for bundle in self.bundle_ledger}
+        if len(bundles) != len(self.bundle_ledger):
+            return False
+        for row in (*self.blocking_frontier, *self.deferred_or_rejected):
+            bundle = bundles.pop(row.bundle_id, None)
+            if bundle is None or (
+                row.bundle_key != bundle.bundle_key
+                or row.candidate_refs != bundle.candidate_refs
+                or row.priority_class != bundle.canonical_priority
+            ):
+                return False
+        return not bundles and {entry.candidate_id for entry in self.candidate_ledger} == {
+            ref for bundle in self.bundle_ledger for ref in bundle.candidate_refs
+        }
+
+    @property
+    def unselected_mandatory(self) -> tuple[DeferredObligationRecord, ...]:
+        """Return unresolved mandatory duties, including rejected promotions."""
+        mandatory = {PriorityClass.AUTHORITY_LEVEL_MANDATORY, PriorityClass.MANDATORY}
+        return tuple(row for row in self.deferred_or_rejected if row.priority_class in mandatory)
+
 
 def _required_text(value: object) -> str:
     text = str(value or "").strip()

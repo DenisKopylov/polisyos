@@ -269,6 +269,28 @@ class ObligationRuleCatalog(ObligationRuleModel):
             raise ValueError("obligation rule catalog contains duplicate rule_id values")
         return self
 
+    def require_complete_selection(self, selected: Sequence[ObligationRule]) -> None:
+        """Reconcile an unfiltered compiler input with this catalog and its original digest.
+
+        Filtered searches are valid for exploration. They cannot supply the full
+        case compiler. This checks catalog contents, not the issuer's authority.
+        """
+        if self.catalog_ref != _catalog_ref(
+            catalog_id=self.catalog_id, catalog_version=self.catalog_version, rules=self.rules
+        ) or any(
+            rule.logic_hash != _rule_logic_hash(rule.rule_id, rule.logic) for rule in self.rules
+        ):
+            raise ObligationRuleGovernanceError("obligation catalog content mismatch")
+        expected = {
+            rule.rule_id: rule
+            for rule in self.rules
+            if rule.status is ObligationRuleStatus.GOVERNED
+        }
+        if len(selected) != len(expected) or {rule.rule_id: rule for rule in selected} != expected:
+            raise ObligationRuleGovernanceError(
+                "incomplete or substituted obligation catalog selection"
+            )
+
 
 class _JsonArtifactStore(Protocol):
     """Minimal CAS writer protocol used by obligation-rule persistence."""

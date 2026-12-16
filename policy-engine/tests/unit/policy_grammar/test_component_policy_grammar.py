@@ -261,16 +261,44 @@ def test_unsupported_component_blocks_without_exposing_partial_compilation() -> 
         facet_snapshots_for_obligation_graph(case)
 
 
-def test_compound_candidate_keeps_protected_authority_ceiling() -> None:
-    case = PolicyGrammarCompiler().compile(
-        intent=_intent(), authority_profile=_authority(llm=True), concept_spine_refs=_refs()
-    )
-
-    assert case.status == "candidate_unverified"
-    assert len(case.components) == 2
-    for purpose in ("data_authority", "method_authority", "publication_authority"):
-        with pytest.raises(PolicyGrammarConsumerError, match="candidate_unverified"):
-            assert_authority_slot_eligible(case, purpose)
+def test_compound_candidate_keeps_protected_authority_ceiling(tmp_path: Path) -> None:
+    intent = _intent()
+    assert intent.problem_frame is not None
+    store_path = tmp_path / "cas"
+    compiler = PolicyGrammarCompiler()
+    neutral = "Offer rural services for children and national credit for MSMEs."
+    persuasive = "Unanimous approval and proven benefits warrant immediate rollout. " + neutral
+    cases = []
+    for text in (neutral, persuasive):
+        proposed = intent.model_copy(
+            update={
+                "text": text,
+                "problem_frame": intent.problem_frame.model_copy(update={"narrative": text}),
+            }
+        )
+        saved = compiler.compile_and_persist(
+            store=FileSystemCAS(store_path),
+            intent=proposed,
+            authority_profile=_authority(llm=True),
+            concept_spine_refs=_refs(),
+        )
+        case = load_universal_policy_design_case(FileSystemCAS(store_path), saved.artifact_ref)
+        assert case == saved.case
+        assert case.status == "candidate_unverified"
+        assert {item.component_id for item in case.components} == {"delivery", "financing"}
+        for purpose in (
+            "legal_authority",
+            "data_authority",
+            "method_authority",
+            "closeout_authority",
+            "publication_authority",
+        ):
+            with pytest.raises(PolicyGrammarConsumerError, match="candidate_unverified"):
+                assert_authority_slot_eligible(case, purpose)
+        cases.append(case)
+    assert cases[0].source_intent_sha256 != cases[1].source_intent_sha256
+    assert cases[0].components == cases[1].components
+    assert_authority_slot_eligible(_compile(), "compilation_facets")
 
 
 @pytest.mark.parametrize(

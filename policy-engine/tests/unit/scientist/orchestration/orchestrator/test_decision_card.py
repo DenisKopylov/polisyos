@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -538,6 +539,30 @@ def test_decision_grade_card_preserves_soft_status_with_zero_blockers(status: st
     assert card.decision_suitability == "limited"
     assert any(status in warning for warning in card.decision_warnings)
     assert status in card.render_markdown()
+
+
+def test_live_assessment_digest_binds_limitations_despite_unchanged_source_identity() -> None:
+    """Removing the only contested reason changes the consumer's display binding."""
+    card = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(
+            extra_payload={"claim_ledger_export": {"claims": [{"support_status": "contested"}]}}
+        )
+    )
+    assert len(card.decision_warnings) == 1
+    removed = replace(card, decision_warnings=())
+    substituted = replace(card, decision_warnings=("reviewed",))
+    promoted = replace(
+        removed,
+        verdict=Verdict.APPROVE,
+        decision_suitability="admissible",
+        issues=replace(card.issues, warning_count=0),
+    )
+    bodies = [
+        json.loads(json.dumps(item.to_dict())) for item in (card, removed, substituted, promoted)
+    ]
+    assert {body["source_hash"] for body in bodies} == {card.source_hash}
+    assert len({body["decision_assessment_sha256"] for body in bodies}) == 4
+    assert "decision_assessment_sha256" not in DecisionCard(run_id=card.run_id).to_dict()
 
 
 def test_decision_grade_card_fails_closed_for_missing_status_or_version() -> None:

@@ -10,6 +10,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { useDecisionGradeAssessment } from "@/features/artifacts/components/useDecisionGradeAssessment";
 import MetricValidationComparisonTable from "@/features/artifacts/components/MetricValidationComparisonTable";
 import HTEOutcomeView, {
   InvalidHTEOutcomeView,
@@ -110,11 +111,15 @@ export default function DecisionCardView({
 }: DecisionCardViewProps) {
   const { locale, t } = useI18n();
   const narrativeViewEnabled = useFeatureFlag("enableNarrativeView");
-  const card = useMemo(() => parseDecisionCardPayload(payload), [payload]);
-  const internalAssessment =
-    artifactKind === "scientist.decision_grade_export"
-      ? asRecord(payload)
-      : null;
+  const isDecisionExport = artifactKind === "scientist.decision_grade_export";
+  const internalAssessment = useDecisionGradeAssessment(
+    isDecisionExport ? payload : null,
+  );
+  const selectedPayload = isDecisionExport ? internalAssessment : payload;
+  const card = useMemo(
+    () => parseDecisionCardPayload(selectedPayload),
+    [selectedPayload],
+  );
   const internalAssessmentWarnings = asArray(
     internalAssessment?.decision_warnings,
   ).filter((warning): warning is string => typeof warning === "string");
@@ -203,6 +208,7 @@ export default function DecisionCardView({
     );
   }, [card?.distributional?.breakdowns, selectedBreakdown]);
 
+  if (internalAssessment === undefined) return null;
   if (!card) {
     if (asRecord(payload)?.causal_projection_status === "not_established") {
       return (

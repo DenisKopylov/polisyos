@@ -2890,14 +2890,43 @@ def test_packet_owner_reopens_only_claims_with_lost_source_bytes(tmp_path: Path,
         assert rows["independent"] == next(
             c for c in before.public_export.claims if c.claim_id == "independent"
         )
-        reviewer = owner.export_current(
-            owner_key=before.head.statement.owner_key, audience=ClaimExportAudience.REVIEWER
-        )
-        assert not isinstance(reviewer, ClaimLedgerHeadResolutionNonReceipt)
-        review = next(row for row in reviewer.claims if row.claim_id == hidden.claim_id)
-        assert review.visible and review.text
-        assert review.publishability == "review_required"
-        assert "claim_evidence_not_resolved" in review.blocked_reasons
+        audience_exports: dict[str, ClaimLedgerExport] = {}
+        for audience in ClaimExportAudience:
+            export_before = current()
+            assert export_before.head == after.head
+            export = owner.export_current(
+                owner_key=before.head.statement.owner_key,
+                audience=audience,
+            )
+            assert isinstance(export, ClaimLedgerExport)
+            export_after = current()
+            assert export_after.head == export_before.head
+            assert export_after.ledger == before.ledger
+            assert store.get_bytes(export_after.head.statement.ledger_artifact_ref) == raw
+            assert export.run_id == before.ledger.run_id
+            assert export.audience is audience
+            assert export.metadata["claim_currentness"] == "current"
+            audience_exports[audience.value] = export
+
+        assert set(audience_exports) == {audience.value for audience in ClaimExportAudience}
+        assert audience_exports[ClaimExportAudience.PUBLIC.value] == after.public_export
+        for audience in (
+            ClaimExportAudience.REVIEWER,
+            ClaimExportAudience.EXPERT,
+            ClaimExportAudience.MACHINE,
+        ):
+            export = audience_exports[audience.value]
+            rows = {row.claim_id: row for row in export.claims}
+            limited = rows["snapshot-claim"]
+            assert limited.visible and limited.text
+            assert limited.omission_reason is None
+            assert limited.support_status == "not_evaluable"
+            assert limited.publishability == "review_required"
+            assert "claim_evidence_not_resolved" in limited.blocked_reasons
+            assert export.omitted_claim_ids == []
+            assert rows["independent"] == next(
+                c for c in before.public_export.claims if c.claim_id == "independent"
+            )
     finally:
         original.replace(member)
         if extra is not None:

@@ -64,6 +64,69 @@ function decisionPacketWithHTE(hte: unknown) {
 }
 
 describe("DecisionCardView", () => {
+  it("rejects the same live assessment if its only limitation is removed", async () => {
+    const mixed = {
+      confidence: "MEDIUM",
+      decision_authority_scope: "internal_export_assessment_only",
+      decision_can_authorize_action: false,
+      decision_freshness: "current",
+      decision_next_step: "Review the contested evidence.",
+      decision_status: "valid",
+      decision_audience: "reviewer",
+      decision_status_source: "payload.continuous_governance.status",
+      decision_version_source:
+        "payload.claim_current_head.head_generation+head_content_hash",
+      decision_suitability: "limited",
+      decision_version: `generation=0 sha256:${"a".repeat(64)}`,
+      decision_warnings: [
+        "claim_ledger_export.claims[0].support_status=contested",
+      ],
+      issues: { blocker_count: 0, warning_count: 1 },
+      key_metrics: [],
+      policy_summary: "A disputed estimate",
+      run_id: "retained-run",
+      source_hash: "dc8ece3c182a8ecb",
+      decision_assessment_sha256:
+        "sha256:fa3e2c1b6ab5e5223cb0e4f2f75f7315753e350b4647490b6b050c0a30ebce34",
+      verdict: "REVIEW",
+    };
+    const renderCard = (payload: unknown) => (
+      <DecisionCardView
+        artifactKind="scientist.decision_grade_export"
+        payload={payload}
+      />
+    );
+    const rendered = renderWithProviders(renderCard(mixed));
+    await screen.findByTestId("decision-grade-export-metadata");
+    const metadata = screen.getByTestId("decision-grade-export-metadata");
+    expect(
+      within(metadata).getByText(
+        "claim_ledger_export.claims[0].support_status=contested",
+      ),
+    ).toBeVisible();
+    rendered.rerender(
+      renderCard({
+        ...mixed,
+        decision_warnings: [],
+        issues: { blocker_count: 0, warning_count: 0 },
+        decision_suitability: "admissible",
+        verdict: "APPROVE",
+      }),
+    );
+    expect(
+      await screen.findByText(/Unable to parse decision payload/u),
+    ).toBeVisible();
+    expect(screen.queryByText("APPROVE")).not.toBeInTheDocument();
+    rendered.rerender(renderCard({ ...mixed, decision_warnings: [] }));
+    expect(
+      screen.queryByTestId("decision-grade-export-metadata"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("decision-card-candidate"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("No warnings recorded")).not.toBeInTheDocument();
+  });
+
   it.each([
     {
       locale: "en",
@@ -80,6 +143,7 @@ describe("DecisionCardView", () => {
         version: "Decision version",
         versionSource: "Version source",
         warnings: "Warnings",
+        noWarnings: "No warnings recorded",
       },
     },
     {
@@ -97,6 +161,7 @@ describe("DecisionCardView", () => {
         version: "Версія рішення",
         versionSource: "Джерело версії",
         warnings: "Попередження",
+        noWarnings: "Попереджень не зафіксовано",
       },
     },
   ])(
@@ -117,12 +182,15 @@ describe("DecisionCardView", () => {
             decision_status: "valid",
             decision_status_source: "payload.continuous_governance.status",
             decision_suitability: "admissible",
-            decision_version: "generation=0 sha256:abc",
+            decision_version: `generation=0 sha256:${"a".repeat(64)}`,
             decision_version_source:
               "payload.claim_current_head.head_generation+head_content_hash",
-            decision_warnings: ["current_packet=stale"],
+            decision_warnings: [],
+            source_hash: "63522999b37b6be5",
+            decision_assessment_sha256:
+              "sha256:06d3cff4bcdac0441d5631e653cc9526221bea99df1b283232db6606caccdee4",
             generated_at: "2026-12-15T10:00:00Z",
-            issues: { blocker_count: 0, warning_count: 1 },
+            issues: { blocker_count: 0, warning_count: 0 },
             key_metrics: [],
             policy_summary: "Internal assessment only.",
             run_id: "current-export-run",
@@ -132,9 +200,8 @@ describe("DecisionCardView", () => {
       );
 
       try {
-        const metadata = await screen.findByTestId(
-          "decision-grade-export-metadata",
-        );
+        await screen.findByTestId("decision-grade-export-metadata");
+        const metadata = screen.getByTestId("decision-grade-export-metadata");
         expect(within(metadata).getByText(labels.internalStatus)).toBeVisible();
         expect(within(metadata).getByText("valid")).toBeVisible();
         expect(within(metadata).getByText(labels.statusSource)).toBeVisible();
@@ -143,7 +210,7 @@ describe("DecisionCardView", () => {
         ).toBeVisible();
         expect(within(metadata).getByText(labels.version)).toBeVisible();
         expect(
-          within(metadata).getByText("generation=0 sha256:abc"),
+          within(metadata).getByText(`generation=0 sha256:${"a".repeat(64)}`),
         ).toBeVisible();
         expect(within(metadata).getByText(labels.versionSource)).toBeVisible();
         expect(
@@ -164,9 +231,7 @@ describe("DecisionCardView", () => {
           within(metadata).getByText(labels.noActionPermission),
         ).toBeVisible();
         expect(within(metadata).getByText(labels.warnings)).toBeVisible();
-        expect(
-          within(metadata).getByText("current_packet=stale"),
-        ).toBeVisible();
+        expect(within(metadata).getByText(labels.noWarnings)).toBeVisible();
         expect(within(metadata).getByText(labels.nextStep)).toBeVisible();
         expect(
           within(metadata).getByText(

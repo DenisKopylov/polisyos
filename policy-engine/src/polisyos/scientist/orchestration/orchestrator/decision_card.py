@@ -12,7 +12,7 @@ from enum import Enum
 from typing import Any
 
 from polisyos.common.logger import get_logger
-from polisyos.core.canon import truncated_hash
+from polisyos.core.canon import content_hash, truncated_hash
 from polisyos.ir.analytics import (
     CohortDimension,
     CohortImpact,
@@ -320,6 +320,34 @@ class DecisionCard:
         payload["confidence"] = self.confidence.value
         payload["generated_at"] = self.generated_at.isoformat()
         payload["decision_warnings"] = list(self.decision_warnings)
+        if self.decision_authority_scope == "internal_export_assessment_only":
+            # UTF-8 JSON array, in this order, shared with the dashboard. Detect
+            # projection loss after serialization. This is not an action credential.
+            assessment = [
+                "decision-assessment@1",
+                self.source_hash,
+                self.run_id,
+                self.decision_audience,
+                self.decision_authority_scope,
+                self.decision_can_authorize_action,
+                self.decision_status,
+                self.decision_status_source,
+                self.decision_version,
+                self.decision_version_source,
+                self.decision_freshness,
+                self.decision_suitability,
+                self.decision_next_step,
+                self.decision_warnings,
+                self.issues.blocker_count,
+                self.issues.warning_count,
+                self.verdict.value,
+                self.confidence.value,
+                self.policy_summary,
+            ]
+            payload["decision_assessment_sha256"] = content_hash(
+                json.dumps(assessment, ensure_ascii=False, separators=(",", ":")).encode(),
+                prefix=True,
+            )
         return payload
 
     def render_markdown(self) -> str:

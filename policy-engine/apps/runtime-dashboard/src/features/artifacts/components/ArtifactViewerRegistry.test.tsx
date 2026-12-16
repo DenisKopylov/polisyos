@@ -208,7 +208,22 @@ describe("ArtifactViewerRegistry", () => {
   it("routes only the current card from a decision-grade export", async () => {
     const currentCard = {
       confidence: "HIGH",
+      decision_authority_scope: "internal_export_assessment_only",
+      decision_can_authorize_action: false,
       decision_status: "valid",
+      decision_audience: "reviewer",
+      decision_status_source: "payload.continuous_governance.status",
+      decision_version_source:
+        "payload.claim_current_head.head_generation+head_content_hash",
+      decision_suitability: "admissible",
+      decision_freshness: "current",
+      decision_version: `generation=0 sha256:${"a".repeat(64)}`,
+      decision_next_step: "Request review.",
+      decision_warnings: [],
+      issues: { blocker_count: 0, warning_count: 0 },
+      source_hash: "573619947deafc03",
+      decision_assessment_sha256:
+        "sha256:7e5399c639ed33dd508cf977f733b8d04226aa26ae59742c7c1a668bb5f59bc4",
       run_id: "current-run",
       verdict: "APPROVE",
     };
@@ -243,6 +258,72 @@ describe("ArtifactViewerRegistry", () => {
     );
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
+
+  it.each(["empty", "blank", "promoted", "coherent", "substituted"])(
+    "withholds the current card and raw preview on a lost or contradicted limitation (%s)",
+    async (damage) => {
+      const mixed = {
+        confidence: "MEDIUM",
+        decision_authority_scope: "internal_export_assessment_only",
+        decision_can_authorize_action: false,
+        decision_status: "valid",
+        decision_audience: "reviewer",
+        decision_status_source: "payload.continuous_governance.status",
+        decision_version_source:
+          "payload.claim_current_head.head_generation+head_content_hash",
+        decision_suitability: "limited",
+        decision_next_step: "Review the contested evidence.",
+        decision_freshness: "current",
+        decision_version: `generation=0 sha256:${"a".repeat(64)}`,
+        decision_warnings: [
+          "claim_ledger_export.claims[0].support_status=contested",
+        ],
+        issues: { blocker_count: 0, warning_count: 1 },
+        key_metrics: [],
+        policy_summary: "Evidence contested",
+        run_id: "same-owner-run",
+        source_hash: "f007bacb05d13199",
+        decision_assessment_sha256:
+          "sha256:213e394c0303d680e4faacb4357941d714259b8dab98dbc0af0fb17fef3aba10",
+        verdict: "REVIEW",
+      };
+      const control = renderViewer("scientist.decision_grade_export", {
+        current_card: mixed,
+      });
+      expect(await screen.findByTestId("decision-card-view")).toHaveAttribute(
+        "data-payload",
+        JSON.stringify(mixed),
+      );
+      control.unmount();
+      const corrupted = {
+        ...mixed,
+        ...(damage === "coherent"
+          ? {
+              verdict: "APPROVE",
+              decision_suitability: "admissible",
+              decision_warnings: [],
+              issues: { blocker_count: 0, warning_count: 0 },
+            }
+          : damage === "substituted"
+            ? { decision_warnings: ["Reviewed"] }
+            : damage === "promoted"
+              ? { verdict: "APPROVE", decision_suitability: "admissible" }
+              : { decision_warnings: damage === "empty" ? [] : [" "] }),
+      };
+      renderViewer("scientist.decision_grade_export", {
+        current_card: corrupted,
+        payload: { ...mixed, verdict: "APPROVE", run_id: "historical-only" },
+      });
+      expect(await screen.findByTestId("decision-card-view")).toHaveAttribute(
+        "data-payload",
+        "null",
+      );
+      expect(screen.getByTestId("json-preview")).toHaveTextContent("null");
+      expect(
+        screen.queryByText(/historical-only|Evidence contested/u),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("does not fall back to the historical export payload without a current card", async () => {
     renderViewer("scientist.decision_grade_export", {

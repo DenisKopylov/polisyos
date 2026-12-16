@@ -6,6 +6,7 @@ import {
   type ArtifactView,
 } from "@/features/artifacts/domain/searchParams";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { useDecisionGradeAssessment } from "@/features/artifacts/components/useDecisionGradeAssessment";
 import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
@@ -1072,9 +1073,11 @@ export function getArtifactViewerDescriptor({
   view,
 }: ArtifactViewerProps): ArtifactViewerDescriptor {
   const viewerTitle = kind;
-  const relatedRefs = extractRelatedRefs(
-    artifactPresentationPreview(kind, preview),
-  );
+  // A live export carries a display assessment, never navigable archived references.
+  const relatedRefs =
+    kind === "scientist.decision_grade_export"
+      ? []
+      : extractRelatedRefs(preview);
   const title = viewerTitle;
   const typedNode = buildTypedViewerNode({ kind, onViewChange, preview, view });
 
@@ -1093,11 +1096,16 @@ function ArtifactViewerDescriptorAdapter({
   view,
 }: ArtifactViewerProps) {
   const { t, label } = useI18n();
-  const presentationPreview = artifactPresentationPreview(kind, preview);
+  const liveExport = kind === "scientist.decision_grade_export";
+  const assessment = useDecisionGradeAssessment(
+    liveExport ? asRecord(preview)?.current_card : null,
+  );
+  if (assessment === undefined) return null;
+  const presentationPreview = liveExport ? assessment : preview;
   const descriptor = getArtifactViewerDescriptor({
     kind,
     onViewChange,
-    preview,
+    preview: liveExport ? { current_card: assessment } : preview,
     view,
   });
   const title = label("artifactKinds", kind, descriptor.title);

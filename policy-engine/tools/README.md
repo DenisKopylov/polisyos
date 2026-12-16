@@ -71,10 +71,12 @@ tools/authority --wheel-dir "${WHEELS:?select the local locked provider director
 The test checks both complete export maps, resolves representative provider
 routes, and rejects a missing recorder, a changed map and a replaced callable.
 Check the test's terminal status. A failure after a successful map read can
-come from importing a provider. The first unavailable module and the recorder's
-terminal reason are separate observations. Neither the number of refused
+come from importing a provider. The first recorded module refusal and
+the recorder's terminal reason are separate observations. Neither the number of refused
 modules nor the number of expected exceptions measures faulty exports.
-The result applies only to this selected plain-assertion profile.
+For the package method replacement control, start a fresh process with the same
+arguments and select `test_retained_callable_foundry_method_replacement` in the
+same file. Results apply only to this selected plain-assertion profile.
 
 ## Where to Start
 

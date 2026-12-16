@@ -1260,6 +1260,37 @@ def test_retained_artifact_store_protocol_uses_captured_source(
 
 
 @pytest.mark.integration
+def test_retained_callable_foundry_method_replacement(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject a changed package method even if all 52 lazy targets are intact."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    execute = importlib.import_module("polisyos.foundry.execute")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    path = Path("src/polisyos/foundry/execute/__init__.py")
+    tree = analysis.source_tree(root / path)
+    assert observed.callable_facade_effect_view(execute.__name__, path, tree) is not None
+    before = dict(vars(execute)["_LAZY_IMPORTS"])
+    assert len(before) == 52
+    original = vars(type(execute))["__call__"]
+
+    def replacement(self: object, *args: object, **kwargs: object) -> None:
+        return None
+
+    substitute = types.FunctionType(replacement.__code__, original.__globals__, original.__name__)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(type(execute), "__call__", substitute)
+        assert vars(execute)["_LAZY_IMPORTS"] == before
+        with pytest.raises(ledger.ConfidenceLedgerError, match="callable facade class or source"):
+            observed.callable_facade_effect_view(execute.__name__, path, tree)
+    assert vars(type(execute))["__call__"] is original
+
+
+@pytest.mark.integration
 def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bind the real compile/execute maps, cache objects, and callable package classes."""
     host = sys.modules.get("_polisyos_early_host")
@@ -1297,6 +1328,12 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
         for row in first["facades"]
         if row.get("callable_installation_sha256")
     } == {compile_package.__name__: 7, execute.__name__: 52}
+    for row in first["facades"]:
+        entries = row["map_owners"]
+        assert len(entries) == len(row["maps"]["_LAZY_IMPORTS"]["$dict"])
+        assert {entry["source_owner_status"] for entry in entries} == {"recomputed"}, [
+            entry["export"] for entry in entries if entry["source_owner_status"] != "recomputed"
+        ]
     assert project() == first
     with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported source facade map"):
         ledger._source_facade_runtime_projection(root, facade_closure)
@@ -1321,7 +1358,7 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
         if observed.capture.failed:
             session = sys.__dict__["_polisyos_loaded_host_v1"]
             selector = session.get("external_source_selector")
-            refused = getattr(selector, "_refused", {})
+            refused = vars(selector).get("_refused", {}) if selector is not None else {}
             finder_types = [
                 type.__getattribute__(type(finder), "__module__")
                 for finder in sys.meta_path
@@ -1330,8 +1367,8 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
             pytest.fail(
                 f"capture failed while resolving {provider}.{export}: "
                 f"{observed.capture.failure_reason}, "
-                f"first unavailable provider={next(iter(refused.items()), None)!r}, "
-                f"refused provider count={len(refused)}, finder modules={finder_types}"
+                f"first recorded refused module/reason={next(iter(refused.items()), None)!r}, "
+                f"refused module count={len(refused)}, finder modules={finder_types}"
             )
     selected_projection = project()
     assert {

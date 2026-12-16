@@ -229,11 +229,13 @@ def test_junit_counts_teardown_error_events_separately(workspace: Path) -> None:
         "import pytest\n@pytest.fixture\ndef after():\n"
         "    yield\n    raise RuntimeError('after')\n"
         "def test_body_pass(after): pass\n"
+        "def test_body_skip(after): pytest.skip('unavailable')\n"
         "def test_body_fail(after): assert False\n",
         encoding="utf-8",
     )
     for label, node, status in [
         ("after-pass", "test_body_pass", "teardown_error"),
+        ("after-skip", "test_body_skip", "teardown_error"),
         ("after-fail", "test_body_fail", "call_failed_and_teardown_error"),
     ]:
         selector = name + "::" + node

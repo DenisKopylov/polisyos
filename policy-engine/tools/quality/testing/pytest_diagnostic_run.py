@@ -97,39 +97,37 @@ def _match_junit(
     grouped: Mapping[str, Sequence[Mapping[str, Any]]],
 ) -> bool:
     expected: Counter[tuple[str, str]] = Counter()
-    count_adjustment = 0
+    counts: Counter[str] = Counter()
+    double_failures = 0
     for node, state in states.items():
         if state in {"unrun", "incomplete"}:
             continue
-        outcome = (
-            "passed"
-            if state in {"passed", "unexpected_pass"}
-            else "skipped"
-            if state.endswith("_skipped")
-            else "failed"
-        )
-        expected[_junit_name(node), outcome] += 1
-        # pytest counts a passing call and a subsequent teardown error as two
-        # suite events in one XML case. A double failure has the inverse shape.
-        if state == "call_failed_and_teardown_error":
-            expected[_junit_name(node), "failed"] += 1
-            count_adjustment -= 1
-        elif state in {"teardown_error", "teardown_skipped"} and any(
-            row["when"] == "call" and row["outcome"] in {"passed", "xpassed"}
+        # The suite counts call results and non-passing fixture events. A
+        # testcase can contain multiple events (e.g. a skip then an error).
+        events = [
+            row["outcome"]
             for row in grouped[node]
-        ):
-            count_adjustment += 1
+            if row["when"] == "call" or row["outcome"] != "passed"
+        ]
+        counts.update(events)
+        outcome = "failed" if "failed" in events else "skipped" if "skipped" in events else "passed"
+        expected[_junit_name(node), outcome] += 1
+        if state == "call_failed_and_teardown_error":
+            # pytest emits two XML cases but counts one invocation.
+            expected[_junit_name(node), "failed"] += 1
+            double_failures += 1
     for row in collectors:
         if row["outcome"] in {"failed", "skipped"}:
             expected[_junit_name(row["node_id"]), row["outcome"]] += 1
+            counts[row["outcome"]] += 1
     suites, cases = _parse_junit_report(ReportInput("child", path))
     (suite,) = suites
     observed = Counter((case.name, case.status) for case in cases)
     return (
         observed == expected
-        and suite.tests == len(cases) + count_adjustment
-        and suite.failures == sum(row.status == "failed" for row in cases)
-        and suite.skipped == sum(row.status == "skipped" for row in cases)
+        and suite.tests == counts.total() - double_failures
+        and suite.failures == counts["failed"]
+        and suite.skipped == counts["skipped"]
     )
 
 

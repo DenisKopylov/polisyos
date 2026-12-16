@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -474,6 +475,53 @@ class ParticipationRequirementEvaluation(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _ParticipationRecordSelection:
+    """Claim-bound selection result without an order-based fallback."""
+
+    record: ParticipationProvenanceRecord | None
+    status: Literal["selected", "missing", "ambiguous"]
+    candidate_refs: tuple[str, ...] = ()
+    source_limitations: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _ParticipationCapabilityCandidate:
+    """Unverified capability-binding details retained outside admitted records."""
+
+    candidate_refs: tuple[str, ...]
+    missing_fields: tuple[str, ...]
+    invalid_fields: tuple[str, ...]
+    reported_fields: tuple[tuple[str, str | None], ...]
+    source_limitations: tuple[str, ...]
+    limitations: tuple[str, ...]
+    binding_status: str | None
+
+    def to_metadata(self) -> dict[str, Any]:
+        """Serialize candidate details without granting record authority."""
+
+        return {
+            "status": "not_established",
+            "candidate_refs": list(self.candidate_refs),
+            "missing_fields": list(self.missing_fields),
+            "invalid_fields": list(self.invalid_fields),
+            "reported_fields": dict(self.reported_fields),
+            "source_limitations": list(self.source_limitations),
+            "limitations": list(self.limitations),
+            "binding_status": self.binding_status,
+        }
+
+
+@dataclass(frozen=True)
+class _CapabilityBindingExtraction:
+    """Admitted records and separately carried incomplete binding candidates."""
+
+    records: tuple[ParticipationProvenanceRecord, ...] = ()
+    candidates: tuple[_ParticipationCapabilityCandidate, ...] = ()
+    ambiguous: bool = False
+
+
 class ParticipationProvenanceCompiler:
     """Deterministic compiler from claim records to participation requirements."""
 
@@ -625,19 +673,120 @@ def evaluate_participation_requirement(
         else ParticipationProvenanceRecord.model_validate(record)
         for record in records
     ]
+    extraction = _CapabilityBindingExtraction()
     if not candidate_records:
-        candidate_records = _records_from_capability_bindings(spec, capability_bindings)
-    record = _select_record(spec, candidate_records)
-    if record is None:
+        extraction = _records_from_capability_bindings(spec, capability_bindings)
+        candidate_records = list(extraction.records)
+
+    selection = _select_record(spec, candidate_records)
+    if extraction.ambiguous:
+        candidate_refs = _sorted_unique(
+            [
+                *selection.candidate_refs,
+                *(ref for record in extraction.records for ref in _record_candidate_refs(record)),
+                *(ref for candidate in extraction.candidates for ref in candidate.candidate_refs),
+            ]
+        )
+        source_limitations = _sorted_unique(
+            [
+                *selection.source_limitations,
+                *(item for record in extraction.records for item in record.source_limitations),
+                *(
+                    item
+                    for candidate in extraction.candidates
+                    for item in candidate.source_limitations
+                ),
+            ]
+        )
+        limitations = _sorted_unique(
+            [
+                *selection.limitations,
+                *(item for record in extraction.records for item in record.limitations),
+                *(item for candidate in extraction.candidates for item in candidate.limitations),
+            ]
+        )
+        selection = _ParticipationRecordSelection(
+            record=None,
+            status="ambiguous",
+            candidate_refs=candidate_refs,
+            source_limitations=source_limitations,
+            limitations=limitations,
+        )
+    else:
+        candidate_refs = _sorted_unique(
+            [
+                *selection.candidate_refs,
+                *(ref for candidate in extraction.candidates for ref in candidate.candidate_refs),
+            ]
+        )
+        source_limitations = _sorted_unique(
+            [
+                *selection.source_limitations,
+                *(
+                    item
+                    for candidate in extraction.candidates
+                    for item in candidate.source_limitations
+                ),
+            ]
+        )
+        limitations = _sorted_unique(
+            [
+                *selection.limitations,
+                *(item for candidate in extraction.candidates for item in candidate.limitations),
+            ]
+        )
+        selection = _ParticipationRecordSelection(
+            record=selection.record,
+            status=selection.status,
+            candidate_refs=candidate_refs,
+            source_limitations=source_limitations,
+            limitations=limitations,
+        )
+
+    if selection.record is None:
+        if selection.status == "ambiguous":
+            blocker_code = "participation_provenance_ambiguous"
+            typed_limitation = "participation_evidence_ambiguous"
+            reason = "multiple_claim_bound_records"
+        elif extraction.candidates:
+            blocker_code = "participation_provenance_incomplete"
+            typed_limitation = "participation_evidence_incomplete"
+            reason = "incomplete_capability_binding"
+        else:
+            blocker_code = "participation_provenance_missing"
+            typed_limitation = "participation_evidence_absent"
+            reason = "claim_bound_record_missing"
+
+        candidate_payloads = sorted(
+            (candidate.to_metadata() for candidate in extraction.candidates),
+            key=lambda item: json.dumps(item, sort_keys=True),
+        )
+        candidate_carrier = None
+        if selection.candidate_refs or candidate_payloads:
+            candidate_carrier = {
+                "status": "not_established",
+                "reason": reason,
+                "candidate_refs": list(selection.candidate_refs),
+                "candidates": candidate_payloads,
+                "source_limitations": list(selection.source_limitations),
+                "limitations": list(selection.limitations),
+            }
         return _evaluation(
             spec,
             record=None,
             status="missing",
             allowed=ParticipationClaimUse.CONTEXT_ONLY,
             downgrade_reason=None,
-            blocker_code="participation_provenance_missing",
+            blocker_code=blocker_code,
+            source_limitations=selection.source_limitations,
+            limitations=selection.limitations,
+            typed_limitation=typed_limitation,
+            metadata_extra=(
+                {"candidate_carrier": candidate_carrier} if candidate_carrier is not None else None
+            ),
         )
 
+    record = selection.record
     if (
         record.source_kind
         in {
@@ -687,11 +836,25 @@ def _evaluation(
     allowed: ParticipationClaimUse,
     downgrade_reason: str | None,
     blocker_code: str | None,
+    source_limitations: Sequence[str] = (),
+    limitations: Sequence[str] = (),
+    typed_limitation: str | None = None,
+    metadata_extra: Mapping[str, Any] | None = None,
 ) -> ParticipationRequirementEvaluation:
     closeout_effect = _closeout_effect(status=status, blocker_code=blocker_code)
     participation_ref = record.participation_ref if record is not None else None
-    limitations = tuple(record.limitations) if record is not None else ()
-    source_limitations = tuple(record.source_limitations) if record is not None else ()
+    record_limitations = tuple(record.limitations) if record is not None else ()
+    record_source_limitations = tuple(record.source_limitations) if record is not None else ()
+    source_limitations = tuple(dict.fromkeys([*record_source_limitations, *source_limitations]))
+    projection_limitations = tuple(
+        dict.fromkeys(
+            [
+                *record_limitations,
+                *source_limitations,
+                *limitations,
+            ]
+        )
+    )
     evidence_ref = (
         record.evidence_ref
         if record is not None and record.evidence_ref is not None
@@ -719,7 +882,7 @@ def _evaluation(
         public_projection_effect=projection_effect,
         downgrade_reason=downgrade_reason,
         blocker_code=blocker_code,
-        limitations=tuple(dict.fromkeys([*limitations, *source_limitations])),
+        limitations=projection_limitations,
         privacy_constraints=spec.privacy_constraints,
         raw_materials_redacted=True,
         evidence_ref=evidence_ref,
@@ -730,6 +893,7 @@ def _evaluation(
         disposition = (
             "publish_with_limitation" if status == "downgraded" else "affected_claim_blocked"
         )
+        action = "downgraded" if status == "downgraded" else "blocked"
         deficits = (
             ParticipationDeficitRecord(
                 deficit_id=_stable_id("participation_deficit", spec.requirement_id, code),
@@ -743,11 +907,22 @@ def _evaluation(
                 readiness_cap="review_required" if status == "downgraded" else "blocked",
                 max_audience="public",
                 public_limitation_note=(
-                    f"Participation use downgraded from {spec.claim_use_requested.value} "
+                    f"Participation use {action} from {spec.claim_use_requested.value} "
                     f"to {allowed.value}: {code}."
                 ),
             ),
         )
+    metadata: dict[str, Any] = {
+        "rule_version": spec.rule_version,
+        "pattern_guards": ["P05", "P10", "P14", "P15"],
+        "typed_limitation": typed_limitation
+        if typed_limitation is not None
+        else "participation_evidence_absent"
+        if status == "missing"
+        else None,
+    }
+    if metadata_extra:
+        metadata.update(metadata_extra)
     return ParticipationRequirementEvaluation(
         requirement_id=spec.requirement_id,
         claim_id=spec.claim_id,
@@ -772,11 +947,7 @@ def _evaluation(
         else None,
         consent_envelope=record.consent_envelope if record is not None else {},
         source_limitations=source_limitations,
-        metadata={
-            "rule_version": spec.rule_version,
-            "pattern_guards": ["P05", "P10", "P14", "P15"],
-            "typed_limitation": "participation_evidence_absent" if status == "missing" else None,
-        },
+        metadata=metadata,
     )
 
 
@@ -993,77 +1164,269 @@ def _matrix_row(
 def _select_record(
     spec: ParticipationProvenanceRequirementSpec,
     records: Sequence[ParticipationProvenanceRecord],
-) -> ParticipationProvenanceRecord | None:
-    for record in records:
-        if spec.claim_id in record.claim_refs:
-            return record
-    return records[0] if records else None
+) -> _ParticipationRecordSelection:
+    matches = [record for record in records if spec.claim_id in record.claim_refs]
+    if not matches:
+        return _ParticipationRecordSelection(record=None, status="missing")
+    if len(matches) > 1:
+        return _ParticipationRecordSelection(
+            record=None,
+            status="ambiguous",
+            candidate_refs=_sorted_unique(
+                [ref for record in matches for ref in _record_candidate_refs(record)]
+            ),
+            source_limitations=_sorted_unique(
+                [item for record in matches for item in record.source_limitations]
+            ),
+            limitations=_sorted_unique(
+                [
+                    item
+                    for record in matches
+                    for item in (*record.limitations, *record.source_limitations)
+                ]
+            ),
+        )
+    return _ParticipationRecordSelection(record=matches[0], status="selected")
+
+
+def _record_candidate_refs(record: ParticipationProvenanceRecord) -> tuple[str, ...]:
+    refs = (
+        ("participation_ref", record.participation_ref),
+        ("evidence_ref", record.evidence_ref),
+        ("capability_ref", record.capability_ref),
+        ("construct_ref", record.construct_ref),
+        ("capability_index_ref", record.capability_index_ref),
+        ("construct_registry_ref", record.construct_registry_ref),
+        ("authority_composition_rule_ref", record.authority_composition_rule_ref),
+    )
+    return _sorted_unique([f"{name}:{value}" for name, value in refs if value])
+
+
+def _sorted_unique(values: Iterable[str | None]) -> tuple[str, ...]:
+    return tuple(sorted({text for value in values if (text := _optional_text(value)) is not None}))
 
 
 def _records_from_capability_bindings(
     spec: ParticipationProvenanceRequirementSpec,
     capability_bindings: Sequence[Mapping[str, Any] | object],
-) -> list[ParticipationProvenanceRecord]:
-    records: list[ParticipationProvenanceRecord] = []
+) -> _CapabilityBindingExtraction:
+    matched_bindings: list[dict[str, Any]] = []
     for raw in capability_bindings:
         binding = _payload(raw)
-        if not _participation_capability(binding):
-            continue
-        if not _capability_matches_requirement(spec, binding):
-            continue
+        if _participation_capability(binding) and _capability_matches_requirement(spec, binding):
+            matched_bindings.append(binding)
+
+    records: list[ParticipationProvenanceRecord] = []
+    candidates: list[_ParticipationCapabilityCandidate] = []
+    for binding in matched_bindings:
         metadata = _mapping(binding.get("metadata"))
         consent = _mapping(metadata.get("consent_envelope"))
-        capability_ref = _optional_text(
-            binding.get("selected_capability_ref") or binding.get("capability_ref")
+        capability_ref, capability_ref_state = _declared_text(binding, "selected_capability_ref")
+        participation_ref, participation_ref_state = _declared_text(metadata, "participation_ref")
+        evidence_ref, evidence_ref_state = _declared_text(metadata, "evidence_ref")
+        construct_ref = _optional_text(binding.get("construct_ref"))
+        capability_index_ref = _optional_text(binding.get("capability_index_ref"))
+        construct_registry_ref = _optional_text(binding.get("construct_registry_ref"))
+        authority_rule_ref = _optional_text(
+            binding.get("authority_composition_rule_ref") or binding.get("rule_version_ref")
         )
-        source_limitations = _text_tuple(
-            metadata.get("source_limitations") or consent.get("source_limitations")
+        consent_source_limitations = _text_tuple(consent.get("source_limitations"))
+        metadata_source_limitations = _text_tuple(metadata.get("source_limitations"))
+        source_limitations = _sorted_unique(
+            [*metadata_source_limitations, *consent_source_limitations]
         )
+        binding_limitations = _text_tuple(binding.get("limitations"))
+
+        raw_source_kind, source_kind_state = _declared_text(metadata, "source_kind")
+        source_kind = _participation_source_kind(raw_source_kind)
+        raw_provenance_class, provenance_state = _declared_text(metadata, "provenance_class")
+        provenance_class = _participation_provenance_class(raw_provenance_class)
+        raw_representativeness_class, representativeness_state = _declared_text(
+            metadata, "representativeness_class"
+        )
+        representativeness_class = _participation_representativeness_class(
+            raw_representativeness_class
+        )
+        if "consent_redaction_state" in consent:
+            raw_consent_state, consent_state_presence = _declared_text(
+                consent, "consent_redaction_state"
+            )
+        else:
+            raw_consent_state, consent_state_presence = _declared_text(
+                metadata, "consent_redaction_state"
+            )
+        consent_state = _participation_consent_redaction_state(raw_consent_state)
+        if consent_state != spec.consent_redaction:
+            consent_state = None
+        raw_dissent_state, dissent_state_presence = _declared_text(metadata, "dissent_state")
+
+        missing_fields: list[str] = []
+        invalid_fields: list[str] = []
+        for field_name, field_state in (
+            ("participation_ref", participation_ref_state),
+            ("evidence_ref", evidence_ref_state),
+            ("source_kind", source_kind_state),
+            ("provenance_class", provenance_state),
+            ("representativeness_class", representativeness_state),
+            ("consent_redaction_state", consent_state_presence),
+            ("dissent_state", dissent_state_presence),
+            ("selected_capability_ref", capability_ref_state),
+        ):
+            if field_state == "missing":
+                missing_fields.append(field_name)
+            elif field_state == "invalid":
+                invalid_fields.append(field_name)
+
+        for field_name, parsed_value in (
+            ("source_kind", source_kind),
+            ("provenance_class", provenance_class),
+            ("representativeness_class", representativeness_class),
+            ("consent_redaction_state", consent_state),
+        ):
+            raw_value = {
+                "source_kind": raw_source_kind,
+                "provenance_class": raw_provenance_class,
+                "representativeness_class": raw_representativeness_class,
+                "consent_redaction_state": raw_consent_state,
+            }[field_name]
+            if raw_value is not None and parsed_value is None and field_name not in invalid_fields:
+                invalid_fields.append(field_name)
+
+        binding_status, binding_status_state = _declared_text(binding, "status")
+        authority_result, authority_result_state = _declared_text(
+            binding, "authority_envelope_result"
+        )
+        if binding_status_state == "missing":
+            missing_fields.append("binding_status")
+        elif binding_status_state == "invalid" or binding_status not in {
+            "selected_exact",
+            "selected_derived",
+        }:
+            invalid_fields.append("binding_status")
+        if authority_result_state == "missing":
+            missing_fields.append("authority_envelope_result")
+        elif authority_result_state == "invalid" or authority_result != "admissible":
+            invalid_fields.append("authority_envelope_result")
+        if "satisfies_claim_evidence" not in binding:
+            missing_fields.append("satisfies_claim_evidence")
+        elif binding["satisfies_claim_evidence"] is not True:
+            invalid_fields.append("satisfies_claim_evidence")
+        if "blocked_reasons" in binding:
+            blocked_reasons = binding["blocked_reasons"]
+            if (
+                not isinstance(blocked_reasons, Sequence)
+                or isinstance(blocked_reasons, (str, bytes))
+                or bool(blocked_reasons)
+            ):
+                invalid_fields.append("blocked_reasons")
+
+        if raw_consent_state is not None and consent_state is None:
+            consent_reason = "participation_consent_state_not_supported_for_requirement"
+        else:
+            consent_reason = None
+
+        candidate_refs = _sorted_unique(
+            [
+                f"participation_ref:{participation_ref}" if participation_ref else None,
+                f"evidence_ref:{evidence_ref}" if evidence_ref else None,
+                f"capability_ref:{capability_ref}" if capability_ref else None,
+                f"construct_ref:{construct_ref}" if construct_ref else None,
+                f"capability_index_ref:{capability_index_ref}" if capability_index_ref else None,
+                f"construct_registry_ref:{construct_registry_ref}"
+                if construct_registry_ref
+                else None,
+                f"authority_composition_rule_ref:{authority_rule_ref}"
+                if authority_rule_ref
+                else None,
+            ]
+        )
+        reported_fields = (
+            ("participation_ref", participation_ref),
+            ("evidence_ref", evidence_ref),
+            ("source_kind", raw_source_kind),
+            ("provenance_class", raw_provenance_class),
+            ("representativeness_class", raw_representativeness_class),
+            ("consent_redaction_state", raw_consent_state),
+            ("dissent_state", raw_dissent_state),
+            ("binding_status", binding_status),
+            ("authority_envelope_result", authority_result),
+        )
+        field_limitations = [
+            *(f"participation_provenance_not_established:{field}" for field in missing_fields),
+            *(f"participation_provenance_invalid:{field}" for field in invalid_fields),
+        ]
+        if consent_reason is not None:
+            field_limitations.append(consent_reason)
+        binding_not_admissible = (
+            binding_status not in {"selected_exact", "selected_derived"}
+            or authority_result != "admissible"
+            or binding.get("satisfies_claim_evidence") is not True
+            or bool(binding.get("blocked_reasons", ()))
+        )
+        if binding_not_admissible:
+            field_limitations.append("participation_capability_binding_not_claim_admissible")
+        candidate_limitations = _sorted_unique(
+            [*binding_limitations, *source_limitations, *field_limitations]
+        )
+        if missing_fields or invalid_fields:
+            candidates.append(
+                _ParticipationCapabilityCandidate(
+                    candidate_refs=candidate_refs,
+                    missing_fields=tuple(_sorted_unique(missing_fields)),
+                    invalid_fields=tuple(_sorted_unique(invalid_fields)),
+                    reported_fields=reported_fields,
+                    source_limitations=source_limitations,
+                    limitations=candidate_limitations,
+                    binding_status=binding_status,
+                )
+            )
+            continue
+
+        if (
+            participation_ref is None
+            or evidence_ref is None
+            or capability_ref is None
+            or source_kind is None
+            or provenance_class is None
+            or representativeness_class is None
+            or consent_state is None
+            or raw_dissent_state is None
+        ):
+            raise ValueError("participation_provenance_candidate_incomplete")
         records.append(
             ParticipationProvenanceRecord(
-                participation_ref=capability_ref
-                or _required_text(metadata.get("participation_ref") or spec.requirement_id),
+                participation_ref=participation_ref,
                 claim_refs=(spec.claim_id,),
-                source_kind=_participation_source_kind(metadata.get("source_kind")),
+                source_kind=source_kind,
                 consultation_mode=_optional_text(metadata.get("consultation_mode")),
-                provenance_class=_participation_provenance_class(metadata.get("provenance_class")),
-                representativeness_class=_participation_representativeness_class(
-                    metadata.get("representativeness_class")
-                ),
+                provenance_class=provenance_class,
+                representativeness_class=representativeness_class,
                 sampling_or_recruitment_frame=_optional_text(
                     metadata.get("sampling_or_recruitment_frame")
                 ),
                 affected_group_map=_mapping(metadata.get("affected_group_map")),
-                consent_redaction_state=_required_text(
-                    consent.get("consent_redaction_state")
-                    or metadata.get("consent_redaction_state")
-                    or spec.consent_redaction
-                ),
-                dissent_state=_required_text(metadata.get("dissent_state") or "not_recorded"),
+                consent_redaction_state=consent_state,
+                dissent_state=raw_dissent_state,
                 sponsor_disclosure=_optional_text(metadata.get("sponsor_disclosure")),
-                limitations=tuple(
-                    dict.fromkeys(
-                        [
-                            *_text_tuple(binding.get("limitations")),
-                            *source_limitations,
-                        ]
-                    )
-                ),
-                evidence_ref=_optional_text(metadata.get("evidence_ref")) or capability_ref,
+                limitations=tuple(dict.fromkeys([*binding_limitations, *source_limitations])),
+                evidence_ref=evidence_ref,
                 raw_material_ref=_optional_text(metadata.get("raw_material_ref")),
                 capability_ref=capability_ref,
-                construct_ref=_optional_text(binding.get("construct_ref")),
-                capability_index_ref=_optional_text(binding.get("capability_index_ref")),
-                construct_registry_ref=_optional_text(binding.get("construct_registry_ref")),
-                authority_composition_rule_ref=_optional_text(
-                    binding.get("authority_composition_rule_ref") or binding.get("rule_version_ref")
-                ),
+                construct_ref=construct_ref,
+                capability_index_ref=capability_index_ref,
+                construct_registry_ref=construct_registry_ref,
+                authority_composition_rule_ref=authority_rule_ref,
                 consent_envelope=consent,
                 source_limitations=source_limitations,
                 metadata=metadata,
             )
         )
-    return records
+
+    return _CapabilityBindingExtraction(
+        records=tuple(records),
+        candidates=tuple(candidates),
+        ambiguous=len(matched_bindings) > 1,
+    )
 
 
 def _participation_capability(binding: Mapping[str, Any]) -> bool:
@@ -1081,45 +1444,75 @@ def _capability_matches_requirement(
     binding: Mapping[str, Any],
 ) -> bool:
     requirement_id = _optional_text(binding.get("requirement_id"))
-    if requirement_id == spec.requirement_id:
-        return True
     target_claim_ids = set(_text_tuple(binding.get("target_claim_ids")))
-    if spec.claim_id in target_claim_ids:
-        return True
-    construct = (_optional_text(binding.get("construct_ref")) or "").removeprefix("construct:")
-    if not construct:
+    run_id = _optional_text(binding.get("run_id"))
+
+    if "requirement_id" in binding and requirement_id != spec.requirement_id:
         return False
-    return construct in {
-        "participation_provenance",
-        "civic_legitimacy_signal",
-        "value_choice_provenance",
-    }
+    if "claim_id" in binding and binding["claim_id"] != spec.claim_id:
+        return False
+    if "target_claim_ids" in binding and spec.claim_id not in target_claim_ids:
+        return False
+    if "run_id" in binding and run_id != spec.run_id:
+        return False
+    # The resolver can supply the exact requirement without a separate run ID.
+    # A bare claim label, in contrast, is only meaningful inside its run.
+    return requirement_id == spec.requirement_id or (
+        run_id == spec.run_id and spec.claim_id in target_claim_ids
+    )
 
 
-def _participation_source_kind(value: object) -> ParticipationSourceKind:
-    raw = (_optional_text(value) or "consultation").casefold().replace("-", "_")
+def _participation_source_kind(value: object) -> ParticipationSourceKind | None:
+    raw = _optional_text(value)
+    if raw is None:
+        return None
     try:
-        return ParticipationSourceKind(raw)
+        return ParticipationSourceKind(raw.casefold().replace("-", "_"))
     except ValueError:
-        return ParticipationSourceKind.CONSULTATION
+        return None
 
 
-def _participation_provenance_class(value: object) -> ParticipationProvenanceClass:
-    raw = _optional_text(value) or ParticipationProvenanceClass.B_STRUCTURED_DELIBERATIVE_OR_PROCESS
+def _participation_provenance_class(value: object) -> ParticipationProvenanceClass | None:
+    raw = _optional_text(value)
+    if raw is None:
+        return None
     try:
         return ParticipationProvenanceClass(raw)
     except ValueError:
-        return ParticipationProvenanceClass.B_STRUCTURED_DELIBERATIVE_OR_PROCESS
+        return None
 
 
 def _participation_representativeness_class(
     value: object,
-) -> ParticipationRepresentativenessClass:
-    raw = _optional_text(value) or ParticipationRepresentativenessClass.STRUCTURED_SUBGROUP_OR_ROLE
+) -> ParticipationRepresentativenessClass | None:
+    raw = _optional_text(value)
+    if raw is None:
+        return None
     try:
         return ParticipationRepresentativenessClass(raw)
     except ValueError:
-        return ParticipationRepresentativenessClass.STRUCTURED_SUBGROUP_OR_ROLE
+        return None
+
+
+def _participation_consent_redaction_state(value: object) -> str | None:
+    raw, state = _declared_text({"value": value}, "value")
+    if state is not None:
+        return None
+    if raw == "process_safe_public_summary":
+        return raw
+    return None
+
+
+def _declared_text(container: Mapping[str, Any], key: str) -> tuple[str | None, str | None]:
+    if key not in container:
+        return None, "missing"
+    value = container[key]
+    if not isinstance(value, str):
+        return None, "invalid"
+    text = value.strip()
+    if not text:
+        return None, "invalid"
+    return text, None
 
 
 def _allowed_use_for_record(
@@ -1200,7 +1593,12 @@ def _closeout_effect(
         return "unaffected"
     if status == "downgraded":
         return "limited_closeout"
-    if blocker_code in {"participation_provenance_missing", "llm_speculation_not_participation"}:
+    if blocker_code in {
+        "participation_provenance_missing",
+        "participation_provenance_incomplete",
+        "participation_provenance_ambiguous",
+        "llm_speculation_not_participation",
+    }:
         return "affected_claim_blocked"
     return "limited_closeout"
 
@@ -1242,7 +1640,7 @@ def _payload(value: object) -> dict[str, Any]:
         return dict(value)
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
-        dumped = model_dump(mode="json", exclude_none=True)
+        dumped = model_dump(mode="json", exclude_unset=True)
         return dict(dumped) if isinstance(dumped, Mapping) else {}
     return {}
 

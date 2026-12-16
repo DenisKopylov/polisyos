@@ -1,7 +1,9 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import type { GovernanceDebugPayload } from "@/api/validators";
 import { renderWithProviders } from "@/test/render";
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { LOCALE_STORAGE_KEY, type ProductLocale } from "@/shared/i18n/locale";
 
 import GovernanceReport from "./GovernanceReport";
 
@@ -82,6 +84,179 @@ describe("GovernanceReport", () => {
       reference === "sha256:legal-report" ? 1 : 0,
     );
   });
+
+  it.each([
+    {
+      name: "an unlinked zero remains unknown",
+      data: { issue_summary: { blocker_count: 0 } },
+      state: "unknown",
+      source: "unavailable",
+      message:
+        "The report is unavailable. It is unknown whether anything blocks the decision.",
+      displayedCount: "Unknown",
+    },
+    {
+      name: "an incomplete linked report remains unknown",
+      data: {
+        report_ref: {
+          artifact_id: "same-report",
+          kind: "scientist.governance_report",
+          media_type: "application/json",
+        },
+      },
+      state: "unknown",
+      source: "report",
+      message: "The report gives no count of blocking issues.",
+      displayedCount: "Unknown",
+    },
+    {
+      name: "an explicit report zero is described as no blockers",
+      data: {
+        issue_summary: { blocker_count: 0 },
+        report_ref: {
+          artifact_id: "same-report",
+          kind: "scientist.governance_report",
+          media_type: "application/json",
+        },
+      },
+      state: "no_blockers_reported",
+      source: "report",
+      message: "The report lists no blocking issues.",
+      displayedCount: "0",
+    },
+    {
+      name: "a positive report count remains blocked",
+      data: {
+        issue_summary: { blocker_count: 1 },
+        report_ref: {
+          artifact_id: "same-report",
+          kind: "scientist.governance_report",
+          media_type: "application/json",
+        },
+      },
+      state: "blocked",
+      source: "report",
+      message: "Blocking issues in the report · 1",
+      displayedCount: "1",
+    },
+    {
+      name: "a positive packet fallback count remains blocked",
+      data: {
+        fallback_from_decision_packet: true,
+        issue_summary: { blocker_count: 1 },
+      },
+      state: "blocked",
+      source: "packet_fallback",
+      message: "Blocking issues in the decision packet · 1",
+      displayedCount: "1",
+    },
+  ])("$name", ({ data, state, source, message, displayedCount }) => {
+    renderWithProviders(
+      <GovernanceReport
+        data={{
+          run_id: "R_debug_governance_presence",
+          source_kind: "core_run",
+          ...data,
+        }}
+      />,
+    );
+
+    const status = screen.getByRole("status", {
+      name: message,
+    });
+    expect(status).toHaveAttribute("data-governance-blocker-state", state);
+    expect(status).toHaveAttribute("data-governance-blocker-source", source);
+    expect(status).toHaveTextContent(message);
+    expect(status).not.toHaveTextContent(/approved|passed|publishable/i);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Blockers" })).toHaveTextContent(
+      displayedCount,
+    );
+  });
+
+  it("does not fill in missing packet counts from an empty issues list", () => {
+    const data: GovernanceDebugPayload["debug"] = {
+      run_id: "same-run",
+      source_kind: "core_run",
+      fallback_from_decision_packet: true,
+      issues: [],
+    };
+    renderWithProviders(<GovernanceReport data={data} />);
+    const unclassified = screen.getByRole("group", { name: "Unknown" });
+    expect(within(unclassified).getAllByText("Unknown")).toHaveLength(2);
+    expect(unclassified).not.toHaveTextContent("0");
+  });
+
+  it.each([
+    [
+      null,
+      "The report is unavailable. It is unknown whether anything blocks the decision.",
+      "Звіт недоступний. Невідомо, чи є перешкоди для рішення.",
+    ],
+    [
+      0,
+      "The report lists no blocking issues.",
+      "У\u00a0звіті зазначено, що перешкод для рішення немає.",
+    ],
+    [
+      1,
+      "Blocking issues in the report · 1",
+      "Перешкоди для рішення у\u00a0звіті · 1",
+    ],
+  ] as const)(
+    "keeps the action and source unchanged across languages for %s",
+    (value, en, uk) => {
+      let setLocale: ((locale: ProductLocale) => void) | undefined;
+      function LocaleSetterCapture() {
+        setLocale = useI18n().setLocale;
+        return null;
+      }
+
+      const data: GovernanceDebugPayload["debug"] = {
+        run_id: "R_debug_governance_presence",
+        source_kind: "core_run",
+        ...(value === null
+          ? {}
+          : {
+              issue_summary: { blocker_count: value },
+              report_ref: {
+                artifact_id: "same-report",
+                kind: "scientist.governance_report",
+                media_type: "application/json",
+              },
+            }),
+      };
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+      const view = renderWithProviders(
+        <>
+          <LocaleSetterCapture />
+          <GovernanceReport data={data} />
+        </>,
+      );
+      const status = screen.getByRole("status", { name: en });
+      const stateBefore = status.getAttribute("data-governance-blocker-state");
+      const sourceBefore = status.getAttribute(
+        "data-governance-blocker-source",
+      );
+      expect(status).toHaveTextContent(en);
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+      act(() => setLocale?.("uk"));
+      const translatedStatus = screen.getByRole("status", { name: uk });
+      expect(translatedStatus.textContent).toBe(uk);
+      expect(translatedStatus).toHaveAttribute(
+        "data-governance-blocker-state",
+        stateBefore,
+      );
+      expect(translatedStatus).toHaveAttribute(
+        "data-governance-blocker-source",
+        sourceBefore,
+      );
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+      view.unmount();
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    },
+  );
 
   it("keeps open owner severity opaque and runtime novelty unrecognized", () => {
     const data = {

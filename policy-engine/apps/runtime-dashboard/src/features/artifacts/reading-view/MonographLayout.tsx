@@ -96,6 +96,25 @@ function pluralize(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
+type PacketI18n = Pick<ReturnType<typeof useOptionalI18n>, "locale" | "t">;
+
+function packetMessage(
+  i18n: PacketI18n | undefined,
+  path: string,
+  fallback: string,
+  variables?: Record<string, number>,
+) {
+  const translated = i18n?.t(path, variables);
+  return translated && translated !== path ? translated : fallback;
+}
+
+function readNonNegativeCount(value: unknown): number | null {
+  const count = asNumber(value);
+  return count !== null && Number.isSafeInteger(count) && count >= 0
+    ? count
+    : null;
+}
+
 function isDefined<T>(value: T | null | undefined): value is T {
   return value !== null && value !== undefined;
 }
@@ -506,15 +525,37 @@ export function buildDecisionPacketDocument(
 
   const executiveSummary =
     asString(policyAnswer?.executive_summary) ?? packet.policySummary;
-  const needsExpertReview =
-    asBoolean(policyAnswer?.needs_expert_review) === true ||
-    asBoolean(legalVerification?.needs_expert_review) === true;
+  const reviewSignals = [
+    asBoolean(policyAnswer?.needs_expert_review),
+    asBoolean(legalVerification?.needs_expert_review),
+  ];
+  const reviewRequired = reviewSignals.includes(true);
+  const reviewNotEstablished = reviewSignals.every((signal) => signal === null);
+  const reviewSignalAvailable = reviewSignals.some((signal) => signal !== null);
+  const reviewMessage = reviewRequired
+    ? packetMessage(
+        i18n,
+        "pages.artifacts.monograph.reviewRequired",
+        "The packet records a requirement for expert review. Complete that review before relying on this recommendation.",
+      )
+    : reviewNotEstablished
+      ? packetMessage(
+          i18n,
+          "pages.artifacts.monograph.reviewNotEstablished",
+          "This preview does not establish whether expert review is required.",
+        )
+      : packetMessage(
+          i18n,
+          "pages.artifacts.monograph.reviewNotRecorded",
+          "The available packet fields do not indicate that expert review is required.",
+        );
 
   if (
     executiveSummary ||
     verifiedFindings.length > 0 ||
     missingEvidence.length > 0 ||
-    hypotheses.length > 0
+    hypotheses.length > 0 ||
+    reviewSignalAvailable
   ) {
     documentSections.push(
       buildDocumentSection(outline, {
@@ -552,9 +593,7 @@ export function buildDecisionPacketDocument(
           record.narrative_blocks ?? record.blocks,
           [
             `The packet carries owner decision grade ${packet.verdict || "Unknown"} across ${pluralize(packet.interventionCount, "intervention")} and owner confidence ${packet.confidence ?? "Unknown"}.`,
-            needsExpertReview
-              ? "Expert review is still explicitly required before this packet should be treated as publication-grade guidance."
-              : "No explicit expert-review gate is attached to the current recommendation bundle.",
+            reviewMessage,
             hypotheses.length > 0
               ? `Open hypotheses remain active: ${joinClauses(hypotheses)}.`
               : "No additional policy hypotheses are attached to the decision packet.",
@@ -569,9 +608,38 @@ export function buildDecisionPacketDocument(
 
   if (packet.policySummary !== "N/A" || packet.interventionCount > 0) {
     const legalBasisMap = asRecord(record.intervention_legal_basis_map);
-    const legalBasisCount = legalBasisMap
-      ? Object.keys(legalBasisMap).length
-      : 0;
+    const legalBasisEntries = Object.entries(legalBasisMap ?? {}).flatMap(
+      ([key, value]) => {
+        const references = normalizeStrings(value, 3);
+        return references.length > 0
+          ? [{ label: toDisplayLabel(key), references }]
+          : [];
+      },
+    );
+    const legalBasisCount = legalBasisEntries.length;
+    const legalBasisSummary =
+      legalBasisCount > 0
+        ? packetMessage(
+            i18n,
+            "pages.artifacts.monograph.legalBasisMapped",
+            "Interventions linked to cited legal-basis entries · " +
+              String(legalBasisCount) +
+              ".",
+            { count: legalBasisCount },
+          )
+        : packetMessage(
+            i18n,
+            "pages.artifacts.monograph.legalBasisNoMap",
+            "No intervention-to-law references are available in this preview. Whether an intervention is legally authorized remains unestablished.",
+          );
+    const legalBasisCaveat =
+      legalBasisCount > 0
+        ? packetMessage(
+            i18n,
+            "pages.artifacts.monograph.legalBasisMapCaveat",
+            "The preview shows at most four entries and up to three references for each. These references help reviewers locate cited law. They do not establish whether a provision applies to this actor, action, or period.",
+          )
+        : null;
 
     documentSections.push(
       buildDocumentSection(outline, {
@@ -592,36 +660,29 @@ export function buildDecisionPacketDocument(
         fallbackTitle: "Intervention scope",
         fallbackType: "intervention",
         highlights:
-          legalBasisMap && Object.keys(legalBasisMap).length > 0
-            ? Object.entries(legalBasisMap)
+          legalBasisCount > 0
+            ? legalBasisEntries
                 .slice(0, 4)
                 .map(
-                  ([key, value]) =>
-                    `${toDisplayLabel(key)} — ${normalizeStrings(value, 3).join(", ") || "no cited basis"}`,
+                  ({ label, references }) =>
+                    label + " — " + references.join(", "),
                 )
             : undefined,
-        highlightsTitle: legalBasisCount > 0 ? "Legal basis map" : undefined,
+        highlightsTitle:
+          legalBasisCount > 0 ? "Cited legal-basis entries" : undefined,
         id: "policy_summary",
         lede: packet.policySummary,
-        marginNotes: [
-          {
-            anchorId: "policy_summary-lede",
-            body:
-              legalBasisCount > 0
-                ? `${pluralize(legalBasisCount, "intervention")} already link to verified legal basis.`
-                : "No explicit intervention-to-basis map is currently embedded in the packet.",
-            id: "policy-summary-basis",
-            label: "Basis",
-          },
-        ],
         paragraphs: normalizeParagraphs(
           undefined,
           [
-            `The intervention envelope is currently summarised as "${packet.policySummary}".`,
-            `This packet models ${pluralize(packet.interventionCount, "intervention")} and keeps the recommendation legible enough to scan in a single sitting.`,
-            legalBasisCount > 0
-              ? `At least ${pluralize(legalBasisCount, "intervention")} already map to explicit legal anchors, which reduces operator ambiguity during review.`
-              : "The packet does not yet expose a dense legal-basis map for every intervention, so operators may still need to inspect supporting artifacts directly.",
+            'The intervention envelope is currently summarised as "' +
+              packet.policySummary +
+              '".',
+            "This packet models " +
+              pluralize(packet.interventionCount, "intervention") +
+              " and keeps the recommendation legible enough to scan in a single sitting.",
+            legalBasisSummary,
+            ...(legalBasisCaveat ? [legalBasisCaveat] : []),
           ],
           "policy_summary",
         ),
@@ -940,19 +1001,77 @@ export function buildDecisionPacketDocument(
     sourceReportLoadFailed ||
     verifiedFindings.length > 0
   ) {
-    const verifiedClaimCount =
-      asNumber(legalVerification?.verified_claim_count) ?? 0;
+    const verifiedClaimCount = readNonNegativeCount(
+      legalVerification?.verified_claim_count,
+    );
+    const verificationCycleCount = readNonNegativeCount(
+      legalVerification?.verification_cycles_completed,
+    );
+    let legalVerificationSummary: string;
+    if (!legalVerification) {
+      legalVerificationSummary = packetMessage(
+        i18n,
+        "pages.artifacts.monograph.legalVerificationUnavailable",
+        "No legal verification report is available in this preview. This view does not establish legal support.",
+      );
+    } else if (verifiedClaimCount !== null && verificationCycleCount !== null) {
+      legalVerificationSummary = packetMessage(
+        i18n,
+        "pages.artifacts.monograph.legalCountsComplete",
+        pluralize(verifiedClaimCount, "verified claim") +
+          " recorded in the legal verification report. " +
+          pluralize(verificationCycleCount, "review cycle") +
+          " completed according to that report.",
+        {
+          claim_count: verifiedClaimCount,
+          cycle_count: verificationCycleCount,
+        },
+      );
+    } else if (verifiedClaimCount !== null) {
+      legalVerificationSummary = packetMessage(
+        i18n,
+        "pages.artifacts.monograph.legalClaimCountOnly",
+        pluralize(verifiedClaimCount, "verified claim") +
+          " recorded in the legal verification report. The completed review-cycle count is not established.",
+        { claim_count: verifiedClaimCount },
+      );
+    } else if (verificationCycleCount !== null) {
+      legalVerificationSummary = packetMessage(
+        i18n,
+        "pages.artifacts.monograph.legalCycleCountOnly",
+        pluralize(verificationCycleCount, "review cycle") +
+          " recorded as completed in the legal verification report. The verified-claim count is not established.",
+        { cycle_count: verificationCycleCount },
+      );
+    } else {
+      legalVerificationSummary = packetMessage(
+        i18n,
+        "pages.artifacts.monograph.legalCountsUnestablished",
+        "Verified-claim and completed review-cycle counts are not established in the available legal verification report.",
+      );
+    }
+    const legalVerificationScope = legalVerification
+      ? packetMessage(
+          i18n,
+          "pages.artifacts.monograph.legalVerificationScope",
+          "Any counts shown here describe the verification report included in this packet. They do not establish that a cited provision authorizes this actor to take the intervention during the relevant period.",
+        )
+      : null;
     const unresolvedGaps = sourceReportLoadFailed
       ? null
       : readCoverageGaps(sourceCoverage?.unresolved_critical_gaps);
     let coverageSummary = "Source coverage is not established.";
     if (sourceReportLoadFailed) {
-      coverageSummary = `The source verification report could not be loaded. ${coverageSummary}`;
+      coverageSummary =
+        "The source verification report could not be loaded. " +
+        coverageSummary;
     } else if (unresolvedGaps !== null) {
       coverageSummary =
         unresolvedGaps.length === 0
           ? "The source verification report lists no unresolved critical gaps."
-          : `The source verification report lists ${pluralize(unresolvedGaps.length, "unresolved critical gap")}.`;
+          : "The source verification report lists " +
+            pluralize(unresolvedGaps.length, "unresolved critical gap") +
+            ".";
     }
 
     documentSections.push(
@@ -967,31 +1086,16 @@ export function buildDecisionPacketDocument(
         lede:
           packet.issues.blockerCount === null
             ? "The owner blocker count is unavailable; this preview does not infer governance clearance."
-            : `The owner records ${pluralize(packet.issues.blockerCount, "blocker")}; this preview does not infer clear-to-act status.`,
-        marginNotes: [
-          {
-            anchorId: "governance-lede",
-            body:
-              verifiedClaimCount > 0
-                ? `${pluralize(verifiedClaimCount, "verified claim")} grounded in the legal verification pass.`
-                : "No verified-claim count is exposed in this preview.",
-            id: "governance-claims",
-            label: "Claims",
-          },
-        ],
+            : "The owner records " +
+              pluralize(packet.issues.blockerCount, "blocker") +
+              "; this preview does not infer clear-to-act status.",
         paragraphs: normalizeParagraphs(
           undefined,
           [
-            verifiedClaimCount > 0
-              ? `Legal verification currently grounds ${pluralize(verifiedClaimCount, "verified claim")} across ${
-                  asNumber(legalVerification?.verification_cycles_completed) ??
-                  0
-                } review cycle(s), which gives the packet a traceable legal spine.`
-              : "No dense legal-verification bundle is surfaced in the current preview, so legal certainty still depends on supporting artifacts.",
+            legalVerificationSummary,
+            ...(legalVerificationScope ? [legalVerificationScope] : []),
             coverageSummary,
-            needsExpertReview
-              ? "The packet still requests expert review, which should be treated as a gating signal rather than a cosmetic warning."
-              : "No additional expert-review escalation is attached to the legal or governance layers.",
+            reviewMessage,
           ],
           "governance",
         ),

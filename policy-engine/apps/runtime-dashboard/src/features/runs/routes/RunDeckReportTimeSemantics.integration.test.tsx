@@ -100,15 +100,34 @@ function epochResponse(values: typeof current) {
   return withServerSemanticHash(packet);
 }
 
-function expectTimeSemantics(surface: HTMLElement, values: typeof current) {
+function paperTimestamp(value: string) {
+  return new Intl.DateTimeFormat("en", {
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    month: "short",
+    second: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+    year: "numeric",
+  }).format(new Date(value));
+}
+
+function expectTimeSemantics(
+  surface: HTMLElement,
+  values: typeof current,
+  paperDisplay = false,
+) {
   const time = within(surface);
+  const visibleTime = (value: string) =>
+    paperDisplay ? paperTimestamp(value) : value;
   for (const [field, expected] of [
-    ["as-of", values.asOf],
-    ["payload-as-of", values.asOf],
+    ["as-of", visibleTime(values.asOf)],
+    ["payload-as-of", visibleTime(values.asOf)],
     ["epoch", values.epoch],
     ["epoch-status", values.statusLabel],
-    ["tx-at", values.txAt],
-    ["valid-at", values.validAt],
+    ["tx-at", visibleTime(values.txAt)],
+    ["valid-at", visibleTime(values.validAt)],
     ["validity", values.validity],
   ]) {
     expect(time.getByTestId(`time-semantics-${field}`)).toHaveTextContent(
@@ -273,9 +292,9 @@ async function verifyMountedEpoch(route: "deck" | "report") {
   await waitFor(() =>
     expect(
       within(rendered).getByTestId("time-semantics-as-of"),
-    ).toHaveTextContent(current.asOf),
+    ).toHaveTextContent(isReport ? paperTimestamp(current.asOf) : current.asOf),
   );
-  expectTimeSemantics(rendered, current);
+  expectTimeSemantics(rendered, current, isReport);
   const consumerPaths = isReport
     ? [`${paperPath}${paperSearch}`]
     : [
@@ -299,15 +318,17 @@ async function verifyMountedEpoch(route: "deck" | "report") {
   await waitFor(() =>
     expect(
       within(rendered).getByTestId("time-semantics-as-of"),
-    ).toHaveTextContent(revalidation.asOf),
+    ).toHaveTextContent(
+      isReport ? paperTimestamp(revalidation.asOf) : revalidation.asOf,
+    ),
   );
   expect(screen.getByTestId(surface)).toBe(rendered);
-  expectTimeSemantics(rendered, revalidation);
+  expectTimeSemantics(rendered, revalidation, isReport);
   expect(requests.filter((path) => path === epochPath)).toHaveLength(2);
 
   const user = userEvent.setup();
   const print = vi.spyOn(window, "print").mockImplementation(() => {
-    expectTimeSemantics(screen.getByTestId(surface), revalidation);
+    expectTimeSemantics(screen.getByTestId(surface), revalidation, isReport);
   });
   await user.click(screen.getByRole("button", { name: "Print / Save PDF" }));
   expect(print).toHaveBeenCalledOnce();

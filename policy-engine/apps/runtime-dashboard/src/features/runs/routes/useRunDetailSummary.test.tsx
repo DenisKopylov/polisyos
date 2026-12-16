@@ -99,12 +99,17 @@ vi.mock("@/shared/lib/domain/decision", () => ({
     parseDecisionCardPayloadMock(...args),
 }));
 
-vi.mock("@/shared/lib/domain/governance", () => ({
-  normalizeGovernanceIssues: (...args: unknown[]) =>
-    normalizeGovernanceIssuesMock(...args),
-  summarizeGovernanceIssues: (...args: unknown[]) =>
-    summarizeGovernanceIssuesMock(...args),
-}));
+vi.mock("@/shared/lib/domain/governance", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/shared/lib/domain/governance")>();
+  return {
+    ...actual,
+    normalizeGovernanceIssues: (...args: unknown[]) =>
+      normalizeGovernanceIssuesMock(...args),
+    summarizeGovernanceIssues: (...args: unknown[]) =>
+      summarizeGovernanceIssuesMock(...args),
+  };
+});
 
 import {
   buildEvidenceHref,
@@ -229,7 +234,8 @@ describe("useRunDetailSummary", () => {
     expect(result.current.runBootstrapPending).toBe(true);
     expect(result.current.runReady).toBe(false);
     expect(result.current.artifactRefs).toEqual([]);
-    expect(result.current.blockerCount).toBe(0);
+    expect(result.current.blockerCount).toBeNull();
+    expect(result.current.governanceBlockerProjection.state).toBe("unknown");
     expect(result.current.decisionScore.point).toBeNull();
     expect(result.current.decisionScoreStyle).toEqual({});
     expect(result.current.transportStatus).toBe("not_available");
@@ -299,7 +305,7 @@ describe("useRunDetailSummary", () => {
           issues: [{ severity: "raw" }],
           report_ref: {
             artifact_id: "artifact-governance",
-            kind: "governance_report",
+            kind: "scientist.governance_report",
           },
           transport_summary: {
             status: { state: "degraded" },
@@ -480,6 +486,10 @@ describe("useRunDetailSummary", () => {
         debug: {
           issue_summary: { blocker_count: 0 },
           issues: [],
+          report_ref: {
+            artifact_id: "governance-report-2",
+            kind: "scientist.governance_report",
+          },
         },
       },
       error: null,
@@ -649,6 +659,66 @@ describe("useRunDetailSummary", () => {
     expect(useRunAgentsMock).toHaveBeenCalledWith(undefined, false);
     expect(useGovernanceDebugMock).toHaveBeenCalledWith(undefined, false);
     expect(useRunEvidenceContextMock).toHaveBeenCalledWith(undefined, false);
+  });
+
+  it.each([
+    {
+      name: "an absent report cannot turn summary zero into clear",
+      debug: { issue_summary: { blocker_count: 0 } },
+      state: "unknown",
+      blockerCount: null,
+    },
+    {
+      name: "a report with explicit zero remains clear",
+      debug: {
+        issue_summary: { blocker_count: 0 },
+        report_ref: {
+          artifact_id: "report-zero",
+          kind: "scientist.governance_report",
+        },
+      },
+      state: "no_blockers_reported",
+      blockerCount: 0,
+    },
+    {
+      name: "a report with a missing summary remains unknown",
+      debug: {
+        report_ref: {
+          artifact_id: "report-missing-summary",
+          kind: "scientist.governance_report",
+        },
+      },
+      state: "unknown",
+      blockerCount: null,
+    },
+    {
+      name: "positive blockers from packet fallback remain blocked",
+      debug: {
+        fallback_from_decision_packet: true,
+        issue_summary: { blocker_count: 2 },
+      },
+      state: "blocked",
+      blockerCount: 2,
+    },
+  ])("$name", ({ debug, state, blockerCount }) => {
+    useRunDetailsMock.mockReturnValue({
+      data: { run: { run_id: "core-run", source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    useGovernanceDebugMock.mockReturnValue({
+      data: { debug },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    const { result } = renderHook(() => useRunDetailSummary("run-1", t));
+
+    expect(result.current.governanceBlockerProjection.state).toBe(state);
+    expect(result.current.blockerCount).toBe(blockerCount);
+    expect(result.current.governanceSummary?.blocker).toBe(blockerCount);
   });
 
   it("rejects blank Core identifiers from a malformed detail value", () => {

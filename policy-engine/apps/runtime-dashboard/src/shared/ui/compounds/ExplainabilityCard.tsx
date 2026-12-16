@@ -34,7 +34,7 @@ export type ExplainabilityVerdict = {
 };
 
 export type ExplainabilityGovernance = {
-  passed: number;
+  passed?: number;
   failed: number;
   warnings: number;
   blockers?: PolicyDesignCaseProjectionBlocker[];
@@ -115,15 +115,19 @@ export function ExplainabilityCard({
         </div>
         {governance ? (
           <div className="flex items-center gap-2 text-xs font-semibold">
-            <Badge
-              {...authorityStatusBadgeProps(
-                issueAuthorityCountPresentation("passed", governance.passed),
-              )}
-            >
-              {t("shared.ui.explainabilityCard.countPassed", {
-                count: governance.passed,
-              })}
-            </Badge>
+            {typeof governance.passed === "number" &&
+            Number.isSafeInteger(governance.passed) &&
+            governance.passed >= 0 ? (
+              <Badge
+                {...authorityStatusBadgeProps(
+                  issueAuthorityCountPresentation("passed", governance.passed),
+                )}
+              >
+                {t("shared.ui.explainabilityCard.countPassed", {
+                  count: governance.passed,
+                })}
+              </Badge>
+            ) : null}
             {governance.failed > 0 ? (
               <Badge
                 {...authorityStatusBadgeProps(

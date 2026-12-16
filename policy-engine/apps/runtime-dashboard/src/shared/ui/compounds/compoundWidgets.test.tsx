@@ -37,7 +37,7 @@ describe("compound widgets", () => {
       <DecisionCard
         title="Decision"
         subtitle="Policy recommendation"
-        verdict="Approved"
+        verdict="decision_admissible"
         confidence="0.91"
         summary="Summary block"
         diagnostics={[
@@ -55,7 +55,13 @@ describe("compound widgets", () => {
 
     expect(screen.getByText("Decision")).toBeInTheDocument();
     expect(screen.getByText("Policy recommendation")).toBeInTheDocument();
-    expect(screen.getByText("Approved")).toBeInTheDocument();
+    expect(screen.getByText("decision_admissible")).toBeInTheDocument();
+    const card = screen.getByTestId("decision-card-candidate");
+    expect(card).toHaveAttribute(
+      "data-decision-grade-presentation",
+      "recognized",
+    );
+    expect(card).toHaveAttribute("data-authority-posture", "candidate");
     expect(screen.getByText("0.91")).toBeInTheDocument();
     expect(screen.getByText("Summary block")).toBeInTheDocument();
     expect(screen.getByText("Needs monitoring")).toBeInTheDocument();

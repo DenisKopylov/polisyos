@@ -22,7 +22,10 @@ import {
   normalizeRunEvidenceContext,
 } from "@/shared/lib/domain/evidence";
 import { parseDecisionCardPayload } from "@/shared/lib/domain/decision";
-import { normalizeGovernanceIssues } from "@/shared/lib/domain/governance";
+import {
+  normalizeGovernanceIssues,
+  resolveGovernanceBlockerProjection,
+} from "@/shared/lib/domain/governance";
 import { formatNumber } from "@/shared/lib/utils";
 import { untracedDecisionQuantity } from "@/shared/ui/quantity";
 import type { QuantityValueOutput } from "@polisyos/runtime-api-client";
@@ -62,7 +65,7 @@ export function buildEvidenceHref(
 
 export function getDecisionHeadline(
   verdict: string | null | undefined,
-  _blockerCount: number,
+  _blockerCount: number | null,
   t: (path: string) => string,
 ) {
   return verdict?.trim() || t("common.unknown");
@@ -126,17 +129,21 @@ export function useRunDetailSummary(
     () => normalizeGovernanceIssues(governance?.issues),
     [governance?.issues],
   );
+  const governanceBlockerProjection = useMemo(
+    () => resolveGovernanceBlockerProjection(governance),
+    [governance],
+  );
   const governanceSummary = useMemo(() => {
     if (!governance) {
       return null;
     }
     return {
-      blocker: governance.issue_summary?.blocker_count ?? 0,
-      info: governance.issue_summary?.info_count ?? 0,
-      unknown: governance.issue_summary?.unknown_count ?? 0,
-      warning: governance.issue_summary?.warning_count ?? 0,
+      blocker: governanceBlockerProjection.blockerCount,
+      info: governanceBlockerProjection.infoCount,
+      unknown: governanceBlockerProjection.unknownCount,
+      warning: governanceBlockerProjection.warningCount,
     };
-  }, [governance]);
+  }, [governance, governanceBlockerProjection]);
 
   const artifactRefs = useMemo(
     () =>
@@ -184,7 +191,7 @@ export function useRunDetailSummary(
     resolveArtifactPreviewPayload(decisionArtifact),
   );
 
-  const blockerCount = governanceSummary?.blocker ?? 0;
+  const blockerCount = governanceBlockerProjection.blockerCount;
   const selectedNeed = findRunEvidenceNeed(
     evidenceContext,
     evidenceContext?.dataNeeds[0]?.needId ?? null,
@@ -255,6 +262,7 @@ export function useRunDetailSummary(
     evidenceContext,
     evidenceContextQuery,
     governance,
+    governanceBlockerProjection,
     governanceIssues,
     governanceQuery,
     governanceSummary,

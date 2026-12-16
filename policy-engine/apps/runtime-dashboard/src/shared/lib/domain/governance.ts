@@ -22,6 +22,87 @@ export type GovernanceSummary = {
   unlabeled: number;
 };
 
+export type GovernanceBlockerState =
+  | "unknown"
+  | "no_blockers_reported"
+  | "blocked";
+
+export type GovernanceBlockerSource =
+  | "unavailable"
+  | "report"
+  | "packet_fallback";
+
+export type GovernanceBlockerProjection = {
+  blockerCount: number | null;
+  infoCount: number | null;
+  source: GovernanceBlockerSource;
+  state: GovernanceBlockerState;
+  unknownCount: number | null;
+  warningCount: number | null;
+};
+
+function nonNegativeInteger(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
+/**
+ * Resolve the report-backed blocker state without converting missing data to zero.
+ *
+ * A report reference is required to interpret an explicit zero. Positive counts
+ * remain blocking when the runtime identifies a decision-packet fallback.
+ */
+export function resolveGovernanceBlockerProjection(
+  value: unknown,
+): GovernanceBlockerProjection {
+  const payload = asRecord(value);
+  const reportRef = asRecord(payload?.report_ref);
+  const artifactId = reportRef?.artifact_id;
+  const governanceReportKind = "scientist.governance_report";
+  const reportKindIsConsistent =
+    payload === null ||
+    !Object.hasOwn(payload, "report_kind") ||
+    payload.report_kind === governanceReportKind;
+  const hasReport =
+    typeof artifactId === "string" &&
+    artifactId.trim().length > 0 &&
+    reportRef?.kind === governanceReportKind &&
+    reportKindIsConsistent;
+  const packetFallback = payload?.fallback_from_decision_packet === true;
+  const source: GovernanceBlockerSource = packetFallback
+    ? "packet_fallback"
+    : hasReport
+      ? "report"
+      : "unavailable";
+  const issueSummary = asRecord(payload?.issue_summary);
+  const reportedBlockerCount = nonNegativeInteger(issueSummary?.blocker_count);
+
+  let state: GovernanceBlockerState = "unknown";
+  let blockerCount: number | null = null;
+  if (reportedBlockerCount !== null) {
+    if (reportedBlockerCount > 0 && source !== "unavailable") {
+      state = "blocked";
+      blockerCount = reportedBlockerCount;
+    } else if (reportedBlockerCount === 0 && source === "report") {
+      state = "no_blockers_reported";
+      blockerCount = 0;
+    }
+  }
+
+  const countWhenSourced = (count: unknown) =>
+    source === "unavailable" ? null : nonNegativeInteger(count);
+
+  return {
+    blockerCount,
+    infoCount: countWhenSourced(issueSummary?.info_count),
+    source,
+    state,
+    unknownCount: countWhenSourced(issueSummary?.unknown_count),
+    warningCount: countWhenSourced(issueSummary?.warning_count),
+  };
+}
+
 function readPath(issue: Record<string, unknown>): string | null {
   const directPath = asString(issue.path);
   if (directPath) {

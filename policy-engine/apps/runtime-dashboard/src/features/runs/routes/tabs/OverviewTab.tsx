@@ -48,7 +48,12 @@ import {
   normalizeRunEvidenceContext,
 } from "@/shared/lib/domain/evidence";
 import { coreRunIdFromDetails } from "@/features/runs/routes/useRunDetailSummary";
-import { normalizeGovernanceIssues } from "@/shared/lib/domain/governance";
+import {
+  normalizeGovernanceIssues,
+  resolveGovernanceBlockerProjection,
+} from "@/shared/lib/domain/governance";
+import { GovernanceBlockerStatus } from "@/features/runs/components/GovernanceBlockerStatus";
+import { governanceBlockerStatusMessage } from "@/features/runs/domain/governanceStatusPresentation";
 import {
   formatDate,
   formatDuration,
@@ -222,19 +227,21 @@ function GovernancePanelContent({ runId }: { runId: string }) {
   const governanceQuery = useSuspenseGovernanceDebug(runId);
   const governance = governanceQuery.data.debug;
   const governanceIssues = normalizeGovernanceIssues(governance.issues);
-  const blockerCount = governance.issue_summary?.blocker_count ?? 0;
+  const blockerProjection = resolveGovernanceBlockerProjection(governance);
+  const blockerCount = blockerProjection.blockerCount;
   const transportStatus = String(
     governance.transport_summary?.status ?? "not_available",
   );
   const blockerCountQuantity = untracedDecisionQuantity({
     point: blockerCount,
     metricId: "overview_governance_blocker_count",
-    label: t("pages.runs.governance"),
+    label: governanceBlockerStatusMessage(blockerProjection, t),
     unit: { code: "{blocker}", system: "ucum", display: "blockers" },
   });
 
   return (
     <>
+      <GovernanceBlockerStatus projection={blockerProjection} />
       <div className="grid gap-3 md:grid-cols-2">
         <MetricCard
           label={t("pages.runs.governance")}
@@ -3627,11 +3634,7 @@ export default function OverviewTab() {
           <div className="panel-header">
             <div>
               <p className="eyebrow">{t("pages.runs.sections.governance")}</p>
-              <h4>
-                {t("pages.runs.blockers", {
-                  count: formatNumber(summary.blockerCount),
-                })}
-              </h4>
+              <h4>{t("pages.runs.governance")}</h4>
             </div>
           </div>
           <FeatureAsyncBoundary

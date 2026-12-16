@@ -3,8 +3,9 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber } from "@/shared/lib/utils";
 import {
   normalizeGovernanceIssues,
-  summarizeGovernanceIssues,
+  resolveGovernanceBlockerProjection,
 } from "@/shared/lib/domain/governance";
+import { GovernanceBlockerStatus } from "@/features/runs/components/GovernanceBlockerStatus";
 import { LocalizedJsonPreview as JsonPreview } from "@/shared/ui/LocalizedJsonPreview";
 
 import {
@@ -21,12 +22,13 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
   const { t } = useI18n();
   const notes = data.notes ?? [];
   const issues = normalizeGovernanceIssues(data.issues);
-  const labelSummary = summarizeGovernanceIssues(issues);
-  const ownerBlockerCount = data.issue_summary?.blocker_count ?? 0;
-  const ownerWarningCount = data.issue_summary?.warning_count ?? 0;
-  const ownerInfoCount = data.issue_summary?.info_count ?? 0;
-  const ownerUnknownCount =
-    data.issue_summary?.unknown_count ?? labelSummary.unlabeled;
+  const blockerProjection = resolveGovernanceBlockerProjection(data);
+  const ownerBlockerCount = blockerProjection.blockerCount;
+  const ownerWarningCount = blockerProjection.warningCount;
+  const ownerInfoCount = blockerProjection.infoCount;
+  const ownerUnknownCount = blockerProjection.unknownCount;
+  const displayCount = (count: number | null) =>
+    count === null ? t("common.unknown") : formatNumber(count);
   const transportSummary = (data.transport_summary ?? null) as Record<
     string,
     unknown
@@ -48,6 +50,7 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
 
   return (
     <div className="space-y-3">
+      <GovernanceBlockerStatus projection={blockerProjection} />
       <div className="border-line bg-panel flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3">
         <div>
           <p className="text-muted text-xs uppercase">
@@ -68,33 +71,55 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
           </div>
         </div>
         <div className="grid grid-cols-4 gap-2 text-sm">
-          <div className="bg-canvas/30 border-line rounded-lg border px-2 py-1">
+          <div
+            role="group"
+            aria-label={t("panels.governance.blockers")}
+            className="bg-canvas/30 border-line rounded-lg border px-2 py-1"
+          >
             <p className="text-muted text-xs">
               {t("panels.governance.blockers")}
             </p>
-            <p className="text-danger font-semibold">
-              {formatNumber(ownerBlockerCount)}
+            <p
+              className={
+                blockerProjection.state === "blocked"
+                  ? "text-danger font-semibold"
+                  : "text-muted font-semibold"
+              }
+            >
+              {displayCount(ownerBlockerCount)}
             </p>
           </div>
-          <div className="bg-canvas/30 border-line rounded-lg border px-2 py-1">
+          <div
+            role="group"
+            aria-label={t("panels.governance.warnings")}
+            className="bg-canvas/30 border-line rounded-lg border px-2 py-1"
+          >
             <p className="text-muted text-xs">
               {t("panels.governance.warnings")}
             </p>
             <p className="text-warning font-semibold">
-              {formatNumber(ownerWarningCount)}
+              {displayCount(ownerWarningCount)}
             </p>
           </div>
-          <div className="bg-canvas/30 border-line rounded-lg border px-2 py-1">
+          <div
+            role="group"
+            aria-label={t("panels.governance.info")}
+            className="bg-canvas/30 border-line rounded-lg border px-2 py-1"
+          >
             <p className="text-muted text-xs">{t("panels.governance.info")}</p>
             <p className="text-success font-semibold">
-              {formatNumber(ownerInfoCount)}
+              {displayCount(ownerInfoCount)}
             </p>
           </div>
-          <div className="bg-canvas/30 border-line rounded-lg border px-2 py-1">
+          <div
+            role="group"
+            aria-label={t("panels.governance.unknown")}
+            className="bg-canvas/30 border-line rounded-lg border px-2 py-1"
+          >
             <p className="text-muted text-xs">
               {t("panels.governance.unknown")}
             </p>
-            <p className="font-semibold">{formatNumber(ownerUnknownCount)}</p>
+            <p className="font-semibold">{displayCount(ownerUnknownCount)}</p>
           </div>
         </div>
       </div>
@@ -161,9 +186,9 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
           </p>
           <p className="font-semibold">
             {t("panels.governance.summaryValues", {
-              blockers: formatNumber(ownerBlockerCount),
-              warnings: formatNumber(ownerWarningCount),
-              info: formatNumber(ownerInfoCount),
+              blockers: displayCount(ownerBlockerCount),
+              warnings: displayCount(ownerWarningCount),
+              info: displayCount(ownerInfoCount),
             })}
           </p>
         </div>

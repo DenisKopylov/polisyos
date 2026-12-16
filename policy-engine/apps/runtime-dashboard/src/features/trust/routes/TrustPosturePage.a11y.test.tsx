@@ -55,7 +55,15 @@ describe("TrustPosturePage accessibility", () => {
     );
 
     await screen.findByTestId("trust-posture-register");
-    expect(screen.getByRole("group", { name: /detail/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("group", { name: "Evidence detail" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Public summary" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Reviewer details" }),
+    ).toBeInTheDocument();
     /* eslint-disable testing-library/no-container, testing-library/no-node-access -- Audit the actual limitation element independently of its variable claim text. */
     expect(
       view.container.querySelector("[data-trust-limitation]"),

@@ -35,6 +35,7 @@ import CaseWorkspacePage from "../routes/CaseWorkspacePage";
 
 const {
   useAcquisitionRoutesMock,
+  useAcquisitionRouteMock,
   useAuthzDecisionMock,
   useCaseInspectionMock,
   useCreateHumanDecisionMock,
@@ -42,6 +43,7 @@ const {
   useHumanDecisionReviewEffectivenessMock,
 } = vi.hoisted(() => ({
   useAcquisitionRoutesMock: vi.fn(),
+  useAcquisitionRouteMock: vi.fn(),
   useAuthzDecisionMock: vi.fn(),
   useCaseInspectionMock: vi.fn(),
   useCreateHumanDecisionMock: vi.fn(),
@@ -49,7 +51,8 @@ const {
   useHumanDecisionReviewEffectivenessMock: vi.fn(),
 }));
 
-vi.mock("@/app/authz/AuthzProvider", () => ({
+vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/authz/AuthzProvider")>()),
   useAuthzDecision: () => useAuthzDecisionMock(),
 }));
 
@@ -61,7 +64,7 @@ vi.mock("@/features/runs/api/useAcquisitionRoutes", () => ({
   executeAcquisitionRoute: vi.fn(),
   requestAcquisitionDecision: vi.fn(),
   useAcquisitionGrowth: () => ({ data: undefined }),
-  useAcquisitionRoute: () => ({ data: undefined, refetch: vi.fn() }),
+  useAcquisitionRoute: (...args: unknown[]) => useAcquisitionRouteMock(...args),
   useAcquisitionRoutes: (...args: unknown[]) =>
     useAcquisitionRoutesMock(...args),
 }));
@@ -316,6 +319,17 @@ function caseTree(queryClient: QueryClient, epochValue?: EpochSemantics) {
 describe("acquisition decision-root time semantics", () => {
   beforeEach(() => {
     useAuthzDecisionMock.mockReset();
+    useAcquisitionRouteMock.mockReset();
+    useAcquisitionRouteMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isPaused: false,
+      refetch: vi.fn().mockResolvedValue({
+        data: undefined,
+        isError: false,
+        isPaused: false,
+      }),
+    });
     useCaseInspectionMock.mockReset();
     useAcquisitionRoutesMock.mockReset();
     useCreateHumanDecisionMock.mockReset();
@@ -360,6 +374,21 @@ describe("acquisition decision-root time semantics", () => {
       packet,
       rawPacketBytes: new TextEncoder().encode(JSON.stringify(wire)),
     };
+    const routeCapture = {
+      packet: selectedRoute,
+      rawPacketBytes: new TextEncoder().encode(JSON.stringify(selectedRoute)),
+    };
+    const refetchRoute = vi.fn().mockResolvedValue({
+      data: routeCapture,
+      isError: false,
+      isPaused: false,
+    });
+    useAcquisitionRouteMock.mockReturnValue({
+      data: routeCapture,
+      isError: false,
+      isPaused: false,
+      refetch: refetchRoute,
+    });
     const gateQuery = {
       clear: vi.fn(),
       data: capture,
@@ -523,6 +552,18 @@ describe("acquisition decision-root time semantics", () => {
   ])(
     "keeps the case boundary and $branch branch unestablished without a scoped epoch read",
     ({ routes, branchRoot, branchSemantics }) => {
+      const current = routes[0];
+      if (current) {
+        const capture = {
+          packet: acquisitionRouteProjectionSchema.parse(current),
+          rawPacketBytes: new TextEncoder().encode(JSON.stringify(current)),
+        };
+        const result = { data: capture, isError: false, isPaused: false };
+        useAcquisitionRouteMock.mockReturnValue({
+          ...result,
+          refetch: vi.fn().mockResolvedValue(result),
+        });
+      }
       useAcquisitionRoutesMock.mockReturnValue({
         data: { packet: { routes, run_id: "run-1" } },
         isLoading: false,

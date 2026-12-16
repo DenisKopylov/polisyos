@@ -103,6 +103,18 @@ const COUNT_MESSAGE_ALLOWLIST = new Map<string, string>([
     "controlJob.humanReviewUnresolved",
     "Postfixed summary tally for a fixed diagnostic-status label.",
   ],
+  [
+    "pages.artifacts.monograph.legalBasisMapped",
+    "Appends a numeral to a fixed legal-basis metric label; it does not select noun agreement.",
+  ],
+  [
+    "panels.governance.blockerStatus.blocked",
+    "Adds a numeral to a fixed blocked-report label; it does not select noun agreement.",
+  ],
+  [
+    "panels.governance.blockerStatus.blockedFromPacket",
+    "Adds a numeral to a fixed blocked-packet label; it does not select noun agreement.",
+  ],
 ]);
 
 const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
@@ -111,6 +123,14 @@ const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
   [
     "atOrBelow",
     "Number of finite estimates at or below the supplied reference.",
+  ],
+  [
+    "claim_count",
+    "Number of claims recorded as verified by the legal review report.",
+  ],
+  [
+    "cycle_count",
+    "Number of review cycles recorded as completed by the legal review report.",
   ],
   ["scored", "Number of backlog rows with an established ranking score."],
   ["tiedGroupCount", "Number of distinct ranking scores shared by rows."],
@@ -211,7 +231,7 @@ const NUMERIC_VARIABLE_REASONS = new Map<string, string>([
   ["quantities", "Estimated-quantity cardinality."],
   ["raw", "Raw-response cardinality from the quarantine owner projection."],
   ["rate", "Success-rate quantity."],
-  ["revision", "Integer candidate-frontier revision."],
+  ["revision", "Ordinal revision number supplied by the owning record."],
   ["ratio", "Numeric ratio."],
   ["required", "Required dwell seconds."],
   ["rows", "Row cardinality."],
@@ -623,7 +643,7 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "pages.composer.dataSource.retainedScopeUnit",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "f545bd5e8aa75726af197dfd4cdd06cc43ffb28b7fb1313ddc4b7dea93bf9fb7";
+  "c5de3c4d6089cf8f0d1f7a10a9287edff7a78e488853a6bb7478fb05d5c1abb6";
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
@@ -887,12 +907,232 @@ const V32_ACTIVE_LOCALE_ROOTS = [
   "phase35.viewer.governed.signatureReview",
   "policyRevision",
 ] as const;
+// These keys were already in the catalogs but outside the original frozen base.
+// Keep their established feature surfaces as an explicit intervening cohort.
+const INTERVENING_BASE_ACTIVE_LOCALE_KEYS = new Set([
+  "common.decisionGradeSource",
+  "common.unknownDecisionGrade",
+  "pages.artifacts.decisionGradeExport.actionPermission",
+  "pages.artifacts.decisionGradeExport.actionPermissionUnestablished",
+  "pages.artifacts.decisionGradeExport.audience",
+  "pages.artifacts.decisionGradeExport.authorityScope",
+  "pages.artifacts.decisionGradeExport.freshness",
+  "pages.artifacts.decisionGradeExport.internalStatus",
+  "pages.artifacts.decisionGradeExport.internalUseNotice",
+  "pages.artifacts.decisionGradeExport.nextStep",
+  "pages.artifacts.decisionGradeExport.noActionPermission",
+  "pages.artifacts.decisionGradeExport.noWarningsRecorded",
+  "pages.artifacts.decisionGradeExport.statusSource",
+  "pages.artifacts.decisionGradeExport.suitability",
+  "pages.artifacts.decisionGradeExport.title",
+  "pages.artifacts.decisionGradeExport.unknown",
+  "pages.artifacts.decisionGradeExport.version",
+  "pages.artifacts.decisionGradeExport.versionSource",
+  "pages.artifacts.decisionGradeExport.warnings",
+  "pages.artifacts.translationCheck.affectedFields",
+  "pages.artifacts.translationCheck.audience",
+  "pages.artifacts.translationCheck.authorityPurpose",
+  "pages.artifacts.translationCheck.basisDisclaimer",
+  "pages.artifacts.translationCheck.benefiting",
+  "pages.artifacts.translationCheck.blocked",
+  "pages.artifacts.translationCheck.candidateHash",
+  "pages.artifacts.translationCheck.candidateId",
+  "pages.artifacts.translationCheck.candidateOnly",
+  "pages.artifacts.translationCheck.candidateText",
+  "pages.artifacts.translationCheck.claimBasis",
+  "pages.artifacts.translationCheck.code",
+  "pages.artifacts.translationCheck.conflictReason",
+  "pages.artifacts.translationCheck.constraints",
+  "pages.artifacts.translationCheck.direction",
+  "pages.artifacts.translationCheck.fallbackVariants",
+  "pages.artifacts.translationCheck.feasibleFrontier",
+  "pages.artifacts.translationCheck.fields.audience",
+  "pages.artifacts.translationCheck.fields.executive_summary",
+  "pages.artifacts.translationCheck.fields.hard_constraint_notes",
+  "pages.artifacts.translationCheck.fields.readiness_level",
+  "pages.artifacts.translationCheck.fields.recommended_actions",
+  "pages.artifacts.translationCheck.fields.risks",
+  "pages.artifacts.translationCheck.fields.subgroup_harms",
+  "pages.artifacts.translationCheck.fields.surfaced_assumptions",
+  "pages.artifacts.translationCheck.fields.title",
+  "pages.artifacts.translationCheck.fields.tradeoffs",
+  "pages.artifacts.translationCheck.fields.uncertainty_highlights",
+  "pages.artifacts.translationCheck.findingMetadata",
+  "pages.artifacts.translationCheck.findings",
+  "pages.artifacts.translationCheck.frontier",
+  "pages.artifacts.translationCheck.group",
+  "pages.artifacts.translationCheck.harmed",
+  "pages.artifacts.translationCheck.invalidSummary",
+  "pages.artifacts.translationCheck.item",
+  "pages.artifacts.translationCheck.kind",
+  "pages.artifacts.translationCheck.limitation",
+  "pages.artifacts.translationCheck.metadata",
+  "pages.artifacts.translationCheck.modality",
+  "pages.artifacts.translationCheck.noBasis",
+  "pages.artifacts.translationCheck.noFindings",
+  "pages.artifacts.translationCheck.noSections",
+  "pages.artifacts.translationCheck.noSourceRefs",
+  "pages.artifacts.translationCheck.noneReported",
+  "pages.artifacts.translationCheck.notReported",
+  "pages.artifacts.translationCheck.observedValue",
+  "pages.artifacts.translationCheck.promotionEffect",
+  "pages.artifacts.translationCheck.publicationStatus",
+  "pages.artifacts.translationCheck.referenceId",
+  "pages.artifacts.translationCheck.referenceKind",
+  "pages.artifacts.translationCheck.referenceMediaType",
+  "pages.artifacts.translationCheck.referenceProfile",
+  "pages.artifacts.translationCheck.reportedStatus",
+  "pages.artifacts.translationCheck.runId",
+  "pages.artifacts.translationCheck.scopeNotice",
+  "pages.artifacts.translationCheck.sections",
+  "pages.artifacts.translationCheck.severity",
+  "pages.artifacts.translationCheck.source",
+  "pages.artifacts.translationCheck.sourceField",
+  "pages.artifacts.translationCheck.sourceRefs",
+  "pages.artifacts.translationCheck.sourceSchemaVersion",
+  "pages.artifacts.translationCheck.status",
+  "pages.artifacts.translationCheck.structuredReports",
+  "pages.artifacts.translationCheck.subject",
+  "pages.artifacts.translationCheck.threshold",
+  "pages.artifacts.translationCheck.timeScope",
+  "pages.artifacts.translationCheck.title",
+  "pages.artifacts.translationCheck.uncertainties",
+  "pages.artifacts.translationCheck.unit",
+  "pages.artifacts.translationCheck.unresolvedDimensions",
+  "pages.artifacts.translationCheck.variant",
+  "pages.artifacts.translationCheck.withheld",
+  "pages.artifacts.translationCheck.withheldText",
+  "pages.artifacts.viewers.loadingTranslationCheck",
+  "pages.runs.report.paper.capacity.alternative",
+  "pages.runs.report.paper.capacity.assumptions",
+  "pages.runs.report.paper.capacity.candidateOnly",
+  "pages.runs.report.paper.capacity.frameScope",
+  "pages.runs.report.paper.capacity.knownAt",
+  "pages.runs.report.paper.capacity.limitCodes.conditional_model_capacity",
+  "pages.runs.report.paper.capacity.limitCodes.no_causal_effect",
+  "pages.runs.report.paper.capacity.limitCodes.no_completion_forecast",
+  "pages.runs.report.paper.capacity.limitCodes.no_decision_or_publication_authority",
+  "pages.runs.report.paper.capacity.limitCodes.no_implementation_cost",
+  "pages.runs.report.paper.capacity.limits",
+  "pages.runs.report.paper.capacity.minimum",
+  "pages.runs.report.paper.capacity.minimumMet",
+  "pages.runs.report.paper.capacity.minimumMissed",
+  "pages.runs.report.paper.capacity.modelUnits",
+  "pages.runs.report.paper.capacity.nextStep",
+  "pages.runs.report.paper.capacity.overall",
+  "pages.runs.report.paper.capacity.period",
+  "pages.runs.report.paper.capacity.protected",
+  "pages.runs.report.paper.capacity.revision",
+  "pages.runs.report.paper.capacity.revisionProfile",
+  "pages.runs.report.paper.capacity.selected",
+  "pages.runs.report.paper.capacity.source",
+  "pages.runs.report.paper.capacity.sourceProfile",
+  "pages.runs.report.paper.capacity.title",
+  "pages.runs.report.paper.capacity.worldScope",
+  "sourceClaims.applicability",
+  "sourceClaims.close",
+  "sourceClaims.currentness",
+  "sourceClaims.empty",
+  "sourceClaims.loading",
+  "sourceClaims.noResult",
+  "sourceClaims.open",
+  "sourceClaims.publication",
+  "sourceClaims.recheck",
+  "sourceClaims.revision",
+  "sourceClaims.select",
+  "sourceClaims.selectPrompt",
+  "sourceClaims.status.contested",
+  "sourceClaims.status.not_evaluable",
+  "sourceClaims.status.refuted",
+  "sourceClaims.status.supported",
+  "sourceClaims.status.unsupported",
+  "sourceClaims.status.weakly_supported",
+  "sourceClaims.support",
+  "sourceClaims.title",
+  "sourceClaims.unavailable",
+]);
+
+// These two later leaves sit under the V32 root but are outside its frozen cohort.
+const V32_ACTIVE_LOCALE_ADDITIONS = new Set([
+  "policyRevision.offlineAuthorityUnavailable",
+  "policyRevision.retryOffline",
+]);
+
+// New 07.02 copy remains separate from both the original base and V32 cohorts.
+const R07_ACTIVE_LOCALE_ADDITIONS = new Set([
+  "pages.artifacts.monograph.legalBasisMapCaveat",
+  "pages.artifacts.monograph.legalBasisMapped",
+  "pages.artifacts.monograph.legalBasisNoMap",
+  "pages.artifacts.monograph.legalClaimCountOnly",
+  "pages.artifacts.monograph.legalCountsComplete",
+  "pages.artifacts.monograph.legalCountsUnestablished",
+  "pages.artifacts.monograph.legalCycleCountOnly",
+  "pages.artifacts.monograph.legalVerificationScope",
+  "pages.artifacts.monograph.legalVerificationUnavailable",
+  "pages.artifacts.monograph.reviewNotEstablished",
+  "pages.artifacts.monograph.reviewNotRecorded",
+  "pages.artifacts.monograph.reviewRequired",
+  "panels.governance.blockerStatus.blocked",
+  "panels.governance.blockerStatus.blockedFromPacket",
+  "panels.governance.blockerStatus.countNotReported",
+  "panels.governance.blockerStatus.noBlockersReported",
+  "panels.governance.blockerStatus.packetCountNotReported",
+  "panels.governance.blockerStatus.reportUnavailable",
+  "trust.audienceCodesLabel",
+  "trust.audienceMachine",
+  "trust.audiencesLabel",
+  "trust.basisCurrentnessUnknown",
+  "trust.claimIdLabel",
+  "trust.claimNotDescribed",
+  "trust.claimStateLabel",
+  "trust.claimTopicLabel",
+  "trust.currentnessLabel",
+  "trust.publicSummary",
+  "trust.reasonClosureMissing",
+  "trust.reasonCodesLabel",
+  "trust.reasonConditionsIncomplete",
+  "trust.reasonEvidenceNotIndependent",
+  "trust.reasonGateNotEstablished",
+  "trust.reasonIdentityUnknown",
+  "trust.reasonJurisdictionUnknown",
+  "trust.reasonOwnerUnknown",
+  "trust.reasonReviewMissing",
+  "trust.reasonReviewStale",
+  "trust.reasonRuntimeBound",
+  "trust.reasonSourceBlocked",
+  "trust.reasonSourceNotBound",
+  "trust.reasonSourcesDisagree",
+  "trust.reasonUseNotAllowed",
+  "trust.reviewerDetails",
+  "trust.sourceTopicCodeLabel",
+  "trust.stateBlocked",
+  "trust.stateCodeLabel",
+  "trust.statePlanned",
+  "trust.stateSupported",
+  "trust.subjectCurrentAccessibility",
+  "trust.subjectExternalAccessibility",
+  "trust.subjectFutureProviderSelection",
+  "trust.subjectGroundedPerformance",
+  "trust.subjectHistoricalAccessibility",
+  "trust.subjectSystemIdentity",
+  "trust.subjectUniversalCustody",
+  "trust.technicalDetailsLabel",
+  "trust.timeReasonCodeLabel",
+  "trust.unknownReasonCode",
+]);
+
+const RECONCILED_ACTIVE_LOCALE_KEYS = new Set([
+  ...INTERVENING_BASE_ACTIVE_LOCALE_KEYS,
+  ...V32_ACTIVE_LOCALE_ADDITIONS,
+  ...R07_ACTIVE_LOCALE_ADDITIONS,
+]);
+
 const V32_ACTIVE_LOCALE_LEAF_COUNT = 292;
 const V32_ACTIVE_LOCALE_KEY_SET_SHA256 =
   "2f5469466de374330622247f30f254820167c42881bb51a81ede1a1255aac056";
 const V32_RU_LOCALE_LEAF_COUNT = 39;
 const V32_RU_LEAF_VALUE_SHA256 =
-  "2918f23cd416686bfc9c87575497d7fc82c8fdf1e39182de6d3a565aee350e49";
+  "f570b39245f31177f16d996b98e252399f15bb57a7885859588a716851ca12bd";
 
 function isV32ActiveLocalePath(path: string): boolean {
   return V32_ACTIVE_LOCALE_ROOTS.some(
@@ -903,8 +1143,11 @@ function isV32ActiveLocalePath(path: string): boolean {
 const ACTIVE_LOCALE_LEAF_COUNT =
   BASE_ACTIVE_LOCALE_LEAF_COUNT +
   ADDITIVE_ACTIVE_LOCALE_KEYS.size +
-  V32_ACTIVE_LOCALE_LEAF_COUNT;
-const BASE_NON_COUNT_MESSAGE_COUNT = 348;
+  V32_ACTIVE_LOCALE_LEAF_COUNT +
+  INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
+  V32_ACTIVE_LOCALE_ADDITIONS.size +
+  R07_ACTIVE_LOCALE_ADDITIONS.size;
+const BASE_NON_COUNT_MESSAGE_COUNT = 351;
 const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
   "pages.runs.candidateSimulation.modelInputContinuationBoundary",
   "pages.runs.candidateSimulation.modelInputContinuationResultRef",
@@ -1080,11 +1323,35 @@ const LOCAL_PLAN_VARIABLE_MESSAGE_PATHS = new Set(
     ...POLICY_REVISION_BASIS_VARIABLE_USE_IDENTITIES,
   ].map((identity) => identity.slice(0, identity.lastIndexOf("#{"))),
 );
+const MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES = [
+  "pages.artifacts.monograph.legalCountsComplete#{claim_count}",
+  "pages.artifacts.monograph.legalCountsComplete#{cycle_count}",
+  "pages.artifacts.monograph.legalClaimCountOnly#{claim_count}",
+  "pages.artifacts.monograph.legalCycleCountOnly#{cycle_count}",
+] as const;
+const SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES = [
+  "sourceClaims.revision#{revision}",
+] as const;
+const SOURCE_CLAIMS_NON_NUMERIC_VARIABLE_USE_IDENTITIES = [
+  "sourceClaims.applicability#{scope}",
+  "sourceClaims.publication#{status}",
+  "sourceClaims.support#{status}",
+] as const;
+const MONOGRAPH_NON_COUNT_VARIABLE_MESSAGE_PATHS = new Set([
+  "pages.artifacts.monograph.legalCountsComplete",
+  "pages.artifacts.monograph.legalClaimCountOnly",
+  "pages.artifacts.monograph.legalCycleCountOnly",
+]);
+const SOURCE_CLAIMS_NON_COUNT_VARIABLE_MESSAGE_PATHS = new Set([
+  "sourceClaims.revision",
+]);
 const NON_COUNT_MESSAGE_COUNT =
   BASE_NON_COUNT_MESSAGE_COUNT +
   LOCAL_PLAN_VARIABLE_MESSAGE_PATHS.size +
   MODEL_INPUT_CONTINUATION_MESSAGE_PATHS.length +
   E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size +
+  MONOGRAPH_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
+  SOURCE_CLAIMS_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
   new Set([
     "pages.artifacts.distributionalHistogram.chartLabel",
     "pages.artifacts.distributionalHistogram.nominalYear",
@@ -1124,6 +1391,9 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   ...E02_CLOSEOUT_VARIABLE_USE_IDENTITIES,
   ...V32_VARIABLE_USE_IDENTITIES,
   ...POLICY_REVISION_BASIS_VARIABLE_USE_IDENTITIES,
+  ...MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES,
+  ...SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES,
+  ...SOURCE_CLAIMS_NON_NUMERIC_VARIABLE_USE_IDENTITIES,
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
@@ -1820,6 +2090,34 @@ const NUMERIC_AGREEMENT_COHORT_DECLARATIONS = new Map<
   ],
 ]);
 
+for (const [identity, reason] of [
+  [
+    "pages.artifacts.monograph.legalCountsComplete#{claim_count}",
+    "The verified-claim count follows a fixed report metric label and does not select noun agreement.",
+  ],
+  [
+    "pages.artifacts.monograph.legalCountsComplete#{cycle_count}",
+    "The completed-cycle count follows a fixed report metric label and does not select noun agreement.",
+  ],
+  [
+    "pages.artifacts.monograph.legalClaimCountOnly#{claim_count}",
+    "The verified-claim count follows a fixed report metric label and does not select noun agreement.",
+  ],
+  [
+    "pages.artifacts.monograph.legalCycleCountOnly#{cycle_count}",
+    "The completed-cycle count follows a fixed report metric label and does not select noun agreement.",
+  ],
+  [
+    "sourceClaims.revision#{revision}",
+    "SourceClaimsPanel displays a validated positive source revision after a fixed label, not as a counted noun.",
+  ],
+] as const) {
+  NUMERIC_INVARIANT_USE_DECLARATIONS.set(identity, {
+    classification: "invariant",
+    reason,
+  });
+}
+
 // These acquisition axes come from the owner projection, independently of
 // their wording: each agreeing variable must own its own cardinal selector.
 for (const [identity, classification, reason] of [
@@ -1918,7 +2216,7 @@ const LEGACY_CONTINUITY_RU_KEY_COUNT = 2485;
 const LEGACY_CONTINUITY_RU_KEY_SET_SHA256 =
   "246672ca2e2a483b99142b0b00b6918ff66519b16a5963a0cdc52c9b55a88de0";
 const LEGACY_CONTINUITY_RU_LEAF_VALUE_SHA256 =
-  "54539f269829a4b8d726b79e8f390893e3c7d03f6ce5a191ff35a66ac59e0768";
+  "4da2e86d733b1cee6f0c8c095f4f8ff4cc5f3603175f91e8085ec5217c2b7175";
 const RU_E02_EXTENSION_ROOTS = [
   "common.admissionRecovery",
   "pages.composer.dataSource.profileSha256",
@@ -2045,7 +2343,7 @@ const RU_E02_EXTENSION_KEY_COUNT = 452;
 const RU_E02_EXTENSION_KEY_SET_SHA256 =
   "2c5306e03a47585d28ae42c1b0ecca601183a9950bb680595fbd0485ec9df3a1";
 const RU_E02_EXTENSION_VALUE_SHA256 =
-  "17f6960b0d6b0646f24349da89b8e253eec392902bb579c172ef22a42c960df0";
+  "4f835f70db4b9f7a16d2d97ac055e985c3edfa9405847da5263caf8b1ca4d325";
 
 function isBaselineRuE02ExtensionPath(path: string): boolean {
   return (
@@ -3575,9 +3873,12 @@ describe("locale catalogs", () => {
       collectMessageVariables(uk, "uk-UA"),
     ];
     const activeLocaleKeys = collectPaths(en).sort(comparePaths);
-    // Exact additions take precedence over the historical namespace roots.
+    // Keep the original base and V32 digests intact. Reconcile later additions
+    // as separate cohorts.
     const historicalActiveLocaleKeys = activeLocaleKeys.filter(
-      (path) => !ADDITIVE_ACTIVE_LOCALE_KEYS.has(path),
+      (path) =>
+        !ADDITIVE_ACTIVE_LOCALE_KEYS.has(path) &&
+        !RECONCILED_ACTIVE_LOCALE_KEYS.has(path),
     );
     const baseActiveLocaleKeys = historicalActiveLocaleKeys.filter(
       (path) => !isV32ActiveLocalePath(path),
@@ -3644,6 +3945,8 @@ describe("locale catalogs", () => {
       ...E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
       ...V32_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
       ...POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS.keys(),
+      ...MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES,
+      ...SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES,
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
@@ -3714,7 +4017,7 @@ describe("locale catalogs", () => {
 
     expect(paths.size).toBe(29);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(48);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(103);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(105);
     expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(139);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
@@ -3726,8 +4029,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(242);
-    expect(new Set(declaredVariableNames).size).toBe(242);
+    expect(declaredVariableNames).toHaveLength(244);
+    expect(new Set(declaredVariableNames).size).toBe(244);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(v32ActiveLocaleKeys).toHaveLength(V32_ACTIVE_LOCALE_LEAF_COUNT);
@@ -3738,6 +4041,44 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(V32_ACTIVE_LOCALE_KEY_SET_SHA256);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
+    expect(RECONCILED_ACTIVE_LOCALE_KEYS.size).toBe(
+      INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
+        V32_ACTIVE_LOCALE_ADDITIONS.size +
+        R07_ACTIVE_LOCALE_ADDITIONS.size,
+    );
+    expect(
+      activeLocaleKeys.filter((path) =>
+        RECONCILED_ACTIVE_LOCALE_KEYS.has(path),
+      ),
+    ).toEqual([...RECONCILED_ACTIVE_LOCALE_KEYS].sort(comparePaths));
+    const hashPathSet = (paths: Iterable<string>) =>
+      crypto
+        .createHash("sha256")
+        .update([...paths].sort(comparePaths).join("\n"))
+        .digest("hex");
+    expect(
+      activeLocaleKeys.filter((path) =>
+        INTERVENING_BASE_ACTIVE_LOCALE_KEYS.has(path),
+      ),
+    ).toEqual([...INTERVENING_BASE_ACTIVE_LOCALE_KEYS].sort(comparePaths));
+    expect(hashPathSet(INTERVENING_BASE_ACTIVE_LOCALE_KEYS)).toBe(
+      "5a5386671cb0a13fbc5af4a0b4d450eebaa967392345017d7f1924b06dd3183c",
+    );
+    expect(
+      activeLocaleKeys.filter((path) => V32_ACTIVE_LOCALE_ADDITIONS.has(path)),
+    ).toEqual([...V32_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
+    expect([...V32_ACTIVE_LOCALE_ADDITIONS].every(isV32ActiveLocalePath)).toBe(
+      true,
+    );
+    expect(hashPathSet(V32_ACTIVE_LOCALE_ADDITIONS)).toBe(
+      "e4f1d8a190de0d09ea4e3a9360b760400015005264627e00d3fc7040c874180f",
+    );
+    expect(
+      activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
+    ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
+    expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
+      "dad410c39ca846c807965f0a7ca363fc489a77306e76d1fc869293f867621142",
+    );
     expect(
       activeLocaleKeys.filter((path) => ADDITIVE_ACTIVE_LOCALE_KEYS.has(path)),
     ).toEqual([...ADDITIVE_ACTIVE_LOCALE_KEYS].sort(comparePaths));
@@ -3795,10 +4136,15 @@ describe("locale catalogs", () => {
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
     expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(
-      198 + V32_NUMERIC_USE_DECLARATIONS.length,
+      198 +
+        MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
+        SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
+        V32_NUMERIC_USE_DECLARATIONS.length,
     );
     expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(
       246 +
+        MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
+        SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         V32_NUMERIC_USE_DECLARATIONS.length +
         POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS.size,
     );
@@ -3858,7 +4204,11 @@ describe("locale catalogs", () => {
     expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 37 });
     expect(allClassifications).toEqual({
       pluralized: 12,
-      invariant: 236 + V32_NUMERIC_USE_DECLARATIONS.length,
+      invariant:
+        236 +
+        MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
+        SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
+        V32_NUMERIC_USE_DECLARATIONS.length,
     });
     expect(labelGuidedPaths.size).toBe(22);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {

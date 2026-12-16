@@ -1280,7 +1280,9 @@ describe("OverviewTab", () => {
     );
     expect(
       within(currentRow).getByTestId("model-input-use-scope"),
-    ).toHaveTextContent("Candidate-only N5 evidence");
+    ).toHaveTextContent(
+      "Simulation evidence from a candidate run only (N5). It does not establish admission or publication authority.",
+    );
 
     fireEvent.click(
       within(currentRow).getByText("Action and result references"),
@@ -1301,7 +1303,7 @@ describe("OverviewTab", () => {
       current.original_result_ref!.artifact_id,
     );
     fireEvent.click(
-      within(currentRow).getByText("Saved N5 result body (candidate-only)"),
+      within(currentRow).getByText("Saved candidate simulation result (N5)"),
     );
     const currentBody = await within(currentRow).findByTestId(
       "model-input-use-result-body",
@@ -1350,7 +1352,7 @@ describe("OverviewTab", () => {
       retained.original_result_ref!.artifact_id,
     );
     fireEvent.click(
-      within(retainedRow).getByText("Saved N5 result body (candidate-only)"),
+      within(retainedRow).getByText("Saved candidate simulation result (N5)"),
     );
     const retainedBody = await within(retainedRow).findByTestId(
       "model-input-use-result-body",
@@ -1487,7 +1489,7 @@ describe("OverviewTab", () => {
       "design-problem://5a87fe8f73fa3083d344c4b80c97a9a870f05ac3db8d384cb0a2a30713ac7be4",
     );
     expect(checkpoint).toHaveTextContent("physical_need_not_established");
-    expect(checkpoint).toHaveTextContent("Root N9: not_run");
+    expect(checkpoint).toHaveTextContent("Root promotion status (N9): not_run");
     expect(screen.getByTestId("overview-recursive-capacity-stop")).toBeTruthy();
   });
 
@@ -2370,7 +2372,7 @@ describe("OverviewTab", () => {
     expect(
       screen.getByTestId("overview-generic-cycle-n5-result-body-limited"),
     ).toHaveTextContent(
-      "The numerical result is unavailable or did not pass verification.",
+      "The numerical result is unavailable or failed verification.",
     );
     const attempts = screen.getByTestId("overview-candidate-attempt-history");
     expect(attempts).toHaveTextContent("first-local-failure");
@@ -2477,7 +2479,7 @@ describe("OverviewTab", () => {
     expect(panel).toHaveTextContent("simulation_only_k_sim_not_world_evidence");
     expect(panel).toHaveTextContent("simulation_effect_basis_not_established");
     const body = screen.getByTestId("overview-candidate-n5-result-body");
-    expect(body).toHaveTextContent("Persisted N5 result");
+    expect(body).toHaveTextContent("Saved simulation result (N5)");
     expect(body).toHaveTextContent("Intervention atoms: tax-atom");
     expect(body).toHaveTextContent("government.balance");
     expect(body).toHaveTextContent("3.25");
@@ -2595,7 +2597,7 @@ describe("OverviewTab", () => {
     );
     expect(
       screen.getByTestId("overview-generic-cycle-n5-result-body"),
-    ).toHaveTextContent("Persisted N5 result");
+    ).toHaveTextContent("Saved simulation result (N5)");
     expect(
       screen.getByTestId("overview-generic-cycle-n5-result-body"),
     ).toHaveTextContent("outcome-a");
@@ -2742,7 +2744,9 @@ describe("OverviewTab", () => {
     );
     expect(
       screen.getByTestId("overview-generic-acquisition-native-result-ref"),
-    ).toHaveTextContent("Selected N5 result: sha256:" + "c".repeat(64));
+    ).toHaveTextContent(
+      "Selected simulation result (N5): sha256:" + "c".repeat(64),
+    );
     const body = screen.getByTestId(
       "overview-generic-acquisition-native-n5-result-body",
     );
@@ -2768,7 +2772,7 @@ describe("OverviewTab", () => {
       "overview-generic-acquisition-history-native-blocked",
     );
     expect(entry).toHaveTextContent(
-      "N6 deferred the calculation because the remaining budget could not cover N5. No numerical result was produced for this continuation.",
+      "The generation cycle (N6) deferred the calculation because the remaining budget was not enough for simulation (N5). No numerical result was produced.",
     );
     expect(entry).toHaveTextContent("budget_exhausted_for_next_level");
     expect(
@@ -3024,9 +3028,9 @@ describe("OverviewTab", () => {
       "Selected relationship: joint_components; composition: authored_candidate",
     );
     expect(authored).toHaveTextContent("child refinement: not_established");
-    expect(authored).toHaveTextContent("Original N4 source atoms:");
+    expect(authored).toHaveTextContent("Original source atoms (N4):");
     expect(authored).toHaveTextContent(
-      "Materialized N5 component atoms: atom_aaaaaaaaaaaaaaaa",
+      "Derived simulation component atoms (N5): atom_aaaaaaaaaaaaaaaa",
     );
     expect(authored).toHaveTextContent(
       "authored_candidate_coupling_not_established",
@@ -3173,6 +3177,53 @@ describe("OverviewTab", () => {
     expect(panel).not.toHaveTextContent(
       "child_profile_currentness_not_established",
     );
+  });
+
+  it.each([
+    {
+      name: "does not treat an unlinked zero as clear",
+      debug: { issue_summary: { blocker_count: 0 } },
+      state: "unknown",
+      source: "unavailable",
+      message:
+        "The report is unavailable. It is unknown whether anything blocks the decision.",
+    },
+    {
+      name: "recognizes a report with explicit zero",
+      debug: {
+        issue_summary: { blocker_count: 0 },
+        report_ref: {
+          artifact_id: "overview-report-zero",
+          kind: "scientist.governance_report",
+        },
+      },
+      state: "no_blockers_reported",
+      source: "report",
+      message: "The report lists no blocking issues.",
+    },
+    {
+      name: "keeps positive packet fallback blockers",
+      debug: {
+        fallback_from_decision_packet: true,
+        issue_summary: { blocker_count: 2 },
+      },
+      state: "blocked",
+      source: "packet_fallback",
+      message: "Blocking issues in the decision packet · 2",
+    },
+  ])("overview $name", async ({ debug, state, source, message }) => {
+    overviewState.governanceDebugMock.mockReturnValue({
+      data: { debug },
+    });
+
+    renderWithProviders(<OverviewTab />);
+
+    const status = await screen.findByRole("status", {
+      name: message,
+    });
+    expect(status).toHaveAttribute("data-governance-blocker-state", state);
+    expect(status).toHaveAttribute("data-governance-blocker-source", source);
+    expect(status).toHaveTextContent(message);
   });
 
   it("renders governance severity only through the private issuer", () => {
@@ -3758,7 +3809,7 @@ describe("OverviewTab", () => {
       "child-partial: grounded_partial_admissible",
     );
     expect(panel).toHaveTextContent("child-stable: frontier_stable");
-    expect(panel).toHaveTextContent("Root N9: not_run");
+    expect(panel).toHaveTextContent("Root promotion status (N9): not_run");
   });
 
   it("renders the exact independent sibling failure as a limited checkpoint", () => {
@@ -4034,12 +4085,14 @@ describe("current candidate basis surface", () => {
     );
     expect(
       within(view).getByTestId("overview-candidate-basis-historical"),
-    ).toHaveTextContent("front decision; N9 true; value value_ready");
+    ).toHaveTextContent(
+      "Historical state: frontier decision. N9 promotion status: true. Value: value_ready (high). value://old-accepted",
+    );
     const effective = within(view).getByTestId(
       "overview-candidate-basis-effective",
     );
     expect(effective).toHaveTextContent("value_pending_n8");
-    expect(effective).toHaveTextContent("N9 false");
+    expect(effective).toHaveTextContent("N9 promotion status: false");
     expect(effective).not.toHaveTextContent("value://old-accepted");
     expect(view).toHaveTextContent(
       "candidate_source_basis_prior_occurrence_not_revalidated",
@@ -4201,7 +4254,7 @@ describe("verified recursive capacity checkpoint", () => {
     expect(view).toHaveTextContent("physical_need_not_established");
     expect(view).toHaveTextContent("not_run");
     expect(view).toHaveTextContent(
-      "physical need for the pending child is not established",
+      "The traversal stopped at the standard N5 simulation-call limit. It is not known whether the pending step requires more computation.",
     );
   });
 });
@@ -4367,7 +4420,9 @@ describe("candidate frontier history", () => {
     const row = screen.getByTestId("overview-acquisition-history-candidate-v5");
     expect(row).toHaveTextContent("simulation_blocked");
     expect(row).toHaveTextContent("prior_comparison_unavailable");
-    expect(row).toHaveTextContent("N5 provenance: not_established");
+    expect(row).toHaveTextContent(
+      "Simulation provenance (N5): not_established",
+    );
     expect(
       within(row).queryByTestId("overview-candidate-v5-n5"),
     ).not.toBeInTheDocument();

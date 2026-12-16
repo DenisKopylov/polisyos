@@ -270,6 +270,65 @@ function decisionGradeBypasses(source: string, filename = "inline.ts") {
   return decisionGradeBypassesAcrossSources({ [filename]: source });
 }
 
+const assessmentOwner =
+  "features/artifacts/components/useDecisionGradeAssessment.ts";
+
+// Only the non-authorizing export reader has an opaque APPROVE/REVIEW vocabulary.
+// Stop recognizing it if the scope or permission refusal is removed.
+function isInternalExportCheck(
+  file: ts.SourceFile,
+  comparison: ts.BinaryExpression,
+): boolean {
+  if (
+    file.fileName !== assessmentOwner ||
+    comparison.left.getText(file) !== "card.verdict" ||
+    !ts.isStringLiteral(comparison.right) ||
+    !(
+      (comparison.operatorToken.kind ===
+        ts.SyntaxKind.EqualsEqualsEqualsToken &&
+        comparison.right.text === "APPROVE") ||
+      (comparison.operatorToken.kind ===
+        ts.SyntaxKind.ExclamationEqualsEqualsToken &&
+        comparison.right.text === "REVIEW")
+    )
+  )
+    return false;
+  const reader = file.statements.find(
+    (node): node is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(node) &&
+      node.name?.text === "readDecisionGradeAssessment",
+  );
+  const body = reader?.body;
+  if (!body || comparison.pos < body.pos || comparison.end > body.end)
+    return false;
+  const guard = body.statements.find(ts.isIfStatement);
+  if (!guard || guard.end > comparison.pos || !ts.isBlock(guard.thenStatement))
+    return false;
+  const [refusal] = guard.thenStatement.statements;
+  if (
+    !refusal ||
+    !ts.isReturnStatement(refusal) ||
+    refusal.expression?.kind !== ts.SyntaxKind.NullKeyword
+  )
+    return false;
+
+  function conditions(expression: ts.Expression): string[] {
+    if (
+      ts.isBinaryExpression(expression) &&
+      expression.operatorToken.kind === ts.SyntaxKind.BarBarToken
+    ) {
+      return [...conditions(expression.left), ...conditions(expression.right)];
+    }
+    return [expression.getText(file)];
+  }
+  const refusals = conditions(guard.expression);
+  return (
+    refusals.includes(
+      'card.decision_authority_scope !== "internal_export_assessment_only"',
+    ) && refusals.includes("card.decision_can_authorize_action !== false")
+  );
+}
+
 function decisionGradeBypassesAcrossSources(
   sources: Readonly<Record<string, string>>,
 ) {
@@ -290,7 +349,7 @@ function decisionGradeBypassesAcrossSources(
   const namespaceImportsByFile = new Map<string, Map<string, string>>();
   const taintedNamesByFile = new Map<string, Set<string>>();
   const gradeName = (value: string) =>
-    /(?:verdict$|decision.?grade|^grade$)/iu.test(value);
+    /(?:verdict$|^decision_?grade$|^grade$|^evaluatorVerdicts$)/iu.test(value);
   const isAbsenceCheck = (node: ts.Expression) =>
     node.kind === ts.SyntaxKind.NullKeyword ||
     (ts.isIdentifier(node) && node.text === "undefined");
@@ -599,6 +658,7 @@ function decisionGradeBypassesAcrossSources(
           : node.right;
         const otherSide = gradeSide === node.left ? node.right : node.left;
         if (
+          !isInternalExportCheck(sourceFile, node) &&
           !ts.isTypeOfExpression(gradeSide) &&
           !isAbsenceCheck(otherSide) &&
           !expressionCarriesGrade(filename, otherSide)
@@ -842,10 +902,10 @@ describe("decision-grade presentation", () => {
       const KNOWN = new Set(["APPROVE"]);
       const TONES = { APPROVE: "ok" };
       function hidden(value: string) { return KNOWN.has(value); }
-      function classify(packet: { verdict: string }) {
-        const ownerValue = packet.verdict;
+      function classify(packet: { decision_grade: string }) {
+        const ownerValue = packet.decision_grade;
         const grade = ownerValue;
-        const { verdict: destructuredOwnerValue } = packet;
+        const { decision_grade: destructuredOwnerValue } = packet;
         return [
           grade === "APPROVE",
           TONES[ownerValue],
@@ -858,6 +918,62 @@ describe("decision-grade presentation", () => {
     expect(decisionGradeBypasses(adversarialSource)).toHaveLength(4);
   });
 
+  it("tracks real grades even when the local alias is called verdict", () => {
+    for (const binding of [
+      "const verdict = packet.decision_grade",
+      "const { decision_grade: verdict } = packet",
+    ]) {
+      const fixture = [
+        "function render(packet: { decision_grade: string }, other: string) {",
+        binding + ";",
+        "return verdict === other;",
+        "}",
+      ].join("\n");
+      expect(decisionGradeBypasses(fixture)).toHaveLength(1);
+      expect(
+        decisionGradeBypasses(
+          fixture.replace("=== other", '=== "decision_admissible"'),
+        ),
+      ).toHaveLength(1);
+    }
+  });
+
+  it("limits opaque verdict comparisons to the scoped export reader", () => {
+    const source = fs.readFileSync(
+      path.join(dashboardSourceRoot, assessmentOwner),
+      "utf8",
+    );
+    const inspect = (text: string) =>
+      decisionGradeBypassesAcrossSources({ [assessmentOwner]: text });
+    expect(inspect(source)).toEqual([]);
+    expect(
+      inspect(
+        source.replace("internal_export_assessment_only", "another_scope"),
+      ),
+    ).toHaveLength(2);
+    expect(
+      inspect(
+        source.replace(
+          "decision_can_authorize_action !== false",
+          "decision_can_authorize_action !== true",
+        ),
+      ),
+    ).toHaveLength(2);
+    expect(
+      inspect(
+        source.replace(
+          'card.verdict === "APPROVE"',
+          'card.verdict === "decision_admissible"',
+        ),
+      ),
+    ).toHaveLength(1);
+    expect(
+      decisionGradeBypasses(
+        'function display(packet: { verdict: string }) { return packet.verdict === "APPROVE"; }',
+      ),
+    ).toHaveLength(1);
+  });
+
   it("catches decision-grade classification hidden behind an imported helper", () => {
     const findings = decisionGradeBypassesAcrossSources({
       "classify.ts": `
@@ -867,8 +983,8 @@ describe("decision-grade presentation", () => {
       `,
       "consumer.ts": `
         import { importedClassifier } from "./classify";
-        export function render(packet: { verdict: string }) {
-          return importedClassifier(packet.verdict);
+        export function render(packet: { decision_grade: string }) {
+          return importedClassifier(packet.decision_grade);
         }
       `,
     });
@@ -880,8 +996,8 @@ describe("decision-grade presentation", () => {
     const sources = {
       "features/consumer.ts": `
         import { importedClassifier } from "@/shared/lib/classify";
-        export function render(packet: { verdict: string }) {
-          return importedClassifier(packet.verdict);
+        export function render(packet: { decision_grade: string }) {
+          return importedClassifier(packet.decision_grade);
         }
       `,
       "shared/lib/classify.ts": `

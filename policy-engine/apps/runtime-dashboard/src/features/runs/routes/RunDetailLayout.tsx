@@ -46,6 +46,8 @@ import {
   parseRunDetailLegacySearchParams,
 } from "@/features/runs/domain/searchParams";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { GovernanceBlockerStatus } from "@/features/runs/components/GovernanceBlockerStatus";
+import { governanceBlockerStatusMessage } from "@/features/runs/domain/governanceStatusPresentation";
 import {
   cn,
   formatDate,
@@ -96,6 +98,7 @@ function formatScreenPercent(value: number | null | undefined) {
 
 function runDetailProvenance(
   summary: ReturnType<typeof useRunInspector>,
+  t: ReturnType<typeof useI18n>["t"],
 ): ProvenanceItem[] {
   const items: ProvenanceItem[] = [
     {
@@ -104,23 +107,21 @@ function runDetailProvenance(
       label: "Policy run",
     },
   ];
-  if (summary.blockerCount > 0) {
-    items.push({
-      id: "governance",
-      glyph: "blocker",
-      label: "Governance blocked",
-    });
-  } else {
-    items.push({
-      id: "governance",
-      glyph: "governance-pass",
-      label: "Governance pass",
-    });
-  }
+  items.push({
+    id: "governance",
+    glyph:
+      summary.governanceBlockerProjection.state === "blocked"
+        ? "blocker"
+        : "provenance",
+    label: governanceBlockerStatusMessage(
+      summary.governanceBlockerProjection,
+      t,
+    ),
+  });
   items.push({
     id: "reproducibility",
     glyph: "reproducibility",
-    label: "Replayable",
+    label: t("pages.runs.reproducibility"),
   });
   return items;
 }
@@ -578,9 +579,10 @@ function RunInspectorContent() {
   const blockerCountQuantity = untracedDecisionQuantity({
     point: summary.blockerCount,
     metricId: "governance_blocker_count",
-    label: t("pages.runs.blockers", {
-      count: formatNumber(summary.blockerCount),
-    }),
+    label: governanceBlockerStatusMessage(
+      summary.governanceBlockerProjection,
+      t,
+    ),
     unit: { code: "{blocker}", system: "ucum", display: "blockers" },
     time: { valid_at: screenDecisionTimestamp },
   });
@@ -650,6 +652,10 @@ function RunInspectorContent() {
                   <strong className="mt-2 block">
                     <Quantity value={blockerCountQuantity} variant="dense" />
                   </strong>
+                  <GovernanceBlockerStatus
+                    className="mt-2"
+                    projection={summary.governanceBlockerProjection}
+                  />
                 </div>
                 <details className="bg-surface/80 border-line rounded-2xl border p-3">
                   <summary className="text-muted cursor-pointer list-none text-xs tracking-wide uppercase">
@@ -696,7 +702,7 @@ function RunInspectorContent() {
                   <div>
                     <ProvenanceStrip
                       title={t("pages.runs.title")}
-                      items={runDetailProvenance(summary)}
+                      items={runDetailProvenance(summary, t)}
                       density="compact"
                     />
                     <h3>{t("pages.runs.detailTitle", { runId })}</h3>

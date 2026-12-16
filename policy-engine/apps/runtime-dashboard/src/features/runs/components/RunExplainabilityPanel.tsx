@@ -19,6 +19,7 @@ import {
 } from "@/shared/ui/compounds/ReasoningChainDisplay";
 import type { RunInspectorSummary } from "@/features/runs/context/RunInspectorContext";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { governanceBlockerStatusMessage } from "@/features/runs/domain/governanceStatusPresentation";
 import { BlockerCard } from "@/shared/ui/compounds/BlockerCard";
 import { Quantity } from "@/shared/ui/quantity";
 import { Card } from "@polisyos/atlas-ui";
@@ -42,7 +43,10 @@ function buildRecordedExplainabilityCard(summary: RunInspectorSummary) {
   };
 }
 
-function buildProvenanceSteps(summary: RunInspectorSummary): ProvenanceStep[] {
+function buildProvenanceSteps(
+  summary: RunInspectorSummary,
+  t: ReturnType<typeof useI18n>["t"],
+): ProvenanceStep[] {
   const steps: ProvenanceStep[] = [];
 
   if (summary.evidenceContext?.dataNeeds?.length) {
@@ -77,7 +81,10 @@ function buildProvenanceSteps(summary: RunInspectorSummary): ProvenanceStep[] {
 
   if (summary.governanceSummary) {
     steps.push({
-      detail: `${summary.governanceSummary.blocker} blockers, ${summary.governanceSummary.warning} warnings.`,
+      detail: governanceBlockerStatusMessage(
+        summary.governanceBlockerProjection,
+        t,
+      ),
       id: "governance-review",
       label: "Governance review",
       source: "diagnostic-summary",
@@ -141,19 +148,21 @@ function buildExplainabilityGovernance(
 ): ExplainabilityGovernance | undefined {
   const projection = summary.run?.policy_design_case_projection;
   const blockers = projection ? projection.closeout_truth.blockers : [];
+  const blockerProjection = summary.governanceBlockerProjection;
   if (
-    passes.length === 0 &&
-    summary.governanceIssues.length === 0 &&
-    blockers.length === 0
+    blockerProjection.blockerCount === null ||
+    blockerProjection.warningCount === null ||
+    (passes.length === 0 &&
+      summary.governanceIssues.length === 0 &&
+      blockers.length === 0)
   ) {
     return undefined;
   }
 
   return {
     blockers,
-    failed: summary.governanceSummary?.blocker ?? 0,
-    passed: 0,
-    warnings: summary.governanceSummary?.warning ?? 0,
+    failed: blockerProjection.blockerCount,
+    warnings: blockerProjection.warningCount,
   };
 }
 
@@ -208,8 +217,8 @@ export function RunExplainabilityPanel({
     [summary],
   );
   const provenanceSteps = useMemo(
-    () => buildProvenanceSteps(summary),
-    [summary],
+    () => buildProvenanceSteps(summary, t),
+    [summary, t],
   );
   const governancePasses = useMemo(
     () => buildGovernancePasses(summary),
@@ -240,7 +249,7 @@ export function RunExplainabilityPanel({
         <Quantity value={summary.decisionScore} variant="dense" />
       </div>
 
-      {!explainabilityCard && producerBlockers.length > 0 ? (
+      {(!explainabilityCard || !governance) && producerBlockers.length > 0 ? (
         <Card className="space-y-3 p-4">
           <p className="text-sm font-semibold">
             {t("pages.runs.report.blockers")}

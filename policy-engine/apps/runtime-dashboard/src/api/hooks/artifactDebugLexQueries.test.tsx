@@ -4,6 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useArtifactLineage } from "@/api/hooks/useArtifactLineage";
 import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
+import {
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "@/api/hooks/useArtifactReadScope";
 import { useArtifactSchema } from "@/api/hooks/useArtifactSchema";
 import { useCacheStatus } from "@/api/hooks/useCacheStatus";
 import {
@@ -20,6 +24,7 @@ import {
   createQueryHookHarness,
   createQueryHookWrapper,
 } from "@/test/queryHook";
+import { createAppRenderHarness } from "@/test/render";
 import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
 
 const runId = "R_core_api_001";
@@ -186,6 +191,19 @@ describe("artifact, debug, and lex query hooks", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps artifact reads disabled without a verified auth scope", () => {
+    const getSpy = mockRuntimeGetSuccess(artifactManifestPayload);
+    const harness = createQueryHookHarness();
+    const { result, unmount } = renderHook(() => useArtifactManifestHook(), {
+      wrapper: harness.wrapper,
+    });
+
+    expect(result.current.isPending).toBe(true);
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(getSpy).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it("loads artifact and cache resources through typed query keys", async () => {
     const scenarios = [
       {
@@ -235,7 +253,7 @@ describe("artifact, debug, and lex query hooks", () => {
     for (const scenario of scenarios) {
       const getSpy = mockRuntimeGetSuccess(scenario.payload);
       const { result, unmount } = renderHook(() => scenario.hook(), {
-        wrapper: createQueryHookWrapper(),
+        wrapper: createAppRenderHarness().baseWrapper,
       });
 
       await waitFor(() => {
@@ -271,7 +289,7 @@ describe("artifact, debug, and lex query hooks", () => {
     });
     const manifest = renderHook(
       () => useArtifactManifest(artifactId, { manifestProfileSha256: profile }),
-      { wrapper: createQueryHookWrapper() },
+      { wrapper: createAppRenderHarness().baseWrapper },
     );
     await waitFor(() => expect(manifest.result.current.isSuccess).toBe(true));
     expect(manifestSpy).toHaveBeenCalledWith(
@@ -299,7 +317,7 @@ describe("artifact, debug, and lex query hooks", () => {
           maxBytes: 512,
           manifestProfileSha256: profile,
         }),
-      { wrapper: createQueryHookWrapper() },
+      { wrapper: createAppRenderHarness().baseWrapper },
     );
     await waitFor(() => expect(content.result.current.isSuccess).toBe(true));
     expect(contentSpy).toHaveBeenCalledWith(
@@ -345,7 +363,7 @@ describe("artifact, debug, and lex query hooks", () => {
       mockRuntimeGetSuccess(payload);
       const result = renderHook(
         () => useArtifactContent(ref, { maxBytes: 512 }),
-        { wrapper: createQueryHookWrapper() },
+        { wrapper: createAppRenderHarness().baseWrapper },
       );
       await waitFor(() => expect(result.result.current.isError).toBe(true));
       expect(result.result.current.error?.message).toContain(
@@ -388,30 +406,52 @@ describe("artifact, debug, and lex query hooks", () => {
         error: undefined,
         response: new Response("{}", { status: 200 }),
       } as never);
-    const harness = createQueryHookHarness();
+    const harness = createAppRenderHarness();
     const { result } = renderHook(
       () => ({
+        owner: useArtifactReadScope(),
         profileA: useArtifactContent(refA, { maxBytes: 512 }),
         profileB: useArtifactContent(refB, { maxBytes: 512 }),
       }),
-      { wrapper: harness.wrapper },
+      { wrapper: harness.baseWrapper },
     );
 
     await waitFor(() => {
       expect(result.current.profileA.isSuccess).toBe(true);
       expect(result.current.profileB.isSuccess).toBe(true);
     });
-    expect(
-      harness.queryClient.getQueryData(queryKeys.artifactContent(refA, 512)),
-    ).toMatchObject({
+    const owner = result.current.owner;
+    expect(owner).not.toBeNull();
+    for (const ref of [refA, refB]) {
+      const prefix = queryKeys.artifactContent(ref, 512);
+      expect(
+        harness.queryClient.getQueryData(scopedArtifactReadKey(prefix, null)),
+      ).toBeUndefined();
+      expect(harness.queryClient.getQueryData(prefix)).toBeUndefined();
+    }
+    const profileAEntries = harness.queryClient.getQueryCache().findAll({
+      queryKey: scopedArtifactReadKey(
+        queryKeys.artifactContent(refA, 512),
+        owner,
+      ),
+      exact: true,
+    });
+    const profileBEntries = harness.queryClient.getQueryCache().findAll({
+      queryKey: scopedArtifactReadKey(
+        queryKeys.artifactContent(refB, 512),
+        owner,
+      ),
+      exact: true,
+    });
+    expect(profileAEntries).toHaveLength(1);
+    expect(profileAEntries[0]?.state.data).toMatchObject({
       artifact: {
         manifest_profile_sha256: profileA,
         preview: { verdict: "profile-a" },
       },
     });
-    expect(
-      harness.queryClient.getQueryData(queryKeys.artifactContent(refB, 512)),
-    ).toMatchObject({
+    expect(profileBEntries).toHaveLength(1);
+    expect(profileBEntries[0]?.state.data).toMatchObject({
       artifact: {
         manifest_profile_sha256: profileB,
         preview: { verdict: "profile-b" },
@@ -457,7 +497,7 @@ describe("artifact, debug, and lex query hooks", () => {
     mockRuntimeGetSuccess(artifactContentPayload);
     const { result } = renderHook(
       () => useArtifactContent(ref, { maxBytes: 512 }),
-      { wrapper: createQueryHookWrapper() },
+      { wrapper: createAppRenderHarness().baseWrapper },
     );
 
     await waitFor(() => expect(result.current.isError).toBe(true));
@@ -560,7 +600,7 @@ describe("artifact, debug, and lex query hooks", () => {
     for (const scenario of scenarios) {
       const getSpy = mockRuntimeGetSuccess(scenario.payload);
       const { result, unmount } = renderHook(() => scenario.hook(), {
-        wrapper: createQueryHookWrapper(),
+        wrapper: createAppRenderHarness().baseWrapper,
       });
 
       await waitFor(() => {

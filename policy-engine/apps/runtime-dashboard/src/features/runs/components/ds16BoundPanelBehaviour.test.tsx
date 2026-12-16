@@ -715,7 +715,11 @@ describe("DS16-C05 bound panel behaviour", () => {
     const panel = within(
       await screen.findByTestId("stress-scenario-diagnostics"),
     );
-    expect(panel.getByText("Level 5 scenario pass fraction")).toBeVisible();
+    expect(
+      panel.getByText(
+        "Share of Level 5 scenarios that meet the stated criteria",
+      ),
+    ).toBeVisible();
     expect(panel.getByText(R6_STRESS_SCENARIOS.score_reason)).toBeVisible();
     expect(
       panel.getByTestId("stress-scenario-pass-fraction"),

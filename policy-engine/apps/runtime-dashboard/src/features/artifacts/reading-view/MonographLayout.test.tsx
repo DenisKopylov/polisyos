@@ -764,6 +764,134 @@ describe("Decision packet coverage and replay", () => {
     }
   });
 
+  it("keeps missing expert-review fields unestablished", () => {
+    renderPacket({
+      legal_verification: {
+        ...packetPreview.legal_verification,
+        needs_expert_review: undefined,
+      },
+      policy_answer: {
+        ...packetPreview.policy_answer,
+        needs_expert_review: undefined,
+      },
+    });
+
+    expect(
+      screen.getAllByText(
+        "This preview does not establish whether expert review is required.",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("reports explicit absence of an expert-review requirement without inferring clearance", () => {
+    renderPacket({
+      legal_verification: {
+        ...packetPreview.legal_verification,
+        needs_expert_review: false,
+      },
+      policy_answer: {
+        ...packetPreview.policy_answer,
+        needs_expert_review: false,
+      },
+    });
+
+    expect(
+      screen.getAllByText(
+        "The available packet fields do not indicate that expert review is required.",
+      ),
+    ).toHaveLength(2);
+    expect(
+      screen.queryByText(/clear-to-act status is established/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("describes verification counts as report contents and preserves their legal limit", () => {
+    renderPacket({
+      legal_verification: {
+        verification_cycles_completed: 1,
+        verified_claim_count: 2,
+      },
+    });
+
+    expect(
+      screen.getByText(
+        "2 verified claims recorded in the legal verification report. 1 review cycle completed according to that report.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "Any counts shown here describe the verification report included in this packet. They do not establish that a cited provision authorizes this actor to take the intervention during the relevant period.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/grounds 2 verified claims|legal spine/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      legal_verification: { verified_claim_count: 1 },
+      expected:
+        "1 verified claim recorded in the legal verification report. The completed review-cycle count is not established.",
+    },
+    {
+      legal_verification: { verification_cycles_completed: 1 },
+      expected:
+        "1 review cycle recorded as completed in the legal verification report. The verified-claim count is not established.",
+    },
+  ])(
+    "keeps a partial legal verification count scoped",
+    ({ legal_verification, expected }) => {
+      renderPacket({ legal_verification });
+      expect(screen.getByText(expected)).toBeVisible();
+    },
+  );
+
+  it("does not invent zero counts when legal verification counts are absent or malformed", () => {
+    renderPacket({
+      legal_verification: {
+        verification_cycles_completed: -1,
+        verified_claim_count: "unknown",
+      },
+    });
+
+    expect(
+      screen.getByText(
+        "Verified-claim and completed review-cycle counts are not established in the available legal verification report.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(
+        /verified claims recorded in the legal verification report/i,
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/completed review cycle/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("counts only populated intervention-to-law references and shows the map limit", () => {
+    renderPacket({
+      intervention_legal_basis_map: {
+        empty_entry: [],
+        invalid_entry: "Article 2",
+        mapped_entry: ["Article 1"],
+      },
+    });
+
+    expect(
+      screen.getByText(
+        "Interventions linked to cited legal-basis entries · 1.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("Mapped Entry — Article 1")).toBeVisible();
+    expect(
+      screen.getByText(
+        "The preview shows at most four entries and up to three references for each. These references help reviewers locate cited law. They do not establish whether a provision applies to this actor, action, or period.",
+      ),
+    ).toBeVisible();
+  });
+
   it.each([undefined, {}, { readiness: "ready" }, { readiness: 1 }])(
     "does not derive replay readiness from malformed or omitted declaration %j",
     (replay) => {

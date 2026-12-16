@@ -48,7 +48,9 @@ export function EmailSummary({ summary }: EmailSummaryProps) {
           <EmailRow label={safeSummary.keyQuantity.label}>
             {safeSummary.keyQuantity.value} {safeSummary.keyQuantity.unit}
           </EmailRow>
-          <EmailRow label="Trust status">{safeSummary.trustStatus}</EmailRow>
+          <EmailRow label="Evidence trace status">
+            {safeSummary.trustStatus}
+          </EmailRow>
           <EmailRow label="State">{safeSummary.state}</EmailRow>
           <EmailRow label="Temporal scope">
             {formatTemporalScope(safeSummary.temporalScope)}
@@ -74,7 +76,7 @@ export function renderEmailPlainText(summary: PublicShareSummary) {
     `PolicyOS Runtime: ${safeSummary.title}`,
     safeSummary.summary ?? safeSummary.subtitle ?? "",
     `${safeSummary.keyQuantity.label}: ${safeSummary.keyQuantity.value} ${safeSummary.keyQuantity.unit ?? ""}`.trim(),
-    `Trust status: ${safeSummary.trustStatus}`,
+    `Evidence trace status: ${safeSummary.trustStatus}`,
     `State: ${safeSummary.state}`,
     `Temporal scope: ${formatTemporalScope(safeSummary.temporalScope)}`,
     `Epoch & validity: ${formatEpochSemantics(safeSummary.epochSemantics)}`,

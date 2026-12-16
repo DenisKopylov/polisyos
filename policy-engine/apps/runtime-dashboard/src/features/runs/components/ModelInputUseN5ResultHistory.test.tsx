@@ -298,7 +298,9 @@ describe("ModelInputUseN5ResultHistory", () => {
     ).toHaveTextContent(/unknown/i);
     expect(
       within(currentRow).getByTestId("model-input-use-scope"),
-    ).toHaveTextContent("Candidate-only N5 evidence");
+    ).toHaveTextContent(
+      "Simulation evidence from a candidate run only (N5). It does not establish admission or publication authority.",
+    );
     expect(
       within(currentRow).getByTestId("model-input-use-units-not-supplied"),
     ).toHaveTextContent("Output units are not supplied by this result.");
@@ -325,7 +327,7 @@ describe("ModelInputUseN5ResultHistory", () => {
       current.original_result_ref?.artifact_id ?? "missing-original-result",
     );
     fireEvent.click(
-      within(currentRow).getByText("Saved N5 result body (candidate-only)"),
+      within(currentRow).getByText("Saved candidate simulation result (N5)"),
     );
     const currentBody = await within(currentRow).findByTestId(
       "model-input-use-result-body",
@@ -372,7 +374,7 @@ describe("ModelInputUseN5ResultHistory", () => {
       retained.current_use_decision_ref?.artifact_id ?? "missing-current-use",
     );
     fireEvent.click(
-      within(retainedRow).getByText("Saved N5 result body (candidate-only)"),
+      within(retainedRow).getByText("Saved candidate simulation result (N5)"),
     );
     const retainedBody = await within(retainedRow).findByTestId(
       "model-input-use-result-body",

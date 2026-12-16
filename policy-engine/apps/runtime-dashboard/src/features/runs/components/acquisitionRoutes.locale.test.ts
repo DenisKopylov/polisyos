@@ -63,7 +63,7 @@ describe("DS15 acquisition surface locale contract", () => {
       ).toContain("{scored}/{total}");
       expect(
         catalog.pages.cycleBoard.acquisition.backlog.legacySourceNotice,
-      ).toMatch(/legacy v1|спадков/iu);
+      ).toMatch(/legacy v1|старого формату v1/iu);
       expect(
         catalog.pages.cycleBoard.acquisition.backlog.legacyScoreUnestablished,
       ).toMatch(/unavailable|недоступн/iu);

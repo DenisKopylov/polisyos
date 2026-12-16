@@ -12,7 +12,6 @@ import {
 } from "@/test/runtimeApi";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import { TrustInspector } from "@/shared/ui/trust-view";
-import { unknownTrustViewStatusButton } from "@/test/trustViewQueries";
 import {
   lineageBatchFixture,
   profileBoundLineageGraphFixture,
@@ -210,14 +209,18 @@ describe("run overview profile lineage admission", () => {
       ),
     ).toMatchObject({ profileBindingGeneration: 1 });
 
-    const statusButton = unknownTrustViewStatusButton();
+    const statusButton = within(
+      screen.getByRole("group", {
+        name: "Evidence details",
+      }),
+    ).getByRole("button", { name: "Unknown" });
     await user.click(statusButton);
     expect(
       await screen.findByTestId("trust-inspector-profile-context"),
     ).toBeVisible();
     expect(
       within(
-        screen.getByRole("dialog", { name: "Trust inspector" }),
+        screen.getByRole("dialog", { name: "Evidence details" }),
       ).getByLabelText("Unknown", { exact: true }),
     ).toBeVisible();
     expect(
@@ -446,14 +449,18 @@ describe("run overview profile lineage admission", () => {
       "data-profile-binding-status",
       "verified",
     );
-    const statusButton = unknownTrustViewStatusButton();
+    const statusButton = within(
+      screen.getByRole("group", {
+        name: "Evidence details",
+      }),
+    ).getByRole("button", { name: "Unknown" });
     await user.click(statusButton);
     expect(
       await screen.findByTestId("trust-inspector-profile-context"),
     ).toBeVisible();
     expect(
       within(
-        screen.getByRole("dialog", { name: "Trust inspector" }),
+        screen.getByRole("dialog", { name: "Evidence details" }),
       ).getByLabelText("Unknown", { exact: true }),
     ).toBeVisible();
     expect(

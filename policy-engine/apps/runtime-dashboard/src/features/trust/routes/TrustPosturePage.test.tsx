@@ -14,7 +14,13 @@ const artifactBytes = readFileSync(
   resolve(process.cwd(), "public/atlas/trust-claim-posture.v1.json"),
 );
 const artifactValue = JSON.parse(artifactBytes.toString("utf8")) as {
-  claims: Array<{ effective_state: string; subject: string | null }>;
+  claims: Array<{
+    claim_id: string;
+    effective_state: string;
+    subject: string | null;
+    blocker_codes: string[];
+    audiences: string[];
+  }>;
   register_as_of: string;
 };
 const identityDocument = readFileSync(
@@ -94,10 +100,9 @@ describe("TrustPosturePage", () => {
         view.container.querySelectorAll("[data-trust-claim-row]").length,
       ).toBeGreaterThan(0),
     );
-    expect(screen.getByRole("button", { name: "Public" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    expect(
+      screen.getByRole("button", { name: "Public summary" }),
+    ).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getByTestId("time-semantics-payload-as-of"),
     ).toHaveTextContent(artifactValue.register_as_of);
@@ -126,15 +131,38 @@ describe("TrustPosturePage", () => {
     expect(
       systemIdentityRow?.querySelector("[data-trust-effective-state]"),
     ).toHaveTextContent(selectedSystemIdentity!.effective_state);
+    expect(systemIdentityRow).toHaveTextContent("PolicyOS role and limits");
+    expect(systemIdentityRow).toHaveTextContent("Claim ID");
+    expect(systemIdentityRow).toHaveTextContent("Intended audiences");
+    expect(systemIdentityRow).toHaveTextContent("Public");
+    expect(systemIdentityRow).toHaveTextContent("Reviewer");
+    expect(systemIdentityRow).toHaveTextContent("Technical details");
+    expect(screen.getByTestId("trust-basis-currentness")).toHaveTextContent(
+      /current version of the basis has not been established/i,
+    );
+    expect(screen.getByTestId("trust-basis-currentness")).toHaveTextContent(
+      "epoch_projection_not_established",
+    );
+    const claimWithReason = artifactValue.claims.find(
+      (claim) => claim.blocker_codes.length > 0,
+    );
+    expect(claimWithReason).toBeDefined();
+    const reasonRow = view.container.querySelector(
+      `[data-claim-id="${claimWithReason!.claim_id}"]`,
+    );
+    expect(reasonRow).toHaveTextContent("Reasons for this state");
+    expect(reasonRow?.querySelector("[data-trust-blocker]")).toHaveTextContent(
+      claimWithReason!.blocker_codes[0]!,
+    );
     expect(
       view.container.querySelectorAll("[data-trust-evidence-detail]"),
     ).toHaveLength(0);
-    const levels = screen.getByRole("group", { name: "Posture detail" });
+    const levels = screen.getByRole("group", { name: "Evidence detail" });
     expect(within(levels).getAllByRole("button")).toHaveLength(2);
     expect(within(levels).queryByRole("button", { name: "Expert" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Posture detail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reviewer details" }));
     expect(
-      screen.getByRole("button", { name: "Posture detail" }),
+      screen.getByRole("button", { name: "Reviewer details" }),
     ).toHaveAttribute("aria-pressed", "true");
     const claimBearingAfter = [
       ...view.container.querySelectorAll("[data-trust-claim-bearing]"),

@@ -209,11 +209,11 @@
     },
     "admissionRecovery": {
       "continuation": {
-        "checkpointUnavailable": "The job is paused. Runtime could not verify its selected checkpoint, so resume is unavailable.",
+        "checkpointUnavailable": "The job is paused. Runtime could not confirm its selected checkpoint, so it cannot resume.",
         "requestPause": "Pause after the current candidate calculation",
-        "pauseRequested": "Pause requested. The job is running until its selected N5 checkpoint is confirmed.",
+        "pauseRequested": "Pause requested. The job will continue until the selected simulation checkpoint (N5) is confirmed.",
         "pausedAfterN5": "Paused after the candidate calculation. This run is incomplete.",
-        "selectedCheckpoint": "Selected N5 checkpoint",
+        "selectedCheckpoint": "Selected simulation checkpoint (N5)",
         "resumeSameRun": "Resume this run from the selected checkpoint"
       },
       "title": "Launch recovery",
@@ -334,7 +334,7 @@
       "degradedPolling": "Live updates degraded. Polling fallback enabled.",
       "unknownStatus": "unknown status"
     },
-    "eyebrow": "PolisyOS Runtime",
+    "eyebrow": "PolicyOS Runtime",
     "title": "Atlas",
     "subtitle": "Control room for runtime, evidence, and governance",
     "atlasAnalystSubtitle": "Editorial analyst shell for command, evidence, and decision work.",
@@ -690,7 +690,7 @@
       "newScenario": "Net-new scenario",
       "selectedProfileSummary": "Selected profile summary",
       "recentLaunches": "Recent launches",
-      "noLaunchReceipts": "Launch receipts will appear here after a successful submission.",
+      "noLaunchReceipts": "Recent launches will appear here after a successful submission.",
       "addOutput": "Add output",
       "addConstraint": "Add constraint",
       "steps": {
@@ -750,7 +750,7 @@
       "boundaryBody": "The Cycle Board panel stopped rendering. The confidence-ledger panel remains independently available.",
       "coverageGap": "Known-row coverage gap",
       "movementGap": "Acquisition movement gap",
-      "historicalDs4": "Historical DS4 component disposition",
+      "historicalDs4": "Earlier-cycle component disposition (DS4)",
       "historicalAvailability": "Historical environment-relative producer availability",
       "sources": "Board source ledger",
       "rows": "Known design problems",
@@ -765,7 +765,7 @@
         "notEstablished": "Not established",
         "reported": "Stored report. Source verification not established.",
         "ownerReadings": {
-          "routed": "Routed to G5",
+          "routed": "Sent to the next stage",
           "grounded_result": "Grounded result",
           "grounded_abstention": "Grounded abstention",
           "unchanged_blocker": "Unchanged blocker",
@@ -791,10 +791,10 @@
           "campaign_measurement_not_established": "Measurement is unavailable for the bound campaign.",
           "local_owner_history_unavailable": "The pinned native input is unavailable or incompatible.",
           "grounding_effort_thread_cpu_nanoseconds": "Newly admitted operations per nanosecond of grounding thread CPU time.",
-          "g1_probe_scope_only": "Recall is computed from known and missed seeds recorded in the saved G1 report. The link to the current campaign is unknown. Independent verification of the source is unconfirmed.",
-          "g1_probe_miss": "The saved G1 report records a missed known seed. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
-          "g1_probe_stale": "The saved G1 report records an index freshness failure. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
-          "g1_probe_miss_and_stale": "The saved G1 report records a missed known seed and an index freshness failure. Current index freshness, the source, and the link to the campaign have no independent confirmation.",
+          "g1_probe_scope_only": "Recall is calculated from known and missed seeds in the saved G1 search report. Its link to the current campaign is unknown, and the source has not been independently verified.",
+          "g1_probe_miss": "The saved G1 search report records a missed known seed. Current index freshness, the source, and the campaign link are not independently confirmed.",
+          "g1_probe_stale": "The saved G1 search report records an index freshness failure. Current index freshness, the source, and the campaign link are not independently confirmed.",
+          "g1_probe_miss_and_stale": "The saved G1 search report records a missed known seed and an index freshness failure. Current index freshness, the source, and the campaign link are not independently confirmed.",
           "g1_probe_invalid": "The saved G1 search probe could not be verified."
         },
         "uncertaintyMessages": {
@@ -810,7 +810,7 @@
         }
       },
       "confidenceLedger": {
-        "loadErrorTitle": "Confidence-ledger risk spend unavailable",
+        "loadErrorTitle": "Statistical risk budget details unavailable",
         "loadErrorBody": "The protected owner projection could not be loaded. No board or run state is used as a substitute.",
         "boundaryTitle": "Confidence-ledger panel failed",
         "boundaryBody": "The confidence-ledger panel stopped rendering. The Cycle Board remains independently available.",
@@ -844,7 +844,7 @@
         },
         "evaluationBlocked": {
           "title": "Confidence-ledger evaluation not established",
-          "body": "The protected packet preflight did not produce an exact receipt. No packet values or download are exposed."
+          "body": "The protected packet preflight did not produce the required verification record. No packet values are shown, and the packet cannot be downloaded."
         },
         "positiveEmpty": {
           "title": "Positive promotion certificates",
@@ -853,7 +853,7 @@
         },
         "sections": {
           "actualRows": "Actual refusals, then acquisitions",
-          "riskAccounting": "Scope-local confidence-risk accounting",
+          "riskAccounting": "Statistical risk is tracked separately for each review scope",
           "denominators": "Instrument and certificate-route denominators",
           "positiveRegister": "Positive certificate register",
           "goodEventSourceReplay": "Good event, source, and replay identities",
@@ -915,8 +915,8 @@
           "title": "Interim residual ordering — ranking only, not VOI",
           "zeroScoreBasis": "Among rows with established scores: {scoreCount, plural, one {{scoreCount} of {total, plural, one {{total} ranking score} other {{total} ranking scores}} is 0.0} other {{scoreCount} of {total, plural, one {{total} ranking score} other {{total} ranking scores}} are 0.0}}; {confidenceCount, plural, one {{confidenceCount} of {total, plural, one {{total} binding-confidence value} other {{total} binding-confidence values}} is 0.0} other {{confidenceCount} of {total, plural, one {{total} binding-confidence value} other {{total} binding-confidence values}} are 0.0}}.",
           "scoreCoverage": "Reported ranking scores established: {scored}/{total}; not established: {unavailable}.",
-          "legacySourceNotice": "Showing the legacy v1 descriptive ranking because this catalog has no matching batch publication/currentness receipt for typed v2. Ranking scores and binding confidence are not established.",
-          "legacyScoreUnestablished": "Legacy v1 score unavailable: no matching v2 batch receipt.",
+          "legacySourceNotice": "Showing the descriptive ranking from legacy v1. This catalog has no matching record that establishes publication or currentness for typed v2. Ranking scores and binding confidence are not established.",
+          "legacyScoreUnestablished": "Legacy v1 score unavailable: no matching v2 batch record.",
           "emptyQueue": "No acquisition residual rows are in this queue.",
           "tiedScoreGroups": "{tiedGroupCount, plural, one {There is # equal-score group among reported rows.} other {There are # equal-score groups among reported rows.}}",
           "noGradient": "No distinct score values among reported rows. VOI is not established.",
@@ -1011,14 +1011,14 @@
           },
           "priorPaidInput": {
             "title": "Prior paid input · admission only",
-            "disclosure": "This route identifies a previously completed paid provider attempt. It requests a separate current review to re-admit that exact input; it does not request a new provider purchase. This route does not itself grant current action authority, claim an N5 result, or permit publication.",
+            "disclosure": "This path refers to an earlier paid provider attempt. A separate current review is needed before that exact input can be used again. This does not request another provider purchase. The path does not grant authority to act or publish, and it does not establish that a simulation result (N5) exists.",
             "originalAction": "Original paid action job",
             "refs": {
               "attempt": "Provider attempt",
-              "executingPhase": "Executing phase receipt",
-              "terminal": "Terminal route receipt",
-              "deferral": "Deferral receipt",
-              "negativeReceipt": "Negative epoch receipt",
+              "executingPhase": "Execution phase record",
+              "terminal": "Final route record",
+              "deferral": "Deferral record",
+              "negativeReceipt": "Negative epoch record",
               "preparedEpoch": "Prepared epoch",
               "ownerProfile": "Owner-declared cost profile"
             }
@@ -1178,7 +1178,7 @@
         "artifactStatus": "Artifact status: {status}",
         "childProfileStatus": "Child-profile status: {status}",
         "currentnessStatus": "Currentness: {status}",
-        "n4SourceStatus": "N4 source status: {status}",
+        "n4SourceStatus": "Input source status (N4): {status}",
         "cycleHistoryTitle": "Persisted cycle history",
         "cycleHistoryStatus": "Cycle history status: {status}",
         "cycleHistoryLimitation": "Cycle history limitation: {reason}",
@@ -1188,21 +1188,21 @@
         "jointParentTitle": "Parent joint candidate assessment",
         "jointParentAuthority": "Parent joint observations are candidate simulations. Policy composition, source currentness and publication authority are not established.",
         "jointParentStatus": "Parent assessment status: {status}",
-        "jointParentValue": "N8 status: {status}; decision grade: {grade}",
+        "jointParentValue": "Value-gate result (N8): {status}. Decision grade: {grade}",
         "jointParentSelection": "Parent selection: {status}; source candidates: {relationship}",
         "jointParentAuthoredComposition": "Selected relationship: {selected}; composition: {composition}; child refinement: {refinement}",
-        "jointParentSourceAtoms": "Original N4 source atoms: {atoms}",
-        "jointParentDerivedAtoms": "Materialized N5 component atoms: {atoms}",
+        "jointParentSourceAtoms": "Original source atoms (N4): {atoms}",
+        "jointParentDerivedAtoms": "Derived simulation component atoms (N5): {atoms}",
         "jointParentAuthoredRelation": "Candidate composition relation: {ref}",
         "jointParentAuthoredRequest": "Original authorized composition request: {ref}",
         "v4InteractionClassificationUnsupported": "The interaction classification in this historical result is unsupported.",
         "jointParentInteraction": "Interaction: {classification}; basis: {basis}; sampling: {sampling}",
         "jointParentOrders": "Checked interaction orders: {orders}",
         "jointParentResidual": "Higher-order residual for {outcome}, step {step}: {value}",
-        "ownerJoinStatus": "N5 owner join: {status}",
-        "observationsTitle": "N5 observations",
-        "observationsEmpty": "No persisted N5 observations are present in this record.",
-        "resultBodyTitle": "Persisted N5 result",
+        "ownerJoinStatus": "Simulation owner-link status (N5): {status}",
+        "observationsTitle": "Simulation observations (N5)",
+        "observationsEmpty": "No simulation observations (N5) are saved in this record.",
+        "resultBodyTitle": "Saved simulation result (N5)",
         "resultCandidate": "Candidate simulation values only; publication and empirical authority are not established.",
         "horizon": "Horizon: {start}–{end}, step {step}",
         "trajectory": "Trajectory: {scope}",
@@ -1213,7 +1213,7 @@
         "outcomeUnitsNotEstablished": "Outcome units are not established.",
         "modelDeclaration": "Declared candidate model: {ref}",
         "effect": "Effect on {name}: {value}",
-        "bodyUnavailable": "The numerical result is unavailable or did not pass verification.",
+        "bodyUnavailable": "The numerical result is unavailable or failed verification.",
         "profileBindingsTitle": "Historical child-profile bindings",
         "unavailable": "Generic cycle observations are withheld: {reason}.",
         "refused": "Generic cycle projection withheld: {reason}"
@@ -1230,14 +1230,14 @@
         "selectionNotEstablished": "Selection is not established for this result version.",
         "frontier": "Model-input use selection: {status} (revision {revision}); source currentness is not established.",
         "actionStatus": "Action status: {status}.",
-        "provenance": "N5 provenance: {provenance}.",
+        "provenance": "Simulation provenance (N5): {provenance}.",
         "basisComparison": "Basis comparison: {result}; predicate: {provenance}.",
         "resultStatus": "Result status: {status}.",
         "currentness": "Source currentness: {status}.",
-        "candidateScope": "Candidate-only N5 evidence. No observed admission or publication authority is granted.",
+        "candidateScope": "Simulation evidence from a candidate run only (N5). It does not establish admission or publication authority.",
         "resultUnitNotSupplied": "Output units are not supplied by this result.",
         "references": "Action and result references",
-        "resultBody": "Saved N5 result body (candidate-only)",
+        "resultBody": "Saved candidate simulation result (N5)",
         "resultUnavailable": "Result details are unavailable for action {actionJobId} (discovery status: {jobState})."
       },
       "predictiveCalibration": {
@@ -1246,7 +1246,7 @@
         "authority": "Observed forecast coverage only. Issuer, source time, population, and counterfactual credibility remain not established. This is not a policy recommendation.",
         "observedCoverage": "Observed covered intervals",
         "coverageCount": "{numerator} / {denominator}",
-        "s10Status": "S10 calibration projection",
+        "s10Status": "Calibration projection status (S10)",
         "authorityScope": "Authority scope",
         "observedRate": "Observed hit rate",
         "forecastTier": "Forecast tier",
@@ -1307,17 +1307,17 @@
         "candidateHistoryBasis": "Basis provenance: current {current}; selected {selected}.",
         "candidateHistoryFrontier": "Evaluation frontier: {status} (revision {revision}); deployment currentness is not established.",
         "candidateHistoryComparison": "Basis comparison: {result}; predicate: {provenance}.",
-        "candidateHistoryProvenance": "N5 provenance: {provenance}.",
+        "candidateHistoryProvenance": "Simulation provenance (N5): {provenance}.",
         "candidateHistoryCheap": "Fresh candidate reaction: grounding {grounding}; value {value}; next action {action}.",
         "candidateHistoryScope": "Candidate source continuation only; no observed admission or publication authority.",
-        "candidateHistorySimulation": "N5 status: {status}",
+        "candidateHistorySimulation": "Simulation status (N5): {status}",
         "candidateCurrentTitle": "Current candidate-basis view",
         "candidateCurrentScope": "Candidate-only fold observation. Deployment currentness and publication authority are not established.",
         "candidateCurrentUnavailable": "Current candidate-basis view is unavailable: {issues}",
         "candidateCurrentHash": "Owner-replayed generation snapshot: {hash}",
         "occurrenceBasis": "Selected candidate basis: cycle {cycle}, {hash} ({status})",
-        "occurrenceHistorical": "Historical state: front {front}; N9 {certified}; value {status} ({grade}); {ref}",
-        "occurrenceCurrent": "On selected candidate basis: value {status} ({grade}); N9 {certified}; {ref}",
+        "occurrenceHistorical": "Historical state: frontier {front}. N9 promotion status: {certified}. Value: {status} ({grade}). {ref}",
+        "occurrenceCurrent": "Selected candidate: value {status} ({grade}). N9 promotion status: {certified}. {ref}",
         "attemptHistoryTitle": "Recorded candidate attempts",
         "attemptHistoryScope": "These are recorded local refusals, not execution reservations. Referenced numerical results are not independently verified by this view.",
         "attemptSubject": "Candidate {candidate}, cycle {cycle}: local {stage} refusal",
@@ -1332,11 +1332,11 @@
         "modelInputContinuationScope": "A persisted candidate observation from a completed continuation; it does not grant a current execution or publication right.",
         "modelInputContinuationBoundary": "Authority purpose: {purpose}; currentness: {currentness}; publication authority: {publication}.",
         "modelInputContinuationSimulation": "Recorded simulation status: {status}",
-        "modelInputContinuationN6Deferred": "N6 deferred the calculation because the remaining budget could not cover N5. No numerical result was produced for this continuation.",
+        "modelInputContinuationN6Deferred": "The generation cycle (N6) deferred the calculation because the remaining budget was not enough for simulation (N5). No numerical result was produced.",
         "modelInputContinuationLimitations": "Recorded limitations:",
         "modelInputContinuationBlockers": "Simulation authority blockers:",
         "modelInputContinuationNoBlockers": "No simulation authority blockers were recorded. This does not grant publication authority.",
-        "modelInputContinuationResultRef": "Selected N5 result: {ref}",
+        "modelInputContinuationResultRef": "Selected simulation result (N5): {ref}",
         "title": "Conditional simulation",
         "authority": "Candidate scenario evidence. Publication authority is not established.",
         "refused": "Simulation observation is unavailable for this run.",
@@ -1347,12 +1347,12 @@
         "unitStatus": "Units: {status}",
         "timeStatus": "Time: {status}",
         "samplingStatus": "Sampling uncertainty: {status}",
-        "capacityStop": "Standard N5 invocation capacity stopped this traversal; physical need for the pending child is not established.",
+        "capacityStop": "The traversal stopped at the standard N5 simulation-call limit. It is not known whether the pending step requires more computation.",
         "checkpointTitle": "Recursive computation checkpoint",
         "checkpointBody": "Partial computation. Root outcome remains pending.",
         "frontier": "Pending frontier: {refs}",
         "completed": "Completed child computations: {refs}",
-        "rootN9": "Root N9: {status}",
+        "rootN9": "Root promotion status (N9): {status}",
         "checkpointRefused": "Recursive checkpoint is unavailable.",
         "acquisitionHistoryTitle": "Acquisition and continuation history",
         "acquisitionHistoryAuthority": "Persisted acquisition and continuation history only. Currentness and publication authority are not established.",
@@ -1387,8 +1387,8 @@
         "acquisitionOutcomeRevision": "Acquired outcome baseline: {slot}. The intervention target is unchanged; the dependent candidate evaluation uses the new outcome basis.",
         "acquisitionHistoryLimited": "Lineage metadata is missing or legacy; this history remains limited.",
         "acquisitionOriginUnlinked": "not linked in this record",
-        "acquisitionReceipt": "Route receipt: {ref}",
-        "acquisitionReentryReceipt": "Re-entry receipt: {ref}"
+        "acquisitionReceipt": "Route record: {ref}",
+        "acquisitionReentryReceipt": "Re-entry record: {ref}"
       },
       "detailTitle": "Run {runId}",
       "tabErrorTitle": "Run tab failed to render",
@@ -1522,9 +1522,9 @@
           "effectSizeComparison": "Effect Size Comparison",
           "noEffectEstimates": "No effect estimates available for comparison.",
           "governanceComparison": "Governance Comparison",
-          "noGovernancePasses": "No governance passes to compare.",
-          "passColumn": "Pass",
-          "unchangedPasses": "{count, plural, one {# unchanged pass} other {# unchanged passes}}"
+          "noGovernancePasses": "No governance checks are available to compare.",
+          "passColumn": "Check",
+          "unchangedPasses": "{count, plural, one {# unchanged check} other {# unchanged checks}}"
         }
       },
       "policyDiff": {
@@ -1770,7 +1770,7 @@
         "humanDecision": {
           "machineExport": "Human decision MACHINE",
           "unavailableTitle": "Human decision unavailable",
-          "unavailableBody": "The live gate could not be resolved. No action is available.",
+          "unavailableBody": "The current human-decision check could not be completed. No action is available.",
           "notEstablished": "not established",
           "submission": {
             "created": "The human-decision record was created. The record itself does not grant current action authority.",
@@ -1784,7 +1784,7 @@
           },
           "gate": {
             "eyebrow": "Human decision integrity",
-            "title": "Pre-action delegation gate",
+            "title": "Required human decision before action",
             "contractRightsAria": "Delegation contract and rights",
             "contractRightsTitle": "Delegation contract and five rights",
             "contract": "Contract",
@@ -1826,8 +1826,8 @@
             "decidableUntil": "Decidable until",
             "mandateValidUntil": "Mandate valid until",
             "currentnessRevalidated": "The server revalidates the exact intersection of every signed deadline immediately before action.",
-            "reasonsAria": "Gate reasons",
-            "reasonsTitle": "Gate reasons",
+            "reasonsAria": "Reasons no action is available",
+            "reasonsTitle": "Why action is unavailable",
             "appeal": "Appeal here",
             "actionsAria": "Human decision actions",
             "actionsTitle": "Accountable action",
@@ -1961,9 +1961,9 @@
         "sensitivity": "Sensitivity",
         "placeboTest": "Placebo test",
         "bounds": "Bounds",
-        "pass": "Pass",
+        "pass": "Test passed",
         "fail": "Fail",
-        "passedSuffix": "passed,",
+        "passedSuffix": "checks passed,",
         "failedSuffix": "failed",
         "blockers": "Blockers",
         "recommendedActions": "Recommended actions",
@@ -1999,7 +1999,7 @@
         "agents": "Agent attempts, retrieval telemetry, evaluator signals, and prompt traces.",
         "debug": "Timeline, node debug, and aggregated runtime errors for operator investigation."
       },
-      "explainabilitySubtitle": "Decision transparency and trust signals",
+      "explainabilitySubtitle": "Decision transparency and confidence indicators",
       "governanceEmptyTitle": "Governance data unavailable",
       "governanceEmptyBody": "No governance payload was returned for this run.",
       "evidenceLoading": "Loading evidence context...",
@@ -2103,7 +2103,7 @@
       "clearContext": "Clear context",
       "sourceProfiles": "Source profiles",
       "sourceAtlasEyebrow": "Source Atlas",
-      "sourceAtlasTitle": "Connector health, freshness, and trust coverage",
+      "sourceAtlasTitle": "Connectors, source freshness, and evidence gaps",
       "sourceAtlasBody": "Track loaded connectors, curated profiles, freshness, and unresolved source gaps before opening deep review.",
       "totalProfiles": "{count, plural, one {{count} total curated profile} other {{count} total curated profiles}}",
       "connectors": "Connectors",
@@ -2175,6 +2175,20 @@
       }
     },
     "artifacts": {
+      "monograph": {
+        "reviewRequired": "The packet requires expert review. Complete that review before relying on this recommendation.",
+        "reviewNotRecorded": "The available packet fields do not indicate that expert review is required.",
+        "reviewNotEstablished": "This preview does not establish whether expert review is required.",
+        "legalCountsComplete": "Verified claims recorded in the report · {claim_count}. Completed review cycles · {cycle_count}.",
+        "legalClaimCountOnly": "Verified claims recorded in the report · {claim_count}. The number of completed review cycles is unknown.",
+        "legalCycleCountOnly": "Completed review cycles · {cycle_count}. The number of verified claims is unknown.",
+        "legalCountsUnestablished": "This preview does not give the number of verified claims or completed review cycles.",
+        "legalVerificationUnavailable": "This preview has no legal verification report. Legal support remains unconfirmed.",
+        "legalBasisMapped": "Interventions linked to cited legal-basis entries · {count}.",
+        "legalBasisMapCaveat": "The preview shows at most four entries and up to three references for each. These references help reviewers locate cited law. They do not establish whether a provision applies to this actor, action, or period.",
+        "legalBasisNoMap": "No intervention-to-law references are available in this preview. Whether the intervention is legally authorized remains unknown.",
+        "legalVerificationScope": "Any counts shown here describe the verification report included in this packet. They do not establish that a cited provision authorizes this actor to take the intervention during the relevant period."
+      },
       "title": "Artifact Inspector",
       "subtitle": "Typed viewers for runtime artifacts and provenance surfaces.",
       "requiredArtifactId": "Artifact ID is required.",
@@ -2233,7 +2247,7 @@
       "distributionalHistogram": {
         "title": "Selected marginal distribution",
         "measuredStatus": "Measured",
-        "descriptiveOnly": "Descriptive preview only. It does not establish an effect, policy admissibility, or publishability.",
+        "descriptiveOnly": "Descriptive preview only. It does not establish an effect, show whether a policy is suitable for a decision, or authorize publication.",
         "pairedNotice": "This is one marginal distribution; it is not a paired distribution of individual changes.",
         "role": "Distribution role",
         "roles": {
@@ -2288,7 +2302,7 @@
       "bureaucratic": {
         "renderAs": "Render as...",
         "title": "Native bureaucratic rendering",
-        "trustView": "Trust View",
+        "trustView": "Show evidence details",
         "loading": "Rendering bureaucratic document...",
         "error": "Could not render this packet as a bureaucratic document.",
         "valid": "valid",
@@ -2387,7 +2401,7 @@
         "qualityScore": "Quality score",
         "coverage": "Coverage",
         "completeness": "Completeness",
-        "gateStatus": "Gate status",
+        "gateStatus": "Control-check status",
         "method": "Method",
         "estimand": "Estimand",
         "effect": "Effect",
@@ -2520,13 +2534,13 @@
         "eyebrowTitle": "Decision packet",
         "eyebrowInterventions": "{count, plural, one {# intervention} other {# interventions}}",
         "eyebrowBlocked": "Blocked",
-        "eyebrowGovernancePass": "Governance pass",
+        "eyebrowGovernancePass": "Governance status",
         "eyebrowStrongEvidence": "Strong evidence",
         "eyebrowWeakEvidence": "Weak evidence",
         "metaInterventions": "Interventions",
         "metaIssues": "Issues",
         "metaIssuesSummary": "blockers {blockers} | warnings {warnings} | info {info}",
-        "metaBlockedPasses": "Blocked passes",
+        "metaBlockedPasses": "Blocked checks",
         "metaDuration": "Duration",
         "keyMetrics": "Key metrics",
         "reportedIntervals": "Reported intervals",
@@ -2820,7 +2834,7 @@
       "noHealthCheckYet": "No health check yet"
     },
     "lex": {
-      "title": "Lex & Knowledge",
+      "title": "Legal sources and extracted knowledge",
       "subtitle": "Operate the lex pipeline, inspect graph statistics, and search extracted knowledge from one workspace.",
       "heroTitle": "Lex knowledge operations",
       "featureLabel": "Lex pipeline",
@@ -3075,6 +3089,14 @@
     "governance": {
       "verdict": "Governance verdict",
       "fallbackFromDecisionPacket": "fallback from decision packet",
+      "blockerStatus": {
+        "reportUnavailable": "The report is unavailable. It is unknown whether anything blocks the decision.",
+        "countNotReported": "The report gives no count of blocking issues.",
+        "packetCountNotReported": "The decision packet gives no count of blocking issues.",
+        "noBlockersReported": "The report lists no blocking issues.",
+        "blocked": "Blocking issues in the report · {count}",
+        "blockedFromPacket": "Blocking issues in the decision packet · {count}"
+      },
       "blockers": "Blockers",
       "warnings": "Warnings",
       "info": "Info",
@@ -3095,7 +3117,7 @@
       "notes": "Notes",
       "contractWarnings": "Contract warnings",
       "linkedArtifacts": "Linked artifacts",
-      "pass": "pass={passId}",
+      "pass": "check={passId}",
       "path": "path={path}",
       "durationMs": "{duration} ms",
       "emptyIssues": "Governance issues are empty for this run.",
@@ -3282,12 +3304,12 @@
         }
       },
       "trustView": {
-        "label": "Trust View",
-        "toggleAria": "Trust View mode: {mode}. Press to cycle.",
+        "label": "Evidence details",
+        "toggleAria": "Evidence details: {mode}. Press to cycle.",
         "mode": {
-          "off": "Trust off",
-          "compact": "Trust compact",
-          "expanded": "Trust expanded"
+          "off": "Hidden",
+          "compact": "Brief",
+          "expanded": "Full"
         },
         "status": {
           "verified": "verified",
@@ -3318,7 +3340,7 @@
         "temporal": "Time",
         "temporalScope": "valid {validAt}; known {txAt}",
         "latest": "latest",
-        "inspectorTitle": "Trust inspector",
+        "inspectorTitle": "Evidence details",
         "subject": "Subject",
         "kind": "Kind",
         "copyAuditLink": "Copy audit link",
@@ -3407,14 +3429,14 @@
         "totalDuration": "Total: {duration}"
       },
       "governancePassGrid": {
-        "title": "Governance passes",
+        "title": "Governance checks",
         "status": {
-          "pass": "Passed",
+          "pass": "Check passed",
           "fail": "Failed",
           "warning": "Warning",
           "skip": "Skipped"
         },
-        "countPassed": "{count, plural, one {Passed: #} other {Passed: #}}",
+        "countPassed": "{count, plural, one {# check passed} other {# checks passed}}",
         "countFailed": "{count, plural, one {Failed: #} other {Failed: #}}",
         "countWarnings": "{count, plural, one {Warning: #} other {Warnings: #}}",
         "countSkipped": "{count, plural, one {Skipped: #} other {Skipped: #}}",
@@ -3449,7 +3471,7 @@
         }
       },
       "trustCalibrationDisplay": {
-        "title": "Trust calibration",
+        "title": "Prediction calibration",
         "historicalAccuracyLabel": "Historical accuracy",
         "summary": "In past analyses with {methodology}, predictions were within the 95% CI in {accuracy} of cases.",
         "basedOn": "{count, plural, one {Based on # historical analysis.} other {Based on # historical analyses.}}",
@@ -3457,7 +3479,7 @@
         "intervalLabel": "{level}% CI",
         "actual": "Actual: {actual}",
         "knownLimitations": "Known limitations",
-        "counterArguments": "Why you should NOT trust this"
+        "counterArguments": "Reasons to question this estimate"
       },
       "explainabilityCard": {
         "verdict": {
@@ -3465,7 +3487,7 @@
           "rejected": "Rejected",
           "review": "In review"
         },
-        "countPassed": "{count, plural, one {Passed: #} other {Passed: #}}",
+        "countPassed": "{count, plural, one {# governance check passed} other {# governance checks passed}}",
         "countFailed": "{count, plural, one {Failed: #} other {Failed: #}}",
         "countWarnings": "{count, plural, one {Warning: #} other {Warnings: #}}",
         "columns": {
@@ -3690,12 +3712,12 @@
       "description": "Agent-based models with JAX-compiled calibration, sensitivity analysis, and counterfactual evaluation"
     },
     "dataFabric": {
-      "title": "Data Fabric",
+      "title": "Data sources",
       "description": "Unified connectors to international statistical portals with provenance tracking and freshness monitoring"
     },
     "governanceEngine": {
-      "title": "Governance Engine",
-      "description": "20 automated governance passes with human gate protocol and tamper-evident audit trail"
+      "title": "Policy checks",
+      "description": "20 automated governance checks, with a human review process and a tamper-evident audit trail."
     },
     "howItWorksTitle": "How It Works",
     "stepQuestion": "Question",
@@ -3705,10 +3727,10 @@
     "stepEvidence": "Evidence",
     "stepEvidenceDescription": "Data collected from international sources with provenance",
     "stepDecision": "Decision",
-    "stepDecisionDescription": "Verified decision packet with uncertainty envelope",
+    "stepDecisionDescription": "Evidence for the decision and limits on what can be concluded",
     "ctaTitle": "Ready to evaluate policy impact?",
     "ctaSubtitle": "Start your first analysis in minutes",
-    "trustPosture": "Trust posture"
+    "trustPosture": "Public claim status"
   },
   "clerk": {
     "chatPlaceholder": "Ask a policy question...",
@@ -3724,7 +3746,7 @@
     "myAnalyses": "My Analyses",
     "historyRetainedNotice": "Showing the last loaded runs. Their status may have changed.",
     "welcomeTitle": "What policy would you like to analyze?",
-    "welcomeSubtitle": "Describe your question in natural language. The system will collect data, build causal models, and produce a verified decision.",
+    "welcomeSubtitle": "Describe a policy question to start an analysis. The result depends on available inputs and checks.",
     "statusPlanning": "Planning analysis...",
     "statusCollecting": "Collecting evidence...",
     "statusSimulating": "Running simulation...",
@@ -3795,7 +3817,7 @@
     }
   },
   "commandPalette": {
-    "candidateFrontier": "Candidate frontier",
+    "candidateFrontier": "Candidate search coverage",
     "savedDrafts": "Saved drafts",
     "noSavedDrafts": "No saved drafts in this account.",
     "draftsUnavailable": "Saved drafts unavailable.",
@@ -3815,13 +3837,13 @@
         "description": "Global reviewer cohort of design-cycle facts, typed absences, source staleness, and honest-empty movement."
       },
       "overview": {
-        "description": "Decision summary, confidence signals, and first-pass operator review."
+        "description": "Decision summary, confidence signals, and an initial operator review."
       },
       "causal": {
         "description": "Causal model, identification signals, and scientific checks for the run."
       },
       "governance": {
-        "description": "Policy gates, reviewer obligations, and governance status."
+        "description": "Policy decision checks, reviewer responsibilities, and governance status."
       },
       "evidence": {
         "description": "Promotion candidates, evidence packets, and review-grade citations."
@@ -3894,11 +3916,11 @@
       },
       "fairnessAudit": {
         "label": "Fairness audit",
-        "description": "Disparate-impact, group confidence, calibration, and fairness sentinel gate."
+        "description": "Disparate-impact review, group confidence, calibration, and fairness checks."
       },
       "harmSurface": {
         "label": "Ethics and harm surface",
-        "description": "EU AI Act readiness, expected harm, mitigation, residual risk, oversight, and redress gate."
+        "description": "EU AI Act readiness, expected harm, mitigation, residual risk, oversight, and options for redress."
       },
       "embargoOverlay": {
         "label": "Embargo overlay",
@@ -3945,7 +3967,7 @@
         "description": "Cutoff, epsilon, near-line cases, and calibration caveat for threshold policies."
       },
       "globalTrustDial": {
-        "label": "Global trust dial",
+        "label": "Claim visibility threshold",
         "description": "Reviewer threshold that hides claims below the chosen confidence level across Atlas."
       },
       "annotationSurface": {
@@ -3969,7 +3991,7 @@
   "phase32": {
     "surfaceNav": "Production slice surfaces",
     "freshness": {
-      "eyebrow": "B1 · Fabric",
+      "eyebrow": "Data freshness (B1)",
       "title": "Freshness braid",
       "body": "Each thread is a source connector. Bar width is a visual cue; color shows connector health-check lag against its SLA.",
       "emptyTitle": "No freshness threads",
@@ -3982,7 +4004,7 @@
       "joinNodes": "Join nodes"
     },
     "connectors": {
-      "eyebrow": "B2 · Fabric",
+      "eyebrow": "Connector profiles (B2)",
       "title": "Connector character cards",
       "body": "Operational fingerprints for connector latency, cost, burn, retry posture, and dependent facts.",
       "emptyTitle": "No connector cards",
@@ -4001,7 +4023,7 @@
       "lastGreen": "Last green: {date}"
     },
     "choreography": {
-      "eyebrow": "D1 · Operations",
+      "eyebrow": "Run workflow (D1)",
       "title": "Run choreography",
       "body": "Stage score for parse, plan, check, execute, audit, retries, and branch-like runtime events.",
       "loadError": "Unable to load run choreography",
@@ -4028,7 +4050,7 @@
       "surface": "Surface"
     },
     "causal": {
-      "eyebrow": "A1 · Causal Atlas",
+      "eyebrow": "Causal Atlas (A1)",
       "title": "Editable causal DAG",
       "body": "DAG edits stay local until a canonical causal artifact is available, but the run can already be reviewed as a causal object.",
       "artifactBacked": "artifact backed",
@@ -4043,7 +4065,7 @@
       "addEdge": "Add edge"
     },
     "disputes": {
-      "eyebrow": "C1 · Accountability",
+      "eyebrow": "Disputes (C1)",
       "title": "Dispute registry",
       "body": "Review this run's governance issues and locally saved case notes.",
       "openCount": "{value} open",
@@ -4069,11 +4091,11 @@
     }
   },
   "phase33": {
-    "eyebrow": "Phase 3.3 / Scientific depth",
+    "eyebrow": "Scientific depth · Phase 3.3",
     "title": "Scientific depth packet",
     "packetIntegrated": "decision packet integrated",
     "identifiability": {
-      "eyebrow": "A2 / Identifiability",
+      "eyebrow": "Can we identify the effect? (A2)",
       "title": "Identifiability surface",
       "weakest": "Weakest: {value}",
       "emptyMetric": "No metric",
@@ -4114,7 +4136,7 @@
       }
     },
     "sensitivity": {
-      "eyebrow": "A3 / Sensitivity",
+      "eyebrow": "Sensitivity analysis (A3)",
       "title": "Sensitivity rotor",
       "verdictChanged": "verdict would change",
       "verdictStable": "verdict stable",
@@ -4122,7 +4144,7 @@
       "remaining": "Remaining",
       "extinguished": "Extinguished",
       "decisionBearingGone": "Decision-bearing gone",
-      "fairness": "Fairness gate",
+      "fairness": "Fairness check",
       "empty": "No claims are available for sensitivity analysis.",
       "eValue": "E={value}",
       "explanation": {
@@ -4131,7 +4153,7 @@
       }
     },
     "cohort": {
-      "eyebrow": "A4 / Cohorts",
+      "eyebrow": "Cohort analysis (A4)",
       "title": "Cohort time traveler",
       "validTime": "Valid-time cursor",
       "filter": "{label}: {value}",
@@ -4151,7 +4173,7 @@
         "overlay": "Overlay"
       },
       "effect": {
-        "pass": "passes",
+        "pass": "meets the criterion",
         "fail": "fails",
         "review": "review"
       },
@@ -4166,7 +4188,7 @@
       "empty": "No distributional cohorts are available for time travel."
     },
     "stress": {
-      "eyebrow": "A5 / Stress scenes",
+      "eyebrow": "Stress scenarios (A5)",
       "title": "Stress-test theatre",
       "summary": "Blocks: {blocked} / Warnings: {warned}",
       "citedScene": "Decision packet cites {ref}",
@@ -4191,7 +4213,7 @@
         "freshnessWarning": "warn and request fresh evidence"
       },
       "status": {
-        "pass": "pass",
+        "pass": "Criteria met",
         "warn": "warn",
         "block": "block"
       },
@@ -4207,8 +4229,8 @@
     }
   },
   "phase34": {
-    "eyebrow": "Phase 3.4 / Public-sector readiness",
-    "title": "Governance readiness gate",
+    "eyebrow": "Public-sector readiness · Phase 3.4",
+    "title": "Governance readiness checks",
     "body": "Approval can be blocked by fairness, harm, objection, embargo, slow review, or revocation, and every block carries an audit ref.",
     "auditTrail": "Audit events recorded: {value}",
     "approval": {
@@ -4229,7 +4251,7 @@
       "eyebrow": "Approval flow",
       "title": "Visible blockers",
       "empty": "No public-sector readiness blockers are active.",
-      "fairness": "Protected group {target} fails the fairness gate.",
+      "fairness": "The fairness criterion is not met for protected group {target}.",
       "harm": "Critical harm controls for {target} risk are incomplete.",
       "objection": "Unresolved objection {target} blocks approval.",
       "embargo": "Active embargo {target} blocks approval and public export.",
@@ -4239,10 +4261,10 @@
     "status": {
       "block": "block",
       "warn": "warn",
-      "pass": "pass"
+      "pass": "Criteria met"
     },
     "lens": {
-      "eyebrow": "C2 / Lens",
+      "eyebrow": "Stakeholder perspectives (C2)",
       "title": "Stakeholder lens switcher",
       "operator": "Operator",
       "regulator": "Regulator",
@@ -4254,7 +4276,7 @@
       "collapsed": "Collapsed"
     },
     "fairness": {
-      "eyebrow": "C3 + G4 / Fairness",
+      "eyebrow": "Fairness and bias review (C3, G4)",
       "title": "Fairness and bias audit",
       "sentinel": "Fairness sentinel blocks approval",
       "sentinelBody": "{group} has disparate-impact ratio {ratio}; threshold is {threshold}.",
@@ -4264,7 +4286,7 @@
       "calibration": "calibration delta {value}"
     },
     "harm": {
-      "eyebrow": "C4 / Harm",
+      "eyebrow": "Harm assessment (C4)",
       "title": "Ethics and harm surface",
       "risk": {
         "minimal": "minimal risk",
@@ -4299,7 +4321,7 @@
       }
     },
     "embargo": {
-      "eyebrow": "C5 / Embargo",
+      "eyebrow": "Publication embargo (C5)",
       "title": "Blackout overlay",
       "masked": "Masked structure",
       "meta": "reason {reason} / skeleton {skeleton} / unlock {unlock}",
@@ -4311,7 +4333,7 @@
       }
     },
     "revocation": {
-      "eyebrow": "C7 / Revocation",
+      "eyebrow": "Revocation status (C7)",
       "title": "Revocation ledger",
       "status": {
         "active": "active",
@@ -4340,7 +4362,7 @@
       }
     },
     "slowReview": {
-      "eyebrow": "C6 / Slow review",
+      "eyebrow": "Review time limits (C6)",
       "title": "Review attention lane",
       "progress": "{completed}/{total} complete",
       "open": "Open",
@@ -4358,19 +4380,19 @@
     }
   },
   "phase35": {
-    "eyebrow": "Phase 3.5 / Explanation and publication",
+    "eyebrow": "Explanation and publication · Phase 3.5",
     "title": "Publication preview",
     "body": "Decision, model card, coverage caveat, threshold contract, argument map, glossary and explanations are shown as an unsigned preview.",
     "publicBody": "Decision, model card, coverage caveat, threshold contract, argument map, glossary and explanations are shown as an unsigned preview.",
     "trust": {
-      "eyebrow": "Trust framing",
+      "eyebrow": "Authority limits",
       "title": "Authority caveats"
     },
     "publicSummary": {
       "eyebrow": "Decision preview"
     },
     "argument": {
-      "eyebrow": "E1 / Argument",
+      "eyebrow": "Argument map (E1)",
       "title": "Toulmin argument map",
       "status": {
         "certified": "certified",
@@ -4380,7 +4402,7 @@
       }
     },
     "ladder": {
-      "eyebrow": "E5 / Confidence",
+      "eyebrow": "Confidence ladder (E5)",
       "title": "Confidence ladder",
       "rung": {
         "strongest_claim": "strongest claim",
@@ -4392,14 +4414,14 @@
       }
     },
     "explanations": {
-      "eyebrow": "E3 + E6 / Explanation",
+      "eyebrow": "Explanations (E3, E6)",
       "title": "Deterministic explanations"
     },
     "modelCard": {
-      "eyebrow": "F1 / Model card"
+      "eyebrow": "Model card (F1)"
     },
     "coverage": {
-      "eyebrow": "F3 / Coverage",
+      "eyebrow": "Coverage limits (F3)",
       "title": "Coverage caveat",
       "status": {
         "clear": "clear",
@@ -4407,18 +4429,18 @@
       }
     },
     "threshold": {
-      "eyebrow": "F4 / Threshold",
+      "eyebrow": "Threshold rules (F4)",
       "title": "Threshold microcontract",
       "near": "near line",
       "above": "above",
       "below": "below"
     },
     "forms": {
-      "eyebrow": "F5 / Forms",
+      "eyebrow": "Forms (F5)",
       "title": "Locale-aware bureaucratic forms"
     },
     "glossary": {
-      "eyebrow": "E4 / Glossary",
+      "eyebrow": "Glossary (E4)",
       "title": "Glossary lens"
     },
     "viewer": {
@@ -4536,13 +4558,13 @@
     }
   },
   "phase36": {
-    "eyebrow": "Phase 3.6 / Operator craft",
+    "eyebrow": "Reviewer tools · Phase 3.6",
     "title": "Reviewer craft layer",
-    "body": "The reviewer can set a global trust threshold, annotate the exact packet snapshot, save evidence to a personal wallet, and complete a reading-grade first run.",
+    "body": "The reviewer can set a threshold for which claims appear in the review, add notes to the selected packet snapshot, save evidence to a personal collection, and follow a guided first run.",
     "threshold": {
-      "eyebrow": "G1 / Trust",
-      "title": "Global trust threshold",
-      "short": "Trust",
+      "eyebrow": "Claim visibility (G1)",
+      "title": "Minimum claim score for display",
+      "short": "Display threshold",
       "value": "Current threshold",
       "visible": "visible claims",
       "hidden": "hidden claims",
@@ -4551,7 +4573,7 @@
       "updated": "Updated {date}"
     },
     "annotations": {
-      "eyebrow": "G2 / Annotation",
+      "eyebrow": "Snapshot annotations (G2)",
       "title": "Snapshot annotations",
       "target": "Target",
       "placeholder": "Write an audit note tied to this packet hash.",
@@ -4560,7 +4582,7 @@
       "empty": "No snapshot annotations yet."
     },
     "wallet": {
-      "eyebrow": "G3 / Evidence",
+      "eyebrow": "Evidence wallet (G3)",
       "title": "Evidence wallet",
       "save": "Save",
       "saved": "Saved",
@@ -4568,7 +4590,7 @@
       "empty": "No evidence has been saved for this packet."
     },
     "onboarding": {
-      "eyebrow": "G5 / Onboarding",
+      "eyebrow": "Getting started (G5)",
       "title": "Reading-grade onboarding",
       "progress": "{completed}/{total} complete",
       "start": "Start run",
@@ -4992,7 +5014,7 @@
     "cutoffLabel": "cutoff",
     "indexesLabel": "indexes:",
     "versionsLabel": "versions:",
-    "noHitFrontierLabel": "no-hit frontier:",
+    "noHitFrontierLabel": "Reasons for no matches",
     "selectedLabel": "selected:",
     "rejectedLabel": "rejected:",
     "evidenceLabel": "evidence:",
@@ -5007,39 +5029,39 @@
     "complete": "Search coverage is complete.",
     "coveragePartial": "Search coverage is partial.",
     "coverageUnknown": "Search coverage is unknown.",
-    "noHit": "No capability matched this search. The frontier below records the result.",
-    "frontier": "Search frontier"
+    "noHit": "No capabilities matched this search. Search coverage is shown below.",
+    "frontier": "Search coverage"
   },
   "trust": {
-    "eyebrow": "Public posture",
-    "title": "Trust posture",
-    "pageFrame": "A source-bound view of declared claim states, blockers, limitations, and review coordinates.",
-    "loading": "Loading trust posture.",
-    "unavailableTitle": "Trust posture unavailable",
+    "eyebrow": "Public claim status",
+    "title": "Claim states and limitations",
+    "pageFrame": "This register shows the state reported for each public claim, its reasons, limits, intended audience, and sources. It does not grant approval or permission to publish.",
+    "loading": "Loading claim status…",
+    "unavailableTitle": "Public claim status unavailable",
     "unavailableFrame": "The posture artifact could not be admitted. Claim state remains unavailable.",
-    "detailControlLabel": "Posture detail",
-    "downloadMachine": "Download MACHINE artifact",
-    "registerEyebrow": "Claim register",
-    "registerTitle": "Declared claim posture",
-    "registerFrame": "Status and limitations are shown before source and evidence depth.",
+    "detailControlLabel": "Evidence detail",
+    "downloadMachine": "Download claim status register (JSON)",
+    "registerEyebrow": "Public claims",
+    "registerTitle": "Claim details",
+    "registerFrame": "Each row shows the reported state, reasons, limitations, intended audiences, and source and review details.",
     "limitationsLabel": "Limitations",
-    "blockersLabel": "Blockers",
-    "noneDeclared": "None declared",
+    "blockersLabel": "Reasons for this state",
+    "noneDeclared": "None recorded",
     "notEstablished": "Not established",
-    "reviewOnLabel": "Review on",
-    "reviewDueLabel": "Review due",
-    "sourceAsOfLabel": "Source as of",
+    "reviewOnLabel": "Reviewed on",
+    "reviewDueLabel": "Review due by",
+    "sourceAsOfLabel": "Source information as of",
     "sourcesLabel": "Sources",
     "groupsLabel": "Projection groups",
     "evidenceDetailLabel": "Artifact evidence detail",
     "methodologyTitle": "Methodology and evidence envelope",
-    "methodologyFrame": "The register preserves producer states and applies its declared rule version; this surface does not create support.",
+    "methodologyFrame": "This page reports the register’s source-based results using its stated rules. It does not approve a policy or grant permission to publish.",
     "identityTitle": "Ratified system identity",
     "antiRolesTitle": "Binding anti-roles",
     "identitySourceLabel": "Identity source",
     "schemaLabel": "Schema",
     "ruleLabel": "Rule version",
-    "asOfLabel": "Register as of",
+    "asOfLabel": "Register snapshot date",
     "sourceSetLabel": "Source set",
     "payloadLabel": "Payload",
     "accessibilityTitle": "Accessibility evidence",
@@ -5048,7 +5070,48 @@
       "PUBLIC": "Public",
       "REVIEWER": "Reviewer",
       "EXPERT": "Expert"
-    }
+    },
+    "publicSummary": "Public summary",
+    "reviewerDetails": "Reviewer details",
+    "claimIdLabel": "Claim ID",
+    "claimTopicLabel": "Claim topic",
+    "claimNotDescribed": "Claim topic not described",
+    "claimStateLabel": "Reported claim state",
+    "reasonCodesLabel": "Reason codes",
+    "technicalDetailsLabel": "Technical details",
+    "sourceTopicCodeLabel": "Source topic code",
+    "stateCodeLabel": "State code",
+    "audiencesLabel": "Intended audiences",
+    "audienceCodesLabel": "Audience codes",
+    "unknownReasonCode": "Unrecognized reason code",
+    "stateSupported": "Reported as supported",
+    "statePlanned": "Planned",
+    "stateBlocked": "Blocked",
+    "currentnessLabel": "Status of the policy basis",
+    "basisCurrentnessUnknown": "The current version of the basis has not been established.",
+    "timeReasonCodeLabel": "Reason code",
+    "subjectSystemIdentity": "PolicyOS role and limits",
+    "subjectUniversalCustody": "Responsibility for signed claims",
+    "subjectHistoricalAccessibility": "Earlier internal accessibility review",
+    "subjectCurrentAccessibility": "Current accessibility status",
+    "subjectExternalAccessibility": "External accessibility certification",
+    "subjectGroundedPerformance": "Performance backed by evidence",
+    "subjectFutureProviderSelection": "Future provider and model selection",
+    "reasonOwnerUnknown": "Responsible owner is not established",
+    "reasonClosureMissing": "Planned work has no completion signal",
+    "reasonGateNotEstablished": "A required condition is not established",
+    "reasonRuntimeBound": "Source could be read only while the system was running",
+    "reasonSourcesDisagree": "Source location is ambiguous",
+    "reasonUseNotAllowed": "Source does not support this use",
+    "reasonConditionsIncomplete": "Required checks are missing",
+    "reasonJurisdictionUnknown": "Applicable jurisdiction is not established",
+    "reasonSourceNotBound": "Source content is not linked to this claim",
+    "reasonReviewMissing": "A current review is missing",
+    "reasonEvidenceNotIndependent": "Evidence is not independently linked to this claim",
+    "reasonIdentityUnknown": "System role and limits are not established",
+    "reasonSourceBlocked": "The source reports a blocker",
+    "reasonReviewStale": "Required review is missing or out of date",
+    "audienceMachine": "Machine-readable use"
   },
   "conditionalTransport": {
     "title": "Conditional transport candidate",
@@ -5084,8 +5147,8 @@
   "runStress": {
     "authorityValues": "Scientific authority values",
     "title": "Stress scenario diagnostics",
-    "passFraction": "Level 5 scenario pass fraction",
-    "passedCount": "Passed scenarios",
+    "passFraction": "Share of Level 5 scenarios that meet the stated criteria",
+    "passedCount": "Scenarios meeting the stated criteria",
     "evaluatedCount": "Evaluated scenarios",
     "metric": "Metric",
     "direction": "Direction",

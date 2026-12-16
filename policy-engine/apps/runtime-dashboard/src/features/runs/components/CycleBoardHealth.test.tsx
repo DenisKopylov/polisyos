@@ -147,9 +147,7 @@ it("reads the five signals on the reviewer page and keeps missing measurements d
   expect(measured).toHaveTextContent(sourceRef);
   expect(measured).toHaveTextContent("Limited known-seed set");
   expect(measured).toHaveTextContent("link to the current campaign is unknown");
-  expect(measured).toHaveTextContent(
-    "Independent verification of the source is unconfirmed",
-  );
+  expect(measured).toHaveTextContent("Source verification not established.");
   expect(measured).toHaveTextContent(
     "Stored report. Source verification not established.",
   );
@@ -288,10 +286,10 @@ it("shows a measured zero with the saved G1 scope in Ukrainian", async () => {
   expect(within(measured).getByText("0")).toBeVisible();
   expect(within(measured).getByText("0 / 1")).toBeVisible();
   expect(measured).toHaveTextContent(
-    "Збережений звіт G1 фіксує пропуск відомого прикладу",
+    "Збережений звіт G1 фіксує, що відомий контрольний приклад не знайдено.",
   );
   expect(measured).toHaveTextContent(
-    "Актуальність індексу, джерело та зв’язок із кампанією не підтверджено незалежно",
+    "Актуальність індексу, джерело й звʼязок із поточною кампанією незалежно не підтверджені.",
   );
   expect(measured).toHaveTextContent(
     "Збережений звіт. Перевірку джерела не встановлено.",

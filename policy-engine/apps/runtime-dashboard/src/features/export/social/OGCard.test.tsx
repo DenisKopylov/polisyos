@@ -51,6 +51,11 @@ describe("share templates", () => {
     render(<EmailSummary summary={summary} />);
 
     expect(screen.getByText("Rate cut 25 bps")).toBeInTheDocument();
+    expect(
+      screen.getByRole("row", { name: /Evidence trace status pending/ }),
+    ).toBeInTheDocument();
+    expect(text).toContain("Evidence trace status: pending");
+    expect(text).not.toContain("Trust status:");
     expect(text).toContain("Public summary only");
     expect(text).not.toContain("private source text");
   });

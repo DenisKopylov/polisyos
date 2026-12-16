@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
+
 // Complete historical consumer fixture from dbdc4c809efa1c762bea7afef64316db2be70e77.
 // Live producer state may legitimately contain no planned claims; this test
 // exercises the renderer and does not claim current producer admission.
@@ -34,6 +36,7 @@ describe("ClaimPostureRegister free growth", () => {
     const generated = {
       ...source!,
       claim_id: "claim-posture:free-growth-test",
+      blocker_codes: [...source!.blocker_codes, "DS11-FUTURE-REASON-CODE"],
       subject: "free_growth_subject",
       family: "methodology",
       authoritative_for: ["free_growth_subject"],
@@ -66,7 +69,11 @@ describe("ClaimPostureRegister free growth", () => {
     // The repository-semantic free-growth test proves producer admission and
     // exact source-inventory reconciliation. This test owns only the generic
     // consumer: no subject switch or central renderer enumeration is allowed.
-    render(<ClaimPostureRegister audience="PUBLIC" register={grown} />);
+    render(
+      <LocaleProvider>
+        <ClaimPostureRegister audience="PUBLIC" register={grown} />
+      </LocaleProvider>,
+    );
 
     /* eslint-disable testing-library/no-node-access -- Locate the generated row structurally without hardcoding a subject in the renderer. */
     const row = screen
@@ -75,6 +82,9 @@ describe("ClaimPostureRegister free growth", () => {
       ?.closest("[data-trust-claim-row]");
     /* eslint-enable testing-library/no-node-access */
     expect(row).toHaveAttribute("data-claim-id", generated.claim_id);
+    expect(row).toHaveTextContent("Claim topic not described");
+    expect(row).toHaveTextContent("DS11-FUTURE-REASON-CODE");
+    expect(row).toHaveTextContent("Unrecognized reason code");
     expect(row).toHaveTextContent("planned");
     expect(row).toHaveTextContent("methodology");
   });

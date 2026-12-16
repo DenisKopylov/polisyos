@@ -5,6 +5,7 @@ import {
   buildRunReportSnapshot,
 } from "./compare";
 import { untracedDecisionQuantity } from "@/shared/ui/quantity";
+import { resolveGovernanceBlockerProjection } from "@/shared/lib/domain/governance";
 
 const score = (point: number | null) =>
   untracedDecisionQuantity({ metricId: "test.decision_score", point });
@@ -91,6 +92,26 @@ describe("run comparison helpers", () => {
     );
   });
 
+  it("withholds a blocker delta when either report count is unknown", () => {
+    const baseSummary = {
+      artifactRefs: [],
+      blockerCount: null,
+      decisionScore: score(0.5),
+    } as never;
+    const targetSummary = {
+      artifactRefs: [],
+      blockerCount: 2,
+      decisionScore: score(0.6),
+    } as never;
+
+    expect(buildRunComparison(baseSummary, targetSummary)).toContainEqual({
+      base: "Unknown",
+      delta: "unavailable",
+      label: "Governance blockers",
+      target: "2",
+    });
+  });
+
   it("builds typed report and deck snapshots from a run summary", () => {
     const summary = {
       artifactRefs: [{ artifact_id: "artifact-1", kind: "decision_card" }],
@@ -142,7 +163,7 @@ describe("run comparison helpers", () => {
     } as never;
 
     const report = buildRunReportSnapshot(summary, []);
-    const deck = buildRunDeckSnapshot(summary, report);
+    const deck = buildRunDeckSnapshot(summary, report, (key) => key);
 
     expect(report).toMatchObject({
       decisionConfidence: "HIGH",
@@ -168,6 +189,7 @@ describe("run comparison helpers", () => {
         decisionScore: score(null),
       } as never,
       unknownReport,
+      (key) => key,
     );
     expect(
       unknownDeck.metrics.cards.find((card) => card.label === "Decision score"),
@@ -200,7 +222,7 @@ describe("run comparison helpers", () => {
     } as never;
 
     const report = buildRunReportSnapshot(summary, []);
-    const deck = buildRunDeckSnapshot(summary, report);
+    const deck = buildRunDeckSnapshot(summary, report, (key) => key);
 
     expect(report.impactOwnerLabels).toEqual([
       {
@@ -226,10 +248,14 @@ describe("run comparison helpers", () => {
     ).not.toMatch(/\b(?:ratify|hold|recommendation)\b/iu);
   });
 
-  it("keeps a missing packet verdict unknown despite evaluator approval and run status", () => {
+  it("keeps a missing packet verdict and absent governance report unknown", () => {
+    const governanceBlockerProjection = resolveGovernanceBlockerProjection({
+      issue_summary: { blocker_count: 0 },
+    });
     const summary = {
       artifactRefs: [],
-      blockerCount: 0,
+      blockerCount: governanceBlockerProjection.blockerCount,
+      governanceBlockerProjection,
       decisionHeadline: "Unknown owner decision",
       decisionScore: score(null),
       decisionView: null,
@@ -246,13 +272,21 @@ describe("run comparison helpers", () => {
     } as never;
 
     const report = buildRunReportSnapshot(summary, []);
-    const deck = buildRunDeckSnapshot(summary, report);
+    const deck = buildRunDeckSnapshot(summary, report, (key) => key);
 
     expect(report.primaryVerdict).toBeNull();
     expect(report.decisionHeadline).toBe("Unknown owner decision");
     expect(deck.verdict).toMatchObject({
+      blockers: "panels.governance.blockerStatus.reportUnavailable",
       headline: "Unknown owner decision",
       verdict: "Unknown",
+    });
+    expect(report.blockerCount).toBeNull();
+    expect(
+      deck.metrics.cards.find((card) => card.label === "Blocker state"),
+    ).toMatchObject({
+      kind: "text",
+      value: "panels.governance.blockerStatus.reportUnavailable",
     });
   });
 });

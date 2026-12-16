@@ -8,6 +8,7 @@ import {
 import { renderWithProviders } from "@/test/render";
 import { untracedDecisionQuantity } from "@/shared/ui/quantity";
 import type { GeneratedProjectionAuthority } from "@/shared/lib/domain/projectionFailClosed";
+import { resolveGovernanceBlockerProjection } from "@/shared/lib/domain/governance";
 
 import { RunExplainabilityPanel } from "./RunExplainabilityPanel";
 
@@ -30,6 +31,14 @@ function summaryFixture(): RunInspectorSummary {
       fetchPlans: [{ planId: "plan-1" }],
     },
     governanceIssues: [],
+    governanceBlockerProjection: {
+      blockerCount: 1,
+      infoCount: 0,
+      source: "report",
+      state: "blocked",
+      unknownCount: 0,
+      warningCount: 2,
+    },
     governanceSummary: {
       blocker: 1,
       info: 0,
@@ -83,6 +92,56 @@ describe("RunExplainabilityPanel authority bindings", () => {
         screen.getByText(label, { selector: "[data-provenance-source]" }),
       ).toHaveAttribute("data-provenance-source", "diagnostic-summary");
     }
+  });
+
+  it("shows reported failures and warnings without a made-up pass count", () => {
+    const summary = summaryFixture();
+    summary.decisionScore = {
+      ...summary.decisionScore,
+      point: 0.54,
+      lineage: {
+        id: "artifact:sha256:fixture",
+        status: "verified",
+        freshness: "current",
+      },
+    };
+    renderWithProviders(
+      <RunExplainabilityPanel level="deep" summary={summary} />,
+    );
+    const selector = '[data-authority-source="governance_count"]';
+    expect(screen.getAllByText(/.+/, { selector })).toHaveLength(2);
+    expect(screen.getByText("Failed: 1", { selector })).toBeVisible();
+    expect(screen.getByText("Warnings: 2", { selector })).toBeVisible();
+    expect(
+      screen.queryByText(/checks? passed/i, { selector }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps a missing governance source unknown in reader text", () => {
+    const summary = summaryFixture();
+    summary.governanceBlockerProjection = resolveGovernanceBlockerProjection({
+      issue_summary: { blocker_count: 0 },
+    });
+    summary.governanceSummary = {
+      blocker: null,
+      info: null,
+      unknown: null,
+      warning: null,
+    };
+
+    renderWithProviders(
+      <RunExplainabilityPanel level="deep" summary={summary} />,
+    );
+
+    expect(
+      screen.getByText(
+        "The report is unavailable. It is unknown whether anything blocks the decision.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("0 blockers, 0 warnings."),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("0 passed")).not.toBeInTheDocument();
   });
 
   it("does not synthesize evidence coverage benchmarks or a local conclusion", () => {

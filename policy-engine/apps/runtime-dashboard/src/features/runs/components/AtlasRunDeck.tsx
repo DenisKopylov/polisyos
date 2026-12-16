@@ -136,7 +136,17 @@ export function AtlasRunDeck({
               </Badge>
             ) : null}
             <Badge kind="neutral">{deck.verdict.status}</Badge>
-            <Badge kind="neutral">{deck.verdict.blockers}</Badge>
+            <Badge
+              data-governance-blocker-source={
+                deck.report.governanceBlockerProjection?.source ?? "unavailable"
+              }
+              data-governance-blocker-state={
+                deck.report.governanceBlockerProjection?.state ?? "unknown"
+              }
+              kind="neutral"
+            >
+              {deck.verdict.blockers}
+            </Badge>
           </div>
         </div>
       </DeckSlide>

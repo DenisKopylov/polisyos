@@ -294,10 +294,10 @@ describe("AcquisitionRouteDetail", () => {
     expect(admission).toHaveTextContent("sha256:" + "c".repeat(64));
     expect(admission).toHaveTextContent("admission only");
     expect(admission).toHaveTextContent(
-      "does not itself grant current action authority",
+      "does not grant authority to act or publish",
     );
-    expect(admission).toHaveTextContent("claim an N5 result");
-    expect(admission).toHaveTextContent("or permit publication");
+    expect(admission).toHaveTextContent("simulation result (N5) exists");
+    expect(admission).toHaveTextContent("or publish");
     expect(detail).toHaveTextContent("Historical cost basis");
     expect(detail).toHaveTextContent(
       "Historical estimate · not a current offer",

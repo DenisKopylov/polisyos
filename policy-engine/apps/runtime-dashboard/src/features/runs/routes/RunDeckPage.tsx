@@ -73,16 +73,16 @@ function RunDeckContent({ runId }: { runId: string }) {
     () => buildRunReportSnapshot(summary, auditTrail),
     [auditTrail, summary],
   );
+  const deck = useMemo(
+    () => buildRunDeckSnapshot(summary, report, t),
+    [report, summary, t],
+  );
   const blockerCountQuantity = untracedDecisionQuantity({
     point: report.blockerCount,
     metricId: "deck_blocker_count",
-    label: t("pages.runs.report.blockers"),
+    label: deck.verdict.blockers,
     unit: { code: "{blocker}", system: "ucum", display: "blockers" },
   });
-  const deck = useMemo(
-    () => buildRunDeckSnapshot(summary, report),
-    [report, summary],
-  );
   const deckCopy = useMemo<AtlasRunDeckCopy>(
     () => ({
       blockerState: t("pages.runs.deck.blockerState"),

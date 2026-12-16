@@ -692,7 +692,7 @@ describe("AcquisitionApprovalFlow", () => {
       "prior-paid-action-1",
     );
     expect(screen.getByTestId("prior-paid-input-admission")).toHaveTextContent(
-      "does not itself grant current action authority",
+      "does not grant authority to act or publish",
     );
     await user.click(review);
 

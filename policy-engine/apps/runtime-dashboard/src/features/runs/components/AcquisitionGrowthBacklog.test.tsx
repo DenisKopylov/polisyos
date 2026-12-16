@@ -254,7 +254,7 @@ describe("AcquisitionGrowthBacklog", () => {
     expect(
       screen.getByTestId("acquisition-backlog-legacy-source"),
     ).toHaveTextContent(
-      /legacy v1 descriptive ranking.*scores and binding confidence are not established/iu,
+      /descriptive ranking from legacy v1.*Ranking scores and binding confidence are not established/iu,
     );
     expect(row).toHaveTextContent("legacy.variable");
     expect(row).toHaveTextContent("4");

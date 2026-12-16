@@ -18,9 +18,10 @@ const HUMAN_AUDIENCES: readonly HumanAudience[] = ["PUBLIC", "REVIEWER"];
 
 /** Public, artifact-backed trust posture route. */
 export default function TrustPosturePage() {
-  const { tTrust, tTrustAudience } = useTrustCopy();
+  const { tTrust } = useTrustCopy();
   const [audience, setAudience] = useState<HumanAudience>("PUBLIC");
   const [result, setResult] = useState<PostureLoadResult | null>(null);
+  const epochSemantics = epochNonreceipt();
 
   useEffect(() => {
     let current = true;
@@ -86,8 +87,8 @@ export default function TrustPosturePage() {
                     onClick={() => setAudience(value)}
                   >
                     {value === "PUBLIC"
-                      ? tTrustAudience(value)
-                      : tTrust("detailControlLabel")}
+                      ? tTrust("publicSummary")
+                      : tTrust("reviewerDetails")}
                   </button>
                 ))}
               </div>
@@ -101,9 +102,27 @@ export default function TrustPosturePage() {
             </div>
 
             <TimeSemanticsLabel
-              epochSemantics={epochNonreceipt()}
+              epochSemantics={epochSemantics}
               payloadAsOf={result.register.register_as_of}
-            />
+            >
+              <div data-testid="trust-basis-currentness">
+                <dt className="font-semibold">{tTrust("currentnessLabel")}</dt>
+                <dd>
+                  {tTrust("basisCurrentnessUnknown")}
+                  <details className="mt-1" open>
+                    <summary className="cursor-pointer">
+                      {tTrust("technicalDetailsLabel")}
+                    </summary>
+                    <p className="mt-1 font-mono">
+                      {tTrust("timeReasonCodeLabel")}:{" "}
+                      <code>
+                        {epochSemantics.asOfReason ?? tTrust("notEstablished")}
+                      </code>
+                    </p>
+                  </details>
+                </dd>
+              </div>
+            </TimeSemanticsLabel>
             <ClaimPostureRegister
               audience={audience}
               register={result.register}

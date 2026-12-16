@@ -1,5 +1,10 @@
 import type { RunTimelinePayload, RunErrorsPayload } from "@/api/validators";
-import type { GovernanceIssueView } from "@/shared/lib/domain/governance";
+import { governanceBlockerStatusMessage } from "./governanceStatusPresentation";
+import {
+  resolveGovernanceBlockerProjection,
+  type GovernanceBlockerProjection,
+  type GovernanceIssueView,
+} from "@/shared/lib/domain/governance";
 import type { RunDetailSummary } from "@/features/runs/routes/useRunDetailSummary";
 import type {
   LegacyProvingGroundPayload,
@@ -29,7 +34,8 @@ export type AuditTrailEntry = {
 export type RunReportSnapshot = {
   artifactRefs: RunDetailSummary["artifactRefs"];
   auditTrail: AuditTrailEntry[];
-  blockerCount: number;
+  blockerCount: number | null;
+  governanceBlockerProjection?: GovernanceBlockerProjection;
   decisionConfidence: string | null;
   decisionHeadline: string;
   decisionScore: QuantityValueOutput;
@@ -185,6 +191,7 @@ function resolveMainUncertainty(
 
 function buildDeckMetrics(
   report: RunReportSnapshot,
+  blockersLabel: string,
 ): RunDeckSnapshot["metrics"]["cards"] {
   const [primaryImpact] = report.impactRows;
   const [primaryImpactLabel] = report.impactOwnerLabels ?? [];
@@ -209,7 +216,7 @@ function buildDeckMetrics(
     {
       kind: "text" as const,
       label: "Blocker state",
-      value: String(report.blockerCount),
+      value: blockersLabel,
     },
     impactCard,
     {
@@ -259,12 +266,21 @@ export function buildRunComparison(
     },
     {
       label: "Governance blockers",
-      base: String(baseSummary.blockerCount),
-      target: String(targetSummary.blockerCount),
-      delta: stringifyDelta(
-        baseSummary.blockerCount,
-        targetSummary.blockerCount,
-      ),
+      base:
+        baseSummary.blockerCount === null
+          ? "Unknown"
+          : String(baseSummary.blockerCount),
+      target:
+        targetSummary.blockerCount === null
+          ? "Unknown"
+          : String(targetSummary.blockerCount),
+      delta:
+        baseSummary.blockerCount === null || targetSummary.blockerCount === null
+          ? "unavailable"
+          : stringifyDelta(
+              baseSummary.blockerCount,
+              targetSummary.blockerCount,
+            ),
     },
     {
       label: "Artifact refs",
@@ -367,6 +383,7 @@ export function buildRunReportSnapshot(
     artifactRefs: summary.artifactRefs,
     auditTrail,
     blockerCount: summary.blockerCount,
+    governanceBlockerProjection: summary.governanceBlockerProjection,
     decisionConfidence: resolveDecisionConfidence(summary),
     decisionHeadline: summary.decisionHeadline,
     decisionScore: summary.decisionScore,
@@ -390,13 +407,18 @@ export function buildRunReportSnapshot(
 export function buildRunDeckSnapshot(
   summary: RunDetailSummary,
   report: RunReportSnapshot,
+  t: Parameters<typeof governanceBlockerStatusMessage>[1],
 ): RunDeckSnapshot {
   const evidencePlanCount = summary.evidenceContext?.fetchPlans.length ?? 0;
   const promotionCount =
     summary.evidenceContext?.promotionCandidates.length ?? 0;
   const verdictLabel = report.primaryVerdict?.trim() || "Unknown";
   const confidenceLabel = report.decisionConfidence?.trim() || "Unknown";
-  const blockersLabel = `Owner governance summary reports ${report.blockerCount} blocker labels.`;
+  const blockersLabel = governanceBlockerStatusMessage(
+    report.governanceBlockerProjection ??
+      resolveGovernanceBlockerProjection(null),
+    t,
+  );
 
   return {
     close: {
@@ -420,13 +442,13 @@ export function buildRunDeckSnapshot(
       title: report.strongestEvidence.title,
     },
     metrics: {
-      cards: buildDeckMetrics(report),
+      cards: buildDeckMetrics(report, blockersLabel),
       title: "Rollout impact and operating posture",
     },
     report,
     tradeoff: {
       reviewContext: [
-        `Governance diagnostics: ${blockersLabel}`,
+        blockersLabel,
         `Main uncertainty: ${report.mainUncertainty}`,
         `Owner transport label: ${report.transportStatus || "Unknown"}.`,
       ],

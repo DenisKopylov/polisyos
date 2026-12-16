@@ -265,7 +265,7 @@ describe("TrustCalibrationDisplay", () => {
       />,
     );
     expect(
-      screen.getByRole("heading", { name: "Trust calibration" }),
+      screen.getByRole("heading", { name: "Prediction calibration" }),
     ).toBeInTheDocument();
     // "87%" appears in both gauge mock and body text
     expect(screen.getAllByText("87%").length).toBeGreaterThanOrEqual(1);
@@ -285,7 +285,7 @@ describe("TrustCalibrationDisplay", () => {
     expect(screen.getByText("Known limitations")).toBeInTheDocument();
     expect(screen.getByText("Small sample")).toBeInTheDocument();
     expect(
-      screen.getByText("Why you should NOT trust this"),
+      screen.getByText("Reasons to question this estimate"),
     ).toBeInTheDocument();
     expect(screen.getByText("Selection bias possible")).toBeInTheDocument();
   });

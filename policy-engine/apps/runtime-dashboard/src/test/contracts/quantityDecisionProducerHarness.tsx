@@ -14,6 +14,7 @@ import {
 import * as runSummaryModule from "@/features/runs/routes/useRunDetailSummary";
 import { ChartQuantityEvidence } from "@/shared/charts/quantityChartSemantics";
 import type { DecisionCardViewModel } from "@/shared/lib/domain/decision";
+import { resolveGovernanceBlockerProjection } from "@/shared/lib/domain/governance";
 import { Quantity } from "@/shared/ui/quantity";
 import { epochNonreceipt } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import {
@@ -103,7 +104,8 @@ function runExplainabilityConsumer(input: {
       summary={
         {
           artifactRefs: [],
-          blockerCount: 0,
+          blockerCount: null,
+          governanceBlockerProjection: resolveGovernanceBlockerProjection(null),
           decisionHeadline: "Candidate policy summary.",
           decisionScore,
           decisionView: baseDecisionView,

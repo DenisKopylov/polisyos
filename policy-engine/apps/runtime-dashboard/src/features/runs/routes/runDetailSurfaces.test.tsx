@@ -11,6 +11,7 @@ import {
 } from "@/features/runs/domain/operatorCraft";
 import { policyDiffFixture } from "@/features/runs/compare/fixtures";
 import { parseDecisionCardPayload } from "@/shared/lib/domain/decision";
+import { resolveGovernanceBlockerProjection } from "@/shared/lib/domain/governance";
 import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
@@ -373,6 +374,20 @@ import OverviewTab from "@/features/runs/routes/tabs/OverviewTab";
 import WorkflowTab from "@/features/runs/routes/tabs/WorkflowTab";
 
 function createSummary(overrides: Record<string, unknown> = {}) {
+  const projectedBlockerCount = Object.hasOwn(overrides, "blockerCount")
+    ? (overrides.blockerCount as number | null)
+    : 2;
+  const governanceBlockerProjection = resolveGovernanceBlockerProjection(
+    projectedBlockerCount === null
+      ? {}
+      : {
+          issue_summary: { blocker_count: projectedBlockerCount },
+          report_ref: {
+            artifact_id: "fixture-governance-report",
+            kind: "scientist.governance_report",
+          },
+        },
+  );
   const selectedNeed = {
     geography: "CA",
     metric: "Inflation",
@@ -407,7 +422,8 @@ function createSummary(overrides: Record<string, unknown> = {}) {
       { artifact_id: "artifact-1", kind: "decision_card" },
       { artifact_id: "artifact-2", kind: "simulation_results" },
     ],
-    blockerCount: 2,
+    blockerCount: projectedBlockerCount,
+    governanceBlockerProjection,
     decisionArtifact: { kind: "decision_card", mode: "preview" },
     decisionArtifactQuery: { error: null, isError: false, isLoading: false },
     decisionHeadline: "Decision headline",
@@ -1722,7 +1738,12 @@ describe("run detail surfaces", () => {
     renderNestedRunDetail("/runs/run-1/overview");
 
     const strip = await screen.findByTestId("provenance-strip");
-    expect(strip).toHaveTextContent("Governance blocked");
+    expect(strip).toHaveTextContent("panels.governance.blockerStatus.blocked");
+    expect(
+      screen.getByRole("status", {
+        name: "panels.governance.blockerStatus.blocked",
+      }),
+    ).toHaveAttribute("data-governance-blocker-state", "blocked");
     expect(within(strip).queryByLabelText("verified")).not.toBeInTheDocument();
     for (const item of within(strip).getAllByRole("listitem")) {
       expect(item).not.toHaveAttribute("data-intent");
@@ -1730,6 +1751,65 @@ describe("run detail surfaces", () => {
     for (const glyph of within(strip).getAllByRole("img")) {
       expect(glyph).not.toHaveAttribute("data-glyph-intent");
     }
+  });
+
+  it.each([
+    {
+      name: "keeps an unlinked zero unknown",
+      payload: { issue_summary: { blocker_count: 0 } },
+      state: "unknown",
+      source: "unavailable",
+      accessibleName: "panels.governance.blockerStatus.reportUnavailable",
+    },
+    {
+      name: "shows an explicit report zero without a pass label",
+      payload: {
+        issue_summary: { blocker_count: 0 },
+        report_ref: {
+          artifact_id: "report-zero",
+          kind: "scientist.governance_report",
+        },
+      },
+      state: "no_blockers_reported",
+      source: "report",
+      accessibleName: "panels.governance.blockerStatus.noBlockersReported",
+    },
+    {
+      name: "shows a positive report count as blocked",
+      payload: {
+        issue_summary: { blocker_count: 2 },
+        report_ref: {
+          artifact_id: "report-positive",
+          kind: "scientist.governance_report",
+        },
+      },
+      state: "blocked",
+      source: "report",
+      accessibleName: "panels.governance.blockerStatus.blocked",
+    },
+  ])("Run Detail $name", async ({ payload, state, source, accessibleName }) => {
+    const projection = resolveGovernanceBlockerProjection(payload);
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        blockerCount: projection.blockerCount,
+        governanceBlockerProjection: projection,
+      }),
+    );
+
+    renderNestedRunDetail("/runs/run-1/overview");
+
+    const status = await screen.findByRole("status", {
+      name: accessibleName,
+    });
+    expect(status).toHaveAttribute("data-governance-blocker-state", state);
+    expect(status).toHaveAttribute("data-governance-blocker-source", source);
+    expect(screen.queryByText("Governance pass")).not.toBeInTheDocument();
+    const strip = within(screen.getByTestId("provenance-strip"));
+    for (const label of [accessibleName, "pages.runs.reproducibility"]) {
+      expect(strip.getByText(label, { selector: "span" })).toBeVisible();
+      expect(strip.getByRole("img", { name: label })).toBeVisible();
+    }
+    expect(strip.queryAllByText("Replayable")).toHaveLength(0);
   });
 
   it("blocker counts cannot select provenance clothing", async () => {

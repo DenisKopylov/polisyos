@@ -130,7 +130,7 @@
       "journal_not_available_at_knowledge_cutoff": "Журнал надання послуг був недоступний на вибрану дату знання.",
       "journal_measurement_version_incomparable": "У журналі надання послуг використано іншу версію вимірювання.",
       "source_population_empty_at_effective_cutoff": "На вибрану дату спостереження немає випадків у межах розрахунку.",
-      "delivery_coverage_incomplete": "Спостереження за наданням послуг охоплюють лише частину групи.",
+      "delivery_coverage_incomplete": "Спостереження за наданням послуг охоплюють лише частину цільової групи.",
       "observed_admission_outside_selected_rule": "Спостережений допуск виходить за межі вибраної норми.",
       "delivery_observations_span_other_rule_edition": "Спостереження охоплюють надання послуг за іншої редакції норми.",
       "observation_cutoff_precedes_effective_cutoff": "Період спостереження завершується до вибраної дати чинності.",
@@ -209,11 +209,11 @@
     },
     "admissionRecovery": {
       "continuation": {
-        "checkpointUnavailable": "Завдання призупинено. Runtime не зміг перевірити вибрану контрольну точку, тому відновлення недоступне.",
+        "checkpointUnavailable": "Роботу призупинено. Runtime не зміг перевірити вибрану контрольну точку симуляції, тому відновити виконання неможливо.",
         "requestPause": "Призупинити після поточного розрахунку кандидата",
-        "pauseRequested": "Паузу запитано. Завдання виконується, доки не буде підтверджено вибрану контрольну точку N5.",
+        "pauseRequested": "Запит на паузу отримано. Завдання триває, доки не буде підтверджено вибрану контрольну точку симуляції (N5).",
         "pausedAfterN5": "Призупинено після розрахунку кандидата. Цей запуск ще не завершено.",
-        "selectedCheckpoint": "Вибрана контрольна точка N5",
+        "selectedCheckpoint": "Вибрана контрольна точка симуляції (N5)",
         "resumeSameRun": "Відновити цей запуск із вибраної контрольної точки"
       },
       "title": "Відновлення запуску",
@@ -334,7 +334,7 @@
       "degradedPolling": "Онлайн-оновлення перейшли до резервного опитування.",
       "unknownStatus": "невідомий статус"
     },
-    "eyebrow": "PolisyOS Runtime",
+    "eyebrow": "PolicyOS Runtime",
     "title": "Atlas",
     "subtitle": "Операційна панель для runtime, evidence та governance",
     "atlasAnalystSubtitle": "Редакційний analyst shell для командного центру, evidence та decision workflows.",
@@ -690,7 +690,7 @@
       "newScenario": "Новий сценарій",
       "selectedProfileSummary": "Зведення вибраних профілів",
       "recentLaunches": "Останні запуски",
-      "noLaunchReceipts": "Після успішного запуску тут з'являться receipts.",
+      "noLaunchReceipts": "Після успішного надсилання запиту тут зʼявиться історія запусків.",
       "addOutput": "Додати output",
       "addConstraint": "Додати constraint",
       "steps": {
@@ -750,7 +750,7 @@
       "boundaryBody": "Панель Cycle Board припинила рендеринг. Панель confidence ledger лишається незалежно доступною.",
       "coverageGap": "Прогалина покриття відомих рядків",
       "movementGap": "Прогалина руху acquisition",
-      "historicalDs4": "Історичний disposition компонентів DS4",
+      "historicalDs4": "Рішення щодо компонента в попередньому циклі (DS4)",
       "historicalAvailability": "Історична environment-relative доступність producers",
       "sources": "Ledger джерел board",
       "rows": "Відомі design problems",
@@ -765,7 +765,7 @@
         "notEstablished": "Не встановлено",
         "reported": "Збережений звіт. Перевірку джерела не встановлено.",
         "ownerReadings": {
-          "routed": "Спрямовано до G5",
+          "routed": "Передано на наступний етап (G5)",
           "grounded_result": "Обґрунтований результат",
           "grounded_abstention": "Обґрунтоване утримання",
           "unchanged_blocker": "Незмінний блокер",
@@ -791,10 +791,10 @@
           "campaign_measurement_not_established": "Вимірювання для прив’язаної кампанії недоступне.",
           "local_owner_history_unavailable": "Закріплений нативний вхід недоступний або несумісний.",
           "grounding_effort_thread_cpu_nanoseconds": "Кількість нових допущених операцій на наносекунду процесорного часу потоку обґрунтування.",
-          "g1_probe_scope_only": "Повноту пошуку обчислено за відомими й пропущеними прикладами зі збереженого звіту G1. Зв’язок із поточною кампанією невідомий. Незалежну перевірку джерела не підтверджено.",
-          "g1_probe_miss": "Збережений звіт G1 фіксує пропуск відомого прикладу. Актуальність індексу, джерело та зв’язок із кампанією не підтверджено незалежно.",
-          "g1_probe_stale": "Збережений звіт G1 фіксує, що індекс був застарілим. Актуальність індексу, джерело та зв’язок із кампанією не підтверджено незалежно.",
-          "g1_probe_miss_and_stale": "Збережений звіт G1 фіксує пропуск відомого прикладу й застарілий індекс. Актуальність індексу, джерело та зв’язок із кампанією не підтверджено незалежно.",
+          "g1_probe_scope_only": "Повноту пошуку обчислено за відомими й пропущеними прикладами у збереженому звіті G1. Його звʼязок із поточною кампанією невідомий. Джерело незалежно не перевірено.",
+          "g1_probe_miss": "Збережений звіт G1 фіксує, що відомий контрольний приклад не знайдено. Актуальність індексу, джерело й звʼязок із поточною кампанією незалежно не підтверджені.",
+          "g1_probe_stale": "Збережений звіт G1 фіксує, що перевірку актуальності індексу не пройдено. Поточну актуальність індексу, джерело й звʼязок із кампанією незалежно не підтверджено.",
+          "g1_probe_miss_and_stale": "Збережений звіт G1 фіксує, що відомий контрольний приклад не знайдено, а перевірку актуальності індексу не пройдено. Поточну актуальність індексу, джерело й звʼязок із кампанією незалежно не підтверджено.",
           "g1_probe_invalid": "Збережену перевірку пошуку G1 не вдалося підтвердити."
         },
         "uncertaintyMessages": {
@@ -810,7 +810,7 @@
         }
       },
       "confidenceLedger": {
-        "loadErrorTitle": "Confidence-ledger risk spend недоступний",
+        "loadErrorTitle": "Дані про використання бюджету статистичного ризику недоступні",
         "loadErrorBody": "Protected owner projection не завантажилась. Стан board або run не використовується як заміна.",
         "boundaryTitle": "Панель confidence ledger припинила роботу",
         "boundaryBody": "Панель confidence ledger припинила рендеринг. Cycle Board лишається незалежно доступною.",
@@ -844,7 +844,7 @@
         },
         "evaluationBlocked": {
           "title": "Оцінювання confidence ledger не встановлено",
-          "body": "Protected packet preflight не створив exact receipt. Значення packet і завантаження не показуються."
+          "body": "Попередня перевірка захищеного пакета не створила точного запису перевірки для цього пакета. Значення пакета й завантаження не показуються."
         },
         "positiveEmpty": {
           "title": "Позитивні сертифікати промоції",
@@ -853,7 +853,7 @@
         },
         "sections": {
           "actualRows": "Фактичні відмови, потім acquisition",
-          "riskAccounting": "Scope-local облік confidence risk",
+          "riskAccounting": "Облік статистичного ризику окремо в межах кожної області перевірки",
           "denominators": "Деномінатори інструментів і certificate routes",
           "positiveRegister": "Реєстр позитивних сертифікатів",
           "goodEventSourceReplay": "Good event, джерело та replay identities",
@@ -915,8 +915,8 @@
           "title": "Проміжне впорядкування residual — лише ranking, не VOI",
           "zeroScoreBasis": "Серед рядків із встановленою оцінкою ранжування: {scoreCount, plural, one {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнює 0.0} few {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнюють 0.0} many {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнюють 0.0} other {{scoreCount} з {total, plural, one {{total} оцінки ранжування} few {{total} оцінок ранжування} many {{total} оцінок ранжування} other {{total} оцінок ранжування}} дорівнюють 0.0}}; {confidenceCount, plural, one {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнює 0.0} few {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнюють 0.0} many {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнюють 0.0} other {{confidenceCount} з {total, plural, one {{total} значення впевненості прив’язки} few {{total} значень впевненості прив’язки} many {{total} значень впевненості прив’язки} other {{total} значень впевненості прив’язки}} дорівнюють 0.0}}.",
           "scoreCoverage": "Встановлені оцінки ранжування: {scored}/{total}; не встановлені: {unavailable}.",
-          "legacySourceNotice": "Показано описове ранжування зі спадкового v1, оскільки в цьому каталозі немає відповідного запису публікації/актуальності пакета для типізованого v2. Оцінка ранжування та впевненість у зв’язуванні не встановлені.",
-          "legacyScoreUnestablished": "Оцінка зі спадкового v1 недоступна: немає відповідного запису пакета v2.",
+          "legacySourceNotice": "Показано описове ранжування старого формату v1. У каталозі немає відповідного запису про публікацію та актуальність типізованого пакета v2. Оцінки ранжування й упевненість у звʼязуванні не встановлено.",
+          "legacyScoreUnestablished": "Оцінка старого формату v1 недоступна: немає відповідного запису пакета v2.",
           "emptyQueue": "Черга acquisition не містить рядків residual.",
           "tiedScoreGroups": "{tiedGroupCount, plural, one {Серед відображених рядків є # група з однаковою оцінкою.} few {Серед відображених рядків є # групи з однаковою оцінкою.} many {Серед відображених рядків є # груп з однаковою оцінкою.} other {Серед відображених рядків кількість груп з однаковою оцінкою: #.}}",
           "noGradient": "Серед повідомлених рядків немає різних значень оцінки. VOI не встановлено.",
@@ -1011,14 +1011,14 @@
           },
           "priorPaidInput": {
             "title": "Раніше оплачений вхід · лише допуск",
-            "disclosure": "Цей маршрут посилається на завершену раніше платну дію провайдера. Він запитує окремий поточний розгляд для повторного допуску саме цього входу; нову покупку в провайдера не запитує. Сам маршрут не надає поточних повноважень на дію, не стверджує наявність результату N5 і не дозволяє публікацію.",
+            "disclosure": "Цей маршрут вказує на вже завершену платну спробу у провайдера. Щоб повторно допустити саме ці вхідні дані, потрібен окремий актуальний розгляд. Нову покупку у провайдера не запитують. Сам маршрут не дає права на дію, не підтверджує наявність результату симуляції (N5) і не дозволяє публікацію.",
             "originalAction": "Початкове платне завдання дії",
             "refs": {
               "attempt": "Спроба провайдера",
-              "executingPhase": "Квитанція фази виконання",
-              "terminal": "Фінальна квитанція маршруту",
-              "deferral": "Квитанція відкладення",
-              "negativeReceipt": "Негативна квитанція епохи",
+              "executingPhase": "Запис про етап виконання",
+              "terminal": "Запис про кінцевий стан маршруту",
+              "deferral": "Запис про відкладення",
+              "negativeReceipt": "Запис про негативний результат епохи",
               "preparedEpoch": "Підготовлена епоха",
               "ownerProfile": "Профіль вартості від owner"
             }
@@ -1178,7 +1178,7 @@
         "artifactStatus": "Статус артефакту: {status}",
         "childProfileStatus": "Статус профілю дочірніх вузлів: {status}",
         "currentnessStatus": "Поточність: {status}",
-        "n4SourceStatus": "Статус джерела N4: {status}",
+        "n4SourceStatus": "Стан джерела вхідних даних (N4): {status}",
         "cycleHistoryTitle": "Збережена історія циклів",
         "cycleHistoryStatus": "Статус історії циклів: {status}",
         "cycleHistoryLimitation": "Обмеження історії циклів: {reason}",
@@ -1188,21 +1188,21 @@
         "jointParentTitle": "Спільна оцінка батьківського кандидата",
         "jointParentAuthority": "Спільні спостереження батьківського вузла є кандидатними симуляціями. Композиція політики, поточність джерела та право публікації не встановлені.",
         "jointParentStatus": "Статус батьківської оцінки: {status}",
-        "jointParentValue": "Статус N8: {status}; рівень рішення: {grade}",
+        "jointParentValue": "Результат перевірки цінності (N8): {status}, рівень рішення: {grade}",
         "jointParentSelection": "Вибір батьківського кандидата: {status}; зв’язок вихідних кандидатів: {relationship}",
         "jointParentAuthoredComposition": "Вибраний зв’язок: {selected}; композиція: {composition}; уточнення дочірніх: {refinement}",
-        "jointParentSourceAtoms": "Початкові атоми джерела N4: {atoms}",
-        "jointParentDerivedAtoms": "Матеріалізовані атоми компонентів N5: {atoms}",
+        "jointParentSourceAtoms": "Вихідні елементарні компоненти (N4): {atoms}",
+        "jointParentDerivedAtoms": "Сформовані елементарні компоненти симуляції (N5): {atoms}",
         "jointParentAuthoredRelation": "Кандидатний зв’язок композиції: {ref}",
         "jointParentAuthoredRequest": "Початковий авторизований запит композиції: {ref}",
         "v4InteractionClassificationUnsupported": "Класифікація взаємодії в цьому історичному результаті не підтримується.",
         "jointParentInteraction": "Взаємодія: {classification}; основа: {basis}; вибірка: {sampling}",
         "jointParentOrders": "Перевірені порядки взаємодії: {orders}",
         "jointParentResidual": "Залишок вищого порядку для {outcome}, крок {step}: {value}",
-        "ownerJoinStatus": "Зв’язок з власником N5: {status}",
-        "observationsTitle": "Спостереження N5",
-        "observationsEmpty": "У цьому записі немає збережених спостережень N5.",
-        "resultBodyTitle": "Збережений результат N5",
+        "ownerJoinStatus": "Звʼязок результату симуляції (N5) із його власником: {status}",
+        "observationsTitle": "Спостереження симуляції (N5)",
+        "observationsEmpty": "У цьому записі немає збережених спостережень симуляції (N5).",
+        "resultBodyTitle": "Збережений результат симуляції (N5)",
         "resultCandidate": "Лише значення симуляції кандидата; право публікації та емпірична авторитетність не встановлені.",
         "horizon": "Горизонт: {start}–{end}, крок {step}",
         "trajectory": "Траєкторія: {scope}",
@@ -1230,14 +1230,14 @@
         "selectionNotEstablished": "Вибір не встановлено для цієї версії результату.",
         "frontier": "Вибір використання модельного входу: {status} (ревізія {revision}); поточність джерела не встановлена.",
         "actionStatus": "Статус дії: {status}.",
-        "provenance": "Походження N5: {provenance}.",
+        "provenance": "Походження симуляції (N5): {provenance}.",
         "basisComparison": "Порівняння основ: {result}; предикат: {provenance}.",
         "resultStatus": "Статус результату: {status}.",
         "currentness": "Поточність джерела: {status}.",
-        "candidateScope": "Лише кандидатні дані N5. Прийняття як спостереження та право публікації не надаються.",
+        "candidateScope": "Дані симуляції (N5) мають лише кандидатний статус. Їх не прийнято як спостереження, і вони не дають права на публікацію.",
         "resultUnitNotSupplied": "Цей результат не містить одиниць виходу.",
         "references": "Посилання на дію та результат",
-        "resultBody": "Збережене тіло результату N5 (лише кандидатне)",
+        "resultBody": "Збережений кандидатний результат симуляції (N5)",
         "resultUnavailable": "Подробиці результату для дії {actionJobId} недоступні (статус виявлення: {jobState})."
       },
       "predictiveCalibration": {
@@ -1246,7 +1246,7 @@
         "authority": "Лише спостережене покриття прогнозних інтервалів. Емітент, час джерела, сукупність і контрфактична достовірність не встановлені. Це не рекомендація щодо політики.",
         "observedCoverage": "Спостережені покриті інтервали",
         "coverageCount": "{numerator} / {denominator}",
-        "s10Status": "Проєкція калібрування S10",
+        "s10Status": "Стан калібрування прогнозів (S10)",
         "authorityScope": "Межі повноважень",
         "observedRate": "Спостережена частка влучень",
         "forecastTier": "Рівень прогнозу",
@@ -1307,17 +1307,17 @@
         "candidateHistoryBasis": "Походження підстави: поточна {current}; обрана {selected}.",
         "candidateHistoryFrontier": "Фронт оцінки: {status} (ревізія {revision}); актуальність розгортання не встановлено.",
         "candidateHistoryComparison": "Порівняння підстав: {result}; предикат: {provenance}.",
-        "candidateHistoryProvenance": "Походження N5: {provenance}.",
+        "candidateHistoryProvenance": "Походження симуляції (N5): {provenance}.",
         "candidateHistoryCheap": "Нова реакція кандидата: обґрунтування {grounding}; цінність {value}; наступна дія {action}.",
         "candidateHistoryScope": "Лише продовження джерела кандидата; спостережуване прийняття та право публікації не встановлені.",
-        "candidateHistorySimulation": "Статус N5: {status}",
+        "candidateHistorySimulation": "Стан симуляції (N5): {status}",
         "candidateCurrentTitle": "Поточне подання кандидатної основи",
         "candidateCurrentScope": "Спостереження лише кандидатної історії. Актуальність розгортання та право публікації не встановлено.",
         "candidateCurrentUnavailable": "Поточне подання кандидатної основи недоступне: {issues}",
         "candidateCurrentHash": "Знімок генерації, відтворений власником: {hash}",
         "occurrenceBasis": "Обрана кандидатна основа: цикл {cycle}, {hash} ({status})",
-        "occurrenceHistorical": "Історичний стан: фронт {front}; N9 {certified}; цінність {status} ({grade}); {ref}",
-        "occurrenceCurrent": "На обраній кандидатній основі: цінність {status} ({grade}); N9 {certified}; {ref}",
+        "occurrenceHistorical": "Історичний стан: напрям {front}, перевірка N9: {certified}, оцінка {status} ({grade}), {ref}",
+        "occurrenceCurrent": "Для обраного кандидата оцінка: {status} ({grade}), перевірка N9: {certified}, {ref}",
         "attemptHistoryTitle": "Зафіксовані спроби кандидатів",
         "attemptHistoryScope": "Це зафіксовані локальні відмови, а не резервування виконання. Числові результати за посиланнями не перевірено незалежно в цьому поданні.",
         "attemptSubject": "Кандидат {candidate}, цикл {cycle}: локальна відмова {stage}",
@@ -1332,11 +1332,11 @@
         "modelInputContinuationScope": "Збережене кандидатне спостереження після продовження; воно не надає поточного права на виконання чи публікацію.",
         "modelInputContinuationBoundary": "Мета повноважень: {purpose}; поточність: {currentness}; право публікації: {publication}.",
         "modelInputContinuationSimulation": "Зафіксований статус симуляції: {status}",
-        "modelInputContinuationN6Deferred": "N6 відклав розрахунок, оскільки залишку бюджету не вистачило для N5. Для цього продовження числовий результат відсутній.",
+        "modelInputContinuationN6Deferred": "Розрахунок кандидата відкладено: залишку бюджету симуляції недостатньо для N5. Числового результату для цього продовження немає.",
         "modelInputContinuationLimitations": "Зафіксовані обмеження:",
         "modelInputContinuationBlockers": "Блокувальні умови повноважень симуляції:",
         "modelInputContinuationNoBlockers": "Для цього запису блокувальні умови симуляції не зафіксовані. Це не надає права публікації.",
-        "modelInputContinuationResultRef": "Вибраний результат N5: {ref}",
+        "modelInputContinuationResultRef": "Вибраний результат симуляції (N5): {ref}",
         "title": "Умовна симуляція",
         "authority": "Дані сценарію кандидата. Право публікації не встановлено.",
         "refused": "Спостереження симуляції недоступне для цього запуску.",
@@ -1347,12 +1347,12 @@
         "unitStatus": "Одиниці: {status}",
         "timeStatus": "Час: {status}",
         "samplingStatus": "Невизначеність вибірки: {status}",
-        "capacityStop": "Обхід зупинено через ліміт викликів стандартного N5; потребу в обчисленні для очікуваного дочірнього вузла не встановлено.",
+        "capacityStop": "Виконання симуляції зупинено на стандартному ліміті викликів N5. Потребу в обчисленні для наступного вузла не встановлено.",
         "checkpointTitle": "Контрольна точка рекурсивного обчислення",
         "checkpointBody": "Часткове обчислення. Підсумок кореня ще не отримано.",
         "frontier": "Фронт очікування: {refs}",
         "completed": "Завершені дочірні обчислення: {refs}",
-        "rootN9": "Кореневий N9: {status}",
+        "rootN9": "Статус переходу на наступний етап (N9): {status}",
         "checkpointRefused": "Контрольна точка рекурсії недоступна.",
         "acquisitionHistoryTitle": "Історія отримання та продовження",
         "acquisitionHistoryAuthority": "Лише збережена історія отримання та продовження. Поточність і право публікації не встановлені.",
@@ -1387,8 +1387,8 @@
         "acquisitionOutcomeRevision": "Отримане базове значення результату: {slot}. Ціль втручання незмінна; залежна кандидатна оцінка використовує нову основу результату.",
         "acquisitionHistoryLimited": "Метадані походження відсутні або застарілі; ця історія має обмежений статус.",
         "acquisitionOriginUnlinked": "не пов’язане в цьому записі",
-        "acquisitionReceipt": "Квитанція маршруту: {ref}",
-        "acquisitionReentryReceipt": "Квитанція повторного запуску: {ref}"
+        "acquisitionReceipt": "Запис маршруту: {ref}",
+        "acquisitionReentryReceipt": "Запис повторного допуску: {ref}"
       },
       "detailTitle": "Запуск {runId}",
       "tabErrorTitle": "Таб запуску не зміг відрендеритись",
@@ -1522,9 +1522,9 @@
           "effectSizeComparison": "Порівняння effect size",
           "noEffectEstimates": "Немає оцінок ефекту для порівняння.",
           "governanceComparison": "Порівняння governance",
-          "noGovernancePasses": "Немає governance passes для порівняння.",
-          "passColumn": "Pass",
-          "unchangedPasses": "{count, plural, one {# незмінений pass} few {# незмінені passes} many {# незмінених passes} other {# незміненого pass}}"
+          "noGovernancePasses": "Немає доступних перевірок управління для порівняння.",
+          "passColumn": "Перевірка",
+          "unchangedPasses": "{count, plural, one {# перевірка без змін} few {# перевірки без змін} many {# перевірок без змін} other {# перевірки без змін}}"
         }
       },
       "reproduce": {
@@ -1673,7 +1673,7 @@
         "humanDecision": {
           "machineExport": "MACHINE-рішення людини",
           "unavailableTitle": "Рішення людини недоступне",
-          "unavailableBody": "Не вдалося визначити актуальний гейт. Жодна дія недоступна.",
+          "unavailableBody": "Не вдалося визначити результат поточної перевірки рішення людини. Дія недоступна.",
           "notEstablished": "не встановлено",
           "submission": {
             "created": "Запис рішення людини створено. Сам запис не надає поточних повноважень на дію.",
@@ -1687,7 +1687,7 @@
           },
           "gate": {
             "eyebrow": "Цілісність рішення людини",
-            "title": "Гейт делегування перед дією",
+            "title": "Обовʼязкове рішення людини перед дією",
             "contractRightsAria": "Контракт делегування та права",
             "contractRightsTitle": "Контракт делегування та п’ять прав",
             "contract": "Контракт",
@@ -1729,8 +1729,8 @@
             "decidableUntil": "Рішення можливе до",
             "mandateValidUntil": "Мандат чинний до",
             "currentnessRevalidated": "Безпосередньо перед дією сервер повторно перевіряє точний перетин усіх підписаних строків.",
-            "reasonsAria": "Причини стану гейта",
-            "reasonsTitle": "Причини стану гейта",
+            "reasonsAria": "Причини, з яких дія недоступна",
+            "reasonsTitle": "Чому дія недоступна",
             "appeal": "Подати апеляцію",
             "actionsAria": "Дії рішення людини",
             "actionsTitle": "Підзвітна дія",
@@ -1902,7 +1902,7 @@
         "agents": "Agent attempts, retrieval telemetry, evaluator signals і prompt traces.",
         "debug": "Timeline, node debug і зведені runtime errors для розслідування оператором."
       },
-      "explainabilitySubtitle": "Прозорість рішень та сигнали довіри",
+      "explainabilitySubtitle": "Прозорість рішень і показники впевненості",
       "governanceEmptyTitle": "Дані governance недоступні",
       "governanceEmptyBody": "Для цього запуску не повернувся payload governance.",
       "evidenceLoading": "Завантаження evidence context...",
@@ -2103,7 +2103,7 @@
       "clearContext": "Очистити контекст",
       "sourceProfiles": "Профілі джерел",
       "sourceAtlasEyebrow": "Атлас джерел",
-      "sourceAtlasTitle": "Стан конекторів, актуальність і trust coverage",
+      "sourceAtlasTitle": "Підключення, актуальність джерел і прогалини в доказах",
       "sourceAtlasBody": "Відстежуйте завантажені конектори, curated profiles, freshness і невирішені source gaps до переходу в deep review.",
       "totalProfiles": "{count, plural, one {{count} curated profile загалом} few {{count} curated profiles загалом} many {{count} curated profiles загалом} other {{count} curated profiles загалом}}",
       "connectors": "Конектори",
@@ -2175,6 +2175,20 @@
       }
     },
     "artifacts": {
+      "monograph": {
+        "reviewRequired": "Пакет вимагає експертної перевірки. Пройдіть її, перш ніж покладатися на цю рекомендацію.",
+        "reviewNotRecorded": "Доступні поля пакета не вказують, що потрібна експертна перевірка.",
+        "reviewNotEstablished": "Із цього перегляду невідомо, чи потрібна експертна перевірка.",
+        "legalCountsComplete": "Перевірених тверджень у звіті · {claim_count}. Завершених циклів перевірки · {cycle_count}.",
+        "legalClaimCountOnly": "Перевірених тверджень у звіті · {claim_count}. Кількість завершених циклів перевірки невідома.",
+        "legalCycleCountOnly": "Завершених циклів перевірки · {cycle_count}. Кількість перевірених тверджень невідома.",
+        "legalCountsUnestablished": "У цьому перегляді невідомі кількість перевірених тверджень і кількість завершених циклів перевірки.",
+        "legalVerificationUnavailable": "У цьому перегляді немає звіту про правову перевірку. Правові підстави залишаються непідтвердженими.",
+        "legalBasisMapped": "Втручань із посиланнями на правові підстави · {count}.",
+        "legalBasisMapCaveat": "У попередньому перегляді показано не більш як чотири записи та до трьох посилань у кожному. Ці посилання допомагають перевірити наведені норми. Вони не встановлюють, чи застосовується норма до цього суб’єкта, дії чи періоду.",
+        "legalBasisNoMap": "У цьому перегляді немає посилань на правові підстави втручання. Чи дозволяє його закон, поки невідомо.",
+        "legalVerificationScope": "Наведені тут підрахунки описують звіт про перевірку в пакеті. Вони не встановлюють, що наведена норма уповноважує цього суб’єкта на таке втручання у відповідний період."
+      },
       "title": "Інспектор артефактів",
       "subtitle": "Typed viewers для runtime артефактів і provenance surfaces.",
       "requiredArtifactId": "Потрібен Artifact ID.",
@@ -2233,7 +2247,7 @@
       "distributionalHistogram": {
         "title": "Вибраний маргінальний розподіл",
         "measuredStatus": "Виміряно",
-        "descriptiveOnly": "Лише описовий перегляд. Він не встановлює ефект, допустимість політики чи придатність до публікації.",
+        "descriptiveOnly": "Лише описовий попередній перегляд. Він не підтверджує ефект, допустимість політики для ухвалення рішень або готовність до публікації.",
         "pairedNotice": "Це один маргінальний розподіл, а не парний розподіл індивідуальних змін.",
         "role": "Роль розподілу",
         "roles": {
@@ -2288,7 +2302,7 @@
       "bureaucratic": {
         "renderAs": "Рендер як...",
         "title": "Нативний бюрократичний рендеринг",
-        "trustView": "Trust View",
+        "trustView": "Показувати відомості про докази",
         "loading": "Формуємо бюрократичний документ...",
         "error": "Не вдалося відрендерити цей пакет як бюрократичний документ.",
         "valid": "валідний",
@@ -2387,7 +2401,7 @@
         "qualityScore": "Оцінка якості",
         "coverage": "Покриття",
         "completeness": "Повнота",
-        "gateStatus": "Статус gate",
+        "gateStatus": "Стан перевірки",
         "method": "Метод",
         "estimand": "Estimand",
         "effect": "Ефект",
@@ -2520,13 +2534,13 @@
         "eyebrowTitle": "Пакет рішення",
         "eyebrowInterventions": "{count, plural, one {# інтервенція} few {# інтервенції} many {# інтервенцій} other {# інтервенції}}",
         "eyebrowBlocked": "Заблоковано",
-        "eyebrowGovernancePass": "Governance pass",
+        "eyebrowGovernancePass": "Стан перевірки управління",
         "eyebrowStrongEvidence": "Сильні докази",
         "eyebrowWeakEvidence": "Слабкі докази",
         "metaInterventions": "Інтервенції",
         "metaIssues": "Проблеми",
         "metaIssuesSummary": "blockers {blockers} | warnings {warnings} | info {info}",
-        "metaBlockedPasses": "Заблоковані проходи",
+        "metaBlockedPasses": "Заблоковані перевірки",
         "metaDuration": "Тривалість",
         "keyMetrics": "Ключові метрики",
         "reportedIntervals": "Зазначені інтервали",
@@ -2823,7 +2837,7 @@
       "noHealthCheckYet": "Ще не було health check"
     },
     "lex": {
-      "title": "Lex та знання",
+      "title": "Lex: правові джерела та витягнуті відомості",
       "subtitle": "Керуйте lex pipeline, перевіряйте graph-статистику та шукайте витягнуті знання в одному workspace.",
       "heroTitle": "Операції Lex knowledge",
       "featureLabel": "Lex pipeline",
@@ -3078,6 +3092,14 @@
     "governance": {
       "verdict": "Governance verdict",
       "fallbackFromDecisionPacket": "fallback from decision packet",
+      "blockerStatus": {
+        "reportUnavailable": "Звіт недоступний. Невідомо, чи є перешкоди для рішення.",
+        "countNotReported": "У звіті не вказано кількість перешкод для рішення.",
+        "packetCountNotReported": "У пакеті рішення не вказано кількість перешкод.",
+        "noBlockersReported": "У звіті зазначено, що перешкод для рішення немає.",
+        "blocked": "Перешкоди для рішення у звіті · {count}",
+        "blockedFromPacket": "Перешкоди в пакеті рішення · {count}"
+      },
       "blockers": "Блокери",
       "warnings": "Попередження",
       "info": "Інфо",
@@ -3098,7 +3120,7 @@
       "notes": "Нотатки",
       "contractWarnings": "Contract warnings",
       "linkedArtifacts": "Пов'язані артефакти",
-      "pass": "pass={passId}",
+      "pass": "Перевірка {passId}",
       "path": "path={path}",
       "durationMs": "{duration} ms",
       "emptyIssues": "Для цього запуску governance issues відсутні.",
@@ -3151,7 +3173,7 @@
       "contrastEnforcer": {
         "clean": "Не виявлено проблем із контрастом або причинами винятків",
         "warnings": "{count, plural, one {Проблема з контрастом або причиною винятку: #} few {Проблеми з контрастом або причинами винятків: #} many {Проблем із контрастом або причинами винятків: #} other {Проблема з контрастом або причинами винятків: #}}",
-        "coverage": "{count, plural, one {Перевірено # підписаний елемент, який пройшов} few {Перевірено # підписані елементи, які пройшли} many {Перевірено # підписаних елементів, які пройшли} other {Перевірено # підписаний елемент, який пройшов}} фільтри макета й підпису для оцінки контрасту та причин винятків.",
+        "coverage": "{count, plural, one {# підписаний елемент пройшов} few {# підписані елементи пройшли} many {# підписаних елементів пройшли} other {# підписаного елемента пройшло}} фільтри сканування за макетом, підписами, контрастом і підставами для винятків.",
         "truncation": "Показано {shown} із {total}; список скорочено.",
         "devOverlayNotice": "Перевірка лише для розробників; це не статус доступності продукту й не повна оцінка відповідності WCAG.",
         "hide": "Сховати",
@@ -3285,12 +3307,12 @@
         }
       },
       "trustView": {
-        "label": "Trust View",
-        "toggleAria": "Режим Trust View: {mode}. Натисніть, щоб перемкнути.",
+        "label": "Відомості про докази",
+        "toggleAria": "Режим відображення відомостей про докази: {mode}. Натисніть, щоб змінити режим.",
         "mode": {
-          "off": "Trust вимкнено",
-          "compact": "Trust compact",
-          "expanded": "Trust expanded"
+          "off": "Приховано",
+          "compact": "Коротко",
+          "expanded": "Докладно"
         },
         "status": {
           "verified": "верифіковано",
@@ -3321,7 +3343,7 @@
         "temporal": "Час",
         "temporalScope": "valid {validAt}; known {txAt}",
         "latest": "latest",
-        "inspectorTitle": "Trust inspector",
+        "inspectorTitle": "Відомості про докази",
         "subject": "Subject",
         "kind": "Тип",
         "copyAuditLink": "Копіювати audit-посилання",
@@ -3357,14 +3379,14 @@
         "totalDuration": "Разом: {duration}"
       },
       "governancePassGrid": {
-        "title": "Етапи governance",
+        "title": "Перевірки управління",
         "status": {
-          "pass": "Пройдено",
+          "pass": "Перевірку пройдено",
           "fail": "Провалено",
           "warning": "Попередження",
           "skip": "Пропущено"
         },
-        "countPassed": "{count, plural, one {Пройдено: #} few {Пройдено: #} many {Пройдено: #} other {Пройдено: #}}",
+        "countPassed": "{count, plural, one {Пройдено # перевірку} few {Пройдено # перевірки} many {Пройдено # перевірок} other {Пройдено # перевірку}}",
         "countFailed": "{count, plural, one {Провалено: #} few {Провалено: #} many {Провалено: #} other {Провалено: #}}",
         "countWarnings": "{count, plural, one {Попередження: #} few {Попередження: #} many {Попереджень: #} other {Попередження: #}}",
         "countSkipped": "{count, plural, one {Пропущено: #} few {Пропущено: #} many {Пропущено: #} other {Пропущено: #}}",
@@ -3399,7 +3421,7 @@
         }
       },
       "trustCalibrationDisplay": {
-        "title": "Калібрування довіри",
+        "title": "Калібрування прогнозів",
         "historicalAccuracyLabel": "Історична точність",
         "summary": "У попередніх аналізах із методом {methodology} прогнози потрапляли в 95% ДІ у {accuracy} випадків.",
         "basedOn": "{count, plural, one {На основі # історичного аналізу.} few {На основі # історичних аналізів.} many {На основі # історичних аналізів.} other {На основі # історичного аналізу.}}",
@@ -3407,7 +3429,7 @@
         "intervalLabel": "{level}% ДІ",
         "actual": "Факт: {actual}",
         "knownLimitations": "Відомі обмеження",
-        "counterArguments": "Чому цьому НЕ слід довіряти"
+        "counterArguments": "Причини сумніватися в цій оцінці"
       },
       "explainabilityCard": {
         "verdict": {
@@ -3415,7 +3437,7 @@
           "rejected": "Відхилено",
           "review": "На review"
         },
-        "countPassed": "{count, plural, one {Пройдено: #} few {Пройдено: #} many {Пройдено: #} other {Пройдено: #}}",
+        "countPassed": "{count, plural, one {Пройдено # контрольну перевірку} few {Пройдено # контрольні перевірки} many {Пройдено # контрольних перевірок} other {Пройдено # контрольну перевірку}}",
         "countFailed": "{count, plural, one {Провалено: #} few {Провалено: #} many {Провалено: #} other {Провалено: #}}",
         "countWarnings": "{count, plural, one {Попередження: #} few {Попередження: #} many {Попереджень: #} other {Попередження: #}}",
         "columns": {
@@ -3693,12 +3715,12 @@
       "description": "Агентні моделі з JAX-калібруванням, аналіз чутливості та контрфактична оцінка"
     },
     "dataFabric": {
-      "title": "Data Fabric",
+      "title": "Джерела даних",
       "description": "Уніфіковані конектори до міжнародних статистичних порталів з відстеженням провенансу та моніторингом актуальності"
     },
     "governanceEngine": {
-      "title": "Governance Engine",
-      "description": "20 автоматизованих governance-перевірок з протоколом людського затвердження та захищеним аудит-трейлом"
+      "title": "Перевірки умов політики",
+      "description": "20 автоматизованих перевірок, порядок розгляду результатів людиною та журнал аудиту, у якому можна виявити зміни."
     },
     "howItWorksTitle": "Як це працює",
     "stepQuestion": "Питання",
@@ -3708,10 +3730,10 @@
     "stepEvidence": "Дані",
     "stepEvidenceDescription": "Збір даних з міжнародних джерел з відстеженням провенансу",
     "stepDecision": "Рішення",
-    "stepDecisionDescription": "Верифікований пакет рішення з конвертом невизначеності",
+    "stepDecisionDescription": "Докази для рішення та межі висновків",
     "ctaTitle": "Готові оцінити вплив політики?",
     "ctaSubtitle": "Почніть перший аналіз за декілька хвилин",
-    "trustPosture": "Позиція довіри"
+    "trustPosture": "Стан публічних тверджень"
   },
   "clerk": {
     "chatPlaceholder": "Задайте питання щодо політики...",
@@ -3727,7 +3749,7 @@
     "myAnalyses": "Мої аналізи",
     "historyRetainedNotice": "Показано останні завантажені запуски. Їхній статус міг змінитися.",
     "welcomeTitle": "Яку політику ви хочете проаналізувати?",
-    "welcomeSubtitle": "Опишіть питання природною мовою. Система збере дані, побудує каузальні моделі та сформує верифіковане рішення.",
+    "welcomeSubtitle": "Опишіть питання державної політики, щоб розпочати аналіз. Результат залежатиме від доступних даних і виконаних перевірок.",
     "statusPlanning": "Планування аналізу...",
     "statusCollecting": "Збір даних...",
     "statusSimulating": "Запуск симуляції...",
@@ -3801,7 +3823,7 @@
     "savedDrafts": "Збережені чернетки",
     "noSavedDrafts": "У цьому обліковому записі немає збережених чернеток.",
     "draftsUnavailable": "Збережені чернетки недоступні.",
-    "candidateFrontier": "Межі пошуку кандидатів",
+    "candidateFrontier": "Охоплення пошуку кандидатів",
     "placeholder": "Введіть команду або пошук...",
     "noResults": "Результатів не знайдено.",
     "navigation": "Навігація",
@@ -3818,13 +3840,13 @@
         "description": "Глобальний reviewer cohort фактів design cycle, typed absences, staleness джерел та чесно порожнього movement."
       },
       "overview": {
-        "description": "Підсумок рішення, сигнали впевненості та перше операторське ревʼю."
+        "description": "Підсумок рішення, показники впевненості та первинний огляд оператором."
       },
       "causal": {
         "description": "Каузальна модель, сигнали ідентифікації та наукові перевірки run."
       },
       "governance": {
-        "description": "Policy gates, обовʼязки ревʼюера та governance-статус."
+        "description": "Контрольні умови щодо політики, обовʼязки рецензента та стан перевірок."
       },
       "evidence": {
         "description": "Кандидати на promotion, evidence packets та citation-grade ревʼю."
@@ -3897,11 +3919,11 @@
       },
       "fairnessAudit": {
         "label": "Fairness audit",
-        "description": "Disparate-impact, group confidence, calibration та fairness sentinel gate."
+        "description": "Перевірка нерівного впливу, оцінки впевненості за групами, калібрування та критеріїв справедливості."
       },
       "harmSurface": {
         "label": "Ethics and harm surface",
-        "description": "EU AI Act readiness, expected harm, mitigation, residual risk, oversight та redress gate."
+        "description": "Готовність до вимог EU AI Act, очікувана шкода, заходи з її зменшення, залишковий ризик, нагляд і способи відновлення порушених прав."
       },
       "embargoOverlay": {
         "label": "Embargo overlay",
@@ -3948,7 +3970,7 @@
         "description": "Cutoff, epsilon, near-line cases і calibration caveat для threshold policies."
       },
       "globalTrustDial": {
-        "label": "Global trust dial",
+        "label": "Поріг відображення тверджень",
         "description": "Reviewer threshold, який приховує claims нижче вибраного confidence level в усьому Atlas."
       },
       "annotationSurface": {
@@ -3972,7 +3994,7 @@
   "phase32": {
     "surfaceNav": "Production slice surfaces",
     "freshness": {
-      "eyebrow": "B1 · Fabric",
+      "eyebrow": "Актуальність даних · Fabric (B1)",
       "title": "Freshness braid",
       "body": "Кожна нитка — конектор джерела. Ширина смуги — візуальна підказка; колір показує затримку перевірки стану конектора відносно його SLA.",
       "emptyTitle": "Немає freshness threads",
@@ -3985,7 +4007,7 @@
       "joinNodes": "Join nodes"
     },
     "connectors": {
-      "eyebrow": "B2 · Fabric",
+      "eyebrow": "Профілі підключень · Fabric (B2)",
       "title": "Connector character cards",
       "body": "Operational fingerprints для latency, cost, burn, retry posture та dependent facts.",
       "emptyTitle": "Немає connector cards",
@@ -4004,7 +4026,7 @@
       "lastGreen": "Last green: {date}"
     },
     "choreography": {
-      "eyebrow": "D1 · Operations",
+      "eyebrow": "Процес запуску · Operations (D1)",
       "title": "Run choreography",
       "body": "Партитура стадій parse, plan, check, execute, audit, retries та runtime events.",
       "loadError": "Не вдалося завантажити run choreography",
@@ -4031,7 +4053,7 @@
       "surface": "Surface"
     },
     "causal": {
-      "eyebrow": "A1 · Causal Atlas",
+      "eyebrow": "Причинна модель · Causal Atlas (A1)",
       "title": "Editable causal DAG",
       "body": "DAG edits залишаються локальними до появи canonical causal artifact, але run вже можна перевіряти як causal object.",
       "artifactBacked": "artifact backed",
@@ -4046,7 +4068,7 @@
       "addEdge": "Add edge"
     },
     "disputes": {
-      "eyebrow": "C1 · Підзвітність",
+      "eyebrow": "Реєстр спорів (C1)",
       "title": "Реєстр заперечень",
       "body": "Переглядайте питання врядування цього запуску та локально збережені нотатки до справи.",
       "openCount": "Відкрито: {value}",
@@ -4072,11 +4094,11 @@
     }
   },
   "phase33": {
-    "eyebrow": "Phase 3.3 / Scientific depth",
+    "eyebrow": "Наукове обґрунтування · етап 3.3",
     "title": "Scientific depth packet",
     "packetIntegrated": "вбудовано в decision packet",
     "identifiability": {
-      "eyebrow": "A2 / Identifiability",
+      "eyebrow": "Умови визначення ефекту (A2)",
       "title": "Identifiability surface",
       "weakest": "Найслабше місце: {value}",
       "emptyMetric": "Немає метрики",
@@ -4117,7 +4139,7 @@
       }
     },
     "sensitivity": {
-      "eyebrow": "A3 / Sensitivity",
+      "eyebrow": "Аналіз чутливості (A3)",
       "title": "Sensitivity rotor",
       "verdictChanged": "verdict зміниться",
       "verdictStable": "verdict стабільний",
@@ -4125,7 +4147,7 @@
       "remaining": "Залишається",
       "extinguished": "Погашено",
       "decisionBearingGone": "Decision-bearing погашено",
-      "fairness": "Fairness gate",
+      "fairness": "Перевірка справедливості",
       "empty": "Немає claims для sensitivity analysis.",
       "eValue": "E={value}",
       "explanation": {
@@ -4134,7 +4156,7 @@
       }
     },
     "cohort": {
-      "eyebrow": "A4 / Cohorts",
+      "eyebrow": "Аналіз груп (A4)",
       "title": "Cohort time traveler",
       "validTime": "Valid-time cursor",
       "filter": "{label}: {value}",
@@ -4154,7 +4176,7 @@
         "overlay": "Overlay"
       },
       "effect": {
-        "pass": "passes",
+        "pass": "Відповідає критерію",
         "fail": "fails",
         "review": "review"
       },
@@ -4169,7 +4191,7 @@
       "empty": "Немає distributional cohorts для time travel."
     },
     "stress": {
-      "eyebrow": "A5 / Stress scenes",
+      "eyebrow": "Перевірка складних сценаріїв (A5)",
       "title": "Stress-test theatre",
       "summary": "Блокування: {blocked} / Попередження: {warned}",
       "citedScene": "Decision packet цитує {ref}",
@@ -4194,7 +4216,7 @@
         "freshnessWarning": "warn and request fresh evidence"
       },
       "status": {
-        "pass": "pass",
+        "pass": "Критерії виконано",
         "warn": "warn",
         "block": "block"
       },
@@ -4210,8 +4232,8 @@
     }
   },
   "phase34": {
-    "eyebrow": "Phase 3.4 / Public-sector readiness",
-    "title": "Governance readiness gate",
+    "eyebrow": "Готовність до роботи в державному секторі · етап 3.4",
+    "title": "Перевірки готовності до роботи в державному секторі",
     "body": "Approval може бути заблокований fairness, harm, objection, embargo, slow review або revocation; кожен block має audit ref.",
     "auditTrail": "Записані audit events: {value}",
     "approval": {
@@ -4232,7 +4254,7 @@
       "eyebrow": "Approval flow",
       "title": "Visible blockers",
       "empty": "Немає active public-sector readiness blockers.",
-      "fairness": "Protected group {target} fails fairness gate.",
+      "fairness": "Критерій справедливості не виконано для захищеної групи {target}.",
       "harm": "Critical harm controls для risk {target} incomplete.",
       "objection": "Unresolved objection {target} blocks approval.",
       "embargo": "Active embargo {target} blocks approval та public export.",
@@ -4242,10 +4264,10 @@
     "status": {
       "block": "block",
       "warn": "warn",
-      "pass": "pass"
+      "pass": "Критерії виконано"
     },
     "lens": {
-      "eyebrow": "C2 / Lens",
+      "eyebrow": "Погляди зацікавлених сторін (C2)",
       "title": "Stakeholder lens switcher",
       "operator": "Operator",
       "regulator": "Regulator",
@@ -4257,7 +4279,7 @@
       "collapsed": "Collapsed"
     },
     "fairness": {
-      "eyebrow": "C3 + G4 / Fairness",
+      "eyebrow": "Перевірка справедливості (C3, G4)",
       "title": "Fairness and bias audit",
       "sentinel": "Fairness sentinel blocks approval",
       "sentinelBody": "{group} has disparate-impact ratio {ratio}; threshold is {threshold}.",
@@ -4267,7 +4289,7 @@
       "calibration": "calibration delta {value}"
     },
     "harm": {
-      "eyebrow": "C4 / Harm",
+      "eyebrow": "Оцінка шкоди (C4)",
       "title": "Ethics and harm surface",
       "risk": {
         "minimal": "minimal risk",
@@ -4302,7 +4324,7 @@
       }
     },
     "embargo": {
-      "eyebrow": "C5 / Embargo",
+      "eyebrow": "Відтермінування публікації (C5)",
       "title": "Blackout overlay",
       "masked": "Masked structure",
       "meta": "reason {reason} / skeleton {skeleton} / unlock {unlock}",
@@ -4314,7 +4336,7 @@
       }
     },
     "revocation": {
-      "eyebrow": "C7 / Revocation",
+      "eyebrow": "Реєстр відкликань (C7)",
       "title": "Revocation ledger",
       "status": {
         "active": "active",
@@ -4343,7 +4365,7 @@
       }
     },
     "slowReview": {
-      "eyebrow": "C6 / Slow review",
+      "eyebrow": "Тривалість розгляду (C6)",
       "title": "Review attention lane",
       "progress": "{completed}/{total} complete",
       "open": "Open",
@@ -4361,19 +4383,19 @@
     }
   },
   "phase35": {
-    "eyebrow": "Phase 3.5 / Explanation and publication",
+    "eyebrow": "Пояснення та публікація · етап 3.5",
     "title": "Попередній перегляд публікації",
     "body": "Рішення, картку моделі, застереження щодо охоплення, пороговий контракт, карту аргументів, глосарій і пояснення наведено як непідписаний попередній перегляд.",
     "publicBody": "Рішення, картку моделі, застереження щодо охоплення, пороговий контракт, карту аргументів, глосарій і пояснення наведено як непідписаний попередній перегляд.",
     "trust": {
-      "eyebrow": "Trust framing",
+      "eyebrow": "Застереження щодо повноважень",
       "title": "Authority caveats"
     },
     "publicSummary": {
       "eyebrow": "Попередній перегляд рішення"
     },
     "argument": {
-      "eyebrow": "E1 / Argument",
+      "eyebrow": "Карта аргументів (E1)",
       "title": "Toulmin argument map",
       "status": {
         "certified": "certified",
@@ -4383,7 +4405,7 @@
       }
     },
     "ladder": {
-      "eyebrow": "E5 / Confidence",
+      "eyebrow": "Шкала впевненості (E5)",
       "title": "Confidence ladder",
       "rung": {
         "strongest_claim": "strongest claim",
@@ -4395,14 +4417,14 @@
       }
     },
     "explanations": {
-      "eyebrow": "E3 + E6 / Explanation",
+      "eyebrow": "Пояснення (E3, E6)",
       "title": "Deterministic explanations"
     },
     "modelCard": {
-      "eyebrow": "F1 / Model card"
+      "eyebrow": "Картка моделі (F1)"
     },
     "coverage": {
-      "eyebrow": "F3 / Coverage",
+      "eyebrow": "Обмеження охоплення (F3)",
       "title": "Coverage caveat",
       "status": {
         "clear": "clear",
@@ -4410,18 +4432,18 @@
       }
     },
     "threshold": {
-      "eyebrow": "F4 / Threshold",
+      "eyebrow": "Порогові умови (F4)",
       "title": "Threshold microcontract",
       "near": "near line",
       "above": "above",
       "below": "below"
     },
     "forms": {
-      "eyebrow": "F5 / Forms",
+      "eyebrow": "Форми документів (F5)",
       "title": "Locale-aware bureaucratic forms"
     },
     "glossary": {
-      "eyebrow": "E4 / Glossary",
+      "eyebrow": "Словник термінів (E4)",
       "title": "Glossary lens"
     },
     "viewer": {
@@ -4539,13 +4561,13 @@
     }
   },
   "phase36": {
-    "eyebrow": "Phase 3.6 / Operator craft",
+    "eyebrow": "Інструменти рецензента · етап 3.6",
     "title": "Reviewer craft layer",
-    "body": "Reviewer може задати global trust threshold, анотувати точний packet snapshot, зберегти evidence в особистий wallet і пройти reading-grade first run.",
+    "body": "Рецензент може налаштувати локальний поріг відображення тверджень, додати примітку до конкретного знімка пакета, зберегти докази в особистому сховищі та пройти покроковий вступний огляд.",
     "threshold": {
-      "eyebrow": "G1 / Trust",
-      "title": "Global trust threshold",
-      "short": "Trust",
+      "eyebrow": "Видимість тверджень (G1)",
+      "title": "Мінімальна оцінка твердження для його відображення",
+      "short": "Поріг відображення",
       "value": "Поточний threshold",
       "visible": "visible claims",
       "hidden": "hidden claims",
@@ -4554,7 +4576,7 @@
       "updated": "Updated {date}"
     },
     "annotations": {
-      "eyebrow": "G2 / Annotation",
+      "eyebrow": "Примітки до знімка (G2)",
       "title": "Snapshot annotations",
       "target": "Target",
       "placeholder": "Write an audit note, tied to this packet hash.",
@@ -4563,7 +4585,7 @@
       "empty": "No snapshot annotations yet."
     },
     "wallet": {
-      "eyebrow": "G3 / Evidence",
+      "eyebrow": "Докази (G3)",
       "title": "Evidence wallet",
       "save": "Save",
       "saved": "Saved",
@@ -4571,7 +4593,7 @@
       "empty": "No evidence has been saved for this packet."
     },
     "onboarding": {
-      "eyebrow": "G5 / Onboarding",
+      "eyebrow": "Початок роботи (G5)",
       "title": "Reading-grade onboarding",
       "progress": "{completed}/{total} complete",
       "start": "Start run",
@@ -4939,7 +4961,7 @@
     "retryable": "можна повторити",
     "notRetryable": "повтор не допоможе",
     "code": "Код",
-    "gate": "Гейт",
+    "gate": "Контрольна умова",
     "layer": "Шар",
     "phase": "Фаза",
     "execution": "Виконання",
@@ -4970,10 +4992,10 @@
     "humanReviewReport": "Human review: {ref}",
     "projectionSource": "Projection: {source} / {authority}",
     "runtimeState": "Runtime state: {state}",
-    "gatesNeedingReview": "Гейти для перевірки",
+    "gatesNeedingReview": "Контрольні умови, що потребують перевірки",
     "performanceBudgetIssues": "Performance budget bottlenecks",
     "observedBudget": "observed {observed} / budget {budget}",
-    "approvalNeedsOverride": "Виправте блокувальні гейти або додайте підписаний approval override.",
+    "approvalNeedsOverride": "Усуньте блокувальні контрольні умови або додайте підписане рішення про виняток.",
     "approvalNeedsReview": "Перевірте evidence готовності до approval перед релізом.",
     "qualityNeedsReview": "Докази якості потребують перевірки оператором."
   },
@@ -4995,7 +5017,7 @@
     "cutoffLabel": "межа відбору",
     "indexesLabel": "індекси:",
     "versionsLabel": "версії:",
-    "noHitFrontierLabel": "межі пошуку без збігів:",
+    "noHitFrontierLabel": "Причини відсутності збігів",
     "selectedLabel": "відібрано:",
     "rejectedLabel": "відхилено:",
     "evidenceLabel": "свідчення:",
@@ -5010,39 +5032,39 @@
     "complete": "Пошук охопив усі визначені джерела.",
     "coveragePartial": "Пошук охопив лише частину джерел.",
     "coverageUnknown": "Охоплення пошуку невідоме.",
-    "noHit": "Спроможностей за цим запитом не знайдено. Нижче наведено frontier пошуку.",
-    "frontier": "Frontier пошуку"
+    "noHit": "За цим запитом можливостей не знайдено. Нижче показано охоплення пошуку.",
+    "frontier": "Охоплення пошуку"
   },
   "trust": {
-    "eyebrow": "Публічна позиція",
-    "title": "Позиція довіри",
-    "pageFrame": "Прив’язане до джерел подання заявлених станів тверджень, блокерів, обмежень і координат перевірки.",
-    "loading": "Завантаження позиції довіри.",
-    "unavailableTitle": "Позиція довіри недоступна",
+    "eyebrow": "Стани публічних тверджень",
+    "title": "Стани тверджень і обмеження",
+    "pageFrame": "Реєстр показує заявлений стан кожного публічного твердження, причини, обмеження, цільову аудиторію та джерела. Він не надає схвалення чи дозволу на публікацію.",
+    "loading": "Завантаження стану публічних тверджень.",
+    "unavailableTitle": "Стан публічних тверджень недоступний",
     "unavailableFrame": "Артефакт позиції не вдалося допустити. Стан тверджень залишається недоступним.",
-    "detailControlLabel": "Деталізація позиції",
-    "downloadMachine": "Завантажити MACHINE-артефакт",
-    "registerEyebrow": "Реєстр тверджень",
-    "registerTitle": "Заявлена позиція тверджень",
-    "registerFrame": "Стан і обмеження показані перед деталями джерел і доказів.",
+    "detailControlLabel": "Деталі доказів",
+    "downloadMachine": "Завантажити реєстр станів тверджень (JSON)",
+    "registerEyebrow": "Публічні твердження",
+    "registerTitle": "Деталі тверджень",
+    "registerFrame": "У кожному рядку наведено заявлений стан, причини, обмеження, цільову аудиторію, джерела та відомості про перевірку.",
     "limitationsLabel": "Обмеження",
-    "blockersLabel": "Блокери",
-    "noneDeclared": "Не заявлено",
+    "blockersLabel": "Причини цього стану",
+    "noneDeclared": "Не зафіксовано",
     "notEstablished": "Не встановлено",
     "reviewOnLabel": "Перевірено",
-    "reviewDueLabel": "Наступна перевірка",
-    "sourceAsOfLabel": "Стан джерела на",
+    "reviewDueLabel": "Перевірити до",
+    "sourceAsOfLabel": "Дані джерела станом на",
     "sourcesLabel": "Джерела",
     "groupsLabel": "Групи проєкції",
     "evidenceDetailLabel": "Деталі доказів артефакту",
     "methodologyTitle": "Методологія та контур доказів",
-    "methodologyFrame": "Реєстр зберігає стани виробників і застосовує заявлену версію правил; ця поверхня не створює підтримки.",
+    "methodologyFrame": "На цій сторінці наведено результат реєстру на основі джерел і зазначених правил. Вона не схвалює політику й не надає дозволу на публікацію.",
     "identityTitle": "Ратифікована ідентичність системи",
     "antiRolesTitle": "Обов’язкові антиролі",
     "identitySourceLabel": "Джерело ідентичності",
     "schemaLabel": "Схема",
     "ruleLabel": "Версія правил",
-    "asOfLabel": "Стан реєстру на",
+    "asOfLabel": "Дата знімка реєстру",
     "sourceSetLabel": "Набір джерел",
     "payloadLabel": "Корисне навантаження",
     "accessibilityTitle": "Докази доступності",
@@ -5051,7 +5073,48 @@
       "PUBLIC": "Публічно",
       "REVIEWER": "Рецензент",
       "EXPERT": "Експерт"
-    }
+    },
+    "publicSummary": "Публічний огляд",
+    "reviewerDetails": "Деталі для рецензента",
+    "claimIdLabel": "Ідентифікатор твердження",
+    "claimTopicLabel": "Тема твердження",
+    "claimNotDescribed": "Тему твердження не описано",
+    "claimStateLabel": "Заявлений стан твердження",
+    "reasonCodesLabel": "Коди причин",
+    "technicalDetailsLabel": "Технічні деталі",
+    "sourceTopicCodeLabel": "Код теми у джерелі",
+    "stateCodeLabel": "Код стану",
+    "audiencesLabel": "Цільова аудиторія",
+    "audienceCodesLabel": "Коди аудиторії",
+    "unknownReasonCode": "Нерозпізнаний код причини",
+    "stateSupported": "Заявлено як підтверджене",
+    "statePlanned": "Заплановано",
+    "stateBlocked": "Заблоковано",
+    "currentnessLabel": "Стан основи політики",
+    "basisCurrentnessUnknown": "Актуальну версію основи не встановлено.",
+    "timeReasonCodeLabel": "Код причини",
+    "subjectSystemIdentity": "Роль PolicyOS та її межі",
+    "subjectUniversalCustody": "Відповідальність за підписані твердження",
+    "subjectHistoricalAccessibility": "Попередня внутрішня перевірка доступності",
+    "subjectCurrentAccessibility": "Поточний стан доступності",
+    "subjectExternalAccessibility": "Зовнішнє підтвердження доступності",
+    "subjectGroundedPerformance": "Продуктивність, підтверджена доказами",
+    "subjectFutureProviderSelection": "Майбутній вибір постачальника та моделі",
+    "reasonOwnerUnknown": "Відповідального власника не встановлено",
+    "reasonClosureMissing": "Для запланованої роботи не визначено ознаку завершення",
+    "reasonGateNotEstablished": "Обов’язкову умову не встановлено",
+    "reasonRuntimeBound": "Джерело вдалося прочитати лише під час роботи системи",
+    "reasonSourcesDisagree": "Розташування джерела неоднозначне",
+    "reasonUseNotAllowed": "Джерело не підтверджує це використання",
+    "reasonConditionsIncomplete": "Не вистачає обов’язкових перевірок",
+    "reasonJurisdictionUnknown": "Застосовну юрисдикцію не встановлено",
+    "reasonSourceNotBound": "Вміст джерела не пов’язано з цим твердженням",
+    "reasonReviewMissing": "Не вистачає актуальної перевірки",
+    "reasonEvidenceNotIndependent": "Докази не пов’язано з цим твердженням незалежно",
+    "reasonIdentityUnknown": "Роль системи та її межі не встановлено",
+    "reasonSourceBlocked": "У джерелі зазначено блокер",
+    "reasonReviewStale": "Не вистачає обов’язкової перевірки або її строк минув",
+    "audienceMachine": "Для машинного опрацювання"
   },
   "conditionalTransport": {
     "title": "Кандидатна діагностика транспортування",
@@ -5087,8 +5150,8 @@
   "runStress": {
     "authorityValues": "Наукові значення з повноваженнями",
     "title": "Діагностика стрес-сценаріїв",
-    "passFraction": "Частка пройдених сценаріїв рівня 5",
-    "passedCount": "Пройдені сценарії",
+    "passFraction": "Частка сценаріїв рівня 5, що відповідають заданим критеріям",
+    "passedCount": "Сценарії, що відповідають заданим критеріям",
     "evaluatedCount": "Оцінені сценарії",
     "metric": "Метрика",
     "direction": "Напрям",

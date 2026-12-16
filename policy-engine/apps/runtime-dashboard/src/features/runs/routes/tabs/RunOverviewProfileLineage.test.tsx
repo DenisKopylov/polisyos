@@ -12,7 +12,6 @@ import {
   type LineageTrustMetadataFixture,
 } from "@/test/fixtures/profileLineageBatch";
 import { TrustInspector } from "@/shared/ui/trust-view";
-import { unknownTrustViewStatusButton } from "@/test/trustViewQueries";
 import { projectSelectedArtifactRef } from "@/shared/ui/quantity/selected-artifact-ref";
 import {
   boundLineageQueryKey,
@@ -140,7 +139,11 @@ describe("RunOverviewProfileLineage", () => {
     expect(
       await screen.findByTestId("trust-verification-status"),
     ).toHaveTextContent("verified");
-    const statusButton = unknownTrustViewStatusButton();
+    const statusButton = within(
+      screen.getByRole("group", {
+        name: "Evidence details",
+      }),
+    ).getByRole("button", { name: "Unknown" });
     await user.click(statusButton);
     expect(await screen.findByRole("dialog")).toHaveTextContent(verifiedBy);
     expect(

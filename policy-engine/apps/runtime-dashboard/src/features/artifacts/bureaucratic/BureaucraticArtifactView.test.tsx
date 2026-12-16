@@ -305,7 +305,7 @@ describe("BureaucraticArtifactView", () => {
     const user = userEvent.setup();
     render(<BureaucraticArtifactView artifactRef={artifactRef} />);
     await user.click(screen.getByRole("radio", { name: /Draft law/ }));
-    await user.click(screen.getByLabelText("Trust View"));
+    await user.click(screen.getByLabelText("Show evidence details"));
 
     const documentView = screen.getByRole("article", {
       name: `Законопроект: ${selectedDocument.title}`,
@@ -372,7 +372,7 @@ describe("BureaucraticArtifactView", () => {
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
 
     await user.click(screen.getByRole("radio", { name: /Draft law/ }));
-    const trustView = screen.getByLabelText("Trust View");
+    const trustView = screen.getByLabelText("Show evidence details");
     expect(trustView).toHaveClass("atlas-checkbox");
     await user.click(trustView);
 

@@ -35,11 +35,13 @@ describe("trust public route contract", () => {
       </MemoryRouter>,
     );
 
-    await screen.findByRole("link", { name: "Trust posture" });
+    await screen.findByRole("link", { name: "Public claim status" });
 
     // eslint-disable-next-line testing-library/no-container, testing-library/no-node-access -- The route contract counts every exact href, including duplicate or hidden anchors.
     const links = view.container.querySelectorAll('a[href="/trust"]');
     expect(links).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "Trust posture" })).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Public claim status" }),
+    ).toBeVisible();
   });
 });

@@ -346,8 +346,8 @@ describe("capability discovery localization", () => {
     {
       status: "complete_no_match",
       reason: null,
-      english: "No capability matched this search.",
-      ukrainian: "Спроможностей за цим запитом не знайдено.",
+      english: "No capabilities matched this search.",
+      ukrainian: "За цим запитом можливостей не знайдено.",
     },
     {
       status: "recall_unmeasured",
@@ -411,7 +411,7 @@ describe("capability discovery localization", () => {
       expect(announcement).not.toHaveTextContent(status);
       expect(
         announcement.textContent?.includes(
-          "No capability matched this search.",
+          "No capabilities matched this search.",
         ),
       ).toBe(status === "complete_no_match");
 
@@ -433,7 +433,7 @@ describe("capability discovery localization", () => {
       expect(announcement).toHaveTextContent(ukrainian);
       expect(announcement).not.toHaveTextContent(status);
       const frontier = within(
-        screen.getByRole("region", { name: /frontier/i }),
+        screen.getByRole("region", { name: "Охоплення пошуку" }),
       );
       expect(
         frontier.getByText(status, {

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core import RunManifest
 from polisyos.core.artifacts import (
     ArtifactRef,
     Ed25519Verifier,
@@ -20,7 +21,6 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts import ExecPlan, ProgramGraph
-from polisyos.core.run import RunManifest
 from polisyos.foundry import read_legal_correspondence_result
 from polisyos.ir import NormPack, PolicySpec, TrinityBundle
 from polisyos.ir.world.claim import Claim, ClaimSourceKind

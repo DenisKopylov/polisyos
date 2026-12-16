@@ -994,7 +994,7 @@ def _load_native_workflow_report(
     store: cas.CoreJSONArtifactStore, ref: cas.ArtifactRef, run_ref: cas.ArtifactRef
 ) -> dict[str, Any]:
     """Reconcile terminal status to the actual selected workflow and its node census."""
-    from polisyos.core.run import RunManifest
+    from polisyos.core import RunManifest
     from polisyos.scientist.orchestration.engine.executor import (
         WorkflowExecutionStatus,
         WorkflowReport,

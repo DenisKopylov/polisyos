@@ -1354,10 +1354,10 @@ def _snapshot_manifest_value(
     if identity in memo:
         return memo[identity]
 
+    from polisyos.core import RunManifest
     from polisyos.core.artifacts.ids import ArtifactID
     from polisyos.core.artifacts.manifest import EnvInfo, GitInfo, ProducerInfo
     from polisyos.core.components import ComponentId
-    from polisyos.core.run.manifest import RunManifest
 
     model_type = type(value)
     owned_model_types = (

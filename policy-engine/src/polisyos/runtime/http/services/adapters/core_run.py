@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING, Any, NoReturn, Protocol
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.common.logger import get_logger
+from polisyos.core import RunManifest as CoreRunManifest
+from polisyos.core import recover_pending_run_finalize
 from polisyos.core.artifacts import read_core_json_artifact, read_core_manifest_profile
 from polisyos.core.canon import content_hash
-from polisyos.core.run.context import recover_pending_run_finalize
-from polisyos.core.run.manifest import RunManifest as CoreRunManifest
 from polisyos.core.trace import RunTerminality, TraceRecord
 
 if TYPE_CHECKING:

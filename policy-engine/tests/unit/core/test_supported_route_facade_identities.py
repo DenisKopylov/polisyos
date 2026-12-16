@@ -44,6 +44,8 @@ def test_core_run_recovery_and_security_facades_preserve_owner_identity() -> Non
     security = import_module("polisyos.core.security")
     access_scope = import_module("polisyos.core.security.access_scope")
 
+    assert "RunManifest" in core.__all__ and "RunContext" not in core.__all__
+    assert core.RunManifest is import_module("polisyos.core.run.manifest").RunManifest
     assert "recover_pending_run_finalize" in core.__all__
     assert core.recover_pending_run_finalize is run_context.recover_pending_run_finalize
     assert security.AccessScope is access_scope.AccessScope
@@ -62,6 +64,7 @@ def test_importing_core_does_not_eagerly_load_run_recovery_or_runtime() -> None:
             "-c",
             "import sys; import polisyos.core; "
             "assert 'polisyos.core.run.context' not in sys.modules; "
+            "assert 'polisyos.core.run.manifest' not in sys.modules; "
             "assert not any(name == 'polisyos.runtime' or "
             "name.startswith('polisyos.runtime.') for name in sys.modules)",
         ],

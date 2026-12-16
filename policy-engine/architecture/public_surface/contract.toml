@@ -173,7 +173,6 @@ supported_entrypoints = [
   "polisyos.core.trace",
 
   "polisyos.core.registry",
-  "polisyos.core.run",
   "polisyos.core.run.custody",
   "polisyos.core.run.worker_lifecycle",
 ]

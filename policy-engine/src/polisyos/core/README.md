@@ -75,7 +75,9 @@ depends on `polisyos.ir`, but not the other way around.
   [Public Surface](../../../docs/reference/public-surface.md).
 
 `run` is a lazy attribute of `polisyos.core`. The supported run entrypoints
-are the two explicit leaves above and the narrow recovery operation on the Core root. The
+are the two explicit leaves above, the narrow recovery operation and the
+persisted schema `polisyos.core.RunManifest` on the Core root. Reading the
+schema does not grant authority to mutate or finalize a run. The
 `polisyos.core.run` package root and concrete `RunContext` are internal. The
 supported public `WarningRecord` model belongs to `polisyos.core.artifacts`.
 

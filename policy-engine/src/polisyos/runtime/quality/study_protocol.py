@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core import RunManifest
 from polisyos.core.artifacts import (
     ArtifactRef,
     Ed25519Verifier,
@@ -23,7 +24,6 @@ from polisyos.core.artifacts import (
     load_core_json_artifact,
     validate_core_model_json_artifact,
 )
-from polisyos.core.run import RunManifest
 from polisyos.ir import CausalGraphModelRef, load_causal_graph_model
 from polisyos.runtime.quality.policy_trajectory import PolicyTrajectoryTrust
 from polisyos.scientist.policy_design import PolicySlice

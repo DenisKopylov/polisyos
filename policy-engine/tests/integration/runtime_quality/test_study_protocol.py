@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from polisyos.core import RunManifest
 from polisyos.core.artifacts import (
     ArtifactRef,
     artifact_ref_for_manifest,
@@ -17,7 +18,7 @@ from polisyos.core.artifacts import (
     load_core_json_artifact,
 )
 from polisyos.core.registry import build_default_registry_bundle
-from polisyos.core.run import RunContext, RunManifest
+from polisyos.core.run import RunContext
 from polisyos.ir.analytics.causal_graph import (
     CausalEdge,
     CausalGraphModel,

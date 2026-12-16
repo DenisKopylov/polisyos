@@ -989,13 +989,12 @@
         "polisyos.core.security",
         "polisyos.core.trace",
         "polisyos.core.registry",
-        "polisyos.core.run",
         "polisyos.core.run.custody",
         "polisyos.core.run.worker_lifecycle"
       ],
       "major_subsystem": true,
-      "export_count": 136,
-      "known_export_count": 136,
+      "export_count": 137,
+      "known_export_count": 137,
       "exports": [
         "FULL_PREFIX_EVALUATION_TABLE",
         "FULL_PREFIX_FAILURE_DESCRIPTORS",
@@ -1100,6 +1099,7 @@
         "ResolvedPredicatePolicyAdmission",
         "RetentionRejectedNonReceipt",
         "RetentionUnavailableNonReceipt",
+        "RunManifest",
         "SecretAndPIIScanReport",
         "SecretPIIScanResult",
         "UnavailableAcceptanceOutcome",
@@ -1143,8 +1143,8 @@
         {
           "module": "polisyos.core",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 136,
-          "known_export_count": 136,
+          "export_count": 137,
+          "known_export_count": 137,
           "exports": [
             "FULL_PREFIX_EVALUATION_TABLE",
             "FULL_PREFIX_FAILURE_DESCRIPTORS",
@@ -1249,6 +1249,7 @@
             "ResolvedPredicatePolicyAdmission",
             "RetentionRejectedNonReceipt",
             "RetentionUnavailableNonReceipt",
+            "RunManifest",
             "SecretAndPIIScanReport",
             "SecretPIIScanResult",
             "UnavailableAcceptanceOutcome",
@@ -1307,8 +1308,8 @@
                 "path": "src/polisyos/core/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 11979,
-                "sha256": "cd1646f80d03c684e47a04aa31b741a50045265fee0b185aa1d220895b95f3c2"
+                "bytes": 12123,
+                "sha256": "558829a8fd5396e7815b44d76fe0f56f3110268711b638734a4714a9d4275596"
               },
               {
                 "path": "src/polisyos/core",
@@ -4932,100 +4933,6 @@
               },
               {
                 "path": "src/polisyos/core/registry/loader.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              }
-            ],
-            "unresolved_by_construction": [
-              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
-            ],
-            "complete": true,
-            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
-          },
-          "source_export_profiles": []
-        },
-        {
-          "module": "polisyos.core.run",
-          "facade_mode_observed": "eager_exports",
-          "export_count": 9,
-          "known_export_count": 9,
-          "exports": [
-            "ChildOutcomeUnknownError",
-            "ChildRunStartUnknownError",
-            "RunContext",
-            "RunInvocationAttempt",
-            "RunManifest",
-            "TerminalRunRead",
-            "read_run_owner_snapshot",
-            "read_runtime_invocation_attempts",
-            "read_terminal_run"
-          ],
-          "has___getattr__": false,
-          "has___dir__": false,
-          "source_file": "src/polisyos/core/run/__init__.py",
-          "summary": "Exports run context and manifest models persisted for executable run lifecycles.",
-          "export_resolution": {
-            "complete_verdict": true,
-            "finding_coverage": "explicit file-reader operations only",
-            "inputs": [
-              {
-                "path": "src/polisyos/core/run.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/core/run/__init__.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/core/run/__init__.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 625,
-                "sha256": "22a6ce77bb72796c47d9610fafaa1e2dd1571d70285b72d01d62a2c696d08cae"
-              },
-              {
-                "path": "src/polisyos/core/run",
-                "operation": "is_dir",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/core/run/README.md",
-                "operation": "is_dir",
-                "status": "present",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/core/run/__init__.py",
-                "operation": "is_dir",
-                "status": "present",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/core/run/context.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/core/run/custody.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/core/run/manifest.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/core/run/worker_lifecycle.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -15779,7 +15686,7 @@
                 "operation": "read_bytes",
                 "status": "read",
                 "bytes": 6414,
-                "sha256": "aa2e008bb5de2e27df785557d63db55ec9413f6f7dfd8981af197afda52c0071"
+                "sha256": "a99ba4461610103e058e937a4909f04beda6be56f1e7b56e61eea2d5025bdffe"
               },
               {
                 "path": "src/polisyos/scientist/evidence/claims",
@@ -21173,6 +21080,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/grounding_effort.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/grounding_phrasing_defense.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21546,6 +21459,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/production_data_contract_index.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/production_data_paths.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

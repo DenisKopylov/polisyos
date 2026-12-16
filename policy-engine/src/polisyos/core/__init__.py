@@ -168,6 +168,7 @@ _LAZY_EXPORTS.update(
             "polisyos.core.security.full_prefix",
             "build_full_prefix_bundle",
         ),
+        "RunManifest": ("polisyos.core.run.manifest", "RunManifest"),
         "recover_pending_run_finalize": (
             "polisyos.core.run.context",
             "recover_pending_run_finalize",
@@ -178,6 +179,7 @@ _LAZY_EXPORTS.update(
 if TYPE_CHECKING:
     from polisyos.core.artifacts.signed_evidence import FileSystemSignedArtifactEvidenceRepository
     from polisyos.core.run.context import recover_pending_run_finalize
+    from polisyos.core.run.manifest import RunManifest
     from polisyos.core.security.full_prefix import (
         FullPrefixVerifier,
         build_full_prefix_bundle,
@@ -287,6 +289,7 @@ __all__ = [
     "ResolvedPredicatePolicyAdmission",
     "RetentionRejectedNonReceipt",
     "RetentionUnavailableNonReceipt",
+    "RunManifest",
     "SecretAndPIIScanReport",
     "SecretPIIScanResult",
     "UnavailableAcceptanceOutcome",

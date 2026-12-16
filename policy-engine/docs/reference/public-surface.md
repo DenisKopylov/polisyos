@@ -87,7 +87,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | Package | Classification | Facade | Exports | Owner | README |
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
-| `polisyos.core` | `public_stable` | `lazy_facade` | 136 | `team-polisyos` | `src/polisyos/core/README.md` |
+| `polisyos.core` | `public_stable` | `lazy_facade` | 137 | `team-polisyos` | `src/polisyos/core/README.md` |
 | `polisyos.ir` | `public_stable` | `lazy_facade` | 549 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
@@ -363,7 +363,7 @@ timestamps
 ## `polisyos.core`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.contracts.memory_influence`, `polisyos.core.contracts.variable_binding`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
+- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.contracts.memory_influence`, `polisyos.core.contracts.variable_binding`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/core/README.md`
@@ -375,7 +375,7 @@ timestamps
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 136 |
+| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 137 |
 | `polisyos.core.artifacts` | `src/polisyos/core/artifacts/__init__.py` | `lazy_facade` | 148 |
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
@@ -392,7 +392,6 @@ timestamps
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
 | `polisyos.core.trace` | `src/polisyos/core/trace/__init__.py` | `eager_exports` | 6 |
 | `polisyos.core.registry` | `src/polisyos/core/registry/__init__.py` | `lazy_facade` | 12 |
-| `polisyos.core.run` | `src/polisyos/core/run/__init__.py` | `eager_exports` | 9 |
 | `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 10 |
 | `polisyos.core.run.worker_lifecycle` | `src/polisyos/core/run/worker_lifecycle.py` | `eager_exports` | 4 |
 
@@ -402,7 +401,7 @@ timestamps
 - Facade: `lazy_facade`
 - Summary: Expose the stable Core platform surface with lazy package imports.
 
-<details><summary>Entrypoint exports (136)</summary>
+<details><summary>Entrypoint exports (137)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -508,6 +507,7 @@ RejectedRetentionOutcome
 ResolvedPredicatePolicyAdmission
 RetentionRejectedNonReceipt
 RetentionUnavailableNonReceipt
+RunManifest
 SecretAndPIIScanReport
 SecretPIIScanResult
 UnavailableAcceptanceOutcome
@@ -2341,28 +2341,6 @@ load_registry_bundle_payload
 
 </details>
 
-#### `polisyos.core.run`
-
-- Source: `src/polisyos/core/run/__init__.py`
-- Facade: `eager_exports`
-- Summary: Exports run context and manifest models persisted for executable run lifecycles.
-
-<details><summary>Entrypoint exports (9)</summary>
-
-```text
-ChildOutcomeUnknownError
-ChildRunStartUnknownError
-RunContext
-RunInvocationAttempt
-RunManifest
-TerminalRunRead
-read_run_owner_snapshot
-read_runtime_invocation_attempts
-read_terminal_run
-```
-
-</details>
-
 #### `polisyos.core.run.custody`
 
 - Source: `src/polisyos/core/run/custody.py`
@@ -2403,7 +2381,7 @@ WorkerRunView
 
 </details>
 
-<details><summary>Supported exports (136)</summary>
+<details><summary>Supported exports (137)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -2509,6 +2487,7 @@ RejectedRetentionOutcome
 ResolvedPredicatePolicyAdmission
 RetentionRejectedNonReceipt
 RetentionUnavailableNonReceipt
+RunManifest
 SecretAndPIIScanReport
 SecretPIIScanResult
 UnavailableAcceptanceOutcome

@@ -1060,6 +1060,11 @@ const V32_ACTIVE_LOCALE_ADDITIONS = new Set([
 
 // New 07.02 copy remains separate from both the original base and V32 cohorts.
 const R07_ACTIVE_LOCALE_ADDITIONS = new Set([
+  "pages.runs.report.humanDecision.gate.actionFailed",
+  "pages.runs.report.humanDecision.gate.decisionModeOption.blocking",
+  "pages.runs.report.humanDecision.gate.decisionModeOption.ordinary",
+  "pages.runs.report.humanDecision.gate.decisionModeOption.override",
+  "pages.runs.report.humanDecision.gate.actionOutcomeUnconfirmed",
   "pages.artifacts.monograph.legalBasisMapCaveat",
   "pages.artifacts.monograph.legalBasisMapped",
   "pages.artifacts.monograph.legalBasisNoMap",
@@ -4077,7 +4082,7 @@ describe("locale catalogs", () => {
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
-      "dad410c39ca846c807965f0a7ca363fc489a77306e76d1fc869293f867621142",
+      "5c1a489cc483fa7c6c263f9854ea1f283258b8703dc4836a132a3a8704567330",
     );
     expect(
       activeLocaleKeys.filter((path) => ADDITIVE_ACTIVE_LOCALE_KEYS.has(path)),

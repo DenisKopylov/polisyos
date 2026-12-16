@@ -723,19 +723,63 @@ describe("AcquisitionApprovalFlow", () => {
     expect(executionBody).not.toHaveProperty("prior_paid_input_admission");
   });
 
+  it.each([
+    [{ code: "review_scope_conflict" }, "review_scope_conflict"],
+    [{ code: " " }, "DS15-ACCOUNTABLE-REVIEW-UNAVAILABLE"],
+    [new Error("private context"), "DS15-ACCOUNTABLE-REVIEW-UNAVAILABLE"],
+  ] as const)(
+    "localizes unavailable accountable review and keeps its code in technical details (%#)",
+    async (error, diagnostic) => {
+      mocks.useHumanDecisionGate.mockReturnValue({
+        error,
+        clear: mocks.clearGate,
+        data: undefined,
+        hasSelector: true,
+        isError: true,
+        isLoading: false,
+        revalidate: mocks.revalidateGate,
+      });
+      renderFlow();
+      const user = userEvent.setup();
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(
+        "The human decision could not be checked. You cannot submit a decision here.",
+      );
+      expect(alert).not.toHaveTextContent(diagnostic);
+      expect(screen.queryByText("private context")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Approve through DS9" }),
+      ).not.toBeInTheDocument();
+      const code = screen.getByText(diagnostic);
+      expect(code).not.toBeVisible();
+      await user.click(
+        screen.getByText("Technical details", { selector: "summary" }),
+      );
+      expect(code).toBeVisible();
+    },
+  );
+
   it("fails DS15-OFFLINE-AUTHORITY before any decision or execution fetch", async () => {
     onlineManager.setOnline(false);
     renderFlow();
+    const user = userEvent.setup();
 
-    await userEvent
-      .setup()
-      .click(
-        screen.getByRole("button", { name: "Request accountable review" }),
-      );
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "DS15-OFFLINE-AUTHORITY",
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
     );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This review action could not be completed. Check the run status before trying again.",
+    );
+    expect(alert).not.toHaveTextContent("DS15-OFFLINE-AUTHORITY");
+    const code = screen.getByText("DS15-OFFLINE-AUTHORITY");
+    expect(code).not.toBeVisible();
+    await user.click(
+      screen.getByText("Technical details", { selector: "summary" }),
+    );
+    expect(code).toBeVisible();
     expect(mocks.requestDecision).not.toHaveBeenCalled();
     expect(mocks.execute).not.toHaveBeenCalled();
   });
@@ -753,6 +797,16 @@ describe("AcquisitionApprovalFlow", () => {
           }),
         ),
       });
+    mocks.clearGate.mockImplementation(() => {
+      mocks.useHumanDecisionGate.mockReturnValue({
+        clear: mocks.clearGate,
+        data: undefined,
+        hasSelector: false,
+        isError: false,
+        isLoading: false,
+        revalidate: mocks.revalidateGate,
+      });
+    });
     renderFlow();
     const user = userEvent.setup();
     await user.click(
@@ -762,9 +816,17 @@ describe("AcquisitionApprovalFlow", () => {
       await screen.findByRole("button", { name: "Approve through DS9" }),
     );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "DS15-STALE-DECISION-REPLAY",
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "There was a problem with this action. Check the run status before trying again.",
     );
+    expect(alert).not.toHaveTextContent("DS15-STALE-DECISION-REPLAY");
+    const code = screen.getByText("DS15-STALE-DECISION-REPLAY");
+    expect(code).not.toBeVisible();
+    await user.click(
+      screen.getByText("Technical details", { selector: "summary" }),
+    );
+    expect(code).toBeVisible();
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
@@ -780,9 +842,17 @@ describe("AcquisitionApprovalFlow", () => {
         screen.getByRole("button", { name: "Request accountable review" }),
       );
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "DS15-STALE-DECISION-REPLAY",
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This review action could not be completed. Check the run status before trying again.",
     );
+    expect(alert).not.toHaveTextContent("DS15-STALE-DECISION-REPLAY");
+    const detailsCode = screen.getByText("DS15-STALE-DECISION-REPLAY");
+    expect(detailsCode).not.toBeVisible();
+    await userEvent
+      .setup()
+      .click(screen.getByText("Technical details", { selector: "summary" }));
+    expect(detailsCode).toBeVisible();
     expect(mocks.requestDecision).not.toHaveBeenCalled();
     expect(mocks.execute).not.toHaveBeenCalled();
 

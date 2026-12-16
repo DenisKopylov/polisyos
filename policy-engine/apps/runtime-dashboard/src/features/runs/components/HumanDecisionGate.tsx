@@ -108,8 +108,6 @@ export function HumanDecisionGate({
   const submission = gate.status === "available" ? gate.submission : null;
   const decisionActionUnavailable =
     gate.status === "available" && (!submission || !canMutate);
-  const evidenceErrorCode =
-    operationError?.operation === "open_evidence" ? operationError.code : null;
 
   async function openEvidence(artifactDigest: string) {
     setOperationError(null);
@@ -524,7 +522,9 @@ export function HumanDecisionGate({
                     >
                       {decision.decision_modes.map((candidate) => (
                         <option key={candidate} value={candidate}>
-                          {candidate}
+                          {t(
+                            `pages.runs.report.humanDecision.gate.decisionModeOption.${candidate}`,
+                          )}
                         </option>
                       ))}
                     </Select>
@@ -550,17 +550,17 @@ export function HumanDecisionGate({
         </p>
       ) : null}
 
-      {evidenceErrorCode !== null ? (
+      {operationError ? (
         <p role="alert" className="text-sm">
-          {t("pages.runs.report.humanDecision.gate.evidenceLoadFailed")}
-        </p>
-      ) : operationError ? (
-        <p role="alert" className="font-mono text-sm">
-          {operationError.code}
+          {t(
+            operationError.operation === "open_evidence"
+              ? "pages.runs.report.humanDecision.gate.evidenceLoadFailed"
+              : "pages.runs.report.humanDecision.gate.actionOutcomeUnconfirmed",
+          )}
         </p>
       ) : null}
 
-      {decisionActionUnavailable || evidenceErrorCode !== null ? (
+      {decisionActionUnavailable || operationError ? (
         <details>
           <summary>{t("shared.ui.apiErrorAlert.technicalDetails")}</summary>
           <ul className="space-y-1 text-xs">
@@ -569,9 +569,9 @@ export function HumanDecisionGate({
                 <code>DS9-HUMAN-DECISION-PERMISSION-REQUIRED</code>
               </li>
             ) : null}
-            {evidenceErrorCode !== null ? (
+            {operationError ? (
               <li>
-                <code>{evidenceErrorCode}</code>
+                <code>{operationError.code}</code>
               </li>
             ) : null}
           </ul>

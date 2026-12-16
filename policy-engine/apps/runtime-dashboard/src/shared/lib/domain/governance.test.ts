@@ -139,6 +139,17 @@ describe("governance domain", () => {
       },
     },
     {
+      name: "a malformed unknown count cannot clear a report",
+      value: {
+        issue_summary: { blocker_count: 0, unknown_count: "0" },
+        report_ref: {
+          artifact_id: "report-1",
+          kind: "scientist.governance_report",
+        },
+      },
+      expected: { blockerCount: null, source: "report", state: "unknown" },
+    },
+    {
       name: "accepts an explicit zero only with a typed report reference",
       value: {
         issue_summary: { blocker_count: 0 },

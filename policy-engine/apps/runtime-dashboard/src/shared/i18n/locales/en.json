@@ -726,12 +726,12 @@
       }
     },
     "login": {
-      "eyebrow": "Session recovery",
-      "title": "Your runtime session expired",
-      "body": "Atlas intercepted a 401 response and redirected here before more requests could fail in-place.",
-      "nextRoute": "After authentication Atlas will return to: {next}",
+      "eyebrow": "Account access",
+      "title": "Sign in to continue",
+      "body": "Sign in to open the requested page. If you are already signed in, try opening the page again.",
+      "nextRoute": "Requested page · {next}",
       "continue": "Continue to sign in",
-      "retry": "Retry session",
+      "retry": "Try opening the page again",
       "backHome": "Back to command center"
     },
     "cycleBoard": {
@@ -1316,8 +1316,8 @@
         "candidateCurrentUnavailable": "Current candidate-basis view is unavailable: {issues}",
         "candidateCurrentHash": "Owner-replayed generation snapshot: {hash}",
         "occurrenceBasis": "Selected candidate basis: cycle {cycle}, {hash} ({status})",
-        "occurrenceHistorical": "Historical state: frontier {front}. N9 promotion status: {certified}. Value: {status} ({grade}). {ref}",
-        "occurrenceCurrent": "Selected candidate: value {status} ({grade}). N9 promotion status: {certified}. {ref}",
+        "occurrenceHistorical": "Earlier candidate in the {front} group. N9 confirmation on record for this candidate? {certified}. Recorded value {status} ({grade}). {ref}",
+        "occurrenceCurrent": "Selected candidate value {status} ({grade}). N9 confirmation on record for this candidate? {certified}. {ref}",
         "attemptHistoryTitle": "Recorded candidate attempts",
         "attemptHistoryScope": "These are recorded local refusals, not execution reservations. Referenced numerical results are not independently verified by this view.",
         "attemptSubject": "Candidate {candidate}, cycle {cycle}: local {stage} refusal",
@@ -1770,7 +1770,7 @@
         "humanDecision": {
           "machineExport": "Human decision MACHINE",
           "unavailableTitle": "Human decision unavailable",
-          "unavailableBody": "The current human-decision check could not be completed. No action is available.",
+          "unavailableBody": "The human decision could not be checked. You cannot submit a decision here.",
           "notEstablished": "not established",
           "submission": {
             "created": "The human-decision record was created. The record itself does not grant current action authority.",
@@ -1814,6 +1814,13 @@
             "openEvidence": "Open evidence",
             "unavailable": "unavailable",
             "actionsUnavailable": "Decision actions are unavailable here. You can review the materials or contact the responsible reviewer.",
+            "actionFailed": "This review action could not be completed. Check the run status before trying again.",
+            "actionOutcomeUnconfirmed": "There was a problem with this action. Check the run status before trying again.",
+            "decisionModeOption": {
+              "ordinary": "Standard decision",
+              "override": "Approval with a reason to override",
+              "blocking": "Rejection with a blocking reason"
+            },
             "evidenceLoadFailed": "Review materials could not be loaded. Try opening them again.",
             "exposureSession": "Exposure session",
             "renderer": "Renderer",
@@ -3091,7 +3098,7 @@
       "fallbackFromDecisionPacket": "fallback from decision packet",
       "blockerStatus": {
         "reportUnavailable": "The report is unavailable. It is unknown whether anything blocks the decision.",
-        "countNotReported": "The report gives no count of blocking issues.",
+        "countNotReported": "The number of blocking issues in the report is unknown.",
         "packetCountNotReported": "The decision packet gives no count of blocking issues.",
         "noBlockersReported": "The report lists no blocking issues.",
         "blocked": "Blocking issues in the report · {count}",

@@ -44,6 +44,9 @@ const available = availableHumanDecisionGate();
 
 function renderGate(body: Record<string, unknown>) {
   server.use(
+    http.get("*/api/v1/runs/:runId/design-workspace", () =>
+      HttpResponse.json({ code: "workspace_unavailable" }, { status: 404 }),
+    ),
     http.get("*/api/v1/runs/:runId/case-inspection", () =>
       HttpResponse.json(runPaperPacketFixture()),
     ),
@@ -132,6 +135,12 @@ describe("HumanDecisionGate", () => {
         "Decision actions are unavailable here. You can review the materials or contact the responsible reviewer.",
       evidenceFailed:
         "Review materials could not be loaded. Try opening them again.",
+      actionOutcomeUnconfirmed:
+        "There was a problem with this action. Check the run status before trying again.",
+      ordinaryMode: "Standard decision",
+      decisionModeLabel: "Decision mode",
+      overrideMode: "Approval with a reason to override",
+      blockingMode: "Rejection with a blocking reason",
       openEvidence: "Open evidence",
       technicalDetails: "Technical details",
     },
@@ -141,6 +150,12 @@ describe("HumanDecisionGate", () => {
         "Дії з ухвалення рішення тут недоступні. Ви можете ознайомитися з матеріалами або звернутися до відповідального рецензента.",
       evidenceFailed:
         "Не вдалося завантажити матеріали для перевірки. Спробуйте відкрити їх ще раз.",
+      actionOutcomeUnconfirmed:
+        "Під час виконання цієї дії виникла проблема. Перевірте стан запуску, перш ніж повторювати спробу.",
+      ordinaryMode: "Звичайне рішення",
+      decisionModeLabel: "Режим рішення",
+      overrideMode: "Схвалення з\u00a0поясненням причини перевизначення",
+      blockingMode: "Відхилення із зазначенням причини блокування",
       openEvidence: "Відкрити доказ",
       technicalDetails: "Технічні відомості",
     },
@@ -150,6 +165,11 @@ describe("HumanDecisionGate", () => {
       locale,
       noDecisionAction,
       evidenceFailed,
+      actionOutcomeUnconfirmed,
+      ordinaryMode,
+      decisionModeLabel,
+      overrideMode,
+      blockingMode,
       openEvidence,
       technicalDetails,
     }) => {
@@ -234,6 +254,75 @@ describe("HumanDecisionGate", () => {
         expect(evidence).toBeEnabled();
 
         const code = gate.getByText(evidenceErrorCode);
+        expect(code).not.toBeVisible();
+        await user.click(
+          gate.getByText(technicalDetails, { selector: "summary" }),
+        );
+        expect(code).toBeVisible();
+      });
+
+      it("localizes decision mode labels while retaining wire values", async () => {
+        renderGate(available);
+        const gate = within(await screen.findByTestId("human-decision-gate"));
+        const [approveMode, rejectMode, evidenceMode] = gate.getAllByRole(
+          "combobox",
+          { name: decisionModeLabel },
+        );
+
+        if (!approveMode) throw new Error("Missing approval mode");
+        expect(approveMode).toHaveValue("ordinary");
+        expect(approveMode).toHaveDisplayValue(ordinaryMode);
+        expect(
+          within(approveMode).getByRole("option", { name: overrideMode }),
+        ).toHaveValue("override");
+        expect(rejectMode).toHaveValue("blocking");
+        expect(rejectMode).toHaveDisplayValue(blockingMode);
+        expect(evidenceMode).toHaveValue("ordinary");
+      });
+
+      it("shows a localized submission alert and hides its code in technical details", async () => {
+        const user = userEvent.setup();
+        const submit = vi.fn();
+        const submissionErrorCode =
+          "fixture_human_decision_submission_unavailable";
+        server.use(
+          http.post("*/api/v1/runs/:runId/human-decisions", () => {
+            submit();
+            return HttpResponse.json(
+              {
+                code: submissionErrorCode,
+                detail:
+                  "The controlled fixture could not persist the decision.",
+                status: 503,
+                title: "Unavailable",
+                type: "about:blank",
+              },
+              { status: 503 },
+            );
+          }),
+        );
+        renderGate(available);
+        const gate = within(await screen.findByTestId("human-decision-gate"));
+
+        await user.type(
+          gate.getByLabelText(
+            /accountability statement|заява про підзвітність/iu,
+          ),
+          "I accept accountability.",
+        );
+        await user.type(
+          gate.getByLabelText(/dissent|незгода/iu),
+          "No disconfirming evidence remains.",
+        );
+        await user.click(
+          gate.getByRole("button", { name: /approve|схвалити/iu }),
+        );
+
+        const alert = await gate.findByRole("alert");
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(alert).toHaveTextContent(actionOutcomeUnconfirmed);
+        expect(alert).not.toHaveTextContent(submissionErrorCode);
+        const code = gate.getByText(submissionErrorCode);
         expect(code).not.toBeVisible();
         await user.click(
           gate.getByText(technicalDetails, { selector: "summary" }),

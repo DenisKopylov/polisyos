@@ -3193,13 +3193,26 @@ describe("OverviewTab", () => {
       debug: {
         issue_summary: { blocker_count: 0 },
         report_ref: {
-          artifact_id: "overview-report-zero",
+          artifact_id: "same-report",
           kind: "scientist.governance_report",
         },
       },
       state: "no_blockers_reported",
       source: "report",
       message: "The report lists no blocking issues.",
+    },
+    {
+      name: "blocks when the same report lists one blocker",
+      debug: {
+        issue_summary: { blocker_count: 1 },
+        report_ref: {
+          artifact_id: "same-report",
+          kind: "scientist.governance_report",
+        },
+      },
+      state: "blocked",
+      source: "report",
+      message: "Blocking issues in the report · 1",
     },
     {
       name: "keeps positive packet fallback blockers",
@@ -4086,13 +4099,15 @@ describe("current candidate basis surface", () => {
     expect(
       within(view).getByTestId("overview-candidate-basis-historical"),
     ).toHaveTextContent(
-      "Historical state: frontier decision. N9 promotion status: true. Value: value_ready (high). value://old-accepted",
+      "Earlier candidate in the decision group. N9 confirmation on record for this candidate? Yes. Recorded value value_ready (high). value://old-accepted",
     );
     const effective = within(view).getByTestId(
       "overview-candidate-basis-effective",
     );
     expect(effective).toHaveTextContent("value_pending_n8");
-    expect(effective).toHaveTextContent("N9 promotion status: false");
+    expect(effective).toHaveTextContent(
+      "N9 confirmation on record for this candidate? No.",
+    );
     expect(effective).not.toHaveTextContent("value://old-accepted");
     expect(view).toHaveTextContent(
       "candidate_source_basis_prior_occurrence_not_revalidated",

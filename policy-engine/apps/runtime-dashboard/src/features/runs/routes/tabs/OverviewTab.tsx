@@ -838,7 +838,14 @@ function CandidateCurrentOccurrence({
           <p data-testid="overview-candidate-basis-historical">
             {t("pages.runs.candidateSimulation.occurrenceHistorical", {
               front: row.historical_front ?? "not_established",
-              certified: String(row.historical_certified_by_n9),
+              certified:
+                row.historical_certified_by_n9 == null
+                  ? t("common.unknown")
+                  : t(
+                      row.historical_certified_by_n9
+                        ? "common.yes"
+                        : "common.no",
+                    ),
               status: row.historical_value_status ?? "not_established",
               grade: row.historical_value_decision_grade ?? "not_established",
               ref: row.historical_value_ref ?? "not_established",
@@ -848,7 +855,7 @@ function CandidateCurrentOccurrence({
             {t("pages.runs.candidateSimulation.occurrenceCurrent", {
               status: row.value_status ?? "not_established",
               grade: row.value_decision_grade ?? "not_established",
-              certified: String(row.certified_by_n9),
+              certified: t(row.certified_by_n9 ? "common.yes" : "common.no"),
               ref: row.value_ref ?? "not_established",
             })}
           </p>

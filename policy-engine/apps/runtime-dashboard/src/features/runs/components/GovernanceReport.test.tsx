@@ -85,7 +85,14 @@ describe("GovernanceReport", () => {
     );
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    data: Partial<GovernanceDebugPayload["debug"]>;
+    state: string;
+    source: string;
+    message: string;
+    displayedCount: string;
+  }>([
     {
       name: "an unlinked zero remains unknown",
       data: { issue_summary: { blocker_count: 0 } },
@@ -106,8 +113,38 @@ describe("GovernanceReport", () => {
       },
       state: "unknown",
       source: "report",
-      message: "The report gives no count of blocking issues.",
+      message: "The number of blocking issues in the report is unknown.",
       displayedCount: "Unknown",
+    },
+    {
+      name: "a zero cannot clear unclassified findings",
+      data: {
+        issue_summary: { blocker_count: 0, unknown_count: 1 },
+        report_ref: {
+          artifact_id: "same-report",
+          kind: "scientist.governance_report",
+          media_type: "application/json",
+        },
+      },
+      state: "unknown",
+      source: "report",
+      message: "The number of blocking issues in the report is unknown.",
+      displayedCount: "Unknown",
+    },
+    {
+      name: "a known blocker survives an unclassified finding",
+      data: {
+        issue_summary: { blocker_count: 1, unknown_count: 1 },
+        report_ref: {
+          artifact_id: "same-report",
+          kind: "scientist.governance_report",
+          media_type: "application/json",
+        },
+      },
+      state: "blocked",
+      source: "report",
+      message: "Blocking issues in the report · 1",
+      displayedCount: "1",
     },
     {
       name: "an explicit report zero is described as no blockers",
@@ -199,6 +236,11 @@ describe("GovernanceReport", () => {
       "У\u00a0звіті зазначено, що перешкод для рішення немає.",
     ],
     [
+      "unclassified",
+      "The number of blocking issues in the report is unknown.",
+      "Кількість перешкод для рішення у\u00a0звіті невідома.",
+    ],
+    [
       1,
       "Blocking issues in the report · 1",
       "Перешкоди для рішення у\u00a0звіті · 1",
@@ -218,7 +260,10 @@ describe("GovernanceReport", () => {
         ...(value === null
           ? {}
           : {
-              issue_summary: { blocker_count: value },
+              issue_summary:
+                value === "unclassified"
+                  ? { unknown_count: 1 }
+                  : { blocker_count: value, unknown_count: 0 },
               report_ref: {
                 artifact_id: "same-report",
                 kind: "scientist.governance_report",

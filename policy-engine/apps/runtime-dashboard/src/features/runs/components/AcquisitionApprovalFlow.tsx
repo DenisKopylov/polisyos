@@ -106,15 +106,17 @@ function sameRoute(
   return jsonValuesEqual(expected, actual);
 }
 
-function surfacedError(error: unknown) {
+function surfacedError(error: unknown, fallbackCode?: string) {
   if (
     error &&
     typeof error === "object" &&
     "code" in error &&
-    typeof error.code === "string"
+    typeof error.code === "string" &&
+    error.code.trim()
   ) {
     return error.code;
   }
+  if (fallbackCode) return fallbackCode;
   return error instanceof Error
     ? error.message
     : "DS15-ACQUISITION-ACTION-FAILED";
@@ -145,7 +147,10 @@ export function AcquisitionApprovalFlow({
     useState<HumanDecisionSubmissionResult | null>(null);
   const [execution, setExecution] =
     useState<AcquisitionExecutionResponseCurrent | null>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [flowError, setFlowError] = useState<{
+    code: string;
+    source: "parent" | "submission";
+  } | null>(null);
   const [pending, setPending] = useState(false);
   const actionInFlight = useRef(false);
   const executionStarted = useRef(false);
@@ -173,7 +178,7 @@ export function AcquisitionApprovalFlow({
     setHumanDecision(null);
     setSubmissionResult(null);
     setExecution(null);
-    setErrorCode(null);
+    setFlowError(null);
     if (!actionInFlight.current) setPending(false);
   }, [route.run_id]);
 
@@ -214,7 +219,7 @@ export function AcquisitionApprovalFlow({
       throw new TypeError("DS15-SAME-CASE-MISMATCH");
     }
     setSubmissionResult(result);
-    setErrorCode(null);
+    setFlowError(null);
     if (
       result.kind === "recovery_pending" ||
       result.kind === "recovery_not_established"
@@ -283,12 +288,15 @@ export function AcquisitionApprovalFlow({
     if (actionInFlight.current) return;
     const context = recoveryContext.current;
     if (!context) {
-      setErrorCode("human_decision_recovery_not_pending");
+      setFlowError({
+        code: "human_decision_recovery_not_pending",
+        source: "parent",
+      });
       return;
     }
     assertCurrentRun(context.runId);
     actionInFlight.current = true;
-    setErrorCode(null);
+    setFlowError(null);
     setPending(true);
     try {
       const result = await createDecision.recoverPending();
@@ -296,7 +304,7 @@ export function AcquisitionApprovalFlow({
       await finishHumanDecisionSubmission(result, context);
     } catch (error) {
       if (componentMounted.current && activeRunId.current === context.runId) {
-        setErrorCode(surfacedError(error));
+        setFlowError({ code: surfacedError(error), source: "parent" });
       }
     } finally {
       actionInFlight.current = false;
@@ -377,7 +385,7 @@ export function AcquisitionApprovalFlow({
     if (actionInFlight.current) return;
     assertCurrentRun(route.run_id);
     actionInFlight.current = true;
-    setErrorCode(null);
+    setFlowError(null);
     setPending(true);
     try {
       requireOnline();
@@ -413,7 +421,7 @@ export function AcquisitionApprovalFlow({
       }
     } catch (error) {
       if (componentMounted.current && activeRunId.current === route.run_id) {
-        setErrorCode(surfacedError(error));
+        setFlowError({ code: surfacedError(error), source: "parent" });
       }
     } finally {
       actionInFlight.current = false;
@@ -432,7 +440,8 @@ export function AcquisitionApprovalFlow({
     }
     refreshedJob.current = job.job_id;
     void Promise.all([routeQuery.refetch(), growthQuery.refetch()]).catch(
-      (error: unknown) => setErrorCode(surfacedError(error)),
+      (error: unknown) =>
+        setFlowError({ code: surfacedError(error), source: "parent" }),
     );
   }, [growthQuery, jobQuery.data, routeQuery]);
 
@@ -573,7 +582,7 @@ export function AcquisitionApprovalFlow({
             onSubmit={async (input) => {
               if (actionInFlight.current) return;
               actionInFlight.current = true;
-              setErrorCode(null);
+              setFlowError(null);
               setPending(true);
               try {
                 requireOnline();
@@ -625,7 +634,12 @@ export function AcquisitionApprovalFlow({
                 const isCurrentRun =
                   componentMounted.current &&
                   activeRunId.current === route.run_id;
-                if (isCurrentRun) setErrorCode(surfacedError(error));
+                if (isCurrentRun) {
+                  setFlowError({
+                    code: surfacedError(error),
+                    source: "submission",
+                  });
+                }
                 if (
                   isCurrentRun &&
                   error instanceof HumanDecisionRecoveryAttemptError
@@ -650,7 +664,20 @@ export function AcquisitionApprovalFlow({
         </Card>
       ) : null}
       {gateQuery.hasSelector && gateQuery.isError ? (
-        <p role="alert">DS15-ACCOUNTABLE-REVIEW-UNAVAILABLE</p>
+        <>
+          <p role="alert" className="text-sm">
+            {t("pages.runs.report.humanDecision.unavailableBody")}
+          </p>
+          <details>
+            <summary>{t("shared.ui.apiErrorAlert.technicalDetails")}</summary>
+            <code>
+              {surfacedError(
+                gateQuery.error,
+                "DS15-ACCOUNTABLE-REVIEW-UNAVAILABLE",
+              )}
+            </code>
+          </details>
+        </>
       ) : null}
       {recoveryStatusKey ? (
         <Card
@@ -684,10 +711,20 @@ export function AcquisitionApprovalFlow({
           ) : null}
         </Card>
       ) : null}
-      {errorCode ? (
-        <p className="font-mono text-sm" role="alert">
-          {errorCode}
-        </p>
+      {flowError && (flowError.source === "parent" || !capturedGate) ? (
+        <>
+          <p className="text-sm" role="alert">
+            {t(
+              flowError.source === "submission"
+                ? "pages.runs.report.humanDecision.gate.actionOutcomeUnconfirmed"
+                : "pages.runs.report.humanDecision.gate.actionFailed",
+            )}
+          </p>
+          <details>
+            <summary>{t("shared.ui.apiErrorAlert.technicalDetails")}</summary>
+            <code>{flowError.code}</code>
+          </details>
+        </>
       ) : null}
 
       <div

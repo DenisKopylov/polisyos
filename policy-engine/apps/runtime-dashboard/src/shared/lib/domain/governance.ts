@@ -50,7 +50,7 @@ function nonNegativeInteger(value: unknown): number | null {
 /**
  * Resolve the report-backed blocker state without converting missing data to zero.
  *
- * A report reference is required to interpret an explicit zero. Positive counts
+ * A linked report may establish zero only without unclassified findings. Positive counts
  * remain blocking when the runtime identifies a decision-packet fallback.
  */
 export function resolveGovernanceBlockerProjection(
@@ -84,7 +84,13 @@ export function resolveGovernanceBlockerProjection(
     if (reportedBlockerCount > 0 && source !== "unavailable") {
       state = "blocked";
       blockerCount = reportedBlockerCount;
-    } else if (reportedBlockerCount === 0 && source === "report") {
+    } else if (
+      reportedBlockerCount === 0 &&
+      source === "report" &&
+      issueSummary !== null &&
+      (!Object.hasOwn(issueSummary, "unknown_count") ||
+        issueSummary.unknown_count === 0)
+    ) {
       state = "no_blockers_reported";
       blockerCount = 0;
     }

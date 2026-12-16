@@ -5,7 +5,9 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
 import platform
+import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -44,7 +46,9 @@ from polisyos.schemas.abi_models import (  # noqa: E402
     select_abi_entries,
 )
 from tools.quality.diagnostics.generate_ir_reference_catalog import (  # noqa: E402
+    GenerationLayout,
     generate_reference_docs,
+    using_generation_layout,
 )
 
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "schemas" / "snapshots"
@@ -118,7 +122,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=DEFAULT_OUTPUT_DIR,
+        default=None,
         help="Snapshot output directory (default: schemas/snapshots)",
     )
     parser.add_argument(
@@ -579,14 +583,28 @@ def _resolve_entries(entries: Sequence[ABIModelEntry]) -> tuple[ResolvedABIEntry
     return tuple(resolved)
 
 
-def _changed_source_scope(base_ref: str) -> tuple[set[Path], bool]:
-    changed_paths = set(git_changed_files(REPO_ROOT, base_ref=base_ref))
+def _changed_source_scope(
+    base_ref: str, layout: GenerationLayout | None = None
+) -> tuple[set[Path], bool]:
+    layout = layout or GenerationLayout.for_repository(
+        REPO_ROOT,
+        SRC_ROOT,
+        snapshot_dir=DEFAULT_OUTPUT_DIR,
+        canonical_snapshot_dir=DEFAULT_OUTPUT_DIR,
+    )
+    changed_paths = set(git_changed_files(layout.repo_root, base_ref=base_ref))
     if not changed_paths:
         return set(), False
-    if any(path in FULL_REBUILD_SENTINELS for path in changed_paths):
+    full_rebuild_sentinels = {
+        layout.src_root / "polisyos" / "schemas" / "abi_models" / "__init__.py",
+        layout.src_root / "polisyos" / "schemas" / "abi_models" / "catalog.py",
+        layout.repo_root / "tools" / "quality" / "diagnostics" / "gen_schema.py",
+        layout.repo_root / "tools" / "quality" / "diagnostics" / "generate_ir_reference_catalog.py",
+    }
+    if any(path in full_rebuild_sentinels for path in changed_paths):
         return set(), True
     changed_under_src = {
-        path.resolve() for path in changed_paths if path.resolve().is_relative_to(SRC_ROOT)
+        path.resolve() for path in changed_paths if path.resolve().is_relative_to(layout.src_root)
     }
     if any(path.suffix == ".py" and not path.exists() for path in changed_under_src):
         return set(), True
@@ -676,9 +694,15 @@ def _same_directory_identity(left: Path, right: Path) -> bool | None:
         return None
 
 
-def _is_canonical_output_dir(output_dir: Path) -> bool:
+def _is_canonical_output_dir(output_dir: Path, *, layout: GenerationLayout | None = None) -> bool:
     """Classify the destination or fail closed when physical identity is unknown."""
-    same_directory = _same_directory_identity(output_dir, DEFAULT_OUTPUT_DIR)
+    effective_layout = layout or GenerationLayout.for_repository(
+        REPO_ROOT,
+        SRC_ROOT,
+        snapshot_dir=output_dir,
+        canonical_snapshot_dir=DEFAULT_OUTPUT_DIR,
+    )
+    same_directory = _same_directory_identity(output_dir, effective_layout.canonical_snapshot_dir)
     if same_directory is None:
         raise GenerationError(
             "Cannot establish whether --output-dir is separate from canonical "
@@ -688,6 +712,72 @@ def _is_canonical_output_dir(output_dir: Path) -> bool:
             "a path under a distinct existing parent."
         )
     return same_directory
+
+
+def _assert_canonical_outputs_match_head(
+    entries: Sequence[ABIModelEntry],
+    *,
+    layout: GenerationLayout,
+    include_reference_docs: bool,
+) -> None:
+    """Refuse overwriting a locally changed canonical baseline."""
+    outputs: set[Path] = set()
+    modules: set[str] = set()
+    for entry in entries:
+        modules.add(entry.module)
+        outputs.add(layout.snapshot_dir / entry.module / entry.schema_file)
+    outputs.update(layout.snapshot_dir / module / "_manifest.json" for module in modules)
+    if include_reference_docs:
+        outputs.update((layout.ir_reference_path, layout.schema_reference_path))
+
+    root = layout.repo_root.resolve(strict=True)
+    owned: dict[str, Path] = {}
+    for path in sorted(outputs):
+        absolute = path.absolute()
+        if not absolute.is_relative_to(root):
+            # Standalone preview paths are not the repository baseline.
+            continue
+        if absolute.resolve() != absolute or (absolute.exists() and not absolute.is_file()):
+            raise GenerationError(f"Expected an ordinary canonical output: {absolute}")
+        owned[absolute.relative_to(root).as_posix()] = absolute
+    if not owned:
+        return
+    # Ask once, relative to the station (which may be nested in a Git checkout).
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    tree = subprocess.run(
+        ["git", "--literal-pathspecs", "ls-tree", "-rz", "HEAD", "--", *owned],
+        cwd=root,
+        env={**env, "GIT_OPTIONAL_LOCKS": "0"},
+        capture_output=True,
+        check=False,
+    )
+    if tree.returncode:
+        if not any(path.exists() for path in owned.values()):
+            return  # First generation into an empty station.
+        raise GenerationError("Existing canonical outputs have no readable Git baseline.")
+    tracked = {}
+    for row in tree.stdout.split(b"\0"):
+        if not row:
+            continue
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        if kind != b"blob" or mode not in {b"100644", b"100755"}:
+            raise GenerationError(f"Unexpected canonical output type: {os.fsdecode(name)}")
+        tracked[os.fsdecode(name)] = oid.decode("ascii")
+    for name, path in owned.items():
+        if not path.exists() and name not in tracked:
+            continue
+        expected = tracked.get(name)
+        if expected and path.is_file():
+            raw = path.read_bytes()
+            digest = hashlib.new("sha1" if len(expected) == 40 else "sha256", usedforsecurity=False)
+            digest.update(f"blob {len(raw)}\0".encode("ascii"))
+            digest.update(raw)
+            if digest.hexdigest() == expected:
+                continue
+        raise GenerationError(
+            f"Canonical output differs from HEAD; review the diff before regeneration: {name}"
+        )
 
 
 def _select_run_entries(
@@ -734,9 +824,18 @@ def _select_run_entries(
     return selected_entries, scope, len(registry_entries)
 
 
-def _run(args: argparse.Namespace) -> int:
+def _run(args: argparse.Namespace, *, station_root: Path | None = None) -> int:
     _handle_deprecated_single_model_mode(args)
-    canonical_output = _is_canonical_output_dir(args.output_dir)
+    root = station_root.resolve() if station_root is not None else REPO_ROOT
+    canonical = root / "schemas" / "snapshots" if station_root is not None else DEFAULT_OUTPUT_DIR
+    layout = GenerationLayout.for_repository(
+        root,
+        root / "src" if station_root is not None else SRC_ROOT,
+        snapshot_dir=args.output_dir or canonical,
+        canonical_snapshot_dir=canonical,
+    )
+    args.output_dir = layout.snapshot_dir
+    canonical_output = _is_canonical_output_dir(args.output_dir, layout=layout)
 
     entries, selection_scope, registry_entry_count = _select_run_entries(
         args, canonical_output=canonical_output
@@ -746,6 +845,13 @@ def _run(args: argparse.Namespace) -> int:
             raise GenerationError("No ABI entries selected; no snapshots were measured.")
         print("No ABI entries selected. Nothing to do.")
         return 0
+
+    if canonical_output and not args.check:
+        _assert_canonical_outputs_match_head(
+            entries,
+            layout=layout,
+            include_reference_docs=True,
+        )
 
     resolved_entries = _resolve_entries(entries)
     if not resolved_entries:
@@ -758,9 +864,10 @@ def _run(args: argparse.Namespace) -> int:
     changed_sources: set[Path] = set()
     if args.changed_only:
         try:
-            changed_sources, _ = _changed_source_scope(args.git_base_ref)
+            changed_sources, _ = _changed_source_scope(args.git_base_ref, layout)
         except ValueError as exc:
-            print(f"ABI schema snapshot check UNRUN: {exc}", file=sys.stderr)
+            action = "check" if args.check else "generation"
+            print(f"ABI schema snapshot {action} UNRUN: {exc}", file=sys.stderr)
             return 2
 
     # Git scope and saved baselines are diagnostic metadata, not sufficient
@@ -768,7 +875,9 @@ def _run(args: argparse.Namespace) -> int:
     if args.changed_only or args.skip_if_unchanged:
         print("[INFO] Legacy incremental hint: recomputing all selected schemas and references.")
 
-    cache_root = args.cache_dir.resolve() if args.cache_dir else default_cache_root(REPO_ROOT)
+    cache_root = (
+        args.cache_dir.resolve() if args.cache_dir else default_cache_root(layout.repo_root)
+    )
     baseline_label = args.baseline_label or (
         DEFAULT_BASELINE_LABEL if args.skip_if_unchanged else None
     )
@@ -807,7 +916,8 @@ def _run(args: argparse.Namespace) -> int:
         total_models += len(manifest_entries)
 
     if canonical_output:
-        errors.extend(generate_reference_docs(check=args.check))
+        with using_generation_layout(layout):
+            errors.extend(generate_reference_docs(check=args.check))
     elif not args.check:
         print(
             "[INFO] Skipped canonical IR reference-page generation for noncanonical --output-dir."
@@ -866,11 +976,11 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, station_root: Path | None = None) -> int:
     """Return a measured verdict, or exit 2 when schema execution is unavailable."""
     args = _parse_args(argv)
     try:
-        return _run(args)
+        return _run(args, station_root=station_root)
     except Exception as error:
         # Exit 1 belongs only to a completed artifact comparison. Every producer
         # (models, references, cache I/O) must complete before that verdict exists.

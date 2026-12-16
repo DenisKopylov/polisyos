@@ -165,8 +165,10 @@ def test_gen_schema_changed_scope_uses_shared_nested_git_root(
     assert forced_full is False
 
 
+@pytest.mark.parametrize("check", [True, False])
 def test_gen_schema_changed_only_reports_indeterminate_git_state(
     tmp_path: Path,
+    check: bool,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -207,6 +209,7 @@ def test_gen_schema_changed_only_reports_indeterminate_git_state(
         [
             "--output-dir",
             str(tmp_path / "snapshots"),
+            *(["--check"] if check else []),
             "--changed-only",
             "--git-base-ref",
             "missing",
@@ -215,8 +218,10 @@ def test_gen_schema_changed_only_reports_indeterminate_git_state(
 
     captured = capsys.readouterr()
     assert exit_code == 2
+    assert not (tmp_path / "snapshots").exists()
+    action = "check" if check else "generation"
     assert captured.err.strip() == (
-        "ABI schema snapshot generation failed: changed-only Git base ref is not a commit: missing"
+        f"ABI schema snapshot {action} UNRUN: changed-only Git base ref is not a commit: missing"
     )
 
 

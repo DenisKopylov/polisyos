@@ -5,7 +5,10 @@ import argparse
 import json
 import sys
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from pathlib import Path
 
 try:
@@ -39,6 +42,65 @@ IR_REFERENCE_PATH = REPO_ROOT / "docs" / "reference" / "ir" / "schema-catalog.md
 SCHEMA_REFERENCE_PATH = REPO_ROOT / "docs" / "reference" / "schemas.md"
 
 
+@dataclass(frozen=True)
+class GenerationLayout:
+    """Resolve every schema and reference output from one runtime checkout."""
+
+    repo_root: Path
+    src_root: Path
+    snapshot_dir: Path
+    canonical_snapshot_dir: Path
+    ir_reference_path: Path
+    schema_reference_path: Path
+
+    @classmethod
+    def for_repository(
+        cls,
+        repo_root: Path,
+        src_root: Path,
+        *,
+        snapshot_dir: Path,
+        canonical_snapshot_dir: Path,
+    ) -> GenerationLayout:
+        root = Path(repo_root).resolve()
+        source = Path(src_root).resolve()
+        output = Path(snapshot_dir).absolute()
+        canonical = Path(canonical_snapshot_dir).absolute()
+        return cls(
+            repo_root=root,
+            src_root=source,
+            snapshot_dir=output,
+            canonical_snapshot_dir=canonical,
+            ir_reference_path=root / "docs" / "reference" / "ir" / "schema-catalog.md",
+            schema_reference_path=root / "docs" / "reference" / "schemas.md",
+        )
+
+
+_ACTIVE_LAYOUT: ContextVar[GenerationLayout | None] = ContextVar(
+    "schema_generation_layout", default=None
+)
+
+
+@contextmanager
+def using_generation_layout(layout: GenerationLayout) -> Iterator[None]:
+    """Apply one resolved layout for nested schema and documentation generation."""
+    token: Token[GenerationLayout | None] = _ACTIVE_LAYOUT.set(layout)
+    try:
+        yield
+    finally:
+        _ACTIVE_LAYOUT.reset(token)
+
+
+def _default_layout() -> GenerationLayout:
+    root = REPO_ROOT.resolve()
+    return GenerationLayout.for_repository(
+        root,
+        SRC_ROOT,
+        snapshot_dir=root / "schemas" / "snapshots",
+        canonical_snapshot_dir=root / "schemas" / "snapshots",
+    )
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
@@ -55,10 +117,11 @@ def _parse_args() -> argparse.Namespace:
 
 
 def generate_reference_docs(*, check: bool = False) -> list[str]:
+    layout = _ACTIVE_LAYOUT.get() or _default_layout()
     catalog = get_ir_schema_catalog()
     targets = {
-        IR_REFERENCE_PATH: render_ir_schema_catalog(catalog),
-        SCHEMA_REFERENCE_PATH: render_schema_reference(catalog),
+        layout.ir_reference_path: render_ir_schema_catalog(catalog),
+        layout.schema_reference_path: render_schema_reference(catalog),
     }
     errors: list[str] = []
     for path, content in targets.items():
@@ -155,12 +218,9 @@ def render_schema_reference(catalog: IRSchemaCatalog) -> str:
         "",
     ]
 
-    snapshot_manifest = _load_manifest(
-        REPO_ROOT / "schemas" / "snapshots" / "ir" / "_manifest.json"
-    )
-    fabric_manifest = _load_manifest(
-        REPO_ROOT / "schemas" / "snapshots" / "fabric" / "_manifest.json"
-    )
+    snapshots = (_ACTIVE_LAYOUT.get() or _default_layout()).canonical_snapshot_dir
+    snapshot_manifest = _load_manifest(snapshots / "ir" / "_manifest.json")
+    fabric_manifest = _load_manifest(snapshots / "fabric" / "_manifest.json")
     if snapshot_manifest is not None or fabric_manifest is not None:
         lines.extend(["## Snapshot Summary", ""])
         if snapshot_manifest is not None:
@@ -206,7 +266,7 @@ def render_schema_reference(catalog: IRSchemaCatalog) -> str:
             f"`{_md_cell(snapshot_path)}` |"
         )
 
-    connector_snapshot = REPO_ROOT / "schemas" / "snapshots" / "connectors" / "contracts.json"
+    connector_snapshot = snapshots / "connectors" / "contracts.json"
     if connector_snapshot.exists():
         lines.extend(
             [

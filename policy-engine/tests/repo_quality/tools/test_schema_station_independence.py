@@ -19,11 +19,6 @@ from tools.quality.diagnostics import generate_ir_reference_catalog as docs
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(root / 'src'))
-g.REPO_ROOT = root
-g.SRC_ROOT = root / 'src'
-docs.REPO_ROOT = root
-docs.IR_REFERENCE_PATH = root / 'docs/ir/schema-catalog.md'
-docs.SCHEMA_REFERENCE_PATH = root / 'docs/schemas.md'
 # Supply a bounded catalog while retaining the real reference renderer and checks.
 docs.get_ir_schema_catalog = lambda: docs.IRSchemaCatalog(types=(), exports=())
 entry = ABIModelEntry(
@@ -32,7 +27,7 @@ entry = ABIModelEntry(
     compat_mode=CompatMode.STRICT, lifecycle=Lifecycle.ACTIVE,
 )
 g.select_abi_entries = lambda *args, **kwargs: (entry,)
-raise SystemExit(g.main(['--output-dir', str(root / 'schemas/snapshots'), *sys.argv[2:]]))
+raise SystemExit(g.main(sys.argv[2:], station_root=root))
 """
 
 
@@ -58,18 +53,14 @@ def _findings(result: subprocess.CompletedProcess[str], root: Path) -> set[str]:
 
 @pytest.fixture
 def station(tmp_path: Path) -> Path:
-    source = tmp_path / "src"
-    source.mkdir()
-    (source / "dependency.py").write_text(
-        "from pydantic import BaseModel\nclass Child(BaseModel):\n    amount: int\n"
-    )
-    (source / "envelope.py").write_text(
-        "from pydantic import BaseModel\nfrom dependency import Child\n"
-        "class Envelope(BaseModel):\n    child: Child\n"
-    )
+    _write_station_sources(tmp_path)
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     first = _run(tmp_path)
     assert first.returncode == 0, first.stdout + first.stderr
+    assert (tmp_path / "schemas/snapshots/ir/envelope.schema.json").is_file()
+    assert (tmp_path / "schemas/snapshots/ir/_manifest.json").is_file()
+    assert (tmp_path / "docs/reference/ir/schema-catalog.md").is_file()
+    assert (tmp_path / "docs/reference/schemas.md").is_file()
     subprocess.run(["git", "-C", str(tmp_path), "add", "src", "schemas", "docs"], check=True)
     subprocess.run(
         [
@@ -89,6 +80,88 @@ def station(tmp_path: Path) -> Path:
     baseline = _run(tmp_path, "--check", "--skip-if-unchanged")
     assert baseline.returncode == 0, baseline.stdout + baseline.stderr
     return tmp_path
+
+
+def _write_station_sources(root: Path) -> None:
+    source = root / "src"
+    source.mkdir(parents=True)
+    (source / "dependency.py").write_text(
+        "from pydantic import BaseModel\nclass Child(BaseModel):\n    amount: int\n"
+    )
+    (source / "envelope.py").write_text(
+        "from pydantic import BaseModel\nfrom dependency import Child\n"
+        "class Envelope(BaseModel):\n    child: Child\n"
+    )
+
+
+def test_external_stations_write_all_outputs_under_each_runtime_root(
+    tmp_path: Path,
+) -> None:
+    production_docs = (
+        REPO_ROOT / "docs/reference/ir/schema-catalog.md",
+        REPO_ROOT / "docs/reference/schemas.md",
+    )
+    before = {path: path.read_bytes() for path in production_docs}
+    for root in (tmp_path / "first", tmp_path / "second"):
+        _write_station_sources(root)
+        generated = _run(root)
+        assert generated.returncode == 0, generated.stdout + generated.stderr
+        outputs = (
+            root / "schemas/snapshots/ir/envelope.schema.json",
+            root / "schemas/snapshots/ir/_manifest.json",
+            root / "docs/reference/ir/schema-catalog.md",
+            root / "docs/reference/schemas.md",
+        )
+        assert all(path.is_file() for path in outputs)
+        assert "IR snapshot: `1` schemas" in outputs[-1].read_text(encoding="utf-8")
+        saved = {path: path.read_bytes() for path in outputs}
+        checked = _run(root, "--check")
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+        assert all(path.read_bytes() == content for path, content in saved.items())
+    assert all(path.read_bytes() == content for path, content in before.items())
+
+
+def test_preview_output_uses_the_same_models_and_leaves_station_docs_alone(
+    station: Path,
+) -> None:
+    canonical = station / "schemas/snapshots/ir/envelope.schema.json"
+    canonical_bytes = canonical.read_bytes()
+    docs = (
+        station / "docs/reference/ir/schema-catalog.md",
+        station / "docs/reference/schemas.md",
+    )
+    before = {path: path.read_bytes() for path in docs}
+    preview = station / "preview/schemas"
+    generated = _run(station, "--output-dir", str(preview))
+    assert generated.returncode == 0, generated.stdout + generated.stderr
+    assert (preview / "ir/envelope.schema.json").read_bytes() == canonical_bytes
+    assert all(path.read_bytes() == content for path, content in before.items())
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_generation_refuses_a_modified_canonical_baseline_before_writing(
+    station: Path,
+    missing: bool,
+) -> None:
+    artifact = station / "schemas/snapshots/ir/envelope.schema.json"
+    if missing:
+        artifact.rename(station / "withheld-schema")
+    else:
+        artifact.write_bytes(artifact.read_bytes() + b"\n")
+    _change_dependency(station)
+    outputs = [
+        path
+        for root in (station / "schemas", station / "docs")
+        for path in root.rglob("*")
+        if path.is_file()
+    ]
+    before = {path: path.read_bytes() for path in outputs}
+
+    result = _run(station)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "differs from HEAD" in result.stderr
+    assert artifact.exists() is not missing
+    assert all(path.read_bytes() == content for path, content in before.items())
 
 
 def _change_dependency(root: Path) -> None:
@@ -132,8 +205,14 @@ def test_generator_provenance_does_not_change_verdict_or_rewrite_manifest(
     checked = _run(station, "--check")
     assert checked.returncode == 0, checked.stdout + checked.stderr
     generated = _run(station)
-    assert generated.returncode == 0, generated.stdout + generated.stderr
+    assert generated.returncode == 2, generated.stdout + generated.stderr
+    assert "differs from HEAD" in generated.stderr
     assert path.read_bytes() == before
+
+    baseline = subprocess.check_output(
+        ["git", "-C", str(station), "show", "HEAD:schemas/snapshots/ir/_manifest.json"]
+    )
+    path.write_bytes(baseline)
 
     # Provenance is ignored only in the header. The actual generated schema and
     # both model hashes must still change when a transitive field changes.
@@ -168,8 +247,8 @@ def test_regeneration_consumes_changed_dependencies(station: Path, hint: tuple[s
     [
         "schemas/snapshots/ir/envelope.schema.json",
         "schemas/snapshots/ir/_manifest.json",
-        "docs/ir/schema-catalog.md",
-        "docs/schemas.md",
+        "docs/reference/ir/schema-catalog.md",
+        "docs/reference/schemas.md",
     ],
 )
 @pytest.mark.parametrize("hint", [("--changed-only",), ("--skip-if-unchanged",)])
@@ -182,8 +261,15 @@ def test_successful_baseline_cannot_hide_artifact_corruption(
         manifest = json.loads(path.read_text())
         manifest["content_hash"] = "wrong"
         path.write_text(json.dumps(manifest))
+    before = {
+        path: path.read_bytes() for path in (station / "schemas").rglob("*") if path.is_file()
+    }
+    before.update(
+        {path: path.read_bytes() for path in (station / "docs").rglob("*") if path.is_file()}
+    )
     warm = _run(station, "--check", *hint)
     assert _findings(warm, station) == {artifact}
+    assert all(path.read_bytes() == content for path, content in before.items())
 
 
 def test_missing_required_model_is_unrun_with_no_artifact_verdict(station: Path) -> None:

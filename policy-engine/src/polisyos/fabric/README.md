@@ -115,6 +115,10 @@ Ingestion and retrieval names remain typed operational contracts; their presence
   terminal knowledge remains distinct from AQ1 process state; the battery grants
   no institutional authority or general real-world completeness.
 - [`identity/`](identity/) owns dataset and segment manifest identity.
+- [`entity_resolution/cohorts.py`](entity_resolution/cohorts.py) replays a
+  scoped candidate against selected source versions and the latest review.
+  Reciprocal dated notices may regroup a synthetic sample for one calculation.
+  Source identities, entitlement and publication authority stay unchanged.
 - [`numerics/`](numerics/) owns finite-number and numerical-stability helpers.
 - [`data_plane/`](data_plane/) owns shape/time semantics plus orchestration,
   replay, streaming, quarantine, and semantic-diff flows.

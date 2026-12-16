@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import unicodedata
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -10,6 +13,8 @@ from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.fabric.entity_resolution import (
+    EntityMatchBatch,
+    EntityMatchCandidate,
     EntityMatchStore,
     EntityRecord,
     ProbabilisticEntityResolver,
@@ -424,3 +429,408 @@ def test_live_kuzu_helpers_execute_graph_reasoning_queries() -> None:
     assert {node.node_id for node in impact.impacted_nodes} == {"policy.tax"}
     assert any("UNWIND NODES(path) AS node" in query for query, _ in conn.calls)
     assert any("WHERE edge.edge_id IN $edge_ids" in query for query, _ in conn.calls)
+
+
+def test_entity_record_scope_id_is_structured_v2_and_ignores_display_names() -> None:
+    record = EntityRecord(
+        entity_id=" 42",
+        canonical_name="Програма підтримки",
+        source="registry ",
+        aliases=["Support program"],
+        namespace="grants",
+        name_locale="uk",
+        territory="UA",
+        valid_from=date(2026, 1, 1),
+        valid_until=date(2026, 12, 31),
+    )
+    expected_payload = json.dumps(
+        [
+            "registry ",
+            "grants",
+            " 42",
+            "UA",
+            "2026-01-01",
+            "2026-12-31",
+        ],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    expected_scope_id = "entity_scope_v2_" + hashlib.sha256(expected_payload).hexdigest()
+    assert record.scope_id == expected_scope_id
+
+    relabeled = record.model_copy(
+        update={
+            "canonical_name": "Grant assistance",
+            "aliases": ["Допомога"],
+            "name_locale": "en",
+        }
+    )
+    assert relabeled.scope_id == record.scope_id
+
+    changed_scope_values = [
+        {"source": "registry"},
+        {"entity_id": "42"},
+        {"namespace": "licenses"},
+        {"territory": "PL"},
+        {"valid_from": date(2026, 2, 1)},
+        {"valid_until": date(2026, 11, 30)},
+    ]
+    for update in changed_scope_values:
+        changed = EntityRecord.model_validate(
+            {**record.model_dump(), **update},
+        )
+        assert changed.scope_id != record.scope_id
+
+
+def test_entity_record_validity_dates_are_inclusive_and_ordered() -> None:
+    same_day = EntityRecord(
+        entity_id="same-day",
+        canonical_name="One day entity",
+        source="registry",
+        valid_from=date(2026, 5, 1),
+        valid_until=date(2026, 5, 1),
+    )
+    assert same_day.valid_from == same_day.valid_until
+
+    with pytest.raises(ValueError, match="valid_from must not be after valid_until"):
+        EntityRecord(
+            entity_id="reversed",
+            canonical_name="Invalid interval",
+            source="registry",
+            valid_from=date(2026, 5, 2),
+            valid_until=date(2026, 5, 1),
+        )
+
+
+def test_entity_resolver_uses_nfc_unicode_tokens_and_preserves_original_records() -> None:
+    composed_name = "Програма міської підтримки"
+    left = EntityRecord(
+        entity_id="source-a:42",
+        canonical_name=composed_name,
+        source="source-a",
+        namespace="social_programs",
+        name_locale="uk",
+        territory="UA",
+    )
+    right = EntityRecord(
+        entity_id="source-b:42",
+        canonical_name=unicodedata.normalize("NFD", composed_name).upper(),
+        source="source-b",
+        namespace="social_programs",
+        name_locale="uk",
+        territory="UA",
+    )
+
+    candidate = ProbabilisticEntityResolver().resolve(
+        [left, right],
+        min_confidence=0.5,
+    )[0]
+
+    assert candidate.method == "probabilistic_name_identifier_v2"
+    assert candidate.override_status == "candidate"
+    assert candidate.match_id == EntityMatchCandidate.build_scoped_match_id(
+        left.scope_id,
+        right.scope_id,
+        method=candidate.method,
+    )
+    assert candidate.left_record == left
+    assert candidate.right_record == right
+    left.canonical_name = "Later source edit"
+    assert candidate.left_record is not None
+    assert candidate.left_record.canonical_name == composed_name
+    name_evidence = next(
+        item for item in candidate.evidence if item.evidence_type == "name_similarity"
+    )
+    assert "міської" in name_evidence.detail
+    assert any(item.evidence_type == "scope_binding" for item in candidate.evidence)
+
+
+def test_entity_resolver_recomputes_scores_but_keeps_translation_stable_match_id() -> None:
+    left = EntityRecord(
+        entity_id="source-a:program-1",
+        canonical_name="Community Support",
+        source="source-a",
+        namespace="benefits",
+        name_locale="en",
+        territory="UA",
+        identifiers={"program_ref": "stable-17"},
+    )
+    right = EntityRecord(
+        entity_id="source-b:program-9",
+        canonical_name="Community Support",
+        source="source-b",
+        namespace="benefits",
+        name_locale="en",
+        territory="UA",
+        identifiers={"program_ref": "stable-17"},
+    )
+    resolver = ProbabilisticEntityResolver()
+    original = resolver.resolve([left, right], min_confidence=0.5)[0]
+    translated_left = left.model_copy(
+        update={"canonical_name": "Підтримка громади", "name_locale": "uk"}
+    )
+    translated_right = right
+    translated = resolver.resolve(
+        [translated_left, translated_right],
+        min_confidence=0.0,
+    )[0]
+
+    assert translated.match_id == original.match_id
+    assert translated.confidence != original.confidence
+    assert translated.left_record == translated_left
+    assert translated.right_record == translated_right
+    assert translated.method == resolver.method
+
+
+def test_entity_resolver_uses_custom_threshold_when_recomputing_candidates() -> None:
+    records = [
+        EntityRecord(
+            entity_id="source-a:1",
+            canonical_name="Housing support",
+            source="source-a",
+            identifiers={"registry_id": "shared"},
+        ),
+        EntityRecord(
+            entity_id="source-b:2",
+            canonical_name="Housing support",
+            source="source-b",
+            identifiers={"registry_id": "shared"},
+        ),
+    ]
+    resolver = ProbabilisticEntityResolver()
+
+    ordinary = resolver.resolve(records, min_confidence=0.5)
+    strict = resolver.resolve(records, min_confidence=0.91)
+
+    assert len(ordinary) == 1
+    assert ordinary[0].confidence == 0.9
+    assert strict == []
+
+
+def test_entity_resolver_keeps_cross_territory_similarity_as_unaccepted_candidate() -> None:
+    left = EntityRecord(
+        entity_id="registry-a:program-1",
+        canonical_name="Regional housing allowance",
+        source="registry-a",
+        namespace="benefits",
+        name_locale="en",
+        territory="UA",
+        identifiers={"program_id": "p-17"},
+    )
+    right = EntityRecord(
+        entity_id="registry-b:program-1",
+        canonical_name="Regional housing allowance",
+        source="registry-b",
+        namespace="benefits",
+        name_locale="en",
+        territory="PL",
+        identifiers={"program_id": "p-17"},
+    )
+
+    candidate = ProbabilisticEntityResolver().resolve(
+        [left, right],
+        min_confidence=0.5,
+    )[0]
+
+    assert candidate.confidence == 0.9
+    assert candidate.override_status == "candidate"
+    assert candidate.match_id != EntityMatchCandidate.build_scoped_match_id(
+        left.scope_id,
+        EntityRecord.model_validate({**right.model_dump(), "territory": "UA"}).scope_id,
+        method=candidate.method,
+    )
+    assert any(
+        item.evidence_type == "scope_limit" and "dimension=territory;state=different" in item.detail
+        for item in candidate.evidence
+    )
+
+
+def test_entity_resolver_emits_scope_limits_for_unknown_territory() -> None:
+    records = [
+        EntityRecord(
+            entity_id="source-a:program-1",
+            canonical_name="Local grant",
+            source="source-a",
+            namespace="programs",
+        ),
+        EntityRecord(
+            entity_id="source-b:program-2",
+            canonical_name="Local grant",
+            source="source-b",
+            namespace="programs",
+        ),
+    ]
+
+    candidate = ProbabilisticEntityResolver().resolve(
+        records,
+        min_confidence=0.5,
+    )[0]
+
+    assert candidate.override_status == "candidate"
+    assert any(
+        item.evidence_type == "scope_limit" and "dimension=territory;state=unknown" in item.detail
+        for item in candidate.evidence
+    )
+
+
+def test_entity_resolver_allows_same_source_id_in_distinct_namespaces() -> None:
+    records = [
+        EntityRecord(
+            entity_id="registry:17",
+            canonical_name="Common program",
+            source="registry",
+            namespace="grants",
+            territory="UA",
+        ),
+        EntityRecord(
+            entity_id="registry:17",
+            canonical_name="Common program",
+            source="registry",
+            namespace="licenses",
+            territory="UA",
+        ),
+    ]
+
+    candidates = ProbabilisticEntityResolver().resolve(records, min_confidence=0.5)
+
+    assert len(candidates) == 1
+    assert candidates[0].left_record == records[0]
+    assert candidates[0].right_record == records[1]
+    assert candidates[0].left_record.scope_id != candidates[0].right_record.scope_id
+    assert candidates[0].override_status == "candidate"
+
+
+def test_entity_resolver_rejects_duplicate_scopes() -> None:
+    record = EntityRecord(
+        entity_id="source-a:program-1",
+        canonical_name="First label",
+        source="source-a",
+        namespace="programs",
+        territory="UA",
+    )
+    same_scope = record.model_copy(
+        update={"canonical_name": "Translated label", "name_locale": "uk"}
+    )
+
+    with pytest.raises(ValueError, match="duplicate scopes"):
+        ProbabilisticEntityResolver().resolve([record, same_scope])
+
+
+def test_entity_resolver_uses_inclusive_validity_overlap_and_scoped_ids() -> None:
+    left = EntityRecord(
+        entity_id="source-a:program-1",
+        canonical_name="Housing support",
+        source="source-a",
+        namespace="programs",
+        territory="UA",
+        valid_from=date(2026, 1, 1),
+        valid_until=date(2026, 5, 31),
+    )
+    right = EntityRecord(
+        entity_id="source-b:program-1",
+        canonical_name="Housing support",
+        source="source-b",
+        namespace="programs",
+        territory="UA",
+        valid_from=date(2026, 5, 31),
+        valid_until=date(2026, 12, 31),
+    )
+    resolver = ProbabilisticEntityResolver()
+
+    overlapping = resolver.resolve([left, right], min_confidence=0.5)[0]
+    right_after = EntityRecord.model_validate(
+        {**right.model_dump(), "valid_from": date(2026, 6, 1)}
+    )
+    disjoint = resolver.resolve([left, right_after], min_confidence=0.5)[0]
+
+    assert any(
+        item.evidence_type == "scope_context"
+        and "dimension=validity;state=overlap_inclusive" in item.detail
+        for item in overlapping.evidence
+    )
+    assert any(
+        item.evidence_type == "scope_limit" and "dimension=validity;state=disjoint" in item.detail
+        for item in disjoint.evidence
+    )
+    assert overlapping.match_id != disjoint.match_id
+
+
+def test_entity_match_ids_preserve_legacy_builder_and_batch_defaults() -> None:
+    method = "probabilistic_name_identifier_v1"
+    expected_legacy_id = "entity_match_" + hashlib.sha256(f"a|z|{method}".encode()).hexdigest()[:20]
+    actual_legacy_id = EntityMatchCandidate.build_match_id("z", "a", method=method)
+    assert actual_legacy_id == expected_legacy_id
+
+    old_payload = {
+        "candidates": [
+            {
+                "match_id": "legacy-match",
+                "left_entity_id": "a",
+                "right_entity_id": "z",
+                "left_source": "source-a",
+                "right_source": "source-b",
+            }
+        ]
+    }
+    old_batch = EntityMatchBatch.model_validate(old_payload)
+    old_candidate = old_batch.candidates[0]
+    assert old_batch.method == method
+    assert old_candidate.method == method
+    assert old_candidate.left_record is None
+    assert old_candidate.right_record is None
+
+
+def test_scoped_match_id_is_order_independent_and_method_bound() -> None:
+    left = "entity_scope_v2_" + "a" * 64
+    right = "entity_scope_v2_" + "b" * 64
+    method = "probabilistic_name_identifier_v2"
+
+    forward = EntityMatchCandidate.build_scoped_match_id(
+        left,
+        right,
+        method=method,
+    )
+    reverse = EntityMatchCandidate.build_scoped_match_id(
+        right,
+        left,
+        method=method,
+    )
+    other_method = EntityMatchCandidate.build_scoped_match_id(
+        right,
+        left,
+        method=method + "_other",
+    )
+
+    assert forward.startswith("entity_match_v2_")
+    assert forward == reverse
+    assert forward != other_method
+
+
+def test_high_similarity_score_is_never_an_accepted_match() -> None:
+    shared_tokens = [f"term{index}" for index in range(14)]
+    left = EntityRecord(
+        entity_id="registry-a:program-1",
+        canonical_name=" ".join([*shared_tokens, "leftonly"]),
+        source="registry-a",
+        namespace="benefits",
+        territory="UA",
+        identifiers={"program_id": "same"},
+        attributes={"area": "urban", "cohort": "youth"},
+    )
+    right = EntityRecord(
+        entity_id="registry-b:program-1",
+        canonical_name=" ".join(shared_tokens),
+        source="registry-b",
+        namespace="benefits",
+        territory="UA",
+        identifiers={"program_id": "same"},
+        attributes={"area": "urban", "cohort": "youth"},
+    )
+
+    candidate = ProbabilisticEntityResolver().resolve(
+        [left, right],
+        min_confidence=0.5,
+    )[0]
+
+    assert candidate.confidence == pytest.approx(0.93)
+    assert candidate.override_status == "candidate"

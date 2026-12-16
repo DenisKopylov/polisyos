@@ -12,7 +12,10 @@ from .causal import (
     register_dynamic_causal_targets,
     register_spatial_causal_targets,
 )
-from .distributional import register_distributional_targets
+from .distributional import (
+    register_distributional_targets,
+    register_entity_distributional_targets,
+)
 from .econometrics import (
     register_cross_sectional_econometrics_targets,
     register_panel_econometrics_targets,
@@ -29,6 +32,7 @@ __all__ = [
     "register_cross_sectional_causal_targets",
     "register_cross_sectional_econometrics_targets",
     "register_distributional_targets",
+    "register_entity_distributional_targets",
     "register_dynamic_causal_targets",
     "register_forecasting_targets",
     "register_latent_state_targets",

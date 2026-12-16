@@ -11769,7 +11769,7 @@
           "module": "polisyos.fabric.world",
           "facade_mode_observed": "lazy_facade",
           "export_count": null,
-          "known_export_count": 41,
+          "known_export_count": 42,
           "exports": [
             "SEGMENTS_INDEX_NAME",
             "WorldFactError",
@@ -11800,6 +11800,7 @@
             "persist_quality_report",
             "persist_trust_assessment",
             "persist_world_event",
+            "resolve_simulation_cohorts",
             "stable_world_provenance_v1",
             "validate_claim_id",
             "validate_conflict_set_id",
@@ -11837,8 +11838,8 @@
                 "path": "src/polisyos/fabric/world/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 7179,
-                "sha256": "33e31f3d4a6de9a95b728041087d466e3273d3b96a7b2594cdc3391dc85f7658"
+                "bytes": 7294,
+                "sha256": "ad6bd45b18f9b1195a9b44433655757f273594db5b384fdafc373a0f1416288f"
               },
               {
                 "path": "src/polisyos/fabric/world",
@@ -12007,6 +12008,7 @@
                 "persist_quality_report",
                 "persist_trust_assessment",
                 "persist_world_event",
+                "resolve_simulation_cohorts",
                 "stable_world_provenance_v1",
                 "validate_claim_id",
                 "validate_conflict_set_id",
@@ -12060,6 +12062,7 @@
                 "persist_quality_report",
                 "persist_trust_assessment",
                 "persist_world_event",
+                "resolve_simulation_cohorts",
                 "stable_world_provenance_v1",
                 "validate_claim_id",
                 "validate_conflict_set_id",

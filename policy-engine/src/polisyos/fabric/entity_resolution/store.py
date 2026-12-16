@@ -28,6 +28,8 @@ _MATCH_BATCH_KIND = "fabric.entity_resolution.candidate_batch"
 _MATCH_OVERRIDE_KIND = "fabric.entity_resolution.override"
 _MATCH_BATCH_SCHEMA = SchemaInfo(name="polisyos.fabric.EntityMatchBatch", version="1.0")
 _MATCH_OVERRIDE_SCHEMA = SchemaInfo(name="polisyos.fabric.EntityMatchOverride", version="1.0")
+_SCOPED_BATCH_SCHEMA = SchemaInfo(name=_MATCH_BATCH_SCHEMA.name, version="1.1")
+_SCOPED_OVERRIDE_SCHEMA = SchemaInfo(name=_MATCH_OVERRIDE_SCHEMA.name, version="1.1")
 _OVERRIDE_INDEX_NAME = "entity_resolution_overrides.jsonl"
 _OVERRIDE_LOCK_NAME = "entity_resolution_overrides.lock"
 
@@ -38,7 +40,8 @@ def _require_entity_resolution_manifest(
     *,
     kind: str,
     schema: SchemaInfo,
-) -> None:
+    scoped_schema: SchemaInfo | None = None,
+) -> SchemaInfo:
     """Require a selected CAS view to match the entity-resolution producer ABI."""
     ir_store = _ensure_ir_artifact_store(store)
     manifest = ir_store.get_manifest(selector)
@@ -48,9 +51,46 @@ def _require_entity_resolution_manifest(
         or getattr(manifest, "media_type", None) != "application/json"
         or actual_schema is None
         or getattr(actual_schema, "name", None) != schema.name
-        or str(getattr(actual_schema, "version", "")) != schema.version
+        or (
+            actual_schema.version != schema.version
+            and (scoped_schema is None or actual_schema.version != scoped_schema.version)
+        )
     ):
         raise ValueError("Entity resolution artifact manifest is incompatible")
+    return actual_schema
+
+
+def _scoped(candidate: EntityMatchCandidate) -> bool:
+    """Require both originals on every v2 result, including rejected overrides."""
+    from .resolver import ProbabilisticEntityResolver
+
+    left, right = candidate.left_record, candidate.right_record
+    if left is None and right is None and candidate.method != ProbabilisticEntityResolver().method:
+        return False
+    if left is None or right is None:
+        raise ValueError("Scoped entity match requires both source records")
+    if (
+        candidate.left_source != left.source
+        or candidate.right_source != right.source
+        or candidate.left_entity_id != left.entity_id
+        or candidate.right_entity_id != right.entity_id
+        or left.scope_id == right.scope_id
+        or candidate.match_id
+        != EntityMatchCandidate.build_scoped_match_id(
+            left.scope_id, right.scope_id, method=candidate.method
+        )
+    ):
+        raise ValueError("Entity match is not bound to its source records")
+    return True
+
+
+def _batch_schema(batch: EntityMatchBatch) -> SchemaInfo:
+    if any(c.method != batch.method for c in batch.candidates):
+        raise ValueError("Entity match method differs from batch method")
+    kinds = {_scoped(c) for c in batch.candidates}
+    if len(kinds) > 1 or len({c.match_id for c in batch.candidates}) != len(batch.candidates):
+        raise ValueError("Mixed or duplicate entity matches")
+    return _SCOPED_BATCH_SCHEMA if True in kinds else _MATCH_BATCH_SCHEMA
 
 
 def _selected_ref_fields(ref: ArtifactRef) -> dict[str, str]:
@@ -91,21 +131,25 @@ class EntityMatchStore:
             opts=PutOptions(
                 kind=_MATCH_BATCH_KIND,
                 media_type="application/json",
-                schema=_MATCH_BATCH_SCHEMA,
+                schema=_batch_schema(batch),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
             return_selected_profile=True,
         )
 
     def load_candidates(self, artifact_id: ArtifactSelector) -> EntityMatchBatch:
-        _require_entity_resolution_manifest(
+        schema = _require_entity_resolution_manifest(
             self._store,
             artifact_id,
             kind=_MATCH_BATCH_KIND,
             schema=_MATCH_BATCH_SCHEMA,
+            scoped_schema=_SCOPED_BATCH_SCHEMA,
         )
         payload = get_json_artifact(_ensure_ir_artifact_store(self._store), artifact_id)
-        return EntityMatchBatch.model_validate(payload)
+        batch = EntityMatchBatch.model_validate(payload)
+        if schema.version != _batch_schema(batch).version:
+            raise ValueError("Entity batch and selected schema disagree")
+        return batch
 
     def persist_override(
         self,
@@ -158,7 +202,7 @@ class EntityMatchStore:
             opts=PutOptions(
                 kind=_MATCH_OVERRIDE_KIND,
                 media_type="application/json",
-                schema=_MATCH_OVERRIDE_SCHEMA,
+                schema=_SCOPED_OVERRIDE_SCHEMA if _scoped(candidate) else _MATCH_OVERRIDE_SCHEMA,
             ),
             canon_spec=CanonSpec(forbid_floats=False),
             return_selected_profile=True,
@@ -182,16 +226,35 @@ class EntityMatchStore:
         return ref
 
     def load_override(self, artifact_id: ArtifactSelector) -> EntityOverrideEnvelope:
-        _require_entity_resolution_manifest(
+        schema = _require_entity_resolution_manifest(
             self._store,
             artifact_id,
             kind=_MATCH_OVERRIDE_KIND,
             schema=_MATCH_OVERRIDE_SCHEMA,
+            scoped_schema=_SCOPED_OVERRIDE_SCHEMA,
         )
         payload = get_json_artifact(_ensure_ir_artifact_store(self._store), artifact_id)
-        return EntityOverrideEnvelope.model_validate(payload)
+        envelope = EntityOverrideEnvelope.model_validate(payload)
+        if _scoped(envelope.candidate) != (schema.version == _SCOPED_OVERRIDE_SCHEMA.version):
+            raise ValueError("Entity override and selected schema disagree")
+        return envelope
 
     def list_override_audit(self) -> list[tuple[str, EntityOverrideAuditRecord]]:
+        """Return the history sorted by observation time for existing audit displays."""
+        return sorted(self._audit_in_append_order(), key=lambda item: (item[1].created_at, item[0]))
+
+    def latest_override(self, match_id: str) -> tuple[str, EntityOverrideAuditRecord] | None:
+        """Read the last appended review for a match, independent of client timestamps."""
+        return next(
+            (
+                item
+                for item in reversed(self._audit_in_append_order())
+                if item[1].match_id == match_id
+            ),
+            None,
+        )
+
+    def _audit_in_append_order(self) -> list[tuple[str, EntityOverrideAuditRecord]]:
         index_path = _override_index_path(self._store)
         if not index_path.exists():
             return []
@@ -224,7 +287,6 @@ class EntityMatchStore:
                     else artifact_id
                 )
                 rows.append((artifact_id, self.load_override(selector).audit))
-        rows.sort(key=lambda item: (item[1].created_at, item[0]))
         return rows
 
 

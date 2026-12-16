@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime
-from typing import Literal
+import json
+from datetime import UTC, date, datetime
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class EntityRecord(BaseModel):
@@ -21,6 +22,40 @@ class EntityRecord(BaseModel):
     identifiers: dict[str, str] = Field(default_factory=dict)
     attributes: dict[str, str] = Field(default_factory=dict)
     provenance_ref: str | None = None
+    namespace: str | None = None
+    name_locale: str | None = None
+    territory: str | None = None
+    valid_from: date | None = None
+    valid_until: date | None = None
+
+    @model_validator(mode="after")
+    def validate_validity_interval(self) -> Self:
+        """Require closed validity intervals to be ordered."""
+        if (
+            self.valid_from is not None
+            and self.valid_until is not None
+            and self.valid_from > self.valid_until
+        ):
+            raise ValueError("valid_from must not be after valid_until")
+        return self
+
+    @property
+    def scope_id(self) -> str:
+        """Return a stable v2 hash of the exact source and declared scope."""
+        structured_scope = [
+            self.source,
+            self.namespace,
+            self.entity_id,
+            self.territory,
+            self.valid_from.isoformat() if self.valid_from is not None else None,
+            self.valid_until.isoformat() if self.valid_until is not None else None,
+        ]
+        canonical_bytes = json.dumps(
+            structured_scope,
+            ensure_ascii=True,
+            separators=(",", ":"),
+        ).encode("ascii")
+        return f"entity_scope_v2_{hashlib.sha256(canonical_bytes).hexdigest()}"
 
 
 class EntityMatchEvidence(BaseModel):
@@ -50,12 +85,32 @@ class EntityMatchCandidate(BaseModel):
     merge_governance_ref: str | None = None
     override_status: Literal["candidate", "accepted", "rejected"] = "candidate"
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    left_record: EntityRecord | None = None
+    right_record: EntityRecord | None = None
 
     @staticmethod
     def build_match_id(left_entity_id: str, right_entity_id: str, *, method: str) -> str:
+        """Build the historical v1 identifier from entity IDs."""
         ordered = sorted([left_entity_id, right_entity_id])
         digest = hashlib.sha256(f"{ordered[0]}|{ordered[1]}|{method}".encode()).hexdigest()[:20]
         return f"entity_match_{digest}"
+
+    @staticmethod
+    def build_scoped_match_id(
+        left_scope_id: str,
+        right_scope_id: str,
+        *,
+        method: str,
+    ) -> str:
+        """Build a v2 identifier bound to an unordered pair of scoped records."""
+        ordered_scopes = sorted([left_scope_id, right_scope_id])
+        structured_identity = json.dumps(
+            [ordered_scopes[0], ordered_scopes[1], method],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        ).encode("ascii")
+        digest = hashlib.sha256(structured_identity).hexdigest()
+        return f"entity_match_v2_{digest}"
 
 
 class EntityMatchBatch(BaseModel):

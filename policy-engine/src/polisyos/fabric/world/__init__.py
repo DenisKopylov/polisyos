@@ -6,6 +6,7 @@ import importlib.util as _importlib_util
 from importlib import import_module as _import_module
 from typing import TYPE_CHECKING
 
+from polisyos.fabric.entity_resolution.cohorts import resolve_simulation_cohorts
 from polisyos.fabric.world.store import (
     SEGMENTS_INDEX_NAME,
     WorldFactError,
@@ -183,6 +184,7 @@ __all__ = [
     "persist_quality_report",
     "persist_trust_assessment",
     "persist_world_event",
+    "resolve_simulation_cohorts",
     "stable_world_provenance_v1",
     "validate_claim_id",
     "validate_conflict_set_id",

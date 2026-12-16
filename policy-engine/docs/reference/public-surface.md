@@ -5232,7 +5232,7 @@ write_participation_requirement_bundle
 | `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 69 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
-| `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (41/65) |
+| `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (42/66) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 28 |
 | `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.fabric.ingestion.source_capture` | `src/polisyos/fabric/ingestion/source_capture.py` | `eager_exports` | 6 |
@@ -5638,12 +5638,12 @@ verify_live_ingestion_snapshot_profile
 - Facade: `lazy_facade`
 - Summary: Facade for emitting, validating, persisting, and materializing world facts.
 - Complete finite source-conditioned export profiles follow. These conditions were not evaluated against a native environment.
-- Common source exports: 41; there is no single unconditional export count.
+- Common source exports: 42; there is no single unconditional export count.
 
 - Source conditions: `_importlib_util.find_spec('duckdb') is not None` = `false`
 - Profile schema: `policyos.source-export-profile.v1`; runtime condition evaluation: `UNRUN`.
 
-<details><summary>Conditional source exports (41)</summary>
+<details><summary>Conditional source exports (42)</summary>
 
 ```text
 SEGMENTS_INDEX_NAME
@@ -5675,6 +5675,7 @@ persist_fact_segment_manifest
 persist_quality_report
 persist_trust_assessment
 persist_world_event
+resolve_simulation_cohorts
 stable_world_provenance_v1
 validate_claim_id
 validate_conflict_set_id
@@ -5694,7 +5695,7 @@ write_world_snapshot
 - Source conditions: `_importlib_util.find_spec('duckdb') is not None` = `true`
 - Profile schema: `policyos.source-export-profile.v1`; runtime condition evaluation: `UNRUN`.
 
-<details><summary>Conditional source exports (65)</summary>
+<details><summary>Conditional source exports (66)</summary>
 
 ```text
 SEGMENTS_INDEX_NAME
@@ -5726,6 +5727,7 @@ persist_fact_segment_manifest
 persist_quality_report
 persist_trust_assessment
 persist_world_event
+resolve_simulation_cohorts
 stable_world_provenance_v1
 validate_claim_id
 validate_conflict_set_id
@@ -5766,7 +5768,7 @@ update_world_branch_head
 
 </details>
 
-<details><summary>Common source exports (41)</summary>
+<details><summary>Common source exports (42)</summary>
 
 ```text
 SEGMENTS_INDEX_NAME
@@ -5798,6 +5800,7 @@ persist_fact_segment_manifest
 persist_quality_report
 persist_trust_assessment
 persist_world_event
+resolve_simulation_cohorts
 stable_world_provenance_v1
 validate_claim_id
 validate_conflict_set_id

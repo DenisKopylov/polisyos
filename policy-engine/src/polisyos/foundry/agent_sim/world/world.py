@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts.store import FileSystemCAS
 
 from polisyos.ir.model_layer.canon import CanonSpec, content_hash, to_canonical_bytes
 
@@ -276,6 +282,136 @@ class SyntheticWorld:
             truth_artifact_ref=_artifact_ref("truth", truth_hash),
             metadata=self._materialized.metadata,
         )
+
+    def register_distributional_targets_for_split(
+        self,
+        *,
+        store: FileSystemCAS,
+        source_refs: Sequence[ArtifactRef],
+        batch_ref: ArtifactRef,
+        match_id: str,
+        override_ref: ArtifactRef | None,
+        as_of: date,
+        sample_as_of: date,
+        split: str,
+        outcome_column: str,
+        row_scope_ids: Sequence[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Register scoped targets from one complete observed cross-sectional split.
+
+        Each selected row is assigned to its declared synthetic scenario scope.
+        The audit basis binds the sample day, source world, split, and row-to-scope
+        mapping without altering the generated world.
+
+        Args:
+            store: Artifact store used to resolve source cohort evidence.
+            source_refs: Selected source records for this synthetic calculation.
+            batch_ref: Candidate batch containing the proposed source relationship.
+            match_id: Identifier of the proposed relationship to resolve.
+            override_ref: Current scoped review artifact, when one exists.
+            as_of: Day used to evaluate the source transition window.
+            sample_as_of: Declared day for this single-day synthetic sample.
+            split: Explicit split whose complete observed rows supply the outcomes.
+            outcome_column: Numeric observed outcome column to register.
+            row_scope_ids: One exact source scope ID for each selected row.
+
+        Returns:
+            Distributional targets with cohort and world-sample audit bases.
+
+        Raises:
+            ValueError: If the world family, observed values, or row denominator
+                does not match the declared synthetic sample and source scopes.
+        """
+        if self.spec.family is not WorldFamily.CROSS_SECTIONAL:
+            raise ValueError("world_distributional_cohort_requires_cross_sectional")
+        if not isinstance(split, str) or not split.strip():
+            raise ValueError("world_distributional_split_invalid")
+        if not isinstance(outcome_column, str) or not outcome_column.strip():
+            raise ValueError("world_distributional_outcome_column_invalid")
+
+        sample = self.sample(split=split, n=None, observed=True, format="python")
+        if not isinstance(sample, SyntheticWorldSample):
+            raise ValueError("world_distributional_observed_sample_invalid")
+        if sample.row_count <= 0:
+            raise ValueError("world_distributional_observed_sample_empty")
+        if outcome_column not in sample.columns:
+            raise ValueError("world_distributional_outcome_column_missing")
+
+        raw_outcomes = np.asarray(sample.columns[outcome_column])
+        if raw_outcomes.ndim != 1:
+            raise ValueError("world_distributional_outcome_not_1d")
+        if raw_outcomes.size != sample.row_count:
+            raise ValueError("world_distributional_outcome_denominator_mismatch")
+        if raw_outcomes.dtype.kind not in {"i", "u", "f"}:
+            raise ValueError("world_distributional_outcome_not_numeric")
+        outcomes = np.asarray(raw_outcomes, dtype=float)
+        if not np.isfinite(outcomes).all():
+            raise ValueError("world_distributional_outcome_non_finite")
+
+        if isinstance(row_scope_ids, (str, bytes, bytearray)):
+            raise ValueError("world_distributional_row_scope_ids_invalid")
+        try:
+            ordered_row_scopes = tuple(row_scope_ids)
+        except TypeError as exc:
+            raise ValueError("world_distributional_row_scope_ids_invalid") from exc
+        if len(ordered_row_scopes) != sample.row_count:
+            raise ValueError("world_distributional_row_scope_denominator_mismatch")
+        if any(
+            not isinstance(scope_id, str) or not scope_id.strip() for scope_id in ordered_row_scopes
+        ):
+            raise ValueError("world_distributional_row_scope_id_invalid")
+
+        artifact = self.artifact(split=split)
+        if (
+            artifact.world_id != sample.world_id
+            or artifact.family is not sample.family
+            or artifact.seed != sample.seed
+            or artifact.config_hash != sample.config_hash
+            or artifact.split != sample.split
+            or artifact.row_count != sample.row_count
+        ):
+            raise ValueError("world_distributional_sample_identity_mismatch")
+
+        member_samples: dict[str, list[float]] = {}
+        for scope_id, outcome in zip(ordered_row_scopes, outcomes, strict=True):
+            member_samples.setdefault(scope_id, []).append(float(outcome))
+        if sum(len(values) for values in member_samples.values()) != sample.row_count:
+            raise ValueError("world_distributional_row_denominator_mismatch")
+
+        from .targets.distributional import register_entity_distributional_targets
+
+        targets = register_entity_distributional_targets(
+            store=store,
+            source_refs=source_refs,
+            batch_ref=batch_ref,
+            match_id=match_id,
+            override_ref=override_ref,
+            as_of=as_of,
+            sample_as_of=sample_as_of,
+            samples=member_samples,
+        )
+        subgroup_means = targets["distributional.subgroup_means"]
+        scope_row_counts = dict(sorted(Counter(ordered_row_scopes).items()))
+        world_sample_basis = {
+            "world_id": sample.world_id,
+            "family": sample.family.value,
+            "seed": sample.seed,
+            "config_hash": sample.config_hash,
+            "split": sample.split,
+            "row_count": sample.row_count,
+            "observed_hash": artifact.observed_hash,
+            "observed_artifact_ref": artifact.observed_artifact_ref,
+            "outcome_column": outcome_column,
+            "row_scope_ids": list(ordered_row_scopes),
+            "scope_row_counts": scope_row_counts,
+            "sample_basis_sha256": subgroup_means["sample_basis"]["sha256"],
+            "cohort_resolution_sha256": _hash_payload(subgroup_means["cohort_resolution"]),
+        }
+        subgroup_means["world_sample_basis"] = {
+            **world_sample_basis,
+            "sha256": _hash_payload(world_sample_basis),
+        }
+        return targets
 
     def evaluate(
         self,

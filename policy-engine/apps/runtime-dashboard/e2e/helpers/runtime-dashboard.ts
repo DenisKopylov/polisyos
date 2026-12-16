@@ -6,6 +6,7 @@ import { expect, type Page, type Request, type Route } from "@playwright/test";
 import {
   loadRuntimeContractFixture,
   matchRuntimeContractFixture,
+  matchesFixtureQuery,
 } from "../../src/test/contracts/runtimeContractFixtures";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -537,9 +538,13 @@ export async function applyRuntimeApiScenario(
         request.method(),
         url.pathname,
       );
-      const contractFixture = contractFixtureDefinition
+      const candidate = contractFixtureDefinition
         ? loadRuntimeContractFixture(contractFixtureDefinition)
         : null;
+      const contractFixture =
+        candidate && matchesFixtureQuery(candidate, url.searchParams)
+          ? candidate
+          : null;
 
       if (scenario === "network-fail") {
         await route.abort("failed");

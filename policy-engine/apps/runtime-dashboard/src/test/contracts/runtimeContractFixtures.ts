@@ -30,6 +30,7 @@ import {
 } from "../../api/validators";
 
 type RecordContext = {
+  compareRunId: string;
   outputDir: string;
   promotionId: string;
   runId: string;
@@ -137,6 +138,18 @@ export const runtimeContractFixtureDefinitions: RuntimeContractFixtureDefinition
       schema: runsListSchema,
     },
     {
+      fileName: "compare-run.json",
+      key: "compare-run",
+      matcher: /^\/api\/v1\/runs\/compare$/,
+      method: "GET",
+      mswPath: "*/api/v1/runs/compare",
+      record: ({ runId, compareRunId }) => ({
+        method: "GET",
+        path: `/api/v1/runs/compare?${new URLSearchParams({ a: runId, b: compareRunId })}`,
+      }),
+      schema: compareRunsSchema,
+    },
+    {
       fileName: "run-details.json",
       key: "run-details",
       matcher: /^\/api\/v1\/runs\/[^/]+$/,
@@ -220,18 +233,6 @@ export const runtimeContractFixtureDefinitions: RuntimeContractFixtureDefinition
         path: `/api/v1/temporal/capabilities?run_id=${runId}`,
       }),
       schema: temporalCapabilitiesSchema,
-    },
-    {
-      fileName: "compare-run.json",
-      key: "compare-run",
-      matcher: /^\/api\/v1\/runs\/[^/]+\/compare\/[^/]+$/,
-      method: "GET",
-      mswPath: "*/api/v1/runs/:runId/compare/:otherRunId",
-      record: ({ runId }) => ({
-        method: "GET",
-        path: `/api/v1/runs/${runId}/compare/${runId}`,
-      }),
-      schema: compareRunsSchema,
     },
     {
       fileName: "counterfactual-metrics.json",
@@ -418,5 +419,19 @@ export function matchRuntimeContractFixture(method: string, pathname: string) {
   return runtimeContractFixtureDefinitions.find(
     (fixture) =>
       fixture.method === method.toUpperCase() && fixture.matcher.test(pathname),
+  );
+}
+
+/** A recorded comparison is valid only for its ordered pair and time scope. */
+export function matchesFixtureQuery(
+  fixture: ReturnType<typeof loadRuntimeContractFixture>,
+  search: URLSearchParams,
+) {
+  if (fixture.key !== "compare-run") return true;
+  const { comparison_frame: frame } = compareRunsSchema.parse(fixture.payload);
+  return (
+    search.size === 2 &&
+    search.get("a") === frame.run_a &&
+    search.get("b") === frame.run_b
   );
 }

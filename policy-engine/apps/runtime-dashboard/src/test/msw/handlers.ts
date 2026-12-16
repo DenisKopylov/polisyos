@@ -1,9 +1,15 @@
 import { http, HttpResponse } from "msw";
 
-import { loadAllRuntimeContractFixtures } from "@/test/contracts/runtimeContractFixtures";
+import {
+  loadAllRuntimeContractFixtures,
+  matchesFixtureQuery,
+} from "@/test/contracts/runtimeContractFixtures";
 
 const fixtureHandlers = loadAllRuntimeContractFixtures().map((fixture) => {
-  const resolver = () => HttpResponse.json(fixture.payload);
+  const resolver = ({ request }: { request: Request }) =>
+    matchesFixtureQuery(fixture, new URL(request.url).searchParams)
+      ? HttpResponse.json(fixture.payload)
+      : HttpResponse.json({ detail: "Unrecorded comparison" }, { status: 404 });
 
   switch (fixture.method) {
     case "GET":

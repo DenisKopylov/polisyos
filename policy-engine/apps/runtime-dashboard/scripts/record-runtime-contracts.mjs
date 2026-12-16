@@ -80,6 +80,23 @@ async function main() {
     );
   }
 
+  const compareRunId = runsList.runs.find(
+    (run) => run.run_id && run.run_id !== runId,
+  )?.run_id;
+  if (!compareRunId) {
+    throw new Error("Recording a comparison requires two different run IDs.");
+  }
+  const comparison = await requestJson(baseUrl, {
+    method: "GET",
+    path: `/api/v1/runs/compare?${new URLSearchParams({ a: runId, b: compareRunId })}`,
+  });
+  if (
+    comparison?.comparison_frame?.run_a !== runId ||
+    comparison.comparison_frame.run_b !== compareRunId
+  ) {
+    throw new Error("Returned comparison does not match the requested runs.");
+  }
+
   const runDetails = await requestJson(baseUrl, {
     method: "GET",
     path: `/api/v1/runs/${runId}`,
@@ -137,6 +154,7 @@ async function main() {
   const fixtures = {
     "auth-me.json": authMe,
     "capabilities.json": capabilities,
+    "compare-run.json": comparison,
     "governance-debug.json": governanceDebug,
     "health.json": health,
     "lex-search.json": lexSearch,

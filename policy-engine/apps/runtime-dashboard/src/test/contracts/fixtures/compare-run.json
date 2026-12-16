@@ -1,92 +1,472 @@
 {
   "meta": {
-    "request_id": "req_fixture",
-    "generated_at": "2026-02-11T12:00:00Z",
+    "request_id": "f465f9ae32f346b08ed23a0ee2c4ac40",
+    "generated_at": "2026-12-16T20:56:31.270456Z",
     "source_kinds": ["core_run"]
   },
   "status": "computed",
-  "temporal_scope": {
-    "valid_at": "2026-02-11T12:00:00Z",
-    "tx_at": "2026-02-11T12:01:00Z",
-    "branch": "main",
-    "snapshot_id": null,
-    "scenario_id": null
-  },
+  "temporal_scope": null,
   "comparison_frame": {
     "run_a": "R_core_api_001",
     "run_b": "R_core_api_002",
-    "metric_set": ["policy_cost"],
-    "population": "national",
+    "metric_set": ["applied_nodes", "policy_cost"],
+    "population": null,
     "unit_policy": "canonical",
-    "temporal_scope": {
-      "valid_at": "2026-02-11T12:00:00Z",
-      "tx_at": "2026-02-11T12:01:00Z",
-      "branch": "main",
-      "snapshot_id": null,
-      "scenario_id": null
-    },
+    "temporal_scope": null,
     "scenario_scope": {},
-    "assumption_set": []
+    "assumption_set": ["core_run_workflow_finalization_not_established"]
   },
   "comparability": {
-    "status": "compatible",
-    "warnings": [],
+    "status": "warning",
+    "warnings": [
+      "population_not_established",
+      "measurement_period_not_established",
+      "measurement_method_not_established",
+      "desired_direction_not_established"
+    ],
     "blocked_reasons": []
   },
   "deltas": [
     {
-      "metric_id": "policy_cost",
-      "label": "Policy cost",
-      "a": null,
-      "b": null,
-      "delta_absolute": {
-        "point": 0,
-        "unit": { "code": "[USD]", "system": "ucum", "display": "USD" },
-        "metric_id": "policy_cost_delta",
+      "metric_id": "applied_nodes",
+      "label": "applied_nodes",
+      "a": {
+        "point": 1.0,
+        "unit": {
+          "code": "1",
+          "system": "ucum",
+          "display": "count"
+        },
+        "metric_id": "applied_nodes",
         "lineage": {
-          "id": "artifact:sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "id": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
           "hash": null,
           "status": "verified",
           "freshness": "current",
-          "summary": { "method": "QuantityValue delta" },
+          "summary": {
+            "source": "decision_packet.simulation_results.applied_nodes",
+            "artifact": "sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "canon_read_status": "declared_bytes_conformant"
+          },
           "compact_summary": [
             {
-              "kind": "method",
-              "label": "QuantityValue delta",
-              "id": "policy_cost_delta"
+              "kind": "source",
+              "label": "Decision packet",
+              "id": "sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62"
+            },
+            {
+              "kind": "result",
+              "label": "decision_packet.simulation_results.applied_nodes",
+              "id": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62"
             }
           ],
           "reason_code": null,
-          "tracking_issue": null
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": {
+            "artifact_id": "sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "kind": "scientist.decision_packet",
+            "media_type": "application/json",
+            "manifest_profile_sha256": "sha256:f3065f5bb048656ceb4877dbc4838bcc623bf9f712a82bc5db0681aa06bec563"
+          },
+          "artifact_ref_provenance": "reader_materialized",
+          "source_run_id": "R_core_api_001"
         },
         "uncertainty": null,
-        "time": {
-          "valid_at": "2026-02-11T12:00:00Z",
-          "tx_at": "2026-02-11T12:01:00Z",
-          "branch": "main",
-          "snapshot_id": null,
-          "scenario_id": null
-        },
+        "time": null,
         "quantity_class": "decision",
-        "label": "Policy cost delta"
+        "label": "applied_nodes"
       },
-      "delta_relative": null,
+      "b": {
+        "point": 1.0,
+        "unit": {
+          "code": "1",
+          "system": "ucum",
+          "display": "count"
+        },
+        "metric_id": "applied_nodes",
+        "lineage": {
+          "id": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+          "hash": null,
+          "status": "verified",
+          "freshness": "current",
+          "summary": {
+            "source": "decision_packet.simulation_results.applied_nodes",
+            "artifact": "sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+            "canon_read_status": "declared_bytes_conformant"
+          },
+          "compact_summary": [
+            {
+              "kind": "source",
+              "label": "Decision packet",
+              "id": "sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+            },
+            {
+              "kind": "result",
+              "label": "decision_packet.simulation_results.applied_nodes",
+              "id": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+            }
+          ],
+          "reason_code": null,
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": {
+            "artifact_id": "sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+            "kind": "scientist.decision_packet",
+            "media_type": "application/json",
+            "manifest_profile_sha256": "sha256:b017755aaa64e21d3cf52a47ffa3ce4dede3a71325559ce351612877d34d06fc"
+          },
+          "artifact_ref_provenance": "run_output_ref",
+          "source_run_id": "R_core_api_002"
+        },
+        "uncertainty": null,
+        "time": null,
+        "quantity_class": "decision",
+        "label": "applied_nodes"
+      },
+      "delta_absolute": {
+        "point": 0.0,
+        "unit": {
+          "code": "1",
+          "system": "ucum",
+          "display": "count"
+        },
+        "metric_id": "applied_nodes.delta_absolute",
+        "lineage": {
+          "id": "compare:applied_nodes.delta_absolute:artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62:artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+          "hash": null,
+          "status": "verified",
+          "freshness": "current",
+          "summary": {
+            "source": "Policy diff",
+            "method": "QuantityValue delta",
+            "a": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "b": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+          },
+          "compact_summary": [
+            {
+              "kind": "source",
+              "label": "applied_nodes",
+              "id": null
+            },
+            {
+              "kind": "source",
+              "label": "applied_nodes",
+              "id": null
+            },
+            {
+              "kind": "transform",
+              "label": "Policy diff",
+              "id": null
+            },
+            {
+              "kind": "result",
+              "label": "applied_nodes.delta_absolute",
+              "id": null
+            }
+          ],
+          "reason_code": null,
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": null,
+          "artifact_ref_provenance": null,
+          "source_run_id": null
+        },
+        "uncertainty": null,
+        "time": null,
+        "quantity_class": "decision",
+        "label": "applied_nodes absolute delta"
+      },
+      "delta_relative": {
+        "point": 0.0,
+        "unit": {
+          "code": "1",
+          "system": "ucum",
+          "display": "ratio"
+        },
+        "metric_id": "applied_nodes.delta_relative",
+        "lineage": {
+          "id": "compare:applied_nodes.delta_relative:artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62:artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+          "hash": null,
+          "status": "verified",
+          "freshness": "current",
+          "summary": {
+            "source": "Policy diff",
+            "method": "QuantityValue delta",
+            "a": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "b": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+          },
+          "compact_summary": [
+            {
+              "kind": "source",
+              "label": "applied_nodes",
+              "id": null
+            },
+            {
+              "kind": "source",
+              "label": "applied_nodes",
+              "id": null
+            },
+            {
+              "kind": "transform",
+              "label": "Policy diff",
+              "id": null
+            },
+            {
+              "kind": "result",
+              "label": "applied_nodes.delta_relative",
+              "id": null
+            }
+          ],
+          "reason_code": null,
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": null,
+          "artifact_ref_provenance": null,
+          "source_run_id": null
+        },
+        "uncertainty": null,
+        "time": null,
+        "quantity_class": "decision",
+        "label": "applied_nodes relative delta"
+      },
       "delta_distribution": {
         "quantiles": {},
         "mean_shift": null,
         "median_shift": null,
         "ci_overlap": null
       },
-      "significance": "not_comparable",
+      "significance": "uncertain",
       "dominance": "none",
-      "decision_salience": 0.8,
+      "decision_salience": 0.15,
       "lineage_delta": {
         "source_changed": true,
         "model_changed": false,
-        "hash_changed": true,
+        "hash_changed": false,
         "freshness_changed": false,
         "verification_changed": null,
-        "notes": ["Fabric lineage hashes differ across compared packets."]
+        "notes": ["source_changed"]
+      }
+    },
+    {
+      "metric_id": "policy_cost",
+      "label": "policy_cost",
+      "a": {
+        "point": 100.0,
+        "unit": {
+          "code": "[USD]",
+          "system": "ucum",
+          "display": "USD"
+        },
+        "metric_id": "policy_cost",
+        "lineage": {
+          "id": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+          "hash": null,
+          "status": "verified",
+          "freshness": "current",
+          "summary": {
+            "source": "decision_packet.simulation_results.policy_cost",
+            "artifact": "sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "canon_read_status": "declared_bytes_conformant"
+          },
+          "compact_summary": [
+            {
+              "kind": "source",
+              "label": "Decision packet",
+              "id": "sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62"
+            },
+            {
+              "kind": "result",
+              "label": "decision_packet.simulation_results.policy_cost",
+              "id": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62"
+            }
+          ],
+          "reason_code": null,
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": {
+            "artifact_id": "sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "kind": "scientist.decision_packet",
+            "media_type": "application/json",
+            "manifest_profile_sha256": "sha256:f3065f5bb048656ceb4877dbc4838bcc623bf9f712a82bc5db0681aa06bec563"
+          },
+          "artifact_ref_provenance": "reader_materialized",
+          "source_run_id": "R_core_api_001"
+        },
+        "uncertainty": null,
+        "time": null,
+        "quantity_class": "decision",
+        "label": "policy_cost"
+      },
+      "b": {
+        "point": 100.0,
+        "unit": {
+          "code": "[USD]",
+          "system": "ucum",
+          "display": "USD"
+        },
+        "metric_id": "policy_cost",
+        "lineage": {
+          "id": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+          "hash": null,
+          "status": "verified",
+          "freshness": "current",
+          "summary": {
+            "source": "decision_packet.simulation_results.policy_cost",
+            "artifact": "sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+            "canon_read_status": "declared_bytes_conformant"
+          },
+          "compact_summary": [
+            {
+              "kind": "source",
+              "label": "Decision packet",
+              "id": "sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+            },
+            {
+              "kind": "result",
+              "label": "decision_packet.simulation_results.policy_cost",
+              "id": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+            }
+          ],
+          "reason_code": null,
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": {
+            "artifact_id": "sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+            "kind": "scientist.decision_packet",
+            "media_type": "application/json",
+            "manifest_profile_sha256": "sha256:b017755aaa64e21d3cf52a47ffa3ce4dede3a71325559ce351612877d34d06fc"
+          },
+          "artifact_ref_provenance": "run_output_ref",
+          "source_run_id": "R_core_api_002"
+        },
+        "uncertainty": null,
+        "time": null,
+        "quantity_class": "decision",
+        "label": "policy_cost"
+      },
+      "delta_absolute": {
+        "point": 0.0,
+        "unit": {
+          "code": "[USD]",
+          "system": "ucum",
+          "display": "USD"
+        },
+        "metric_id": "policy_cost.delta_absolute",
+        "lineage": {
+          "id": "compare:policy_cost.delta_absolute:artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62:artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+          "hash": null,
+          "status": "verified",
+          "freshness": "current",
+          "summary": {
+            "source": "Policy diff",
+            "method": "QuantityValue delta",
+            "a": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "b": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+          },
+          "compact_summary": [
+            {
+              "kind": "source",
+              "label": "policy_cost",
+              "id": null
+            },
+            {
+              "kind": "source",
+              "label": "policy_cost",
+              "id": null
+            },
+            {
+              "kind": "transform",
+              "label": "Policy diff",
+              "id": null
+            },
+            {
+              "kind": "result",
+              "label": "policy_cost.delta_absolute",
+              "id": null
+            }
+          ],
+          "reason_code": null,
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": null,
+          "artifact_ref_provenance": null,
+          "source_run_id": null
+        },
+        "uncertainty": null,
+        "time": null,
+        "quantity_class": "decision",
+        "label": "policy_cost absolute delta"
+      },
+      "delta_relative": {
+        "point": 0.0,
+        "unit": {
+          "code": "1",
+          "system": "ucum",
+          "display": "ratio"
+        },
+        "metric_id": "policy_cost.delta_relative",
+        "lineage": {
+          "id": "compare:policy_cost.delta_relative:artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62:artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289",
+          "hash": null,
+          "status": "verified",
+          "freshness": "current",
+          "summary": {
+            "source": "Policy diff",
+            "method": "QuantityValue delta",
+            "a": "artifact:sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62",
+            "b": "artifact:sha256:318dc5a32f994400549ad8fe77df24848b2befe4d304c1a7bbd489a1bb492289"
+          },
+          "compact_summary": [
+            {
+              "kind": "source",
+              "label": "policy_cost",
+              "id": null
+            },
+            {
+              "kind": "source",
+              "label": "policy_cost",
+              "id": null
+            },
+            {
+              "kind": "transform",
+              "label": "Policy diff",
+              "id": null
+            },
+            {
+              "kind": "result",
+              "label": "policy_cost.delta_relative",
+              "id": null
+            }
+          ],
+          "reason_code": null,
+          "tracking_issue": null,
+          "trust_metadata": null,
+          "artifact_ref": null,
+          "artifact_ref_provenance": null,
+          "source_run_id": null
+        },
+        "uncertainty": null,
+        "time": null,
+        "quantity_class": "decision",
+        "label": "policy_cost relative delta"
+      },
+      "delta_distribution": {
+        "quantiles": {},
+        "mean_shift": null,
+        "median_shift": null,
+        "ci_overlap": null
+      },
+      "significance": "uncertain",
+      "dominance": "none",
+      "decision_salience": 0.15,
+      "lineage_delta": {
+        "source_changed": true,
+        "model_changed": false,
+        "hash_changed": false,
+        "freshness_changed": false,
+        "verification_changed": null,
+        "notes": ["source_changed"]
       }
     }
   ]

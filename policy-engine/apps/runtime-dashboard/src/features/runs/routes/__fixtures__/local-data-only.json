@@ -1,0 +1,120 @@
+{
+  "publication_class": "governed_public_record",
+  "record_id": "gpr_TWwWAEEdkUFdowz7NAREN8eJHq_I5u1E",
+  "report_authentication": "verified",
+  "cryptographic_signature": "valid",
+  "report_key_status": "trusted",
+  "reason_codes": [],
+  "decision_id": "gph_Jh1-M8ebuTNsm-AhvZnBfEpPsTDqNr-o",
+  "issuer_id": "synthetic-publication-issuer",
+  "issued_at": "2026-12-16T20:52:21.001226Z",
+  "public_document_digest": "sha256:db24f24148f4fc95dbb8d4e552810ba4f589e6f7a9a36a8044ba8b44b53d27f9",
+  "public_document": {
+    "denied_uses": [
+      "policy_performance",
+      "current_policy_authority",
+      "complete_public_history",
+      "first_publication"
+    ],
+    "ledger": {
+      "base_ledger_ref": null,
+      "current_claims": [
+        {
+          "alternative_refs": [],
+          "authority_profile_refs": [],
+          "baseline_refs": [],
+          "blocked_reasons": [],
+          "claim_id": "gph_BGZU9EMpIBv5nL3Xnq0pOfqyHWzlM6ps",
+          "claim_type": "factual",
+          "comparison_refs": [],
+          "concept_spine_refs": [],
+          "counterevidence_refs": [],
+          "evidence_refs": [],
+          "facet_refs": [],
+          "metadata": {},
+          "method_need_preconditions": [],
+          "obligation_refs": [],
+          "publishability": "publishable",
+          "readiness_level": "research_artifact",
+          "reviewer_refs": [],
+          "run_id": "gph_Jh1-M8ebuTNsm-AhvZnBfEpPsTDqNr-o",
+          "schema_version": "1.0",
+          "source_attribution": [],
+          "support_status": "supported",
+          "text": "Local test observation for district-access (north/resident/counter) through 2026-01-25. 180 of 250 cases completed. 220 cases registered."
+        }
+      ],
+      "events": [],
+      "metadata": {},
+      "retention_policy": {},
+      "run_id": "gph_Jh1-M8ebuTNsm-AhvZnBfEpPsTDqNr-o",
+      "schema_version": "2.0"
+    },
+    "limitations": [
+      "This isolated local test releases one checked observation.",
+      "Counts describe the selected cohort and time. Policy authority is empty.",
+      "Other claims, private fields and source identifiers are outside this view."
+    ],
+    "local_data_only": {
+      "audience": "public",
+      "authority": {
+        "authoritative_for": [],
+        "status": "empty"
+      },
+      "classification_rule": "fg-39.local-data-only.v1",
+      "omitted_fields": [
+        "unselected_claims",
+        "source_identifiers",
+        "protected_fields",
+        "policy_authority"
+      ],
+      "schema_version": "polisyos.local_data_only_publication_view.v1",
+      "scope": "isolated_local_test",
+      "source": {
+        "completed_cases": 180,
+        "coordinates": {
+          "channel": "counter",
+          "district": "north",
+          "group": "resident"
+        },
+        "observed_through": "2026-01-25",
+        "population_cases": 250,
+        "registered_cases": 220,
+        "status": "observed"
+      },
+      "valid_until": "2026-12-17T20:52:12.295391+00:00"
+    },
+    "permitted_uses": ["bounded_public_custody"],
+    "profile": "exact_owner_ledger_v2",
+    "schema_version": "polisyos.governed_public_document.v2"
+  },
+  "promoted_record": {
+    "schema_version": "polisyos.governed_public_record.v2",
+    "record_id": "gpr_TWwWAEEdkUFdowz7NAREN8eJHq_I5u1E",
+    "decision_id": "gph_Jh1-M8ebuTNsm-AhvZnBfEpPsTDqNr-o",
+    "issuer_id": "synthetic-publication-issuer",
+    "signing_key_id": "sha256:3ffd66b216c951261752fa17cb069a0134f343dc50984ef8a87ced90ff4fa1e7",
+    "purpose": "governed_public_record",
+    "rule_version": "governed-public-record.v2",
+    "issued_at": "2026-12-16T20:52:21.001226Z",
+    "public_document_digest": "sha256:db24f24148f4fc95dbb8d4e552810ba4f589e6f7a9a36a8044ba8b44b53d27f9",
+    "publication_class": "governed_public_record"
+  },
+  "signature_window": {
+    "rule_version": "published-signature-window.v1",
+    "review_due_at": "2026-12-16T20:52:26.001226Z",
+    "status": "review_due",
+    "observation_coverage": "not_established",
+    "observed_at": null,
+    "custody_disposition": "review_required"
+  },
+  "dimensions": {
+    "issuer_issuance": "established",
+    "projection_faithfulness": "established",
+    "public_history_establishment": "not_established",
+    "durable_verifiability": "not_established",
+    "current_authority": "not_established",
+    "status_snapshot_selection": "not_established",
+    "public_evidence_obtainability": "not_established"
+  }
+}

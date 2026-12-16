@@ -12,7 +12,10 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
 import { publicDecisionViewerRoute } from "@/features/runs/routes.public";
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import * as dataExport from "@/shared/ui/dataExport";
+
+import captured from "./__fixtures__/local-data-only.json";
 
 const recordId = `gpr_${"a".repeat(32)}`;
 const notEstablished = {
@@ -254,6 +257,52 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("governed public record viewer", () => {
+  // Recorded by test_local_data_only_publication_native_lifecycle at issuance.
+  // This replays the historical API response, including its empty policy authority.
+  it.each([
+    ["en", "Not established"],
+    ["uk", "Не встановлено"],
+  ])("keeps the recorded authority boundary in %s", async (locale, label) => {
+    const previous = localStorage.getItem(LOCALE_STORAGE_KEY);
+    try {
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      fetchVerification.mockResolvedValueOnce(jsonResponse(captured));
+      renderPublicRoute(captured.record_id);
+      expect(await screen.findByTestId("local-data-only-source")).toBeVisible();
+      expect(
+        screen.getByTestId("verification-dimension-current_authority"),
+      ).toHaveTextContent(label);
+      expect(fetchVerification).toHaveBeenCalledWith(
+        expect.stringContaining("record_id=" + captured.record_id),
+        expect.anything(),
+      );
+    } finally {
+      if (previous === null) localStorage.removeItem(LOCALE_STORAGE_KEY);
+      else localStorage.setItem(LOCALE_STORAGE_KEY, previous);
+    }
+  });
+
+  it("withholds the recorded document if only its authority purpose changes", async () => {
+    const changed = structuredClone(captured);
+    const purposes: string[] =
+      changed.public_document.local_data_only.authority.authoritative_for;
+    purposes.push("deployment");
+    fetchVerification.mockResolvedValueOnce(jsonResponse(changed));
+    renderPublicRoute(captured.record_id);
+    expect(
+      await screen.findByTestId("public-decision-unavailable"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("local-data-only-source"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("governed-public-document"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /download/i }),
+    ).not.toBeInTheDocument();
+  });
+
   it("rechecks a selected review window without changing the historical issuance", async () => {
     const record = governedRecord("v2");
     const observation = {
@@ -414,6 +463,7 @@ describe("governed public record viewer", () => {
   it.each([
     { kind: "governed", buildRecord: () => governedRecord("v2") },
     { kind: "local data-only", buildRecord: localDataOnlyRecord },
+    { kind: "captured local data-only", buildRecord: () => captured },
   ])(
     "negotiates the exact $kind attachment and withholds changed bytes",
     async ({ buildRecord }) => {
@@ -422,6 +472,19 @@ describe("governed public record viewer", () => {
         JSON.stringify(record.public_document),
       );
       const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+      const served =
+        record === captured
+          ? captured
+          : {
+              ...record,
+              public_document_digest: digest,
+              promoted_record: {
+                ...record.promoted_record,
+                public_document_digest: digest,
+              },
+            };
+      expect(served.public_document_digest).toBe(digest);
+      expect(served.promoted_record.public_document_digest).toBe(digest);
       const mediaType = "application/vnd.polisyos.public-decision+json";
       const headers = { "Content-Type": mediaType };
       const saveFile = vi
@@ -430,19 +493,10 @@ describe("governed public record viewer", () => {
       vi.stubGlobal("crypto", webcrypto);
       try {
         fetchVerification
-          .mockResolvedValueOnce(
-            jsonResponse({
-              ...record,
-              public_document_digest: digest,
-              promoted_record: {
-                ...record.promoted_record,
-                public_document_digest: digest,
-              },
-            }),
-          )
+          .mockResolvedValueOnce(jsonResponse(served))
           .mockResolvedValueOnce(new Response(bytes, { headers }))
           .mockResolvedValueOnce(new Response("changed document", { headers }));
-        renderPublicRoute();
+        renderPublicRoute(record.record_id);
         const button = await screen.findByRole("button", {
           name: "Download the verified public document",
         });

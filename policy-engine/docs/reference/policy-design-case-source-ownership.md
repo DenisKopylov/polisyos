@@ -18,10 +18,10 @@ rollout_runbook: ../runbooks/policy-design-case-rollout-rollback.md
 Owner: `team-policyos-runtime`
 Source of truth: `docs/plans/active/POLICYOS_UNIVERSAL_POLICY_DESIGN_CASE_RESEARCH_PLAN.md`, `docs/backlog/universal-policy-design-case-research-results-consolidation.md`, `docs/research/universal-policy-design/deep-research-reports-105-146-combined.md`, and `docs/plans/active/POLICYOS_UNIVERSAL_POLICY_DESIGN_CASE_IMPLEMENTATION_PLAN.md`
 
-Evidence basis: source and selected test files cited here were inspected at repository pin
-`bafca83bff9ff49eef1466bc491a8420b5cd1dbb`; this page was read at documentation HEAD
-`c35222b3dcf103338175cf300c5fe9487e6416f3`. Tests were inspected as source evidence and not run for
-this documentation update. Commands below are procedures, not verification receipts.
+The original W0.G review covered selected source and test files at
+`bafca83bff9ff49eef1466bc491a8420b5cd1dbb` and this page at
+`c35222b3dcf103338175cf300c5fe9487e6416f3`. The runtime map below follows
+specific producers and readers. Each row identifies the limit of that evidence.
 
 This page is the W0.G source-ownership surface for the universal Policy Design
 Case program. It records the repo-owned chain from raw research to normalized
@@ -48,6 +48,60 @@ local Downloads file, chat note, or unstaged workspace scratchpad.
 | Operator guide | `docs/reference/policy-design-case-operator-guide.md` | `team-policyos-runtime` | W5.E operator lookup for ADRs, system-design decision indexes, public evidence paths, tuned-parameter owners, validation ladders, capability evidence, and rollout/rollback procedures. | Operators, release reviewers, W5/W6 closeout authors, future agents. |
 | Rollout and rollback runbook | `docs/runbooks/policy-design-case-rollout-rollback.md` | `@platform-owners` with `team-policyos-runtime` | W5.E procedure for promotion, hold, rollback, kill-switch, tuned-config downgrade, evidence preservation, and closeout-note recording. | Operators, incident commanders, release owners, governance reviewers. |
 | Docs index | `docs/reference/index.md` and `docs/reference/documentation-inventory.md` | `@docs-owners` | Discoverability and operations routing. | Future agents, maintainers, operators, docs gates. |
+
+## Runtime Ownership And Handoffs
+
+Paths below start at `src/polisyos/`. Read a row as a route for a particular
+question. A compiler can own a requirement while another component owns
+whether it is satisfied. The rows cover separate workflows.
+
+### From intent to simulation
+
+The NL pipeline's `_store_bundle` takes the formalizer or Fabric result and
+uses `ir/trinity/loaders.py::persist_trinity_bundle_artifact`. The three
+owners below share one `ir.trinity_bundle` v1 body. The selected manifest
+profile binds the variant's preflight input. In
+`scientist/orchestration/workflows/builder.py`,
+`run_policy_verified_workflow` pins the input before simulation.
+
+| Meaning and contract owner | Producer and consumer | Observable result and limit |
+| --- | --- | --- |
+| Objective, `ir/governance/problem_frame.py::ProblemFrame` | The formalizer supplies objectives. `_candidate_search_payload` and `_build_runtime_simulation_metrics` read them. | Inspect the stored frame and candidate metrics. A draft default objective has no requester mandate. |
+| Direct edit, `ir/governance/policy_spec.py::PolicySpec` | The formalizer maps interventions to parameters. Hierarchical search consumes the policy ID and the runtime metrics reader consumes the interventions. | Inspect the stored specification and proposed options. A generated intervention remains a candidate. |
+| Prediction setup, `ir/model_layer/model_spec.py::ModelSpec` | The selected input carries assumptions and a data reference. `BindFoundryInputsNode.execute` checks the body and snapshot before emitting bindings. | Reopen the input bindings or inspect the refusal event. A placeholder snapshot cannot establish data provenance. |
+
+The stage above describes transport of a selected input. A positive example
+in `tests/unit/scientist/policy_design/test_policy_verified_workflow_e2e.py`
+supplies the triple directly and uses synthetic legal material. An argument
+alone cannot replace the missing workflow input. A type and manifest alone
+cannot replace the stored bytes.
+
+### From facets to requirements
+
+| Semantic owner and producer | Artifact and reader | Surface or missing step |
+| --- | --- | --- |
+| `policy_grammar` · `PolicyGrammarCompiler.compile` | `UniversalPolicyDesignCase` holds the compiled facets. `compile_and_persist` and `load_universal_policy_design_case` provide CAS round trips. `facet_snapshots_for_obligation_graph` checks the case before handoff. | Inspect the case audit surface. An explicit empty action list blocks the graph even when prose names an instrument. |
+| `obligation_rules/catalog.py` · `govern_rule_candidate` and `build_seed_obligation_rule_catalog` | `select_governed_rules` supplies rule snapshots for the compiler. A proposal cannot appoint its own rule. | `governed_rule_catalog_public_surface` is a reader. The seed path below uses an in-memory catalog. A separately persisted catalog on that path is `artifact_missing`. |
+| `obligation_graph` · `compile_obligation_graph` | `DataRequirementCompiler.compile_obligation_basis` combines the two inputs above. The graph keeps candidates, bundles and the bounded frontier. `compile_for_scenario` consumes that basis. | `obligation_graph_audit_surface` describes visibility. A durable standalone graph on this path is `artifact_missing`. A hidden obligation remains unresolved. |
+| `data_requirement/compiler.py` · `DataRequirementCompiler.compile_for_scenario` | The generation cycle's `_n7_data_requirement_basis_with_report` requests the claim-bound demand. `plan_selected_model_input_routing` persists the compilation report and routes selected inputs. | `read_model_input_routing_report` supports inspection. Demand alone establishes neither data availability nor admissibility. |
+| `legal_requirement` · `compile_legal_authority_requirements` | Lex `normpack/legal_authority.py::build_legal_authority_report` consumes the specs and grades each claim segment. The direct route embeds the requirements in the report. | Inspect `claim_legal_anchors` and rejected references. Independent source-relation verification remains `verification_missing`. |
+| `method_requirement` · `compile_method_validity_requirements` | Scientist `compile_method_requirements_for_claims` can project requirements to a research DAG node. Foundry `select_method_candidates_for_requirements` consumes method requirements. | Inspect candidate selection and method validation separately. Automatic invocation of this Scientist helper in a production workflow is `bridge_missing`. |
+
+### From an estimate to a reader
+
+| Semantic owner and producer | Artifact and reader | Surface or missing step |
+| --- | --- | --- |
+| Foundry method execution and `ir/analytics/causal.py::CausalEffectReport` | `RunCausalEvaluationNode` persists the report via `persist_causal_effect_report` and records the reference in workflow state. `TransportabilityRequiredPass.validate` reads the result or the report. | The pass and export preserve a review requirement even for an identified transport result. `foundry/agent_sim/world/world.py::SyntheticWorld` owns experimental samples and truth for that simulation only. |
+| Claims custody, `scientist/evidence/claims/head_index.py::ClaimLedgerOwnerPort` | The causal node calls `persist_candidate_ledger`. Issuance requires `prepare_initial_ledger` and `finalize_initial_root`. `resolve_current_for_packet` checks the current head for readers. | Inspect the packet-bound projection or non-receipt. The evidence README records an empty production appointment slot. A candidate write cannot supply it. |
+| Audience projection, `scientist/publishing/publisher.py` | `compile_decision_grade_export` and `persist_decision_grade_export` bind the audience and evidence. `DecisionCard.from_decision_grade_export` and the runtime inspector consume the projection. | Compare the API preview, Markdown and current card. A signed historical payload may remain valid as history while its replacement is withdrawn. Internal approval grants no action. |
+
+Check import directions in `architecture/imports/policy.toml` and exposure in
+`architecture/public_surface/contract.toml`. Semantic code ownership does not
+appoint an organizational owner. `architecture/packages/boundaries.toml` lists
+`policy_grammar`, `data_requirement` and `legal_requirement` as unappointed.
+The grammar README's short module names resolve under `policy_grammar/_impl/`.
+Prefer the existing package entrypoints. Internal graph inspection does not
+require a new public facade.
 
 ## Repo Path Rule
 

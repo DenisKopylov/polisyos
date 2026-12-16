@@ -11,6 +11,7 @@ from unit.scientist.nodes.builtins.decide.test_policy_runtime_method_metrics imp
 )
 
 from polisyos.core.artifacts import validate_core_model_json_artifact
+from polisyos.core.artifacts.manifest import artifact_ref_identity_key
 from polisyos.core.contracts.foundry import MethodExecutionBundle
 from polisyos.scientist.nodes.builtins.decide import policy_runtime_method_metrics as metrics
 
@@ -139,3 +140,99 @@ def test_ranking_comparison_retains_actual_environment_semantic_fields(
     assert before.status == after.status == "selected"
     assert before.maximizing_coordinate == after.maximizing_coordinate
     assert before.comparison_contract_sha256 != after.comparison_contract_sha256
+
+
+def test_restricted_call_reconciles_actual_numpy_with_the_selected_snapshot(
+    comparison_source: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Resolve one actual graph, then challenge its readback under the same profile."""
+    import numpy as np
+
+    source = comparison_source
+    store = source["store"]
+    ref = source["bundle_ref"]
+    bundle = validate_core_model_json_artifact(MethodExecutionBundle, store, ref)
+    assert "environment_manifest_captured_before_method_dispatch" in bundle.limitations
+    assert "environment_fingerprint_excludes_loaded_method_identity" in bundle.limitations
+    assert bundle.environment_manifest_ref is not None
+    assert source["raw"]["dependencies"]["key_packages"]["numpy"] == np.__version__
+
+    def read():
+        calls = []
+        result = metrics.recompute_completed_ex_ante_rank_projection(
+            store,
+            basis=source["projection"].basis,
+            candidate_ref=source["candidate_ref"],
+            restricted_exante_call_collector=calls,
+        )
+        return result, calls
+
+    before, calls = read()
+    assert before.status == "selected", before.limitations
+    (call,) = calls
+    assert call.occurrence in bundle.occurrences
+    assert call.witness.status == "verified"
+    assert call.witness.backend_runtime_fingerprint
+    assert call.witness.input_capture_ref is not None
+    assert artifact_ref_identity_key(call.witness.input_capture_ref) == artifact_ref_identity_key(
+        call.input_capture_ref
+    )
+    assert call.witness.method_callable_sha256 and call.witness.profile_revision_sha256
+    assert MethodExecutionBundle.model_validate_json(bundle.model_dump_json()) == bundle
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "__version__", "0.0.0+substitution")
+        drift, rows = read()
+        assert drift.status == "verification_missing", drift
+        assert drift.limitations == ("restricted_exante_numpy_version_not_established",)
+        assert not rows
+    replay, rows = read()
+    assert replay == before
+    assert rows[0].witness == call.witness
+
+    digest = str(bundle.environment_manifest_ref.artifact_id).removeprefix("sha256:")
+    (blob,) = (tmp_path / "cas").rglob(f"{digest}.blob")
+    saved = blob.with_suffix(".withheld")
+    blob.rename(saved)
+    try:
+        missing, rows = read()
+        assert missing.status in ("invalid", "verification_missing")
+        assert not rows
+    finally:
+        saved.rename(blob)
+    assert read()[0] == before
+
+
+def test_restricted_replay_refuses_stale_pre_dispatch_numpy_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Persist a valid manifest whose observed version disagrees with the real dispatch."""
+    from polisyos.core.artifacts import _env_capture
+
+    original = _env_capture.safe_package_version
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            _env_capture,
+            "safe_package_version",
+            lambda name: "0.0.0+stale" if name == "numpy" else original(name),
+        )
+        source = _exercise_public_execute_method_metric_source(
+            tmp_path, monkeypatch, canonical_compile=True
+        )
+    store = source["store"]
+    bundle = validate_core_model_json_artifact(MethodExecutionBundle, store, source["bundle_ref"])
+    assert bundle.environment_manifest_ref is not None
+    import json
+
+    snapshot = json.loads(store.get_bytes(bundle.environment_manifest_ref))
+    assert snapshot["dependencies"]["key_packages"]["numpy"] == "0.0.0+stale"
+    calls = []
+    replay = metrics.recompute_completed_ex_ante_rank_projection(
+        store,
+        basis=source["projection"].basis,
+        candidate_ref=source["candidate_ref"],
+        restricted_exante_call_collector=calls,
+    )
+    assert replay.status == "verification_missing", replay
+    assert replay.limitations == ("restricted_exante_numpy_version_not_established",)
+    assert not calls

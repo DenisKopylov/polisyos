@@ -453,3 +453,37 @@ def test_persisted_witness_is_recomputed_against_occurrence_and_input_capture() 
         selected_output_value_path=("mean_change",),
         selected_output_value=2.0,
     )
+
+
+@pytest.mark.parametrize("identity", ["module", "distribution", "missing"])
+def test_same_method_and_profile_cannot_hide_numpy_version_drift(
+    monkeypatch: pytest.MonkeyPatch, identity: str
+) -> None:
+    """Refuse the actual-call witness if the loaded module differs from its profile."""
+    dispatcher, _ = _dispatcher()
+    profile = TRUSTED_EXANTE_NUMPY_PROFILE
+    original = _run(dispatcher)
+    assert original.restricted_invocation is not None
+    assert original.restricted_invocation.status == "verified"
+    with monkeypatch.context() as patch:
+        if identity == "module":
+            patch.setattr(profile.numpy_module, "__version__", "0.0.0+substitution")
+        else:
+            from polisyos.foundry.methods.backends import runtime_fingerprint
+
+            version = runtime_fingerprint.safe_version
+            replacement = None if identity == "missing" else "0.0.0+substitution"
+            patch.setattr(
+                runtime_fingerprint,
+                "safe_version",
+                lambda name: replacement if name == "numpy" else version(name),
+            )
+        changed = _run(dispatcher)
+        assert changed.output["result"]["mean_change"] == original.output["result"]["mean_change"]
+        assert changed.restricted_invocation is not None
+        assert changed.restricted_invocation.profile_id == original.restricted_invocation.profile_id
+        assert changed.restricted_invocation.status == "unavailable"
+        assert changed.restricted_invocation.backend_runtime_fingerprint is None
+    restored = _run(dispatcher)
+    assert restored.restricted_invocation is not None
+    assert restored.restricted_invocation.status == "verified"

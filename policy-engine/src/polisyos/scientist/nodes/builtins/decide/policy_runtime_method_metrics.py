@@ -4008,6 +4008,11 @@ def _admit_method_metric_observations(
                         graph_ref=graph_ref,
                         plan_ref=plan_ref,
                         environment_ref=environment_ref,
+                        manifest_numpy_version=(
+                            environment.dependencies.key_packages.get("numpy")
+                            if environment.dependencies is not None
+                            else None
+                        ),
                         target_unit=target_unit,
                         source_unit=RegisteredMethodMetricSourceUnit.model_validate(
                             binding.source_unit.model_dump(mode="python")
@@ -4859,6 +4864,7 @@ def _observe_binding_occurrence(
     graph_ref: SelectedMethodMetricArtifactRef,
     plan_ref: SelectedMethodMetricArtifactRef,
     environment_ref: SelectedMethodMetricArtifactRef | None,
+    manifest_numpy_version: str | None,
     target_unit: UnitSpecType,
     source_unit: MethodMetricSourceUnit,
     binding_set_ref: SelectedMethodMetricArtifactRef,
@@ -5270,7 +5276,11 @@ def _observe_binding_occurrence(
 
         if type(dispatch.method_seed) is not int:
             raise _UnestablishedProjectionError("restricted_exante_runtime_seed_not_established")
-        runtime_fingerprint = current_restricted_backend_fingerprint(seed=dispatch.method_seed)
+        runtime_fingerprint = current_restricted_backend_fingerprint(
+            seed=dispatch.method_seed, manifest_numpy_version=manifest_numpy_version
+        )
+        if runtime_fingerprint is None:
+            raise _UnestablishedProjectionError("restricted_exante_numpy_version_not_established")
         if not verify_persisted_restricted_call_witness(
             restricted_witness,
             occurrence=occurrence,

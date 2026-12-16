@@ -326,9 +326,21 @@ class NumpyRunner(MethodRunner):
             extra_versions=versions,
         )
         if restricted_invocation is not None:
-            restricted_invocation = replace(
-                restricted_invocation, backend_runtime_fingerprint=posture.compute_hash()
+            from polisyos.foundry.methods.catalog.policy.restricted_executable_profile import (
+                TRUSTED_EXANTE_NUMPY_PROFILE,
             )
+
+            if TRUSTED_EXANTE_NUMPY_PROFILE.matches_numpy_version(versions.get("numpy")):
+                restricted_invocation = replace(
+                    restricted_invocation, backend_runtime_fingerprint=posture.compute_hash()
+                )
+            else:
+                restricted_invocation = replace(
+                    restricted_invocation,
+                    status="unavailable",
+                    limitation="restricted_exante_numpy_version_not_established",
+                    backend_runtime_fingerprint=None,
+                )
         fp_payload = {
             "backend": ComputeBackend.NUMPY.value,
             "seed": seed,

@@ -400,12 +400,22 @@ class RestrictedExAnteNumpyProfile:
     runner_code_sha256: str
     runner_identity: _ExecutableIdentity
     numpy_module: ModuleType
+    numpy_version: str | None
     numpy_operations: tuple[tuple[str, Any], ...]
     state_reads: tuple[str, ...]
     parameter_reads: tuple[str, ...]
     output_slot: str
     output_path: tuple[str, ...]
     strict_wrapper_active: bool
+
+    def matches_numpy_version(self, version: str | None) -> bool:
+        """Reconcile the imported module with the version bound by this profile."""
+        return (
+            type(version) is str
+            and bool(version.strip())
+            and sys.modules.get("numpy") is self.numpy_module
+            and self.numpy_version == version == getattr(self.numpy_module, "__version__", None)
+        )
 
     @property
     def expected_state_reads(self) -> tuple[str, ...]:
@@ -618,6 +628,7 @@ def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
         runner_operation,
         _RUNNER_BINDING,
     )
+    numpy_version = getattr(numpy_module, "__version__", None)
     profile_payload = {
         "id": _PROFILE_ID,
         "method": signature.fqn,
@@ -632,7 +643,7 @@ def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
         "output_slot": _OUTPUT_SLOT,
         "output_path": list(_OUTPUT_PATH),
         "python": [sys.version_info.major, sys.version_info.minor],
-        "numpy_version": str(getattr(numpy_module, "__version__", "unavailable")),
+        "numpy_version": numpy_version if type(numpy_version) is str else "unavailable",
     }
     revision = hashlib.sha256(
         json.dumps(profile_payload, sort_keys=True, separators=(",", ":")).encode()
@@ -650,6 +661,7 @@ def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
         runner_code_sha256=runner_code,
         runner_identity=runner_identity,
         numpy_module=numpy_module,
+        numpy_version=numpy_version if type(numpy_version) is str else None,
         numpy_operations=numpy_operations,
         state_reads=_STATE_READS,
         parameter_reads=_PARAMETER_READS,
@@ -893,7 +905,9 @@ def bind_occurrence_call_witness(
     )
 
 
-def current_restricted_backend_fingerprint(*, seed: int) -> str:
+def current_restricted_backend_fingerprint(
+    *, seed: int, manifest_numpy_version: str | None
+) -> str | None:
     """Recompute the selected NumPy runner's observed posture, not authority."""
     from polisyos.foundry.methods.backends.runtime_fingerprint import (
         capture_backend_runtime_fingerprint,
@@ -907,6 +921,11 @@ def current_restricted_backend_fingerprint(*, seed: int) -> str:
         base_packages=("numpy", "scipy", "statsmodels", "pandas"),
         runtime_stack=runtime_stack_for(method_class),
     )
+    if (
+        not TRUSTED_EXANTE_NUMPY_PROFILE.matches_numpy_version(manifest_numpy_version)
+        or versions.get("numpy") != manifest_numpy_version
+    ):
+        return None
     return capture_backend_runtime_fingerprint(
         ComputeBackend.NUMPY, method_class=method_class, seed=seed, extra_versions=versions
     ).compute_hash()

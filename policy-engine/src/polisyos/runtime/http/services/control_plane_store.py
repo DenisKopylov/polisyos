@@ -5929,7 +5929,29 @@ class ControlPlaneStore:
             FROM control_jobs j
             LEFT JOIN control_job_progress p ON p.job_id = j.job_id
             WHERE j.run_id = ?
-            ORDER BY (j.finished_at IS NULL) ASC, j.finished_at DESC, j.created_at DESC
+            ORDER BY
+                (j.finished_at IS NULL) ASC,
+                j.finished_at DESC,
+                j.created_at DESC,
+                COALESCE(
+                    (
+                        SELECT MAX(e.event_id)
+                        FROM control_job_events e
+                        WHERE e.job_id = j.job_id
+                          AND e.event_type = CASE j.state
+                              WHEN 'completed' THEN 'job_completed'
+                              WHEN 'failed' THEN 'job_failed'
+                              WHEN 'cancelled' THEN 'job_cancelled'
+                              ELSE 'job_created'
+                          END
+                    ),
+                    (
+                        SELECT MAX(e.event_id)
+                        FROM control_job_events e
+                        WHERE e.job_id = j.job_id AND e.event_type = 'job_created'
+                    ),
+                    0
+                ) DESC
             LIMIT 1
             """,
             (run_id,),
@@ -14804,6 +14826,8 @@ class ControlPlaneStore:
                     );
                     CREATE INDEX IF NOT EXISTS idx_control_jobs_state_created_at
                         ON control_jobs(state, created_at);
+                    CREATE INDEX IF NOT EXISTS idx_control_job_events_job_type_event_id
+                        ON control_job_events(job_id, event_type, event_id);
                     CREATE INDEX IF NOT EXISTS idx_control_jobs_pipeline_id
                         ON control_jobs(pipeline_id);
                     CREATE INDEX IF NOT EXISTS idx_control_worker_leases_expires_at
@@ -15403,6 +15427,12 @@ class ControlPlaneStore:
                         tenant_id, governed_action_key, reservation_version
                     )
                 )
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_control_job_events_job_type_event_id
+                ON control_job_events(job_id, event_type, event_id)
                 """
             )
             cur.execute(

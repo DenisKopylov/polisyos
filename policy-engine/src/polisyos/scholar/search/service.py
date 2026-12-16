@@ -12,6 +12,7 @@ from polisyos.core.artifacts.manifest import ArtifactRef, ProducerInfo, SchemaIn
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, content_hash
 from polisyos.scholar.search._scoped_retrieval import (
+    read_scoped_result,
     retrieve_scoped_candidates,
     verify_scoped_replay,
 )
@@ -64,6 +65,7 @@ from polisyos.scholar_requirement import (
 if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.contracts.scholar import ResearchIntent
+    from polisyos.scholar.search.scoped import ScopedCitation, ScopedSearchRequest
 
 ProgressCallback = Callable[[ResearchProgressEvent, WebEvidenceBundle], Awaitable[None] | None]
 NoHitRecorder = Callable[[SearchQueryTrace, NoHitFrontierRecord], None]
@@ -570,6 +572,28 @@ class ScholarDeepSearchService:
             bundle,
         )
         return bundle
+
+    def load_scoped_result(
+        self,
+        ref: ArtifactRef,
+        *,
+        request: ScopedSearchRequest,
+    ) -> tuple[WebEvidenceBundle, tuple[ScopedCitation, ...]]:
+        """Load the replayed scoped result and its candidate-only citations.
+
+        Args:
+            ref: Exact selected artifact view of the persisted Scholar result.
+            request: Independently supplied request whose full scope must match the result.
+
+        Returns:
+            The persisted result and only its matched citations, in result order.
+
+        Raises:
+            ValueError: If the artifact, request, corpus replay, or source binding is invalid.
+        """
+        if self._cas is None:
+            raise ValueError("load_scoped_result requires a CAS-backed ScholarDeepSearchService")
+        return read_scoped_result(self._cas, ref, request=request)
 
     def persist_bundle(self, bundle: WebEvidenceBundle) -> ArtifactRef:
         """Persist a `WebEvidenceBundle` into CAS."""

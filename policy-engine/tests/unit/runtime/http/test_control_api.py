@@ -731,10 +731,24 @@ class TestCapabilities:
         assert body["operator_diagnostic"]["first_blocking_cause"] == ("hds_source_truth_conflict")
         assert body["operator_diagnostic"]["projection_source"] == ("runtime_api_projection")
 
+    @pytest.mark.parametrize(
+        "label_override",
+        [
+            None,
+            [],
+            [
+                {"state": "blocked", "label": "blocked", "authority": "runtime_authority"},
+                {"state": "publishable", "label": "publishable", "authority": "projection_only"},
+            ],
+        ],
+        ids=["use-defaults", "explicit-empty", "mixed-authority"],
+    )
     def test_failed_serious_run_exposes_operator_diagnostic_on_api_projections(
         self,
         runtime_api_env,
+        label_override,
     ):
+        label_fields = {} if label_override is None else {"projection_labels": label_override}
         run_id = runtime_api_env["core_run_id"]
         service = runtime_api_env["app"].state._control_service
         service._worker.stop()
@@ -782,6 +796,7 @@ class TestCapabilities:
                                 "Readiness and approval projections remain closed."
                             ),
                             "blocker_overridable": False,
+                            **label_fields,
                             "blocking": True,
                         }
                     ],
@@ -801,6 +816,7 @@ class TestCapabilities:
                                 "Readiness and approval projections remain closed."
                             ),
                             "blocker_overridable": False,
+                            **label_fields,
                         }
                     ],
                 }
@@ -816,6 +832,16 @@ class TestCapabilities:
         assert run_response.status_code == 200
         control_diagnostic = control_response.json()["operator_diagnostic"]
         run_diagnostic = run_response.json()["run"]["operator_diagnostic"]
+        assert control_response.json()["approval_projection"]["eligible"] is False
+        assert control_diagnostic == run_diagnostic
+        labels = control_diagnostic["projection_labels"]
+        if label_override is None:
+            assert len(labels) == 12
+            assert {item["state"]: item["authority"] for item in labels}[
+                "publishable"
+            ] == "projection_only"
+        else:
+            assert labels == label_override
         for diagnostic in (control_diagnostic, run_diagnostic):
             assert diagnostic["owner"] == "team-policy-semantics"
             assert diagnostic["phase"] == "policy_grounding"

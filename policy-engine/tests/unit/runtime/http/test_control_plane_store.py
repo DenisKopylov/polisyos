@@ -946,6 +946,71 @@ def test_human_decision_fence_reuses_store_transaction_for_durable_event(
     assert len(event_log.list_events(event_id=event.event_id)) == 1
 
 
+def test_latest_job_by_run_breaks_terminal_timestamp_ties_by_matching_event_id(
+    tmp_path,
+) -> None:
+    store = _make_store(tmp_path)
+    run_id = "run-latest-job-tie"
+    common = {
+        "kind": "workflow_run",
+        "run_id": run_id,
+        "pipeline_id": None,
+        "requested_execution_profile": "governed",
+        "effective_execution_profile": "governed",
+        "policy_flags": {},
+        "capability_manifest_ref": None,
+        "payload_ref": None,
+        "submitted_by": "tester",
+    }
+
+    store.create_job(job_id="job_z_older", **common)
+    store.complete_job(job_id="job_z_older", run_id=run_id)
+    store.create_job(job_id="job_a_newer", **common)
+    store.fail_job(job_id="job_a_newer", error_message="expected terminal failure")
+
+    tie_timestamp = datetime(2026, 12, 16, tzinfo=UTC).isoformat(timespec="microseconds")
+    for job_id in ("job_z_older", "job_a_newer"):
+        assert (
+            store._execute(
+                "UPDATE control_jobs SET created_at = ?, finished_at = ? WHERE job_id = ?",
+                (tie_timestamp, tie_timestamp, job_id),
+            )
+            == 1
+        )
+
+    store.append_event(
+        job_id="job_z_older",
+        event_type="job_progress",
+        payload={"phase": "late unrelated progress"},
+    )
+    older_terminal = store._fetchone(
+        "SELECT event_id FROM control_job_events "
+        "WHERE job_id = ? AND event_type = ? ORDER BY event_id DESC LIMIT 1",
+        ("job_z_older", "job_completed"),
+    )
+    newer_terminal = store._fetchone(
+        "SELECT event_id FROM control_job_events "
+        "WHERE job_id = ? AND event_type = ? ORDER BY event_id DESC LIMIT 1",
+        ("job_a_newer", "job_failed"),
+    )
+    later_unrelated = store._fetchone(
+        "SELECT event_id FROM control_job_events "
+        "WHERE job_id = ? AND event_type = ? ORDER BY event_id DESC LIMIT 1",
+        ("job_z_older", "job_progress"),
+    )
+
+    assert older_terminal is not None
+    assert newer_terminal is not None
+    assert later_unrelated is not None
+    assert older_terminal[0] < newer_terminal[0] < later_unrelated[0]
+    assert "job_z_older" > "job_a_newer"
+
+    latest = store.get_latest_job_by_run(run_id)
+
+    assert latest is not None
+    assert latest.job_id == "job_a_newer"
+
+
 def test_completed_natural_language_lookup_ignores_newer_acquisition_and_rejects_ambiguity(
     tmp_path,
 ) -> None:

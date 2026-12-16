@@ -295,6 +295,15 @@ def build_scholar_search_worker_handler(
                 raise ValueError("scoped_search_response_mismatch")
         elif bundle.is_scoped_discovery:
             raise ValueError("scoped_search_requires_explicit_worker_request")
+        # Persist the Scholar result before the worker adds its own safety observations.
+        result_ref = None
+        stored = ()
+        if scoped_query is not None:
+            result_ref = search_service.persist_bundle(bundle)
+            reopened, stored = search_service.load_scoped_result(result_ref, request=scoped_query)
+            if reopened != bundle:
+                raise ValueError("scoped_search_result_changed")
+            bundle = reopened
         from polisyos.scientist.evidence.safe_fetch import detect_prompt_injection
         from polisyos.scientist.evidence.source_quality import score_web_evidence_bundle_sources
 
@@ -317,7 +326,13 @@ def build_scholar_search_worker_handler(
                 _validated_scoped_discovery_candidates,
             )
 
+            if result_ref is None:
+                raise ValueError("scoped_search_result_missing")
             scoped_candidates = _validated_scoped_discovery_candidates(bundle)
+            if [
+                (c.source.source_id, c.snippet.snippet_id, c.scope_id) for c in scoped_candidates
+            ] != [(c.source_id, c.snippet_id, c.entity.scope_id) for c in stored]:
+                raise ValueError("scoped_search_candidate_mismatch")
             citations = [
                 WorkerCitation(
                     url=str(candidate.source.url),
@@ -360,6 +375,7 @@ def build_scholar_search_worker_handler(
                     "partial": bundle.partial,
                     "scoped_search_request": scoped_query.model_dump(mode="json"),
                     "scoped_discovery": scoped_discovery,
+                    "scoped_result_ref": result_ref.model_dump(mode="json"),
                     "candidate_snippet_refs": [
                         {
                             "source_id": candidate.source.source_id,

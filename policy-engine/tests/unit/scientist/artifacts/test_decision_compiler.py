@@ -442,8 +442,10 @@ def test_publishable_decision_artifact_records_statement_evidence_contract() -> 
         compile_publishable_decision_artifact(**_publishable_inputs())
     artifact = exc_info.value.draft_artifact
 
-    assert artifact["artifact_kind"] == "publishable_decision_artifact"
-    assert artifact["authority_role"] == "final_decision_artifact"
+    assert "claim_ledger_owner_not_established" in {
+        issue["code"] for issue in exc_info.value.issues
+    }
+    assert artifact["decision_context"]["public_export_status"] == "blocked"
     assert artifact["artifact_kind"] == "draft_decision_packet"
     assert artifact["authority_role"] == "projection"
     assert artifact["publishability"] == "blocked"
@@ -473,8 +475,9 @@ def test_publishable_decision_artifact_reads_policy_design_case_projection_seman
     assert projection["primary_state"] == "blocked"
     assert projection["authority_role"] == "projection_only"
     assert projection["projection_policy"] == "reads_policy_design_case_only"
-    assert "blocked" in projection["states"]
-    assert artifact["authority_role"] == "final_decision_artifact"
+    assert artifact["artifact_kind"] == "draft_decision_packet"
+    assert artifact["publishability"] == "blocked"
+    assert artifact["decision_context"]["public_export_status"] == "blocked"
     assert "publishable" not in projection["states"]
     assert "blocked" in projection["states"]
     assert artifact["authority_role"] == "projection"

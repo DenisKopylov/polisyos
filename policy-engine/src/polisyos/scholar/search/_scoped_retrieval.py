@@ -32,8 +32,8 @@ from polisyos.scholar_requirement import ScholarSupportRequirementSpec
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from polisyos.core.artifacts import ArtifactStore
-    from polisyos.scholar.search.scoped import ScopedSearchRequest
+    from polisyos.core.artifacts import ArtifactRef, ArtifactStore
+    from polisyos.scholar.search.scoped import ScopedCitation, ScopedSearchRequest
 
 _LOCAL = "scholar.fixed_corpus"
 _NOTE = "Candidate discovery only. The evidence gap remains open."
@@ -44,6 +44,10 @@ class ScopedCorpusUnavailableError(ValueError):
 
     def __init__(self) -> None:
         super().__init__("scoped search corpus unavailable")
+
+
+class _ScopedArtifactUnavailableError(ValueError):
+    """A selected Scholar bundle could not be reopened from its artifact view."""
 
 
 class _Observation(BaseModel):
@@ -73,13 +77,18 @@ class _Discovery(BaseModel):
     requirement: ScholarSupportRequirementSpec | None
 
 
-def _read_corpus(cas: ArtifactStore, request: ScopedSearchRequest) -> WebEvidenceBundle:
-    ref = request.corpus_ref
+def _read_profiled_bundle(
+    cas: ArtifactStore,
+    ref: ArtifactRef,
+    *,
+    role: Literal["corpus", "result"],
+) -> WebEvidenceBundle:
+    """Read one strictly selected Scholar bundle view from CAS."""
     try:
         manifest = cas.get_manifest(ref)
         raw = cas.get_bytes(ref)
     except Exception as exc:
-        raise ScopedCorpusUnavailableError() from exc
+        raise _ScopedArtifactUnavailableError(f"scoped search {role} unavailable") from exc
     schema = manifest.artifact_schema
     producer = manifest.producer
     digest = content_hash(raw)
@@ -97,11 +106,21 @@ def _read_corpus(cas: ArtifactStore, request: ScopedSearchRequest) -> WebEvidenc
         and producer.version == "1.0.0"
         and ref.manifest_profile_sha256 == artifact_manifest_profile_sha256(manifest)
     ):
-        raise ValueError("scoped search corpus manifest mismatch")
-    corpus = WebEvidenceBundle.model_validate(
+        raise ValueError(f"scoped search {role} manifest mismatch")
+    bundle = WebEvidenceBundle.model_validate(
         load_core_json_artifact(cas, ref, raw_payload_bytes=raw)
     )
-    if corpus.schema_version != schema.version or corpus.brief.scoped_query is not None:
+    if bundle.schema_version != schema.version:
+        raise ValueError(f"scoped search {role} schema mismatch")
+    return bundle
+
+
+def _read_corpus(cas: ArtifactStore, request: ScopedSearchRequest) -> WebEvidenceBundle:
+    try:
+        corpus = _read_profiled_bundle(cas, request.corpus_ref, role="corpus")
+    except _ScopedArtifactUnavailableError as exc:
+        raise ScopedCorpusUnavailableError() from exc
+    if corpus.brief.scoped_query is not None:
         raise ValueError("scoped search requires an original Scholar corpus")
     return corpus
 
@@ -412,3 +431,62 @@ def verify_scoped_replay(cas: ArtifactStore, bundle: WebEvidenceBundle) -> None:
     replay = _search(cas, constraints, discovery.budgets, discovery.requirement, observed)
     if replay != bundle:
         raise ValueError("scoped search replay mismatch")
+
+
+def read_scoped_result(
+    cas: ArtifactStore,
+    ref: ArtifactRef,
+    *,
+    request: ScopedSearchRequest,
+) -> tuple[WebEvidenceBundle, tuple[ScopedCitation, ...]]:
+    """Reopen a scoped result and pair it with its exact candidate citations.
+
+    The request is an independent input and must equal the request embedded in
+    the selected result. Replay reopens the original corpus and raw source pages;
+    a returned citation remains candidate discovery, not claim support or authority.
+    """
+    try:
+        bundle = _read_profiled_bundle(cas, ref, role="result")
+    except _ScopedArtifactUnavailableError as exc:
+        raise ValueError("scoped search result unavailable") from exc
+
+    stored_request = bundle.brief.scoped_query
+    if stored_request is None or not bundle.is_scoped_discovery:
+        raise ValueError("selected Scholar result is not scoped discovery")
+    if stored_request != request:
+        raise ValueError("scoped search result request mismatch")
+
+    verify_scoped_replay(cas, bundle)
+    discovery = _Discovery.model_validate(bundle.claim_supports[0].metadata.get("scoped_discovery"))
+    if (
+        discovery.authority_purpose != "candidate_discovery"
+        or discovery.annotation_basis != "consumer_asserted"
+        or bundle.claim_supports[0].metadata.get("support_status") != "unsupported"
+    ):
+        raise ValueError("scoped search result crossed the candidate boundary")
+
+    # The request makes citation pairs unique. The replay above already bound
+    # their source bytes, text spans, filters, query nodes and selected scopes.
+    citations = {(c.source_id, c.snippet_id): c for c in stored_request.citations}
+    variants = stored_request.variants()
+    matched: list[ScopedCitation] = []
+    for observation in discovery.candidates:
+        owners = [
+            variant
+            for variant in variants
+            if variant.query == observation.query
+            and variant.locale == observation.locale
+            and variant.scope_id == observation.scope_id
+        ]
+        if len(owners) != 1:
+            raise ValueError("scoped search candidate owner is ambiguous")
+        citation = citations.get((observation.source_id, observation.snippet_id))
+        if (
+            citation is None
+            or observation.reasons
+            or citation.entity.scope_id != observation.scope_id
+            or citation.quote_locale != observation.quote_locale
+        ):
+            raise ValueError("scoped search candidate does not match its citation scope")
+        matched.append(citation)
+    return bundle, tuple(matched)

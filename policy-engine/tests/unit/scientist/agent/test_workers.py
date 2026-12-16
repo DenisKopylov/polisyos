@@ -428,6 +428,9 @@ async def test_scoped_search_worker_keeps_candidate_boundary(tmp_path) -> None:
     fixture = build_scoped_search_fixture(tmp_path)
 
     class RecordingSearchService:
+        persist_bundle = fixture.service.persist_bundle
+        load_scoped_result = fixture.service.load_scoped_result
+
         def __init__(self) -> None:
             self.calls = []
 
@@ -473,6 +476,34 @@ async def test_scoped_search_worker_keeps_candidate_boundary(tmp_path) -> None:
     assert len(result.citations) == len(fixture.expected_snippet_ids)
     assert all(citation.score == 0 for citation in result.citations)
 
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.fabric.entity_resolution import EntityMatchStore, WeightedEntityMatchResolver
+
+    ref = ArtifactRef.model_validate(result.output_data["scoped_result_ref"])
+    assert ref.manifest_profile_sha256
+    reopened, stored = fixture.service.load_scoped_result(ref, request=fixture.request)
+    assert reopened.bundle_id == result.output_data["bundle_id"]
+    assert {row.snippet_id for row in stored} == set(fixture.expected_snippet_ids)
+    assert all(row.entity.scope_id != fixture.wrong_group.scope_id for row in stored)
+    # A second register with the same name can yield a candidate but has no decision.
+    observation = stored[0]
+    other = observation.entity.model_copy(
+        update={"source": "other-register", "provenance_ref": "fixture:independent-entry"}
+    )
+    resolver = WeightedEntityMatchResolver()
+    matches = resolver.resolve([observation.entity, other])
+    assert len(matches) == 1
+    store = EntityMatchStore(fixture.cas)
+    batch = store.persist_candidates(
+        matches,
+        method=resolver.method,
+        metadata={"scoped_result_ref": ref.model_dump_json(), "snippet_id": observation.snippet_id},
+    )
+    loaded = store.load_candidates(batch)
+    assert ArtifactRef.model_validate_json(loaded.metadata["scoped_result_ref"]) == ref
+    assert loaded.candidates == matches
+    assert store.latest_override(matches[0].match_id) is None
+
     support = result.output_data["claim_supports"][0]
     assert support["source_ids"] == []
     assert support["snippet_ids"] == []
@@ -488,6 +519,43 @@ async def test_scoped_search_worker_keeps_candidate_boundary(tmp_path) -> None:
     ]
     assert len(excluded) == 1
     assert {"entity_id_mismatch", "namespace_mismatch"} <= set(excluded[0]["reasons"])
+    assert fixture.provider.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("substitution", ["original_corpus", "same_ids_changed_text"])
+async def test_scoped_worker_rejects_misrouted_result(tmp_path, substitution: str) -> None:
+    from tests.unit.scholar.search.test_scoped_search import build_scoped_search_fixture
+
+    fixture = build_scoped_search_fixture(tmp_path)
+
+    class MisroutedResult:
+        deep_search = fixture.service.deep_search
+        load_scoped_result = fixture.service.load_scoped_result
+
+        def persist_bundle(self, bundle):
+            assert bundle.is_scoped_discovery
+            if substitution == "original_corpus":
+                return fixture.corpus_ref
+            ref = fixture.service.persist_bundle(bundle)
+            # The selected CAS view stays intact. Only the in-memory quote changes.
+            bundle.snippets[0] = bundle.snippets[0].model_copy(update={"text": "Approved"})
+            return ref
+
+    task = WorkerTaskEnvelope(
+        task_id="misrouted-search",
+        worker_name="scholar_search_worker",
+        objective=fixture.original_question,
+        source_policy=WorkerSourcePolicy(scoped_query=fixture.request),
+    )
+    handler = build_scholar_search_worker_handler(MisroutedResult())
+    reason = (
+        "scoped_search_result_changed"
+        if substitution == "same_ids_changed_text"
+        else "not scoped discovery"
+    )
+    with pytest.raises(ValueError, match=reason):
+        await handler(task)
     assert fixture.provider.calls == []
 
 

@@ -5,8 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.artifacts.manifest import ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.core.canon import content_hash
+from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+from polisyos.core.canon import CanonSpec, content_hash
 from polisyos.fabric.entity_resolution import EntityRecord
 from polisyos.scholar.search.cache import UrlFetchCache
 from polisyos.scholar.search.fetcher import (
@@ -261,6 +264,24 @@ def test_source_binding_legacy_id_uses_only_the_default_manifest_view(
 
     assert result.passed is True
     assert f"source_artifact_profileless_default:{source.source_id}" in result.warnings
+
+
+def _persist_unchecked_scoped_bundle(
+    cas: FileSystemCAS,
+    bundle: WebEvidenceBundle,
+) -> ArtifactRef:
+    """Store a semantic-corruption fixture under the real Scholar manifest contract."""
+    return cas.put_json(
+        bundle.model_dump(mode="json", exclude_none=True),
+        opts=ArtifactWriteOptions(
+            kind="scholar.web_evidence_bundle",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scholar.web_evidence_bundle", version="1.1"),
+            producer=ProducerInfo(component="polisyos.scholar.search.service", version="1.0.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
 
 
 def _job_request(cas: FileSystemCAS, service: ScholarDeepSearchService) -> ScopedSearchRequest:
@@ -539,3 +560,137 @@ async def test_scoped_program_rename_uses_the_active_name_for_the_original_gap(
         == "consumer_asserted"
     )
     assert not verify_web_evidence_bundle(after, cas=cas, require_claim_support=True).passed
+
+    before_request = request.model_copy(update={"as_of": date(2024, 12, 31)})
+    after_request = request.model_copy(update={"as_of": date(2025, 1, 1)})
+    before_ref = service.persist_bundle(before)
+    after_ref = service.persist_bundle(after)
+    assert service.load_scoped_result(before_ref, request=before_request) == (before, ())
+    reopened, loaded = service.load_scoped_result(after_ref, request=after_request)
+    assert reopened == after
+    assert loaded == (citation,)
+    assert type(loaded[0]) is ScopedCitation
+
+
+@pytest.mark.asyncio
+async def test_load_scoped_result_returns_only_actual_matches(tmp_path: Path) -> None:
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    corpus = WebEvidenceBundle.model_validate(load_core_json_artifact(cas, request.corpus_ref))
+    matched_snippet = corpus.snippets[0]
+    excluded_snippet = matched_snippet.model_copy(update={"snippet_id": "snip.excluded-group"})
+    corpus = corpus.model_copy(update={"snippets": [*corpus.snippets, excluded_snippet]})
+    corpus_ref = service.persist_bundle(corpus)
+    matched = request.citations[0]
+    excluded = matched.model_copy(
+        update={
+            "snippet_id": excluded_snippet.snippet_id,
+            "population_scope": "another-population",
+        }
+    )
+    scoped_request = request.model_copy(
+        update={"corpus_ref": corpus_ref, "citations": (matched, excluded)}
+    )
+    result = await service.deep_search(
+        question=scoped_request.original_question,
+        constraints=SearchConstraints(locale="uk", scoped_query=scoped_request),
+    )
+    discovery = result.claim_supports[0].metadata["scoped_discovery"]
+    assert [row["snippet_id"] for row in discovery["candidates"]] == [matched.snippet_id]
+    assert [row["snippet_id"] for row in discovery["excluded"]] == [excluded.snippet_id]
+    assert "population_scope_mismatch" in discovery["excluded"][0]["reasons"]
+
+    result_ref = service.persist_bundle(result)
+    reopened, loaded = service.load_scoped_result(result_ref, request=scoped_request)
+    assert reopened == result
+    assert loaded == (matched,)
+    assert type(loaded[0]) is ScopedCitation
+
+
+@pytest.mark.asyncio
+async def test_load_scoped_result_requires_exact_request_and_result_profile(
+    tmp_path: Path,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    result = await service.deep_search(
+        question=request.original_question,
+        constraints=SearchConstraints(locale="uk", scoped_query=request),
+    )
+    result_ref = service.persist_bundle(result)
+    assert result_ref.manifest_profile_sha256 is not None
+
+    changed_scope = request.model_copy(update={"population_scope": "another-population"})
+    with pytest.raises(ValueError, match="request mismatch"):
+        service.load_scoped_result(result_ref, request=changed_scope)
+
+    alternate_corpus_ref = service.persist_bundle(
+        _bundle_for_source(cas, text="An unrelated local page.")
+    )
+    changed_corpus = request.model_copy(update={"corpus_ref": alternate_corpus_ref})
+    with pytest.raises(ValueError, match="request mismatch"):
+        service.load_scoped_result(result_ref, request=changed_corpus)
+
+    wrong_profile = result_ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "0" * 64})
+    with pytest.raises(ValueError):
+        service.load_scoped_result(wrong_profile, request=request)
+
+
+@pytest.mark.asyncio
+async def test_load_scoped_result_reopens_the_exact_corpus_profile(tmp_path: Path) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    result = await service.deep_search(
+        question=request.original_question,
+        constraints=SearchConstraints(locale="uk", scoped_query=request),
+    )
+    bad_corpus_ref = request.corpus_ref.model_copy(
+        update={"manifest_profile_sha256": "sha256:" + "0" * 64}
+    )
+    bad_request = request.model_copy(update={"corpus_ref": bad_corpus_ref})
+    bad_brief = result.brief.model_copy(update={"scoped_query": bad_request})
+    bad_graph = result.query_graph.model_copy(update={"brief": bad_brief})
+    injected = result.model_copy(update={"brief": bad_brief, "query_graph": bad_graph})
+    result_ref = _persist_unchecked_scoped_bundle(cas, injected)
+
+    with pytest.raises(ValueError):
+        service.load_scoped_result(result_ref, request=bad_request)
+
+
+@pytest.mark.asyncio
+async def test_load_scoped_result_rejects_injected_discovery_and_ambiguous_owner(
+    tmp_path: Path,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarDeepSearchService(cas=cas)
+    request = _job_request(cas, service)
+    result = await service.deep_search(
+        question=request.original_question,
+        constraints=SearchConstraints(locale="uk", scoped_query=request),
+    )
+    injected = result.model_copy(deep=True)
+    injected.claim_supports[0].metadata["scoped_discovery"]["candidates"][0]["query"] = (
+        "Injected owner name"
+    )
+    injected_ref = _persist_unchecked_scoped_bundle(cas, injected)
+    with pytest.raises(ValueError, match="replay mismatch"):
+        service.load_scoped_result(injected_ref, request=request)
+
+    duplicate_owner = request.owner_names[-1].model_copy(
+        update={"provenance_ref": "source:second-program-register"}
+    )
+    ambiguous_request = request.model_copy(
+        update={"owner_names": (*request.owner_names, duplicate_owner)}
+    )
+    ambiguous_result = await service.deep_search(
+        question=ambiguous_request.original_question,
+        constraints=SearchConstraints(locale="uk", scoped_query=ambiguous_request),
+    )
+    ambiguous_ref = service.persist_bundle(ambiguous_result)
+    with pytest.raises(ValueError, match="owner is ambiguous"):
+        service.load_scoped_result(ambiguous_ref, request=ambiguous_request)

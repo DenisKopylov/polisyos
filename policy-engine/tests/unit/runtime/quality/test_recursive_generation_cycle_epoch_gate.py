@@ -617,11 +617,31 @@ def _scan_python_tree(
 ) -> tuple[tuple[_CallSite, ...], tuple[_CallSite, ...], tuple[str, ...]]:
     """Resolve one parsed source tree while preserving the full scanner result."""
     builtin_names = frozenset({"getattr", "callable", "any"})
-    stored_names = {
-        node.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
-    }
+    # Conservatively withhold the structural classification on a competing
+    # lexical binding, including bindings Python stores as strings in the AST.
+    stored_names: set[str] = set()
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            stored_names.add(item.id)
+        elif isinstance(item, ast.arg):
+            stored_names.add(item.arg)
+        elif (
+            isinstance(
+                item,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.ExceptHandler,
+                    ast.MatchAs,
+                    ast.MatchStar,
+                ),
+            )
+            and item.name
+        ):
+            stored_names.add(item.name)
+        elif isinstance(item, ast.MatchMapping) and item.rest:
+            stored_names.add(item.rest)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     bindings: dict[str, set[str]] = {}
     assignments: list[tuple[str, ast.expr]] = []
@@ -741,19 +761,17 @@ def _scan_python_tree(
 
     # A structural exemption needs an unambiguous import. Assignment aliases
     # still participate in the general census and dynamic diagnostics.
-    def _stored_reference(expression: ast.expr) -> bool:
-        return any(
-            isinstance(item, ast.Name) and item.id in stored_names for item in ast.walk(expression)
-        )
+    def _direct_reference(expression: ast.expr) -> bool:
+        return isinstance(expression, ast.Name) and expression.id not in stored_names
 
     def _is_builtin_call(
         function: ast.expr,
         name: str,
         shadowed: frozenset[str],
     ) -> bool:
-        return _resolved_names(function, shadowed) == {
-            f"builtins.{name}"
-        } and not _stored_reference(function)
+        return _resolved_names(function, shadowed) == {f"builtins.{name}"} and _direct_reference(
+            function
+        )
 
     def _looks_like_getattr_call(
         function: ast.expr,
@@ -805,7 +823,7 @@ def _scan_python_tree(
         if (
             len(targets) != 1
             or not targets <= controller_targets
-            or _stored_reference(call.args[0])
+            or not _direct_reference(call.args[0])
         ):
             return None
         return next(iter(targets)), call.args[1].value
@@ -2695,7 +2713,15 @@ def probe(replacement):
 
 
 @pytest.mark.parametrize(
-    "write", ["for Owner in items: pass", "Owner, other = pair", "(Owner := other)", "del Owner"]
+    "write",
+    [
+        "for Owner in items: pass",
+        "Owner, other = pair",
+        "(Owner := other)",
+        "del Owner",
+        "class Owner: pass",
+        "def Owner(): pass",
+    ],
 )
 def test_getattr_rebound_receiver_never_confirms_a_structural_probe(write: str) -> None:
     source = f"""from polisyos.runtime.quality.generation_cycle import GenerationCycleController as Owner
@@ -2713,6 +2739,28 @@ callable(getattr(Owner, "required", None))
     assert any(
         item.startswith("arbitrary.py:3:10:dynamic_target_resolution") for item in diagnostics
     )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    class Owner: pass\n    return callable(getattr(Owner, 'x', None))",
+        "    def Owner(): pass\n    return callable(getattr(Owner, 'x', None))",
+        "    module.GenerationCycleController = other\n    return callable(getattr(module.GenerationCycleController, 'x', None))",
+    ],
+)
+def test_getattr_nested_or_mutable_bindings_stay_ambiguous(body: str) -> None:
+    source = f"""from polisyos.runtime.quality.generation_cycle import GenerationCycleController as Owner
+import polisyos.runtime.quality.generation_cycle as module
+def probe(other):
+{body}
+"""
+    probes: list[_StructuralCapabilityProbe] = []
+    _, _, diagnostics = _scan_python_source(
+        source=source, module="synthetic.rebound", source_path="nested.py", structural_probes=probes
+    )
+    assert not probes
+    assert any("dynamic_target_resolution" in item for item in diagnostics)
 
 
 def test_alias_and_keyword_mapping_cycles_terminate_with_unresolved_expansion() -> None:

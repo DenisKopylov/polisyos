@@ -65,16 +65,13 @@ export function buildEvidenceHref(
 
 export function getDecisionHeadline(
   verdict: string | null | undefined,
-  _blockerCount: number | null,
   t: (path: string) => string,
 ) {
   return verdict?.trim() || t("common.unknown");
 }
 
 export function resolveRunDecisionScoreQuantity(input: {
-  confidence: string | null | undefined;
   point?: number | null;
-  runId: string;
 }): QuantityValueOutput {
   const candidatePoint =
     typeof input.point === "number" && Number.isFinite(input.point)
@@ -206,9 +203,7 @@ export function useRunDetailSummary(
   );
   const decisionScoreRaw = pipeline?.evaluator?.scores?.total_score ?? null;
   const decisionScore = resolveRunDecisionScoreQuantity({
-    confidence: decisionView?.confidence,
     point: decisionScoreRaw,
-    runId: coreRunId ?? decisionView?.runId ?? "unknown-run",
   });
   const decisionScoreStyle =
     typeof decisionScore.point === "number"
@@ -222,7 +217,6 @@ export function useRunDetailSummary(
 
   const decisionHeadline = getDecisionHeadline(
     decisionView?.verdict ?? null,
-    blockerCount,
     t,
   );
   const transportStatus = String(

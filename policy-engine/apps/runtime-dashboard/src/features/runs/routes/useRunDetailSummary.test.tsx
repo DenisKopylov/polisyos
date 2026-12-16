@@ -198,13 +198,99 @@ describe("useRunDetailSummary", () => {
         promotionId: "promotion-1",
       }),
     ).toBe("/evidence?runId=run-1&focus=promotion&promotionId=promotion-1");
-    expect(getDecisionHeadline("APPROVE", 0, t)).toBe("APPROVE");
-    expect(getDecisionHeadline("APPROVE", 2, t)).toBe("APPROVE");
-    expect(getDecisionHeadline("future-owner-grade", 0, t)).toBe(
+    expect(getDecisionHeadline("APPROVE", t)).toBe("APPROVE");
+    expect(getDecisionHeadline("future-owner-grade", t)).toBe(
       "future-owner-grade",
     );
-    expect(getDecisionHeadline(undefined, 1, t)).toBe("common.unknown");
-    expect(getDecisionHeadline(undefined, 0, t)).toBe("common.unknown");
+    expect(getDecisionHeadline(undefined, t)).toBe("common.unknown");
+    expect(getDecisionHeadline(null, t)).toBe("common.unknown");
+    expect(getDecisionHeadline("   ", t)).toBe("common.unknown");
+  });
+
+  it("keeps the decision headline independent from report blocker counts", () => {
+    const reportRef = {
+      artifact_id: "governance-report",
+      kind: "scientist.governance_report",
+    };
+    useRunDetailsMock.mockReturnValue({
+      data: { run: { run_id: "core-run", source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    useRunAgentsMock.mockReturnValue({
+      data: {
+        pipeline: {
+          decision_packet_ref: {
+            artifact_id: "decision-card",
+            kind: "decision_card",
+          },
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    useArtifactContentMock.mockReturnValue({
+      data: {
+        artifact: {
+          artifact_id: "decision-card",
+          preview: { kind: "decision-card" },
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    parseDecisionCardPayloadMock.mockReturnValue({
+      confidence: "HIGH",
+      distributional: null,
+      keyMetrics: [],
+      runId: "decision-card-run",
+      verdict: "APPROVE",
+    });
+    useGovernanceDebugMock.mockReturnValue({
+      data: {
+        debug: {
+          issue_summary: { blocker_count: 0 },
+          report_ref: reportRef,
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    const { result, rerender } = renderHook(() =>
+      useRunDetailSummary("core-run", t),
+    );
+
+    expect(result.current.decisionHeadline).toBe("APPROVE");
+    expect(result.current.blockerCount).toBe(0);
+    expect(result.current.governanceBlockerProjection.state).toBe(
+      "no_blockers_reported",
+    );
+    expect(result.current.decisionScore).toMatchObject({
+      lineage: { status: "untraced" },
+      point: null,
+    });
+
+    useGovernanceDebugMock.mockReturnValue({
+      data: {
+        debug: {
+          issue_summary: { blocker_count: 2 },
+          report_ref: reportRef,
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    rerender();
+
+    expect(result.current.decisionHeadline).toBe("APPROVE");
+    expect(result.current.blockerCount).toBe(2);
+    expect(result.current.governanceBlockerProjection.state).toBe("blocked");
   });
 
   it("keeps the summary in bootstrap mode while run details are still unavailable", () => {

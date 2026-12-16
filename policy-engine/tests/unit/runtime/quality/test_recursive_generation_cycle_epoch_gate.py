@@ -528,11 +528,30 @@ async def test_eval_safety_mode_requires_exact_leaf_context_denominator_before_n
 class _CallSite:
     module: str
     source_path: str
+    line: int
+    column: int
     enclosing: str
     target: str
     keyword_names: frozenset[str]
     has_unresolved_keyword_expansion: bool
     authority_scope: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _StructuralCapabilityProbe:
+    module: str
+    source_path: str
+    line: int
+    column: int
+    member: str
+    target: str
+    reason: str
+
+
+def _node_diagnostic(source_path: str, node: ast.AST, reason: str) -> str:
+    line = getattr(node, "lineno", 0)
+    column = getattr(node, "col_offset", -1) + 1
+    return f"{source_path}:{line}:{column}:{reason}"
 
 
 def _module_name(repo_root: Path, source_path: Path) -> str:
@@ -578,8 +597,32 @@ def _scan_python_source(
     source: str,
     module: str,
     source_path: str,
+    structural_probes: list[_StructuralCapabilityProbe] | None = None,
 ) -> tuple[tuple[_CallSite, ...], tuple[_CallSite, ...], tuple[str, ...]]:
     tree = ast.parse(source, filename=source_path)
+    return _scan_python_tree(
+        tree=tree,
+        module=module,
+        source_path=source_path,
+        structural_probes=structural_probes,
+    )
+
+
+def _scan_python_tree(
+    *,
+    tree: ast.Module,
+    module: str,
+    source_path: str,
+    structural_probes: list[_StructuralCapabilityProbe] | None = None,
+) -> tuple[tuple[_CallSite, ...], tuple[_CallSite, ...], tuple[str, ...]]:
+    """Resolve one parsed source tree while preserving the full scanner result."""
+    builtin_names = frozenset({"getattr", "callable", "any"})
+    stored_names = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del))
+    }
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     bindings: dict[str, set[str]] = {}
     assignments: list[tuple[str, ast.expr]] = []
     mapping_assignments: dict[str, list[ast.expr]] = {}
@@ -598,7 +641,7 @@ def _scan_python_source(
             if any(alias.name == "*" for alias in node.names):
                 if (node.module or "") in target_modules:
                     binding_ambiguities.append(
-                        f"{source_path}:{node.lineno}:target_module_star_import"
+                        _node_diagnostic(source_path, node, "target_module_star_import")
                     )
                 continue
             imported_module = node.module or ""
@@ -661,15 +704,197 @@ def _scan_python_source(
             names.update(resolved)
         return frozenset(names)
 
+    def _resolved_names(
+        expression: ast.expr,
+        shadowed: frozenset[str] = frozenset(),
+    ) -> set[str]:
+        resolved = _attribute_name(expression, bindings, shadowed)
+        if (
+            not resolved
+            and isinstance(expression, ast.Name)
+            and expression.id in builtin_names
+            and expression.id not in shadowed
+            and expression.id not in stored_names
+        ):
+            return {f"builtins.{expression.id}"}
+        return resolved
+
     for _ in range(len(assignments) + 1):
         changed = False
         for local_name, expression in assignments:
-            resolved = _attribute_name(expression, bindings)
+            resolved = _resolved_names(expression)
             if resolved and not resolved.issubset(bindings.setdefault(local_name, set())):
                 bindings[local_name].update(resolved)
                 changed = True
         if not changed:
             break
+
+    controller_targets = frozenset(
+        target
+        for target in _CONSTRUCTOR_TARGETS
+        if target.endswith(".GenerationCycleController")
+        or target.endswith(".RecursiveGenerationCycleController")
+    )
+    controller_alias_names = {
+        name for name, targets in bindings.items() if targets & controller_targets
+    }
+
+    # A structural exemption needs an unambiguous import. Assignment aliases
+    # still participate in the general census and dynamic diagnostics.
+    def _stored_reference(expression: ast.expr) -> bool:
+        return any(
+            isinstance(item, ast.Name) and item.id in stored_names for item in ast.walk(expression)
+        )
+
+    def _is_builtin_call(
+        function: ast.expr,
+        name: str,
+        shadowed: frozenset[str],
+    ) -> bool:
+        return _resolved_names(function, shadowed) == {
+            f"builtins.{name}"
+        } and not _stored_reference(function)
+
+    def _looks_like_getattr_call(
+        function: ast.expr,
+        shadowed: frozenset[str],
+    ) -> bool:
+        if _is_builtin_call(function, "getattr", shadowed):
+            return True
+        if isinstance(function, ast.Name):
+            return function.id == "getattr" or "builtins.getattr" in bindings.get(
+                function.id, set()
+            )
+        return "builtins.getattr" in _attribute_name(function, bindings)
+
+    def _controller_receiver_targets(
+        receiver: ast.expr,
+        shadowed: frozenset[str],
+    ) -> set[str]:
+        targets = _resolved_names(receiver, shadowed) & controller_targets
+        if targets:
+            return targets
+        names = {node.id for node in ast.walk(receiver) if isinstance(node, ast.Name)}
+        if names & controller_alias_names:
+            return {"<shadowed-controller-alias>"}
+        rendered = ast.unparse(receiver)
+        if any(marker in rendered for marker in _DYNAMIC_TARGET_MARKERS):
+            return {"<unresolved-controller-reference>"}
+        return set()
+
+    def _getattr_target(call: ast.Call, shadowed: frozenset[str]) -> set[str]:
+        if not _looks_like_getattr_call(call.func, shadowed) or not call.args:
+            return set()
+        return _controller_receiver_targets(call.args[0], shadowed)
+
+    def _fixed_controller_getattr(
+        call: ast.Call,
+        shadowed: frozenset[str],
+    ) -> tuple[str, str] | None:
+        if (
+            not _is_builtin_call(call.func, "getattr", shadowed)
+            or len(call.args) != 3
+            or call.keywords
+            or not isinstance(call.args[1], ast.Constant)
+            or not isinstance(call.args[1].value, str)
+            or not isinstance(call.args[2], ast.Constant)
+            or call.args[2].value is not None
+        ):
+            return None
+        targets = _resolved_names(call.args[0], shadowed)
+        if (
+            len(targets) != 1
+            or not targets <= controller_targets
+            or _stored_reference(call.args[0])
+        ):
+            return None
+        return next(iter(targets)), call.args[1].value
+
+    def _callable_collection_probe(
+        call: ast.Call,
+        shadowed: frozenset[str],
+    ) -> bool:
+        tuple_node = parents.get(call)
+        if not isinstance(tuple_node, ast.Tuple) or call not in tuple_node.elts:
+            return False
+        assignment = parents.get(tuple_node)
+        if isinstance(assignment, ast.Assign):
+            if len(assignment.targets) != 1 or assignment.value is not tuple_node:
+                return False
+            target = assignment.targets[0]
+        elif isinstance(assignment, ast.AnnAssign):
+            if assignment.value is not tuple_node:
+                return False
+            target = assignment.target
+        else:
+            return False
+        if not isinstance(target, ast.Name):
+            return False
+
+        names = [node for node in ast.walk(tree) if isinstance(node, ast.Name)]
+        writes = [
+            node
+            for node in names
+            if node.id == target.id and isinstance(node.ctx, (ast.Store, ast.Del))
+        ]
+        reads = [node for node in names if node.id == target.id and isinstance(node.ctx, ast.Load)]
+        if len(writes) != 1 or writes[0] is not target or len(reads) != 1:
+            return False
+
+        iteration = parents.get(reads[0])
+        if (
+            not isinstance(iteration, ast.comprehension)
+            or iteration.iter is not reads[0]
+            or iteration.ifs
+            or iteration.is_async
+            or not isinstance(iteration.target, ast.Name)
+        ):
+            return False
+        generator = parents.get(iteration)
+        if (
+            not isinstance(generator, ast.GeneratorExp)
+            or len(generator.generators) != 1
+            or generator.generators[0] is not iteration
+        ):
+            return False
+        outer = parents.get(generator)
+        if (
+            not isinstance(outer, ast.Call)
+            or len(outer.args) != 1
+            or outer.args[0] is not generator
+            or outer.keywords
+            or not _is_builtin_call(outer.func, "any", shadowed)
+        ):
+            return False
+
+        condition = generator.elt
+        if not isinstance(condition, ast.UnaryOp) or not isinstance(condition.op, ast.Not):
+            return False
+        predicate = condition.operand
+        return (
+            isinstance(predicate, ast.Call)
+            and _is_builtin_call(predicate.func, "callable", shadowed)
+            and len(predicate.args) == 1
+            and isinstance(predicate.args[0], ast.Name)
+            and predicate.args[0].id == iteration.target.id
+            and not predicate.keywords
+        )
+
+    def _structural_probe_reason(
+        call: ast.Call,
+        shadowed: frozenset[str],
+    ) -> str | None:
+        parent = parents.get(call)
+        if (
+            isinstance(parent, ast.Call)
+            and parent.args == [call]
+            and not parent.keywords
+            and _is_builtin_call(parent.func, "callable", shadowed)
+        ):
+            return "direct_callable_presence_check"
+        if _callable_collection_probe(call, shadowed):
+            return "callable_collection_presence_check"
+        return None
 
     constructors: list[_CallSite] = []
     promotion_calls: list[_CallSite] = []
@@ -730,6 +955,8 @@ def _scan_python_source(
             row = _CallSite(
                 module=module,
                 source_path=source_path,
+                line=node.lineno,
+                column=node.col_offset + 1,
                 enclosing=".".join(self.scope),
                 target="",
                 keyword_names=frozenset(keyword_names),
@@ -749,7 +976,9 @@ def _scan_python_source(
             matched = resolved & _CONSTRUCTOR_TARGETS
             if matched:
                 if len(matched) != 1:
-                    ambiguous.append(f"{source_path}:{node.lineno}:multiple_constructor_bindings")
+                    ambiguous.append(
+                        _node_diagnostic(source_path, node, "multiple_constructor_bindings")
+                    )
                 else:
                     constructors.append(
                         _CallSite(**{**row.__dict__, "target": next(iter(matched))})
@@ -760,27 +989,77 @@ def _scan_python_source(
                 )
             else:
                 rendered = ast.unparse(node.func)
-                inline_constructor = (
-                    isinstance(node.func, ast.Attribute)
-                    and isinstance(node.func.value, ast.Call)
-                    and bool(
-                        _attribute_name(
-                            node.func.value.func,
-                            bindings,
-                            active_shadows,
-                        )
-                        & _CONSTRUCTOR_TARGETS
+                getattr_targets = _getattr_target(node, active_shadows)
+                if getattr_targets:
+                    fixed_probe = _fixed_controller_getattr(node, active_shadows)
+                    reason = (
+                        _structural_probe_reason(node, active_shadows)
+                        if fixed_probe is not None
+                        else None
                     )
-                )
-                if (
-                    any(name in rendered for name in _DYNAMIC_TARGET_MARKERS)
-                    and not inline_constructor
-                ):
-                    ambiguous.append(f"{source_path}:{node.lineno}:{rendered}")
-                elif rendered in {"getattr", "globals", "__import__", "importlib.import_module"}:
-                    rendered_call = ast.unparse(node)
-                    if any(name in rendered_call for name in _DYNAMIC_TARGET_MARKERS):
-                        ambiguous.append(f"{source_path}:{node.lineno}:dynamic_target_resolution")
+                    if fixed_probe is not None and reason is not None:
+                        target, member = fixed_probe
+                        if structural_probes is None:
+                            ambiguous.append(
+                                _node_diagnostic(
+                                    source_path,
+                                    node,
+                                    "structural_probe_output_unbound",
+                                )
+                            )
+                        else:
+                            structural_probes.append(
+                                _StructuralCapabilityProbe(
+                                    module=module,
+                                    source_path=source_path,
+                                    line=node.lineno,
+                                    column=node.col_offset + 1,
+                                    member=member,
+                                    target=target,
+                                    reason=reason,
+                                )
+                            )
+                    else:
+                        ambiguous.append(
+                            _node_diagnostic(
+                                source_path,
+                                node,
+                                "dynamic_target_resolution:" + ast.unparse(node),
+                            )
+                        )
+                else:
+                    inline_constructor = (
+                        isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Call)
+                        and bool(
+                            _attribute_name(
+                                node.func.value.func,
+                                bindings,
+                                active_shadows,
+                            )
+                            & _CONSTRUCTOR_TARGETS
+                        )
+                    )
+                    if (
+                        any(name in rendered for name in _DYNAMIC_TARGET_MARKERS)
+                        and not inline_constructor
+                    ):
+                        ambiguous.append(_node_diagnostic(source_path, node, rendered))
+                    elif rendered in {
+                        "getattr",
+                        "globals",
+                        "__import__",
+                        "importlib.import_module",
+                    }:
+                        rendered_call = ast.unparse(node)
+                        if any(name in rendered_call for name in _DYNAMIC_TARGET_MARKERS):
+                            ambiguous.append(
+                                _node_diagnostic(
+                                    source_path,
+                                    node,
+                                    "dynamic_target_resolution:" + rendered_call,
+                                )
+                            )
             self.generic_visit(node)
 
     _Visitor().visit(tree)
@@ -2263,6 +2542,235 @@ def build():
         classify_python_source_role("unallocated/family_probe.py")
 
 
+_REQUIRED_PROBES = (
+    (
+        "src/polisyos/runtime/http/services/acquisition_action_service.py",
+        4954,
+        17,
+        "_run_retained_native_model_input_use_n5",
+        "direct_callable_presence_check",
+    ),
+    (
+        "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
+        1062,
+        9,
+        "_candidate_retained_configured_cheap_continuation",
+        "callable_collection_presence_check",
+    ),
+    (
+        "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
+        1067,
+        9,
+        "reenter_after_candidate_acquisition_source",
+        "callable_collection_presence_check",
+    ),
+)
+
+
+def test_getattr_capability_probes_report_coordinates_without_path_exemptions() -> None:
+    repo_root = Path(__file__).resolve().parents[4]
+    for relative, line, column, member, reason in _REQUIRED_PROBES:
+        source_path = repo_root / relative
+        probes: list[_StructuralCapabilityProbe] = []
+        _, _, ambiguous = _scan_python_source(
+            source=source_path.read_text(encoding="utf-8"),
+            module=_module_name(repo_root, source_path),
+            source_path=relative,
+            structural_probes=probes,
+        )
+        assert (
+            _StructuralCapabilityProbe(
+                module=_module_name(repo_root, source_path),
+                source_path=relative,
+                line=line,
+                column=column,
+                member=member,
+                target="polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+                reason=reason,
+            )
+            in probes
+        )
+        assert not any(
+            diagnostic.startswith(f"{relative}:{line}:{column}:") for diagnostic in ambiguous
+        )
+
+    synthetic = """from polisyos.runtime.quality.generation_cycle import GenerationCycleController as Owner
+def direct():
+    return callable(getattr(Owner, "_run_retained_native_model_input_use_n5", None))
+required = (getattr(Owner, "reenter_after_candidate_acquisition_source", None),)
+if any(not callable(item) for item in required):
+    raise RuntimeError("missing capability")
+"""
+    probes: list[_StructuralCapabilityProbe] = []
+    source_path = "generated/unrelated_capability_probe.py"
+    parsed = ast.parse(synthetic, filename=source_path)
+    via_source = _scan_python_source(
+        source=synthetic,
+        module="synthetic.capability_probe",
+        source_path=source_path,
+        structural_probes=probes,
+    )
+    via_tree_probes: list[_StructuralCapabilityProbe] = []
+    via_tree = _scan_python_tree(
+        tree=parsed,
+        module="synthetic.capability_probe",
+        source_path=source_path,
+        structural_probes=via_tree_probes,
+    )
+    assert via_source == via_tree
+    assert probes == via_tree_probes
+    assert {probe.reason for probe in probes} == {
+        "direct_callable_presence_check",
+        "callable_collection_presence_check",
+    }
+    assert {probe.source_path for probe in probes} == {source_path}
+    assert via_source[2] == ()
+
+
+def test_getattr_aliases_and_used_values_remain_unresolved() -> None:
+    source = """from builtins import getattr as resolve_member
+from polisyos.runtime.quality.generation_cycle import GenerationCycleController as Owner
+Alias = Owner
+def use_member(dynamic_name):
+    selected = resolve_member(Alias, dynamic_name, None)
+    return selected()
+"""
+    source_path = "generated/assigned_dynamic_member.py"
+    probes: list[_StructuralCapabilityProbe] = []
+    constructors, _, ambiguous = _scan_python_source(
+        source=source,
+        module="synthetic.assigned_dynamic_member",
+        source_path=source_path,
+        structural_probes=probes,
+    )
+    expected_line = 5
+    expected_column = source.splitlines()[expected_line - 1].index("resolve_member") + 1
+    assert probes == []
+    assert constructors == ()
+    assert any(
+        diagnostic.startswith(
+            f"{source_path}:{expected_line}:{expected_column}:dynamic_target_resolution:"
+        )
+        for diagnostic in ambiguous
+    )
+
+    fixed_used = source.replace(
+        "dynamic_name, None",
+        '"_run_retained_native_model_input_use_n5", None',
+    )
+    _, _, fixed_ambiguity = _scan_python_source(
+        source=fixed_used,
+        module="synthetic.assigned_dynamic_member",
+        source_path=source_path,
+    )
+    assert any("dynamic_target_resolution" in diagnostic for diagnostic in fixed_ambiguity)
+
+    shadowed = """from polisyos.runtime.quality.generation_cycle import GenerationCycleController
+
+def probe(replacement):
+    GenerationCycleController = replacement
+    return callable(getattr(GenerationCycleController, "_run_retained_native_model_input_use_n5", None))
+"""
+    shadowed_path = "generated/shadowed_controller_probe.py"
+    shadowed_probes: list[_StructuralCapabilityProbe] = []
+    _, _, shadowed_ambiguity = _scan_python_source(
+        source=shadowed,
+        module="synthetic.shadowed_controller_probe",
+        source_path=shadowed_path,
+        structural_probes=shadowed_probes,
+    )
+    shadowed_line, shadowed_source_line = next(
+        (index, line)
+        for index, line in enumerate(shadowed.splitlines(), start=1)
+        if "getattr(" in line
+    )
+    shadowed_column = shadowed_source_line.index("getattr") + 1
+    assert shadowed_probes == []
+    assert any(
+        diagnostic.startswith(
+            f"{shadowed_path}:{shadowed_line}:{shadowed_column}:dynamic_target_resolution:"
+        )
+        for diagnostic in shadowed_ambiguity
+    )
+
+
+@pytest.mark.parametrize(
+    "write", ["for Owner in items: pass", "Owner, other = pair", "(Owner := other)", "del Owner"]
+)
+def test_getattr_rebound_receiver_never_confirms_a_structural_probe(write: str) -> None:
+    source = f"""from polisyos.runtime.quality.generation_cycle import GenerationCycleController as Owner
+{write}
+callable(getattr(Owner, "required", None))
+"""
+    probes: list[_StructuralCapabilityProbe] = []
+    _, _, diagnostics = _scan_python_source(
+        source=source,
+        module="synthetic.rebound",
+        source_path="arbitrary.py",
+        structural_probes=probes,
+    )
+    assert not probes
+    assert any(
+        item.startswith("arbitrary.py:3:10:dynamic_target_resolution") for item in diagnostics
+    )
+
+
+def test_alias_and_keyword_mapping_cycles_terminate_with_unresolved_expansion() -> None:
+    source = """from polisyos.runtime.quality.recursive_generation_cycle import RecursiveGenerationCycleController as Seed
+First = Second
+Second = First
+Second = Seed
+kwargs = {"repo_root": root, **next_kwargs}
+next_kwargs = {"model_id": model, **kwargs}
+def build():
+    return First(**kwargs)
+"""
+    constructors, promotion_calls, ambiguous = _scan_python_source(
+        source=source,
+        module="synthetic.alias_and_keyword_cycle",
+        source_path="generated/alias_and_keyword_cycle.py",
+    )
+    assert promotion_calls == ambiguous == ()
+    assert len(constructors) == 1
+    assert constructors[0].target.endswith("RecursiveGenerationCycleController")
+    assert constructors[0].line == 8
+    assert constructors[0].column == 12
+    assert constructors[0].has_unresolved_keyword_expansion
+
+
+def test_same_size_source_change_updates_structural_probe_and_tree_result() -> None:
+    from hashlib import sha256
+
+    first = """from polisyos.runtime.quality.generation_cycle import GenerationCycleController as Owner
+def probe():
+    return callable(getattr(Owner, "_run_retained_native_model_input_use_n5", None))
+"""
+    second = first.replace(
+        "_run_retained_native_model_input_use_n5",
+        "_run_retained_native_model_input_use_n6",
+    )
+    assert len(first.encode()) == len(second.encode())
+    assert sha256(first.encode()).digest() != sha256(second.encode()).digest()
+    first_probes: list[_StructuralCapabilityProbe] = []
+    second_probes: list[_StructuralCapabilityProbe] = []
+    first_result = _scan_python_source(
+        source=first,
+        module="synthetic.same_size",
+        source_path="generated/same_size.py",
+        structural_probes=first_probes,
+    )
+    second_result = _scan_python_tree(
+        tree=ast.parse(second, filename="generated/same_size.py"),
+        module="synthetic.same_size",
+        source_path="generated/same_size.py",
+        structural_probes=second_probes,
+    )
+    assert first_result[:2] == second_result[:2]
+    assert first_probes[0].member == "_run_retained_native_model_input_use_n5"
+    assert second_probes[0].member == "_run_retained_native_model_input_use_n6"
+    assert first_probes != second_probes
+
+
 def test_recursive_constructor_denominator_has_no_unwrapped_n9_call() -> None:
     repo_root = Path(__file__).resolve().parents[4]
     git_paths, filesystem_paths = _production_python_paths(repo_root)
@@ -2271,17 +2779,24 @@ def test_recursive_constructor_denominator_has_no_unwrapped_n9_call() -> None:
     constructors: list[_CallSite] = []
     promotion_calls: list[_CallSite] = []
     ambiguous: list[str] = []
+    structural_probes: list[_StructuralCapabilityProbe] = []
     for relative_path in sorted(git_paths):
         source_path = repo_root / relative_path
         found_constructors, found_ports, found_ambiguous = _scan_python_source(
             source=source_path.read_text(encoding="utf-8"),
             module=_module_name(repo_root, source_path),
             source_path=relative_path,
+            structural_probes=structural_probes,
         )
         constructors.extend(found_constructors)
         promotion_calls.extend(found_ports)
         ambiguous.extend(found_ambiguous)
     _assert_constructor_contract(tuple(constructors), tuple(promotion_calls), tuple(ambiguous))
+    observed_probes = {
+        (probe.source_path, probe.line, probe.column, probe.member, probe.reason)
+        for probe in structural_probes
+    }
+    assert set(_REQUIRED_PROBES) <= observed_probes
 
     # The denominator and alias resolver are themselves falsified, rather than trusted by form.
     sample = next(iter(git_paths))

@@ -802,6 +802,135 @@ class TestEndToEndConnectorFlow:
         assert tracer.names[0] == "fabric.data_plane.ingest"
 
 
+def test_registered_extension_ingests_then_fails_closed_when_route_is_removed(
+    tmp_path: Path,
+) -> None:
+    """Exercise a local typed extension through registration, ingestion, and removal."""
+    from dataclasses import replace
+
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.canon import from_canonical_bytes
+    from polisyos.core.contracts import EvidenceBundle, EvidenceBundleRef
+    from polisyos.fabric.connectors.cache import ResultSerializer
+    from polisyos.fabric.connectors.profiles.models import SourceProfile
+    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+    from polisyos.fabric.connectors.profiles.resolver import resolve_connection_config
+    from polisyos.fabric.connectors.registry import (
+        ConnectorConfigError,
+        ConnectorNotFoundError,
+        ConnectorRegistry,
+    )
+    from polisyos.fabric.ingestion import run_connectors_ingestion
+
+    connector_id = "test.policy_benefit"
+    profile_id = "test_policy_benefit"
+    dataset_id = "test.policy_benefit.households"
+    profile = SourceProfile(
+        profile_id=profile_id,
+        display_name="Local policy benefit fixture",
+        connector_family="test",
+        base_url="memory://policy-benefit",
+    )
+    profiles = SourceProfileRegistry()
+    profiles.register(profile)
+    registered_profile = profiles.get(profile_id)
+    assert registered_profile is not None
+    profile_config = resolve_connection_config(registered_profile)
+    fetch_count = 0
+
+    class LocalPolicyBenefitConnector(MockIntegrationConnector):
+        connector_id: ClassVar[str] = "test.policy_benefit"
+        capabilities: ClassVar[ConnectorCapability] = ConnectorCapability.FULL_FETCH
+        metadata: ClassVar[ConnectorMetadataSpec] = ConnectorMetadataSpec(
+            connector_id="policy_benefit",
+            version="1.0.0",
+            namespace="test",
+            source_name="Local policy benefit fixture",
+            source_organization="PolicyOS integration test",
+            trust_level=TrustLevel.UNVERIFIED,
+            quality_tier=QualityTier.BRONZE,
+            capabilities=ConnectorCapability.FULL_FETCH.value,
+        )
+
+        async def connect(self, config: ConnectionConfig) -> ConnectionHandle:
+            if config.url != profile.base_url:
+                raise ConnectorConfigError(
+                    connector_id=self.connector_id,
+                    reason="profile_endpoint_incompatible",
+                )
+            return ConnectionHandle(connector_id=self.connector_id, config=config)
+
+        async def health_check(self, handle: ConnectionHandle) -> HealthStatus:
+            del handle
+            return HealthStatus(healthy=True, message="local fixture ready")
+
+        async def fetch(
+            self, handle: ConnectionHandle, request: FetchRequest
+        ) -> FetchResult[list[dict]]:
+            nonlocal fetch_count
+            assert handle.config.url == profile.base_url
+            fetch_count += 1
+            return FetchResult(
+                data=_MOCK_DATA,
+                row_count=len(_MOCK_DATA),
+                schema_id=request.dataset_id,
+                schema_version="1.0.0",
+                version=_FIXED_VERSION,
+                fetched_at=datetime(2024, 6, 15, 12, 0, 0, tzinfo=UTC),
+                completeness=1.0,
+                quality_flags=frozenset(),
+            )
+
+    registry = ConnectorRegistry()
+    registered_id = registry.register(LocalPolicyBenefitConnector, config=profile_config)
+    assert registered_id == f"{connector_id}@1.0.0"
+    manifest = {"datasets": [{"connector_id": registered_id, "dataset_id": dataset_id}]}
+    cas_root = tmp_path / ".polisyos"
+
+    def ingest(config: ConnectionConfig) -> EvidenceBundleRef | None:
+        return run_connectors_ingestion(
+            connector_manifest=manifest,
+            cas_root=cas_root,
+            source=profile.profile_id,
+            license_name="MIT",
+            connection_config=config,
+            registry=registry,
+            store_factory=FileSystemCAS,
+        )
+
+    try:
+        evidence_ref = ingest(profile_config)
+        assert evidence_ref is not None
+        assert fetch_count == 1
+        store = FileSystemCAS(cas_root)
+        assert store.verify(evidence_ref).ok
+        evidence = EvidenceBundle.model_validate(
+            from_canonical_bytes(store.get_bytes(evidence_ref))
+        )
+        (payload_ref,) = evidence.sources
+        assert payload_ref.manifest_profile_sha256 and store.verify(payload_ref).ok
+        fetched = ResultSerializer.deserialize(store.get_bytes(payload_ref))
+        assert fetched.schema_id == dataset_id
+        assert fetched.row_count == len(_MOCK_DATA) and fetched.data == _MOCK_DATA
+        assert LocalPolicyBenefitConnector.metadata.trust_level == TrustLevel.UNVERIFIED
+
+        incompatible_config = replace(profile_config, url="memory://incompatible")
+        with pytest.raises(ConnectorConfigError, match="profile_endpoint_incompatible") as refused:
+            ingest(incompatible_config)
+        assert refused.value.connector_id == connector_id
+        assert fetch_count == 1
+
+        assert registry.unregister(registered_id)
+        assert profiles.get(profile_id) == profile
+        with pytest.raises(ConnectorNotFoundError) as removed:
+            ingest(profile_config)
+        assert removed.value.connector_id == registered_id
+        assert fetch_count == 1
+        assert store.verify(evidence_ref).ok
+    finally:
+        asyncio.run(registry.shutdown_async())
+
+
 class TestLintConnectors:
     def test_detects_scientist_import(self, tmp_path: Path) -> None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "tools" / "quality" / "lint"))

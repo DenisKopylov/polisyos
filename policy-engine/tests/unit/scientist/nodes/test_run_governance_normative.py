@@ -13,6 +13,7 @@ from polisyos.ir.analytics.normative_arbitration import (
     NormativeArbitrationResult,
     NormativeAuditStatus,
     NormativeModelCompleteness,
+    NormativeProvenance,
     OptionOutcomeMatrix,
     PolicyOutcome,
     RightsAuditEntry,
@@ -59,7 +60,7 @@ def test_run_governance_marks_needs_revision_when_policy_prefers_baseline(tmp_pa
     assert any(issue["code"] == "NORMATIVE_POLICY_REJECTS_PROPOSAL" for issue in report.issues)
 
 
-def test_run_governance_keeps_warning_only_for_partial_model_when_proposal_selected(
+def test_run_governance_preserves_revision_for_a_partial_proposal(
     tmp_path,
 ) -> None:
     report = _run_governance_with_normative_result(
@@ -70,8 +71,34 @@ def test_run_governance_keeps_warning_only_for_partial_model_when_proposal_selec
         completeness=NormativeModelCompleteness.PARTIAL,
     )
 
-    assert report.verdict == "approve"
+    assert report.verdict == "needs_revision"
     assert any(issue["code"] == "NORMATIVE_MODEL_PARTIAL" for issue in report.issues)
+
+
+def test_a_numeric_ranking_cannot_supply_its_own_evidence(tmp_path) -> None:
+    """A complete comparison can still lack any authority for its scalar inputs."""
+    report = _run_governance_with_normative_result(
+        tmp_path=tmp_path,
+        selected_option=ArbitrationOption.PROPOSAL,
+        rights_status=NormativeAuditStatus.SATISFIED,
+        model_source="declared",
+        completeness=NormativeModelCompleteness.COMPLETE,
+        metrics_ref="sha256:" + "7" * 64,
+    )
+    assert report.verdict == "needs_revision"
+    assert any(issue["code"] == "NORMATIVE_METRIC_BASIS_NOT_ESTABLISHED" for issue in report.issues)
+
+
+def test_a_preferred_option_cannot_erase_a_prior_revision(tmp_path) -> None:
+    report = _run_governance_with_normative_result(
+        tmp_path=tmp_path,
+        selected_option=ArbitrationOption.PROPOSAL,
+        rights_status=NormativeAuditStatus.SATISFIED,
+        model_source="declared",
+        completeness=NormativeModelCompleteness.COMPLETE,
+        prior_revision=True,
+    )
+    assert report.verdict == "needs_revision"
 
 
 def test_run_governance_phase2_blocks_without_six_judge_verdict(tmp_path) -> None:
@@ -88,7 +115,7 @@ def test_run_governance_phase2_blocks_without_six_judge_verdict(tmp_path) -> Non
     assert any(issue["code"] == "GY_PHASE2_GOVERNANCE_TAIL_BLOCKED" for issue in report.issues)
 
 
-def test_run_governance_phase2_accepts_complete_six_judge_tail(tmp_path) -> None:
+def test_complete_six_judge_tail_cannot_authorize_an_unverified_outcome(tmp_path) -> None:
     report = _run_governance_with_normative_result(
         tmp_path=tmp_path,
         selected_option=ArbitrationOption.PROPOSAL,
@@ -109,7 +136,10 @@ def test_run_governance_phase2_accepts_complete_six_judge_tail(tmp_path) -> None
         },
     )
 
-    assert report.verdict == "approve"
+    assert report.verdict == "needs_revision"
+    assert any(
+        issue["code"] == "NORMATIVE_OUTCOME_BASIS_NOT_ESTABLISHED" for issue in report.issues
+    )
     assert not any(issue["code"] == "GY_PHASE2_GOVERNANCE_TAIL_BLOCKED" for issue in report.issues)
 
 
@@ -210,6 +240,8 @@ def _run_governance_with_normative_result(
     require_human_gate: bool = False,
     execution_profile: str | None = None,
     judge_verdict: dict[str, object] | None = None,
+    metrics_ref: str | None = None,
+    prior_revision: bool = False,
 ) -> GovernanceReport:
     store = FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store).bundle_ref
@@ -220,6 +252,7 @@ def _run_governance_with_normative_result(
         _ensure_ir_artifact_store(store),
         NormativeArbitrationResult(
             model_completeness=completeness,
+            provenance=NormativeProvenance(metrics_ref=metrics_ref),
             option_matrix=[
                 OptionOutcomeMatrix(option=ArbitrationOption.BASELINE, binding_values={"a": 0.0}),
                 OptionOutcomeMatrix(option=ArbitrationOption.PROPOSAL, binding_values={"a": 1.0}),
@@ -271,7 +304,8 @@ def _run_governance_with_normative_result(
     )
     if judge_verdict is not None:
         state.params["judge_verdict"] = judge_verdict
-    outcome = RunGovernanceNode().execute(ctx, state)
+    node = RunGovernanceNode(default_verdict="needs_revision" if prior_revision else "approve")
+    outcome = node.execute(ctx, state)
     report_ref = outcome.state.reports_index[REPORT_GOVERNANCE_REPORT_REF]
     payload = from_canonical_bytes(store.get_bytes(report_ref.artifact_id))
     return GovernanceReport.model_validate(payload)

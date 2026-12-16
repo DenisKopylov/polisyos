@@ -135,7 +135,44 @@ _PARTICIPATION_TEXT = (
 )
 
 
-def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("effect", "effect_text", "nearby_text", "other_population"),
+    [
+        pytest.param(_EFFECT, _EFFECT_TEXT, _NEARBY_TEXT, "urban shops", id="retrofit"),
+        pytest.param(
+            CausalEstimate(
+                study_design="randomized assignment",
+                identification="identified_within_study",
+                intervention="50% public transport fare discount",
+                comparison="standard fare",
+                measure="share of residents using public transport monthly",
+                population="1000 Riverton residents",
+                observation_window=_WINDOW,
+                horizon_days=90,
+                denominator=1000,
+                value="6",
+                unit="percentage points",
+                direction="increase",
+                applicability="Riverton pilot",
+            ),
+            "2025 Riverton pilot, randomized 1000 Riverton residents, 50% public transport fare "
+            "discount versus standard fare, share of residents using public transport monthly increased "
+            "by 6 percentage points at 90 days.",
+            "2025 Riverton pilot, randomized 800 visitors, 50% public transport fare discount "
+            "versus standard fare, no change in share of residents using public transport monthly at 90 days.",
+            "visitors",
+            id="transit",
+        ),
+    ],
+)
+def test_native_source_claims_and_current_withdrawal(
+    tmp_path,
+    monkeypatch,
+    effect: CausalEstimate,
+    effect_text: str,
+    nearby_text: str,
+    other_population: str,
+) -> None:
     now = datetime.now(UTC)
     cas_root = tmp_path / "cas"
     store = FileSystemCAS(cas_root)
@@ -297,19 +334,19 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         return candidate_ref, review_ref
 
     factual = produce("census", _FACT_TEXT, "official_statistics", _FACT, _FACT)
-    causal = produce("trial", _EFFECT_TEXT, "peer_reviewed_study", _EFFECT, _EFFECT)
+    causal = produce("trial", effect_text, "peer_reviewed_study", effect, effect)
     law = produce("ordinance", _LAW_TEXT, "statute", _LAW, _LAW)
     participation = produce(
         "hearing", _PARTICIPATION_TEXT, "participation_record", _PARTICIPATION, _PARTICIPATION
     )
     adjacent = produce(
         "nearby-study",
-        _NEARBY_TEXT,
+        nearby_text,
         "peer_reviewed_study",
-        _EFFECT,
-        _EFFECT.model_copy(
+        effect,
+        effect.model_copy(
             update={
-                "population": "urban shops",
+                "population": other_population,
                 "denominator": 800,
                 "value": "0",
                 "direction": "none",
@@ -426,13 +463,13 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         applicability="municipal census",
     )
     trial = SourceClaimTarget(
-        group="rural homes",
+        group=effect.population,
         as_of=as_of,
-        measure="adoption",
-        applicability="winter protocol",
+        measure=effect.measure,
+        applicability=effect.applicability,
         horizon_days=90,
-        intervention="retrofit",
-        comparison="wait-list",
+        intervention=effect.intervention,
+        comparison=effect.comparison,
     )
     ordinance = SourceClaimTarget(
         group="міські домогосподарства",
@@ -442,6 +479,16 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
     )
     assert result(factual, census).denominator == 200
     assert result(causal, trial).value == "6"
+    # A candidate with exact source bytes and no appointed review has no usable effect.
+    unreviewed_effect = read((causal[0], None))
+    assert unreviewed_effect.support_status is ClaimSupportStatus.NOT_EVALUABLE
+    assert result((causal[0], None), trial) is None
+    wrong_group = trial.model_copy(update={"group": other_population})
+    wrong_date = trial.model_copy(update={"as_of": date(2026, 1, 1)})
+    other_group_result = result(causal, wrong_group)
+    expired_result = result(causal, wrong_date)
+    assert other_group_result is None
+    assert expired_result is None
     assert result(causal, trial.model_copy(update={"horizon_days": 180})) is None
     assert result(causal, trial.model_copy(update={"intervention": "replacement"})) is None
     assert result(adjacent, trial) is None
@@ -551,7 +598,9 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         assert client.get(prefix).status_code in {401, 403}
         before = client.get(f"{prefix}/trial", headers=headers)
         assert before.status_code == 200, before.text
-        assert before.json()["scoped_result"]["value"] == "6"
+        before_body = before.json()
+        assert before_body["scoped_result"]["value"] == "6"
+        assert before_body["scoped_result"] == effect.model_dump(mode="json")
         assert before.headers["cache-control"] == "no-store"
 
         source_candidate_ref, source_review_ref = causal
@@ -581,7 +630,7 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
             unavailable_claim = read((source_candidate_ref, source_review_ref))
             assert unavailable_claim.support_status is ClaimSupportStatus.NOT_EVALUABLE
             assert "source_claim_current_source_unavailable" in unavailable_claim.blocked_reasons
-            assert _EFFECT_TEXT not in unavailable_claim.text
+            assert effect_text not in unavailable_claim.text
             unavailable_scoped_result = result((source_candidate_ref, source_review_ref), trial)
             assert unavailable_scoped_result is None
             unavailable_response = client.get(f"{prefix}/trial", headers=headers)
@@ -589,10 +638,8 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
             unavailable_body = unavailable_response.json()
             assert unavailable_body["claim"]["support_status"] == "not_evaluable"
             assert unavailable_body["scoped_result"] is None
-            assert (
-                unavailable_body["historical_ledger_ref"] == before.json()["historical_ledger_ref"]
-            )
-            assert _EFFECT_TEXT not in unavailable_response.text
+            assert unavailable_body["historical_ledger_ref"] == before_body["historical_ledger_ref"]
+            assert effect_text not in unavailable_response.text
             assert reopened.get_bytes(source_candidate_ref) == issued_candidate_bytes
             assert reopened.get_bytes(source_review_ref) == issued_review_bytes
             assert source_candidate.source_request.purpose == "bounded-research"
@@ -612,15 +659,15 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
             raw_source_path.write_bytes(original_raw_source_bytes)
             restored_claim = read((source_candidate_ref, source_review_ref))
             assert restored_claim.support_status is ClaimSupportStatus.SUPPORTED
-            assert restored_claim.text == _EFFECT_TEXT
+            assert restored_claim.text == effect_text
             restored_scoped_result = result((source_candidate_ref, source_review_ref), trial)
-            assert restored_scoped_result == _EFFECT
+            assert restored_scoped_result == effect
             restored_response = client.get(f"{prefix}/trial", headers=headers)
             assert restored_response.status_code == 200, restored_response.text
             restored_body = restored_response.json()
             assert restored_body["claim"]["support_status"] == "supported"
             assert restored_body["scoped_result"]["value"] == "6"
-            assert restored_body["historical_ledger_ref"] == before.json()["historical_ledger_ref"]
+            assert restored_body["historical_ledger_ref"] == before_body["historical_ledger_ref"]
             assert reopened.get_bytes(raw_source_ref) == original_raw_source_bytes
 
         legal_http = client.get(f"{prefix}/ordinance", headers=headers)
@@ -628,8 +675,9 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
         assert legal_http.json()["scoped_result"]["excluded_group"] == _LAW.excluded_group
         mismatched_http = client.get(f"{prefix}/nearby-study", headers=headers)
         assert mismatched_http.status_code == 200, mismatched_http.text
-        assert mismatched_http.json()["claim"]["support_status"] == "refuted"
-        assert mismatched_http.json()["scoped_result"] is None
+        mismatched_body = mismatched_http.json()
+        assert mismatched_body["claim"]["support_status"] == "refuted"
+        assert mismatched_body["scoped_result"] is None
         other_reader = client.get(
             f"{prefix}/trial",
             headers={**headers, "Authorization": f"Bearer {second_bearer}"},
@@ -654,13 +702,14 @@ def test_native_source_claims_and_current_withdrawal(tmp_path, monkeypatch):
             race.setattr(source_claim_routes, "hold_source_recipient", revoke_before_response)
             withheld = client.get(f"{prefix}/trial", headers=headers)
             assert withheld.status_code == 403, withheld.text
-            assert _EFFECT_TEXT not in withheld.text
+            assert effect_text not in withheld.text
         after = client.get(f"{prefix}/trial", headers=headers)
         assert after.status_code == 200, after.text
-        assert after.json()["claim"]["support_status"] == "not_evaluable"
-        assert after.json()["scoped_result"] is None
-        assert after.json()["historical_ledger_ref"] == before.json()["historical_ledger_ref"]
-        assert _EFFECT_TEXT not in after.text
+        after_body = after.json()
+        assert after_body["claim"]["support_status"] == "not_evaluable"
+        assert after_body["scoped_result"] is None
+        assert after_body["historical_ledger_ref"] == before_body["historical_ledger_ref"]
+        assert effect_text not in after.text
         independent_http = client.get(f"{prefix}/census", headers=headers)
         assert independent_http.status_code == 200, independent_http.text
         assert independent_http.json()["scoped_result"]["denominator"] == 200

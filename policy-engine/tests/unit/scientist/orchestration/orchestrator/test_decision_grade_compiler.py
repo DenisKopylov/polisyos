@@ -320,9 +320,18 @@ def test_public_summary_uses_owner_claim_over_unbound_candidate_text(owner_text:
         "claim_public",
         publishability=ClaimPublishability.PUBLISHABLE,
     ).model_copy(update={"text": owner_text})
+    internal_claim = ClaimRecord(
+        claim_id="claim_internal",
+        run_id="run_compiler",
+        claim_type=ClaimType.FACTUAL,
+        text="Internal working estimate.",
+        support_status=ClaimSupportStatus.SUPPORTED,
+        publishability=ClaimPublishability.INTERNAL_ONLY,
+        readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+    )
     ledger = AppendOnlyClaimLedger(
         run_id="run_compiler",
-        current_claims=[owner_claim],
+        current_claims=[owner_claim, internal_claim],
     )
     claim_owner, owner_key = _stable_owner(ledger, claims_ref)
     candidate_summary = "Candidate-only N5 government.balance is 602.5."
@@ -346,6 +355,11 @@ def test_public_summary_uses_owner_claim_over_unbound_candidate_text(owner_text:
     public = exports[OutputAudience.PUBLIC]
     expert = exports[OutputAudience.EXPERT]
     assert public.payload["summary"] == owner_claim.text
+    assert public.payload["claim_ledger_summary"]["publishability_counts"] == {
+        "internal_only": 1,
+        "publishable": 1,
+    }
+    assert internal_claim.text not in str(public.payload)
     assert public.payload["summary"] != candidate_summary
     assert public.payload["approved_claims"] == [
         {
@@ -362,7 +376,7 @@ def test_public_summary_uses_owner_claim_over_unbound_candidate_text(owner_text:
         claims_ref.artifact_id
     )
     assert public.payload["limits"]["claim_currentness"] == "current"
-    assert public.payload["limits"]["claim_count"] == 1
+    assert public.payload["limits"]["claim_count"] == 2
     assert public.payload["limits"]["publication_ready"] is True
     assert expert.payload["uncertainty"] == {
         "limits": ["expert caller uncertainty remains available"]
@@ -403,6 +417,7 @@ def test_public_summary_withholds_free_text_when_claim_currentness_is_unestablis
         "Public claim summary withheld while Claim Ledger currentness is not established."
     )
     assert export.payload["limits"]["claim_currentness"] == "not_established"
+    assert export.payload["limits"]["publication_ready"] is False
     assert export.payload["approved_claims"] == []
 
 
@@ -435,7 +450,40 @@ def test_public_summary_withholds_caller_text_when_owner_has_only_a_draft() -> N
     assert export.payload["approved_claims"] == []
     assert export.payload["limits"]["claim_currentness"] == "current"
     assert export.payload["limits"]["claim_count"] == 1
+    assert export.payload["limits"]["publication_ready"] is False
     assert export.omissions
+
+
+def test_publication_readiness_rejects_a_claim_with_unresolved_source() -> None:
+    claims_ref = _ref("claims", kind="scientist.claim_ledger_v2")
+    dag_ref = _ref("dag", kind="scientist.research_dag")
+    missing_source = ClaimRecord(
+        claim_id="claim_missing_source",
+        run_id="run_compiler",
+        claim_type=ClaimType.CAUSAL,
+        text="The policy increased use.",
+        support_status=ClaimSupportStatus.NOT_EVALUABLE,
+        publishability=ClaimPublishability.REVIEW_REQUIRED,
+        readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+        blocked_reasons=["claim_evidence_not_resolved"],
+    )
+    ledger = AppendOnlyClaimLedger(
+        run_id="run_compiler",
+        current_claims=[missing_source],
+    )
+    claim_owner, owner_key = _stable_owner(ledger, claims_ref)
+    export = compile_decision_grade_export(
+        run_id="run_compiler",
+        audience=OutputAudience.PUBLIC,
+        research_dag_ref=dag_ref,
+        claim_owner=claim_owner,
+        claim_owner_key=owner_key,
+        research_dag=_dag(),
+    )
+
+    assert export.payload["claim_ledger_summary"]["publishability_counts"]["review_required"] == 1
+    assert export.payload["claim_ledger_summary"]["publication_ready"] is False
+    assert export.payload["approved_claims"] == []
 
 
 def test_public_summary_withholds_caller_text_when_owner_has_no_claims() -> None:
@@ -457,6 +505,8 @@ def test_public_summary_withholds_caller_text_when_owner_has_no_claims() -> None
     assert export.payload["summary"] == (
         "Public claim summary withheld because no owner-qualified public claims are available."
     )
+    assert export.payload["claim_ledger_summary"]["publication_ready"] is False
+    assert export.payload["limits"]["publication_ready"] is False
     assert export.payload["approved_claims"] == []
     assert export.payload["limits"]["claim_currentness"] == "current"
     assert export.payload["limits"]["claim_count"] == 0

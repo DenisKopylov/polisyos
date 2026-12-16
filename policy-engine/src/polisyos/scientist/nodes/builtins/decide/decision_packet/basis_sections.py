@@ -320,7 +320,7 @@ def _load_normative_arbitration(
     try:
         return load_normative_arbitration_result(
             _ensure_ir_artifact_store(ctx.store),
-            NormativeArbitrationResultRef(artifact_id=ref.artifact_id),
+            NormativeArbitrationResultRef.model_validate(ref.model_dump(mode="json")),
         )
     except _DECISION_PACKET_LOAD_ERRORS as exc:
         logger.debug(

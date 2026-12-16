@@ -67,7 +67,7 @@ def _packet_request() -> _DecisionPacketBuildRequest:
 
 def _context_and_state(store, ref=None):
     run_id = "governance-owner-admission"
-    registry_bundle = build_default_registry_bundle(store).bundle_ref
+    registry_bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
     ctx = ExecutionContext(
         store=store,
         run=RunContext.start(store=store, registry_bundle=registry_bundle, run_id=run_id),
@@ -80,32 +80,104 @@ def _context_and_state(store, ref=None):
     return ctx, state
 
 
-def test_all_governance_consumers_accept_the_owner_profile(
+def _execute_current_governance_and_packet(ctx, state):
+    """Run the registered producer and recover the packet's exact input state."""
+    from dataclasses import replace
+
+    from polisyos.scientist.nodes.builtins.governance.run_governance import RunGovernanceNode
+    from polisyos.scientist.orchestration.engine.context import (
+        _EngineInvocationBinding,
+        _load_engine_owned_invocation_input_state,
+    )
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+    from polisyos.scientist.orchestration.workflows.policy_design import (
+        policy_design_workflow_spec,
+    )
+
+    registry = NodeRegistry()
+    registry.register(RunGovernanceNode())
+    registry.register(BuildDecisionPacketNode())
+    selected = policy_design_workflow_spec()
+    invocations = {item.alias: item for item in selected.nodes}
+    workflow = selected.model_copy(
+        update={
+            "nodes": [
+                invocations["run_governance"].model_copy(update={"depends_on": []}),
+                invocations["build_decision_packet"].model_copy(
+                    update={"depends_on": ["run_governance"]}
+                ),
+            ],
+            "required_binds": ["run_id"],
+        }
+    )
+    result = WorkflowExecutor(ctx, registry).execute(workflow, state)
+    assert [(node.alias, node.status) for node in result.report.nodes] == [
+        ("run_governance", "ok"),
+        ("build_decision_packet", "ok"),
+    ]
+    assert ARTIFACT_DECISION_PACKET_REF in result.state.artifacts_index
+
+    packet_attempt = next(
+        item
+        for item in ctx.run.read_runtime_invocation_attempts()
+        if item.basis.node_alias == "build_decision_packet"
+    )
+    packet_input_ctx = replace(
+        ctx,
+        _engine_invocation=_EngineInvocationBinding(
+            run_id=packet_attempt.basis.run_id,
+            attempt_id=packet_attempt.basis.attempt_id,
+            basis_ref=packet_attempt.basis_ref,
+            require_successful_completion=True,
+        ),
+    )
+    packet_input_state = _load_engine_owned_invocation_input_state(packet_input_ctx, result.state)
+    assert packet_input_state is not None
+    return result, packet_input_state
+
+
+def test_all_governance_consumers_accept_the_current_owner_profile(
     cas_store,
 ) -> None:
-    """The producer's versioned schema reaches each current governance reader."""
-    ref = _put_governance_report(cas_store)
-    execution_context, state = _context_and_state(cas_store, ref)
-
-    expected = GovernanceReport(**_REPORT_PAYLOAD)
-    assert _load_governance_report_impl(execution_context, state) == expected
-    assert _load_governance_report_from_ref_impl(execution_context, ref) == GovernanceReport(
-        **_REPORT_PAYLOAD
+    """The selected producer's bound report is admitted at its exact consumer input."""
+    execution_context, initial_state = _context_and_state(cas_store)
+    workflow_result, current_state = _execute_current_governance_and_packet(
+        execution_context, initial_state
     )
-    assert _load_governance_report(execution_context, state) == expected
-    assert _load_governance_report_from_ref(execution_context, ref) == GovernanceReport(
-        **_REPORT_PAYLOAD
-    )
+    ref = current_state.reports_index[REPORT_GOVERNANCE_REPORT_REF]
+    assert ref.manifest_profile_sha256 is not None
 
-    packet, packet_report = __build_packet_payload__(execution_context, state, _packet_request())
+    from polisyos.scientist.governance.report_currentness import resolve_current_governance_report
+
+    admission = resolve_current_governance_report(execution_context, current_state, ref)
+    assert admission.status == "current", admission.reason_code
+    expected = load_governance_report_artifact(cas_store, ref)
+    assert expected.schema_version == "2.0"
+    assert expected.invocation_binding is not None
+    assert _load_governance_report_impl(execution_context, current_state) == expected
+    assert _load_governance_report_from_ref_impl(execution_context, ref) == expected
+    assert _load_governance_report(execution_context, current_state) == expected
+    assert _load_governance_report_from_ref(execution_context, current_state, ref) == expected
+
+    packet, packet_report = __build_packet_payload__(
+        execution_context, current_state, _packet_request()
+    )
     assert packet_report == expected
     assert packet["governance"]["verdict"] == "approve"
-    assert packet["governance"]["issues"] == []
-    assert packet["governance"]["links"]["claims_ref"] is None
+    assert packet["governance"]["currentness"] == "current"
+    assert packet["governance"]["issues"] == expected.issues
+    assert "NORMATIVE_RESULT_MISSING" in {issue["code"] for issue in expected.issues}
+    assert packet["governance"]["links"] == expected.links.model_dump(mode="json")
 
-    evaluator = RunEvaluatorNode().execute(execution_context, state)
+    evaluator = RunEvaluatorNode().execute(execution_context, current_state)
     assert not any(
-        event.code == "EVALUATOR_GOVERNANCE_REPORT_INVALID" for event in evaluator.events
+        event.code
+        in {
+            "EVALUATOR_GOVERNANCE_REPORT_INVALID",
+            "EVALUATOR_GOVERNANCE_REPORT_NOT_CURRENT",
+        }
+        for event in evaluator.events
     )
     assert evaluator.state.params["evaluator_verdict"] == "APPROVE"
     evaluator_ref = evaluator.state.evaluator_report_ref
@@ -113,6 +185,7 @@ def test_all_governance_consumers_accept_the_owner_profile(
     assert cas_store.get_manifest(evaluator_ref).inputs == [
         input_ref_from_artifact_ref(ref, role="governance_report")
     ]
+    assert ARTIFACT_DECISION_PACKET_REF in workflow_result.state.artifacts_index
 
 
 def test_governance_reader_preserves_existing_profileless_owner_manifest(cas_store) -> None:
@@ -127,9 +200,14 @@ def test_governance_reader_preserves_existing_profileless_owner_manifest(cas_sto
     )
 
     assert legacy_ref.manifest_profile_sha256 is None
-    assert load_governance_report_artifact(cas_store, legacy_ref) == GovernanceReport(
-        **_REPORT_PAYLOAD
-    )
+    expected = GovernanceReport(**_REPORT_PAYLOAD)
+    assert load_governance_report_artifact(cas_store, legacy_ref) == expected
+
+    execution_context, state = _context_and_state(cas_store, legacy_ref)
+    assert _load_governance_report_from_ref_impl(execution_context, legacy_ref) == expected
+    assert _load_governance_report_impl(execution_context, state) is None
+    assert _load_governance_report(execution_context, state) is None
+    assert _load_governance_report_from_ref(execution_context, state, legacy_ref) is None
 
 
 def test_all_governance_consumers_reject_same_bytes_under_foreign_schema(
@@ -142,26 +220,23 @@ def test_all_governance_consumers_reject_same_bytes_under_foreign_schema(
     )
     execution_context, state = _context_and_state(cas_store, foreign_ref)
 
-    direct_readers = (
-        lambda: _load_governance_report_impl(execution_context, state),
-        lambda: _load_governance_report_from_ref_impl(execution_context, foreign_ref),
-        lambda: _load_governance_report(execution_context, state),
-        lambda: _load_governance_report_from_ref(execution_context, foreign_ref),
-    )
-    for reader in direct_readers:
-        with pytest.raises(ValueError):
-            reader()
+    with pytest.raises(ValueError):
+        _load_governance_report_from_ref_impl(execution_context, foreign_ref)
+
+    assert _load_governance_report_impl(execution_context, state) is None
+    assert _load_governance_report(execution_context, state) is None
+    assert _load_governance_report_from_ref(execution_context, state, foreign_ref) is None
 
     packet, packet_report = __build_packet_payload__(execution_context, state, _packet_request())
     assert isinstance(packet_report, _GovernanceReportIntakeRefusal)
-    assert packet_report.reason_code == "canon_profile_owned_artifact_schema_mismatch"
+    assert packet_report.reason_code == "governance_report_owner_profile_invalid"
+    assert packet_report.artifact_ref == str(foreign_ref.artifact_id)
     assert packet["governance"] is None
-    assert any(
-        item["reason"] == "governance_report_load_failed" for item in packet["degraded_paths"]
-    )
 
     evaluator = RunEvaluatorNode().execute(execution_context, state)
-    assert any(event.code == "EVALUATOR_GOVERNANCE_REPORT_INVALID" for event in evaluator.events)
+    assert any(
+        event.code == "EVALUATOR_GOVERNANCE_REPORT_NOT_CURRENT" for event in evaluator.events
+    )
     assert evaluator.state.params["evaluator_verdict"] != "APPROVE"
 
 

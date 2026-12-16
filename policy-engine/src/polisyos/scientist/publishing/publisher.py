@@ -22,6 +22,7 @@ from polisyos.core.canon import CanonSpec
 from polisyos.scientist.evidence.claims.export import (
     ClaimExportAudience,
     ClaimLedgerExport,
+    _claim_publication_ready,
 )
 from polisyos.scientist.evidence.claims.head_index import (
     ClaimLedgerCurrentHeadProjection,
@@ -640,11 +641,14 @@ def _claim_summary_from_export(export: ClaimLedgerExport) -> dict[str, Any]:
         "publishability_counts": publishability_counts,
         "blocked_claim_ids": list(export.blocked_claim_ids),
         "review_required_claim_ids": review_required,
-        "publication_ready": (
-            not export.blocked_claim_ids
-            and not review_required
-            and not export.metadata.get("lifecycle_limited_claim_ids")
-            and export.metadata.get("claim_currentness") == "current"
+        "publication_ready": _claim_publication_ready(
+            publishability_counts,
+            blocked_claim_ids=export.blocked_claim_ids,
+            review_required_claim_ids=review_required,
+            has_lifecycle_limitations=bool(export.metadata.get("lifecycle_limited_claim_ids")),
+            claim_currentness=export.metadata.get("claim_currentness"),
+            claim_bridge_pending=export.metadata.get("claim_bridge_pending"),
+            require_current_head=True,
         ),
         "claim_currentness": export.metadata.get("claim_currentness"),
         "claim_bridge_pending": bool(export.metadata.get("claim_bridge_pending")),

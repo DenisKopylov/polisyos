@@ -410,6 +410,13 @@ def _preserve_model_runtime_slots(
     for name in ("__pydantic_extra__", "__pydantic_private__"):
         runtime_state = object.__getattribute__(source, name)
         if runtime_state is None:
+            # RootModel supplies these defaults on the class. Writing them
+            # again creates non-field entries in the identifier's __dict__.
+            if (
+                RootModel in type.__getattribute__(type(target), "__mro__")
+                and object.__getattribute__(target, name) is None
+            ):
+                continue
             projected_state = None
         elif type(runtime_state) is dict and dict.__len__(runtime_state) == 0:
             projected_state = _MISSING if memo is None else memo.get(id(runtime_state), _MISSING)

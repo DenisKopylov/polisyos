@@ -23,6 +23,7 @@ from polisyos.scientist.evidence.claims.models import (
     ClaimSupportStatus,
     ClaimType,
 )
+from polisyos.scientist.evidence.claims.readiness import normalize_claim_readiness
 from polisyos.scientist.methods.search.readiness import DecisionReadiness
 
 
@@ -135,6 +136,41 @@ def test_machine_export_includes_bounded_retention_window() -> None:
         "included_event_ids": ["event_reviewed"],
         "omitted_event_ids": ["event_created"],
     }
+
+
+def test_packet_summary_requires_publishable_claims_without_missing_sources() -> None:
+    internal = _claim(
+        "claim_internal",
+        publishability=ClaimPublishability.INTERNAL_ONLY,
+    )
+    publishable = _claim(
+        "claim_publishable",
+        publishability=ClaimPublishability.PUBLISHABLE,
+    )
+    unresolved_source = normalize_claim_readiness(
+        ClaimRecord(
+            claim_id="claim_unresolved_source",
+            run_id="run_export",
+            claim_type=ClaimType.CAUSAL,
+            text="The policy increased use.",
+            support_status=ClaimSupportStatus.NOT_EVALUABLE,
+            publishability=ClaimPublishability.DRAFT,
+            readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+        )
+    )
+
+    internal_only = _claim_ledger_summary(ClaimLedger(run_id="run_export", claims=[internal]))
+    mixed = _claim_ledger_summary(ClaimLedger(run_id="run_export", claims=[internal, publishable]))
+    source_unresolved = _claim_ledger_summary(
+        ClaimLedger(run_id="run_export", claims=[publishable, unresolved_source])
+    )
+
+    assert internal_only["publication_ready"] is False
+    assert mixed["publication_ready"] is True
+    assert mixed["publishability_counts"]["internal_only"] == 1
+    assert mixed["publishability_counts"]["publishable"] == 1
+    assert source_unresolved["publication_ready"] is False
+    assert source_unresolved["review_required_claim_ids"] == ["claim_unresolved_source"]
 
 
 def test_packet_summaries_include_blocked_claims_and_lifecycle_status() -> None:

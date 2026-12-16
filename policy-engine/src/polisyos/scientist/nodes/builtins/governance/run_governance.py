@@ -31,6 +31,7 @@ from polisyos.core.governance.profiles import ValidationProfile
 from polisyos.ir.analytics.normative_arbitration import (
     ArbitrationOption,
     NormativeArbitrationResult,
+    NormativeModelCompleteness,
     load_normative_arbitration_result,
 )
 from polisyos.ir.governance.gate import (
@@ -655,75 +656,47 @@ def _apply_governance_check_outcomes(
             verdict = "human_gate"
     if governance_issues:
         issues.extend([_issue_to_payload(issue) for issue in governance_issues])
-    return _resolve_governance_verdict(
-        ctx=ctx,
-        state=state,
-        governance_issues=governance_issues,
-        verdict=verdict,
-        events=events,
-    )
-
-
-def _resolve_governance_verdict(
-    *,
-    ctx: ExecutionContext,
-    state: ExperimentState,
-    governance_issues: list[ComplianceIssue],
-    verdict: str,
-    events: list[NodeEvent],
-) -> str:
-    if governance_issues:
-        blocker_count = sum(
-            1 for issue in governance_issues if issue.severity == IssueSeverity.BLOCKER
-        )
-        normative_result = _load_normative_arbitration_result(ctx, state)
-        if verdict not in {"human_gate", "reject"}:
-            if blocker_count > 0:
-                verdict = "reject"
-                events.append(
-                    NodeEvent(
-                        level="warn",
-                        message=(
-                            f"Governance checks blocked decision ({blocker_count} blocker(s))"
-                        ),
-                    )
-                )
-            elif normative_result is not None:
-                verdict = _apply_normative_verdict(normative_result, verdict, events)
-    else:
-        normative_result = _load_normative_arbitration_result(ctx, state)
-        verdict = _apply_normative_verdict(normative_result, verdict, events)
-
-    if governance_issues:
-        blocker_count = sum(
-            1 for issue in governance_issues if issue.severity == IssueSeverity.BLOCKER
-        )
-        if blocker_count > 0 and verdict != "human_gate":
-            verdict = "reject"
-    return verdict
-
-
-def _apply_normative_verdict(
-    normative_result: NormativeArbitrationResult | None,
-    verdict: str,
-    events: list[NodeEvent],
-) -> str:
-    if verdict in {"human_gate", "reject"} or normative_result is None:
+    if verdict in {"human_gate", "reject"}:
         return verdict
-    if _normative_selects_revision(normative_result):
-        verdict = "needs_revision"
+    blocker_count = sum(issue.severity == IssueSeverity.BLOCKER for issue in governance_issues)
+    if blocker_count:
         events.append(
             NodeEvent(
                 level="warn",
-                message=(
-                    "Normative arbitration requires revision "
-                    f"({normative_result.selected_option.value})"
-                ),
+                message=f"Governance checks blocked decision ({blocker_count} blocker(s))",
             )
         )
-    elif normative_result.selected_option == ArbitrationOption.PROPOSAL:
-        verdict = "approve"
-    return verdict
+        return "reject"
+    if ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF not in state.artifacts_index:
+        return verdict
+
+    # A ranking may require revision. It cannot lift an existing restriction.
+    result = _load_normative_arbitration_result(ctx, state)
+    if result is None:
+        code = "NORMATIVE_SELECTION_NOT_ESTABLISHED"
+        reason = "Resolve the exact selected normative result before relying on the ranking."
+    elif _normative_selects_revision(result):
+        code = "NORMATIVE_REVISION_REQUIRED"
+        reason = f"Normative arbitration requires revision ({result.selected_option.value})."
+    elif result.model_completeness != NormativeModelCompleteness.COMPLETE:
+        code = "NORMATIVE_COMPARISON_INCOMPLETE"
+        reason = "Resolve the missing normative inputs and audit constraints before approval."
+    elif result.provenance.metrics_ref is not None or ARTIFACT_METRICS_REF in state.artifacts_index:
+        # Metrics contains values and notes. Neither the comparison nor its
+        # mathematical replay verifies the observations for this scope and time.
+        code = "NORMATIVE_METRIC_BASIS_NOT_ESTABLISHED"
+        reason = "Verify the metric source, population and period against the selected model."
+    else:
+        # Distributional results and synthesized stakeholder directions can
+        # also yield a complete proposal. No outcome-scope verifier is wired
+        # here, so an absent Metrics ref cannot authorize those rankings.
+        code = "NORMATIVE_OUTCOME_BASIS_NOT_ESTABLISHED"
+        reason = "Verify the outcome source, population and period against the selected model."
+    issues.append(
+        {"pass_id": "normative_arbitration", "code": code, "severity": "warning", "message": reason}
+    )
+    events.append(NodeEvent(level="warn", code=code, message=reason))
+    return "needs_revision"
 
 
 def _apply_claim_projection(
@@ -998,7 +971,7 @@ def _load_normative_arbitration_result(
     try:
         return load_normative_arbitration_result(
             _ensure_ir_artifact_store(ctx.store),
-            NormativeArbitrationResultRef(artifact_id=ref.artifact_id),
+            NormativeArbitrationResultRef.model_validate(ref.model_dump(mode="json")),
         )
     except _GOVERNANCE_HELPER_ERRORS as exc:
         emit_degraded_path(

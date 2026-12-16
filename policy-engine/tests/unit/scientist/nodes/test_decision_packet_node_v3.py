@@ -249,6 +249,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from polisyos.scientist.orchestration.orchestrator.decision_card import DecisionCard, Verdict
 from polisyos.scientist.validation.policy_verified.models import (
     VerifiedPolicyReport,
     persist_verified_policy_report,
@@ -1069,8 +1070,10 @@ def test_build_decision_packet_surfaces_legal_links_and_contract_warnings(tmp_pa
     assert payload["analysis_limits"]["missing_runtime_mechanism_support"] is True
 
 
+@pytest.mark.parametrize("wrong_view", [False, True])
 def test_build_decision_packet_includes_tradeoff_certificate_and_normative_validity(
     tmp_path,
+    wrong_view: bool,
 ) -> None:
     store = FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
@@ -1164,6 +1167,21 @@ def test_build_decision_packet_includes_tradeoff_certificate_and_normative_valid
         ),
     )
 
+    if wrong_view:
+        # Keep valid bytes and the default owner view; only the selected profile is wrong.
+        selected = store.put_bytes(
+            store.get_bytes(normative_ref),
+            PutOptions(
+                kind=normative_ref.kind,
+                media_type=normative_ref.media_type,
+                schema=SchemaInfo(name="ir.normative_arbitration_result", version="99.0"),
+            ),
+            return_selected_profile=True,
+        )
+        assert str(selected.artifact_id) == str(normative_ref.artifact_id)
+        assert selected.manifest_profile_sha256 != normative_ref.manifest_profile_sha256
+        normative_ref = selected
+
     state = ExperimentState(
         run_id="R_packet_normative",
         inputs={
@@ -1183,6 +1201,24 @@ def test_build_decision_packet_includes_tradeoff_certificate_and_normative_valid
     assert payload["artifacts"]["normative_arbitration_result_ref"] == str(
         normative_ref.artifact_id
     )
+    assert payload["governance"]["verdict"] == "needs_revision"
+    card = DecisionCard.from_packet(payload)
+    assert card.verdict is Verdict.REVIEW
+    assert card.decision_can_authorize_action is False
+    assert card.decision_next_step and card.decision_next_step in card.render_markdown()
+    assert (
+        DecisionCard.from_packet({**payload, "feedback": {"verdict": "approve"}}).verdict
+        is Verdict.REVIEW
+    )
+    issues = {issue["code"] for issue in payload["governance"]["issues"]}
+    if wrong_view:
+        assert "NORMATIVE_SELECTION_NOT_ESTABLISHED" in issues
+        assert "NORMATIVE_SELECTION_NOT_ESTABLISHED" in card.render_markdown()
+        assert payload["tradeoff_certificate"] is None
+        assert payload["diagnostics_summary"]["has_normative_arbitration"] is False
+        return
+    assert "NORMATIVE_COMPARISON_INCOMPLETE" in issues
+    assert "NORMATIVE_COMPARISON_INCOMPLETE" in card.render_markdown()
     assert payload["tradeoff_certificate"]["selected_policy"] == "weighted_welfare"
     assert payload["diagnostics_summary"]["normative_model_completeness"] == "partial"
     assert payload["diagnostics_summary"]["normative_residual_dissent_count"] == 1

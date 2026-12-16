@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from polisyos.scientist.evidence.claims.export import _claim_publication_ready
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
     ClaimPublishability,
@@ -162,14 +163,19 @@ def summarize_ledger_readiness(ledger: ClaimLedger) -> dict[str, object]:
         for claim in ledger.claims
         if claim.publishability is ClaimPublishability.REVIEW_REQUIRED
     ]
+    publishability_counts = ledger_publishability_counts(ledger)
     return {
         "schema_version": ledger.schema_version,
         "run_id": ledger.run_id,
         "claim_count": len(ledger.claims),
-        "publishability_counts": ledger_publishability_counts(ledger),
+        "publishability_counts": publishability_counts,
         "blocked_claim_ids": blocked,
         "review_required_claim_ids": review_required,
-        "publication_ready": not blocked and not review_required,
+        "publication_ready": _claim_publication_ready(
+            publishability_counts,
+            blocked_claim_ids=blocked,
+            review_required_claim_ids=review_required,
+        ),
     }
 
 

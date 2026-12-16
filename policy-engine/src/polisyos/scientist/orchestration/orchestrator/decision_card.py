@@ -174,10 +174,19 @@ class DecisionCard:
         generated_at = _parse_datetime(_read(packet, "generated_at", None))
 
         feedback = _read(packet, "feedback", None)
+        governance = _read(packet, "governance", None)
         if not isinstance(feedback, dict):
-            feedback = _read(packet, "governance", {})
+            feedback = governance
         verdict = _extract_verdict(feedback)
+        if isinstance(governance, dict):
+            current = _extract_verdict(governance)
+            if current == Verdict.REJECT or verdict == Verdict.APPROVE:
+                verdict = current
+                feedback = governance
         issues = _extract_issues_summary(feedback)
+        review_codes = _normative_review_codes(governance)
+        if review_codes and verdict == Verdict.APPROVE:
+            verdict = Verdict.REVIEW
         confidence = Confidence.from_blocker_count(issues.blocker_count, issues.warning_count)
 
         simulation_results = _read(packet, "simulation_results", None)
@@ -209,6 +218,13 @@ class DecisionCard:
             key_metrics=key_metrics,
             diagnostic_badges=diagnostic_badges,
             issues=issues,
+            decision_warnings=review_codes,
+            decision_next_step=(
+                "Check the selected model, source population, observation period and hard constraints."
+                if review_codes
+                else None
+            ),
+            decision_can_authorize_action=False if review_codes else None,
             distributional=distributional,
             total_duration_ms=total_duration_ms,
             generated_at=generated_at,
@@ -388,6 +404,14 @@ class DecisionCard:
                 "This card reports the internal assessment of this export. "
                 "It does not grant institutional authority or permission to act, execute, or publish."
             )
+            lines.append("")
+
+        elif self.decision_warnings and self.decision_next_step:
+            lines.append("## Normative review")
+            lines.append("")
+            lines.append(", ".join(self.decision_warnings))
+            lines.append(self.decision_next_step)
+            lines.append("The candidate comparison cannot authorize action.")
             lines.append("")
 
         if self.diagnostic_badges:
@@ -917,8 +941,34 @@ def _compute_source_hash(packet: Any) -> str:
         "diagnostics_summary": _read(packet, "diagnostics_summary", None),
         "analysis_limits": _read(packet, "analysis_limits", None),
     }
+    if isinstance(_read(packet, "feedback", None), dict) and isinstance(
+        governance := _read(packet, "governance", None), dict
+    ):
+        payload["governance"] = governance
     canonical = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=True)
     return truncated_hash(canonical, length=16)
+
+
+def _normative_review_codes(governance: Any) -> tuple[str, ...]:
+    """Keep the packet's blocking or revision reasons without rendering free-form claims."""
+    if not isinstance(governance, dict):
+        return ()
+    issues = governance.get("issues")
+    if not isinstance(issues, list):
+        return ()
+    return tuple(
+        sorted(
+            {
+                code
+                for issue in issues
+                if isinstance(issue, dict)
+                and issue.get("pass_id") == "normative_arbitration"
+                and issue.get("severity") in ("warning", "blocker")
+                and isinstance(code := issue.get("code"), str)
+                and re.fullmatch(r"NORMATIVE_[A-Z0-9_]{1,80}", code)
+            }
+        )
+    )
 
 
 def _extract_verdict(feedback: Any) -> Verdict:

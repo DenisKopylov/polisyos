@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -157,6 +157,40 @@ class ClaimLedgerExport(BaseModel):
         return self
 
 
+def _claim_publication_ready(
+    publishability_counts: Mapping[str, int],
+    *,
+    blocked_claim_ids: Sequence[str] = (),
+    review_required_claim_ids: Sequence[str] = (),
+    has_lifecycle_limitations: bool = False,
+    claim_currentness: str | None = None,
+    claim_bridge_pending: bool | None = None,
+    require_current_head: bool = False,
+) -> bool:
+    """Check ledger eligibility and, for owner exports, require a current head."""
+    relevant = (
+        ClaimPublishability.PUBLISHABLE.value,
+        ClaimPublishability.BLOCKED.value,
+        ClaimPublishability.REVIEW_REQUIRED.value,
+    )
+    counts = {name: publishability_counts.get(name, 0) for name in relevant}
+    if any(type(count) is not int or count < 0 for count in counts.values()):
+        return False
+    if require_current_head and (
+        claim_currentness != "current" or claim_bridge_pending is not False
+    ):
+        return False
+    return (
+        counts[ClaimPublishability.PUBLISHABLE.value] > 0
+        and counts[ClaimPublishability.BLOCKED.value] == 0
+        and counts[ClaimPublishability.REVIEW_REQUIRED.value] == 0
+        and not blocked_claim_ids
+        and not review_required_claim_ids
+        and not has_lifecycle_limitations
+        and claim_bridge_pending is not True
+    )
+
+
 def _claim_ledger_summary(
     ledger: ClaimLedger | AppendOnlyClaimLedger,
 ) -> dict[str, Any]:
@@ -188,7 +222,11 @@ def _claim_ledger_summary(
         "publishability_counts": publishability_counts,
         "blocked_claim_ids": blocked,
         "review_required_claim_ids": review_required,
-        "publication_ready": not blocked and not review_required,
+        "publication_ready": _claim_publication_ready(
+            publishability_counts,
+            blocked_claim_ids=blocked,
+            review_required_claim_ids=review_required,
+        ),
     }
     if isinstance(ledger, AppendOnlyClaimLedger):
         summary["audit"] = _append_only_audit_summary(ledger)

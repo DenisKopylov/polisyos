@@ -1551,6 +1551,9 @@ def test_core_and_ir_artifact_ids_remain_journalable_root_models() -> None:
     )
     for name, artifact_id in original_ids.items():
         assert branch.state.params[name] == artifact_id
+        completed = _completed_producer_value(branch.state.params[name])
+        assert type(completed) is type(artifact_id)
+        assert vars(completed) == vars(artifact_id) == {"root": artifact_id.root}
 
     replacements = {
         "core_base": CoreArtifactID(f"sha256:{'e' * 64}"),

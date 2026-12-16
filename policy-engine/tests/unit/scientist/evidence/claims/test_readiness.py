@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.scientist.evidence.claims.export import _claim_publication_ready
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
     ClaimPublishability,
@@ -92,6 +93,83 @@ def test_ledger_summary_surfaces_blockers_and_counts() -> None:
     assert summary["publication_ready"] is False
     assert summary["publishability_counts"]["publishable"] == 1
     assert summary["publishability_counts"]["review_required"] == 1
+
+
+def test_ledger_publication_readiness_requires_eligible_claims_and_resolved_sources() -> None:
+    internal = ClaimRecord(
+        claim_id="claim_internal",
+        run_id="run_1",
+        claim_type=ClaimType.FACTUAL,
+        text="Internal working estimate.",
+        support_status=ClaimSupportStatus.SUPPORTED,
+        publishability=ClaimPublishability.INTERNAL_ONLY,
+        readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+    )
+    publishable = ClaimRecord(
+        claim_id="claim_publishable",
+        run_id="run_1",
+        claim_type=ClaimType.FACTUAL,
+        text="Reviewed metric.",
+        support_status=ClaimSupportStatus.SUPPORTED,
+        publishability=ClaimPublishability.PUBLISHABLE,
+        readiness_level=DecisionReadiness.ANALYST_ADVISORY,
+        evidence_refs=[_ref()],
+    )
+    unresolved_source = normalize_claim_readiness(
+        ClaimRecord(
+            claim_id="claim_unresolved_source",
+            run_id="run_1",
+            claim_type=ClaimType.CAUSAL,
+            text="The policy increased use.",
+            support_status=ClaimSupportStatus.NOT_EVALUABLE,
+            publishability=ClaimPublishability.DRAFT,
+            readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+        )
+    )
+
+    internal_only = summarize_ledger_readiness(ClaimLedger(run_id="run_1", claims=[internal]))
+    mixed = summarize_ledger_readiness(ClaimLedger(run_id="run_1", claims=[internal, publishable]))
+    source_unresolved = summarize_ledger_readiness(
+        ClaimLedger(run_id="run_1", claims=[publishable, unresolved_source])
+    )
+
+    assert internal_only["publication_ready"] is False
+    assert internal_only["publishability_counts"]["internal_only"] == 1
+    assert mixed["publication_ready"] is True
+    assert mixed["publishability_counts"]["publishable"] == 1
+    assert mixed["publishability_counts"]["internal_only"] == 1
+    assert source_unresolved["publication_ready"] is False
+    assert source_unresolved["review_required_claim_ids"] == ["claim_unresolved_source"]
+
+
+def test_owned_publication_readiness_requires_current_unbridged_head() -> None:
+    counts = {"publishable": 1, "blocked": 0, "review_required": 0}
+
+    assert _claim_publication_ready(
+        counts,
+        claim_currentness="current",
+        claim_bridge_pending=False,
+        require_current_head=True,
+    )
+    assert not _claim_publication_ready(
+        counts,
+        claim_currentness="not_established",
+        claim_bridge_pending=False,
+        require_current_head=True,
+    )
+    assert not _claim_publication_ready(
+        counts,
+        claim_currentness="current",
+        claim_bridge_pending=True,
+        require_current_head=True,
+    )
+    assert not _claim_publication_ready(
+        counts,
+        claim_currentness="current",
+        claim_bridge_pending=False,
+        has_lifecycle_limitations=True,
+        require_current_head=True,
+    )
 
 
 def test_claim_readiness_uses_existing_decision_readiness_ladder() -> None:

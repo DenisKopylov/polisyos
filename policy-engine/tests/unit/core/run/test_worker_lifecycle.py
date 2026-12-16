@@ -451,6 +451,38 @@ def test_run_owner_replay_compares_typed_artifact_refs_by_exact_wire_identity(
                 match="timeout_worker_owner_inputs_mismatch",
             ):
                 run.artifact_tenant_context()
+
+            # Reopening the trace decodes an ArtifactRef even when the live
+            # writer supplied a typed view with the exact same wire fields.
+            run.run_manifest.environment_manifest_ref = environment_ref
+            run.add_input(environment_ref)
+            run.add_output(registry.bundle_ref)
+            run.add_output(environment_ref)
+            expected = (registry.bundle_ref, environment_base_ref)
+            assert run.read_runtime_owner_output_refs() == expected
+            assert read_active_run_refs(run, store) == ((environment_base_ref,), expected)
+            for field, changed in (
+                ("inputs", [profile_forgery]),
+                ("inputs", []),
+                ("outputs", [environment_ref, registry.bundle_ref]),
+                ("outputs", [registry.bundle_ref, forged_accessor]),
+                ("outputs", [registry.bundle_ref, extra_field_ref]),
+                ("outputs", [*expected, environment_ref]),
+            ):
+                live = getattr(run.run_manifest, field)
+                original = list(live)
+                try:
+                    live[:] = changed
+                    with pytest.raises(
+                        _FinalizeRecoveryError, match="run_owner_refs_trace_manifest_mismatch"
+                    ):
+                        run.read_runtime_owner_output_refs()
+                    with pytest.raises(
+                        _FinalizeRecoveryError, match="run_owner_refs_trace_manifest_mismatch"
+                    ):
+                        read_active_run_refs(run, store)
+                finally:
+                    live[:] = original
         finally:
             run.run_manifest.environment_manifest_ref = environment_ref
             run.finalize(status="ok")

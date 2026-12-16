@@ -1706,6 +1706,18 @@ def _trace_before_terminal_fact(trace_bytes: bytes) -> bytes:
     return b"".join(trace_lines[:terminal_index])
 
 
+def _reconcile_run_owner_refs(records: list[TraceRecord], manifest: RunManifest) -> None:
+    """Match ordered owner events to the live or decoded manifest without trusting view equality."""
+    inputs, outputs = RunContext._owner_refs_from_records(records)
+    for recorded, live in ((inputs, manifest.inputs), (outputs, manifest.outputs)):
+        current = tuple(live)
+        if len(recorded) != len(current) or any(
+            not _run_owner_artifact_ref_matches(expected, actual)
+            for expected, actual in zip(recorded, current, strict=True)
+        ):
+            raise _FinalizeRecoveryError("run_owner_refs_trace_manifest_mismatch")
+
+
 def _validate_finalized_owner_history(
     store: ArtifactStore,
     *,
@@ -1752,9 +1764,7 @@ def _validate_finalized_owner_history(
         raise _FinalizeRecoveryError("run_terminal_trace_artifact_invalid")
     if store.get_bytes(manifest.trace_ref) != preterminal_trace:
         raise _FinalizeRecoveryError("run_terminal_trace_artifact_mismatch")
-    recorded_inputs, recorded_outputs = RunContext._owner_refs_from_records(records)
-    if recorded_inputs != tuple(manifest.inputs) or recorded_outputs != tuple(manifest.outputs):
-        raise _FinalizeRecoveryError("run_owner_refs_trace_manifest_mismatch")
+    _reconcile_run_owner_refs(records, manifest)
 
 
 def _read_run_owner_records(
@@ -2895,11 +2905,7 @@ class RunContext:
             self._trace_path,
             run_id=self.run_manifest.run_id,
         )
-        recorded_inputs, recorded_outputs = self._owner_refs_from_records(records)
-        if recorded_inputs != tuple(self.run_manifest.inputs) or recorded_outputs != tuple(
-            self.run_manifest.outputs
-        ):
-            raise _FinalizeRecoveryError("run_owner_refs_trace_manifest_mismatch")
+        _reconcile_run_owner_refs(records, self.run_manifest)
         return records
 
     def _read_active_runtime_owner_trace(self) -> list[TraceRecord]:
@@ -2930,11 +2936,7 @@ class RunContext:
                     != self._runtime_invocation_tail_ref
                 ):
                     raise _FinalizeRecoveryError("run_owner_snapshot_tail_mismatch")
-                recorded_inputs, recorded_outputs = self._owner_refs_from_records(records)
-                if recorded_inputs != tuple(self.run_manifest.inputs) or recorded_outputs != tuple(
-                    self.run_manifest.outputs
-                ):
-                    raise _FinalizeRecoveryError("run_owner_refs_trace_manifest_mismatch")
+                _reconcile_run_owner_refs(records, self.run_manifest)
                 return records
             finally:
                 release_pin()

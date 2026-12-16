@@ -52,6 +52,8 @@ from polisyos.ir.trinity import (
     load_trinity_bundle_artifact,
     persist_trinity_bundle_artifact,
 )
+from polisyos.scientist.governance.report import GovernanceReport
+from polisyos.scientist.nodes.builtins.governance.run_governance import RunGovernanceNode
 from polisyos.scientist.nodes.builtins.governance.run_normative_arbitration import (
     RunNormativeArbitrationNode,
 )
@@ -59,6 +61,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DISTRIBUTIONAL_REPORT_REF,
     ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF,
     INPUT_TRINITY_BUNDLE_REF,
+    REPORT_GOVERNANCE_REPORT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -239,6 +242,37 @@ def test_selected_modeled_cohort_keeps_harm_separate_from_weighted_choice(tmp_pa
             )
             assert result.model_completeness is NormativeModelCompleteness.COMPLETE
             assert result.selected_option is choice
+            if choice is ArbitrationOption.PROPOSAL:
+                # The report establishes the calculation and the losing cohort.
+                # It does not establish that the observations apply to this decision.
+                assert result.provenance.metrics_ref is None
+                governed = RunGovernanceNode(default_verdict="approve").execute(
+                    context,
+                    ExperimentState(
+                        run_id=_RUN_ID,
+                        inputs={INPUT_TRINITY_BUNDLE_REF: trinity_ref},
+                        artifacts_index={
+                            ARTIFACT_DISTRIBUTIONAL_REPORT_REF: selected_report,
+                            ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF: result_ref,
+                        },
+                        params={
+                            "governance_profile": {
+                                "level": "mvp",
+                                "pass_ids": ["normative_arbitration"],
+                            }
+                        },
+                    ),
+                )
+                assert governed.status == "ok", governed.error
+                governance_ref = governed.state.reports_index[REPORT_GOVERNANCE_REPORT_REF]
+                governance = GovernanceReport.model_validate_json(
+                    reader.get_bytes(governance_ref.artifact_id)
+                )
+                assert governance.verdict == "needs_revision"
+                assert any(
+                    issue["code"] == "NORMATIVE_OUTCOME_BASIS_NOT_ESTABLISHED"
+                    for issue in governance.issues
+                )
             assert result.provenance.distributional_report_ref == str(selected_report.artifact_id)
             assert result.losers == result.tradeoff_certificate.losers == ["q1"]
             assert result.option_matrix[1].binding_values["q2_delta"] == 0

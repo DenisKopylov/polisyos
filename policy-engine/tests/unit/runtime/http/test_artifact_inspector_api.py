@@ -352,6 +352,323 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
         ) == len(responses)
 
 
+def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reopen a signed predecessor after its replacement and successor withdrawal."""
+    from dataclasses import replace
+
+    from polisyos.core.contracts.decision_validity import (
+        DecisionTriggerRecord,
+        DecisionTriggerType,
+        DecisionValidityEnvelope,
+        DecisionValidityEvaluation,
+        DecisionValidityStatus,
+    )
+    from polisyos.scientist.governance.continuous.reports import build_validity_report
+    from polisyos.scientist.methods.research_dag.models import (
+        ResearchDAGArtifact,
+        ResearchDAGNode,
+        ResearchNodeType,
+    )
+    from polisyos.scientist.methods.research_dag.persistence import persist_research_dag
+    from polisyos.scientist.publishing import (
+        OutputAudience,
+        compile_decision_grade_export,
+        decision_grade_export_inputs,
+        load_decision_grade_export,
+        persist_decision_grade_export,
+    )
+    from tests.unit.runtime.http.test_public_export import (
+        _TENANT,
+        _build_publication_case,
+        _issue_and_read,
+        _prepare_and_authorize,
+    )
+    from tests.unit.scientist.evidence.claims.test_head_index import (
+        _build_packet_bound_owner_case,
+    )
+
+    case = _build_publication_case(tmp_path, monkeypatch, selected_packet=True)
+    predecessor_packet = case.packet_ref
+    assert predecessor_packet.manifest_profile_sha256 is not None
+    with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+        initial_snapshot = case.claim_owner.resolve_current_for_packet(
+            decision_packet_ref=predecessor_packet
+        )
+        evidence_refs = tuple(initial_snapshot.ledger.current_claims[0].evidence_refs)
+        assert evidence_refs
+
+    def persist_export(
+        owner: Any, packet_ref: ArtifactRef, readback_id: str
+    ) -> tuple[ArtifactRef, Any]:
+        store = case.context.store
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            current = owner.resolve_current_for_packet(decision_packet_ref=packet_ref)
+            head = current.current_head_projection
+            dag = ResearchDAGArtifact(
+                run_id=case.run_id,
+                workflow_id="decision-evidence",
+                claim_ledger_ref=head.ledger_artifact_ref,
+                nodes=[
+                    ResearchDAGNode(
+                        node_id="account",
+                        node_type=ResearchNodeType.SYNTHESIS,
+                        run_id=case.run_id,
+                        producer="test.compiler",
+                        summary="Summarize the retained claim.",
+                        claim_ids=["snapshot-claim"],
+                    )
+                ],
+            )
+            export = compile_decision_grade_export(
+                run_id=case.run_id,
+                audience=OutputAudience.PUBLIC,
+                research_dag=dag,
+                research_dag_ref=persist_research_dag(store, dag),
+                claim_owner=owner,
+                claim_owner_key=head.owner_key,
+                continuous_governance_report=build_validity_report(
+                    decision_packet_ref=packet_ref, monitor_events=[]
+                ),
+            )
+            saved = persist_decision_grade_export(
+                store, export, claim_owner=owner, claim_owner_key=head.owner_key
+            )
+            ref, envelope = _put_controlled_authority_profile_view(
+                store,
+                export.model_dump(mode="json"),
+                boundary_id="current-decision-card",
+                kind=saved.kind,
+                schema_name="polisyos.scientist.DecisionGradeExport",
+                producer=ProducerInfo(component="test.compiler", version="1"),
+                tenant_id=_TENANT,
+                cell_id=case.cell_id,
+                inputs=tuple(decision_grade_export_inputs(export)),
+            )
+            assert ref.artifact_id == saved.artifact_id
+            registry = store.put_json(
+                {"fixture": "export-inspection", "edition": readback_id},
+                PutOptions(kind="core.registry_bundle", media_type="application/json"),
+            )
+            run = RunContext.start(
+                store=store,
+                registry_bundle=registry,
+                run_id=readback_id,
+                tenant_id=_TENANT,
+                cell_id=case.cell_id,
+            )
+            if packet_ref != predecessor_packet:
+                # Authorize the new packet through a real indexed run, as for the predecessor.
+                run.add_output(packet_ref)
+            run.add_output(ref)
+            run.add_output(envelope)
+            run.finalize(status="completed")
+            case.own_artifacts()
+            case.context.run_index.refresh(force=True)
+        return ref, export
+
+    def read_card(
+        client: Any,
+        *,
+        stage: str,
+        expected_status: str,
+        ref: ArtifactRef,
+        export: Any,
+        owner: Any,
+        packet_ref: ArtifactRef,
+        headers: dict[str, str],
+    ) -> tuple[Any, dict[str, Any]]:
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            projected = export.current_card(
+                claim_owner=owner,
+                validity=case.decision_validity,
+                can_read_packet=lambda target: target
+                in {str(packet_ref.artifact_id), str(case.packet_ref.artifact_id)},
+            )
+            markdown[stage] = projected.render_markdown()
+            assert projected.decision_status == expected_status, projected.to_dict()
+            assert expected_status in markdown[stage]
+        response = client.get(
+            f"/api/v1/artifacts/{ref.artifact_id}/content",
+            headers=headers,
+            params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        headers["If-None-Match"] = response.headers["etag"]
+        body = response.json()
+        card = body["artifact"]["preview"]["current_card"]
+        assert card["decision_status"] == expected_status, card["decision_warnings"]
+        assert card["source_hash"] == projected.source_hash
+        assert card["decision_version"] == projected.decision_version
+        assert card["decision_can_authorize_action"] is False
+        assert card["verdict"] == ("APPROVE" if expected_status == "valid" else "REVIEW")
+        responses[stage] = body
+        return response, card
+
+    predecessor_ref, predecessor_export = persist_export(
+        case.claim_owner, predecessor_packet, "predecessor-readback"
+    )
+    _prepare_and_authorize(case)
+    with case.client() as publisher:
+        publication_id, publication = _issue_and_read(case, publisher)
+    assert publication["report_authentication"] == "verified"
+    assert publication["cryptographic_signature"] == "valid"
+
+    responses: dict[str, dict[str, Any]] = {}
+    markdown: dict[str, str] = {}
+    headers = {"Authorization": f"Bearer {case.bearer}"}
+    with case.client() as client:
+        first, first_card = read_card(
+            client,
+            stage="published",
+            expected_status="valid",
+            ref=predecessor_ref,
+            export=predecessor_export,
+            owner=case.claim_owner,
+            packet_ref=predecessor_packet,
+            headers=headers,
+        )
+        repeat = client.get(
+            f"/api/v1/artifacts/{predecessor_ref.artifact_id}/content",
+            headers=headers,
+            params={"manifest_profile_sha256": predecessor_ref.manifest_profile_sha256},
+        )
+        assert repeat.status_code == 200
+        assert repeat.headers["etag"] == first.headers["etag"]
+        assert repeat.json()["artifact"]["preview"]["current_card"] == first_card
+
+    predecessor_owner = case.claim_owner
+    with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+        before = case.decision_validity.read_run_index_projection(predecessor_packet)
+        assert before is not None and before.status == DecisionValidityStatus.ACTIVE
+        replacement_owner, _, replacement_packet, _ = _build_packet_bound_owner_case(
+            store=case.context.store,
+            head_index_root=tmp_path / "replacement-heads",
+            completed_batches=case.decision_validity,
+            claim_metadata={
+                "revision": "successor-2",
+                "replaced_decision_packet": str(predecessor_packet.artifact_id),
+            },
+            evidence_refs=evidence_refs,
+            selected_packet=True,
+        )
+        replacement_snapshot = replacement_owner.resolve_current_for_packet(
+            decision_packet_ref=replacement_packet
+        )
+        assert tuple(replacement_snapshot.ledger.current_claims[0].evidence_refs) == evidence_refs
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key="synthetic-governed-public-lineage",
+            policy_fingerprint="synthetic-governed-public-v1",
+        )
+        replacement = case.decision_validity.register_decision_packet(
+            packet_ref=str(replacement_packet.artifact_id),
+            selected_packet_ref=replacement_packet,
+            expected_head_packet_ref=predecessor_packet,
+            envelope=envelope,
+            baseline=DecisionValidityEvaluation(
+                decision_lineage_key=envelope.decision_lineage_key,
+                status=DecisionValidityStatus.ACTIVE,
+            ),
+        )
+        assert replacement.supersedes_decision_ref == str(predecessor_packet.artifact_id)
+        predecessor_projection = case.decision_validity.read_run_index_projection(
+            predecessor_packet
+        )
+        assert predecessor_projection is not None
+        assert predecessor_projection.status == DecisionValidityStatus.SUPERSEDED
+        assert predecessor_projection.superseded_by_ref == str(replacement_packet.artifact_id)
+
+    replacement_ref, replacement_export = persist_export(
+        replacement_owner, replacement_packet, "replacement-readback"
+    )
+    case.packet_ref = replacement_packet
+    case.claim_owner = replacement_owner
+    with case.client() as client:
+        active, active_card = read_card(
+            client,
+            stage="replacement_active",
+            expected_status="valid",
+            ref=replacement_ref,
+            export=replacement_export,
+            owner=case.claim_owner,
+            packet_ref=replacement_packet,
+            headers=headers,
+        )
+        repeated_active = client.get(
+            f"/api/v1/artifacts/{replacement_ref.artifact_id}/content",
+            headers=headers,
+            params={"manifest_profile_sha256": replacement_ref.manifest_profile_sha256},
+        )
+        assert repeated_active.status_code == 200
+        assert repeated_active.headers["etag"] == active.headers["etag"]
+        assert repeated_active.json()["artifact"]["preview"]["current_card"] == active_card
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            withdrawn = case.decision_validity.mark_packet_trigger(
+                packet_ref=str(replacement_packet.artifact_id),
+                trigger=DecisionTriggerRecord(
+                    trigger_type=DecisionTriggerType.SOURCE_INVALIDATION,
+                    status=DecisionValidityStatus.WITHDRAWN,
+                    reason="the retained source was withdrawn after replacement",
+                ),
+            )
+            assert withdrawn.status == DecisionValidityStatus.WITHDRAWN
+            historical = load_decision_grade_export(case.context.store, replacement_ref)
+            assert historical.payload["continuous_governance"]["status"] == "valid"
+        read_card(
+            client,
+            stage="replacement_withdrawn",
+            expected_status="withdrawn",
+            ref=replacement_ref,
+            export=replacement_export,
+            owner=case.claim_owner,
+            packet_ref=replacement_packet,
+            headers=headers,
+        )
+        signed_again = client.get(
+            "/api/v1/public-decisions/verification",
+            params={"record_id": publication_id},
+        )
+        assert signed_again.status_code == 200, signed_again.text
+        assert signed_again.json()["report_authentication"] == "verified"
+        assert signed_again.json()["cryptographic_signature"] == "valid"
+
+    current_store = case.context.store
+    predecessor_owner = replace(
+        predecessor_owner,
+        store=current_store,
+        root_issuer=replace(predecessor_owner.root_issuer, store=current_store),
+        issuance_verifier=replace(predecessor_owner.issuance_verifier, store=current_store),
+        decision_packets=replace(predecessor_owner.decision_packets, store=current_store),
+        independent_walk=replace(predecessor_owner.independent_walk, store=current_store),
+        completed_batches=case.decision_validity,
+    )
+    case.claim_owner = predecessor_owner
+    with case.client() as client:
+        prior, prior_card = read_card(
+            client,
+            stage="predecessor_after_replacement",
+            expected_status="superseded",
+            ref=predecessor_ref,
+            export=predecessor_export,
+            owner=case.claim_owner,
+            packet_ref=predecessor_packet,
+            headers=headers,
+        )
+        repeated_prior = client.get(
+            f"/api/v1/artifacts/{predecessor_ref.artifact_id}/content",
+            headers=headers,
+            params={"manifest_profile_sha256": predecessor_ref.manifest_profile_sha256},
+        )
+        assert repeated_prior.status_code == 200
+        assert repeated_prior.headers["etag"] == prior.headers["etag"]
+        assert repeated_prior.json()["artifact"]["preview"]["current_card"] == prior_card
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            historical = load_decision_grade_export(case.context.store, predecessor_ref)
+            assert historical.payload["continuous_governance"]["status"] == "valid"
+
+
 def test_saved_decision_card_preview_preserves_the_exact_owner_label(runtime_api_env) -> None:
     """Do not repair malformed historic verdicts at the HTTP representation boundary."""
     ctx = runtime_api_env["app"].state.runtime_api_ctx

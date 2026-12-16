@@ -91,25 +91,17 @@ def test_migrate_duckdb_to_pg_rejects_malicious_column_names(
     duckdb_path = tmp_path / "integration.duckdb"
     duckdb_path.write_text("", encoding="utf-8")
 
-    class _Frame:
-        def __init__(self) -> None:
-            self.columns = ["safe_column", "bad;drop"]
-            self.empty = False
-
-        def __setitem__(self, key: str, _value: object) -> None:
-            if key not in self.columns:
-                self.columns.append(key)
-
-        def __len__(self) -> int:
-            return 1
-
     class _DuckResult:
-        def fetchdf(self) -> _Frame:
-            return _Frame()
+        description = (("safe_column",), ("bad;drop",))
+
+        def fetchall(self) -> list[tuple[str, str, str]]:
+            return [("world", "world_facts", "BASE TABLE")]
 
     class _DuckConnection:
         def execute(self, query: str) -> _DuckResult:
-            assert query.startswith("SELECT * FROM ")
+            assert "information_schema.tables" in query or query.startswith(
+                "SELECT * FROM world.world_facts LIMIT 0"
+            )
             return _DuckResult()
 
         def close(self) -> None:
@@ -131,8 +123,17 @@ def test_migrate_duckdb_to_pg_rejects_malicious_column_names(
         )(),
     )
     monkeypatch.setattr(
-        migrate_duckdb_to_pg.duckdb, "connect", lambda *_args, **_kwargs: _DuckConnection()
+        migrate_duckdb_to_pg,
+        "_load_psycopg",
+        lambda: type("Psycopg", (), {})(),
     )
+
+    def connect_source(*_args: object, **kwargs: object) -> _DuckConnection:
+        if kwargs.get("read_only") is not True:
+            pytest.fail("source not read-only")
+        return _DuckConnection()
+
+    monkeypatch.setattr(migrate_duckdb_to_pg.duckdb, "connect", connect_source)
 
     with pytest.raises(ValueError, match="Unsafe column"):
         migrate_duckdb_to_pg.main()

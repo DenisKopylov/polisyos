@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -654,3 +655,141 @@ raise SystemExit(host._launch(mode, args))
     assert borrowed_report["profile"]["authority"] is False
     assert borrowed_report["owner"]["status"] == "not_established"
     assert borrowed_report["owner"]["failure"] == "source_snapshot_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("startup", "profile", "with_depot", "issue"),
+    [
+        (
+            ["-I", "-S", "-B"],
+            "selected-modules",
+            True,
+            "promotion_contract_replay_requires_locked_wheel_profile",
+        ),
+        (
+            ["-I", "-S", "-B"],
+            "locked-wheel-providers",
+            False,
+            "promotion_contract_replay_requires_locked_wheel_profile",
+        ),
+        (
+            ["-I", "-S"],
+            "locked-wheel-providers",
+            True,
+            "promotion_contract_replay_parent_startup_invalid",
+        ),
+        (["-I", "-S", "-B"], "locked-wheel-providers", True, "source_checkout_unavailable"),
+    ],
+)
+def test_n9_source_replay_launch_refuses_incomplete_source_context(
+    tmp_path: Path, startup: list[str], profile: str, with_depot: bool, issue: str
+) -> None:
+    host = tmp_path / "tools/authority_bootstrap.py"
+    host.parent.mkdir()
+    host.write_bytes((_PRODUCT / "tools/authority_bootstrap.py").read_bytes())
+    depot = tmp_path / "depot"
+    depot.mkdir()
+    fts_directory = tmp_path / "fts"
+    extension = fts_directory / "test-platform" / "test-version" / "fts.duckdb_extension"
+    extension.parent.mkdir(parents=True)
+    extension.write_bytes(b"synthetic extension marker")
+    wheel_args = ["--wheel-dir", str(depot)] if with_depot else []
+    result = subprocess.run(
+        [
+            sys.executable,
+            *startup,
+            str(host),
+            "--native-profile",
+            profile,
+            *wheel_args,
+            "promotion-contract-replay",
+            "--fts-directory",
+            str(fts_directory),
+            "--output-format",
+            "json",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 2, result.stderr
+    report = json.loads(result.stdout)
+    assert report["status"] == "unrun"
+    assert report["verdict"] == "UNRUN"
+    assert report["issues"] == [{"code": issue}]
+
+
+def test_n9_source_replay_forwards_arguments_to_the_fixed_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from tools import authority_bootstrap as host
+
+    calls = []
+
+    def load_owner(name: str) -> SimpleNamespace:
+        assert name == "tools.quality.validation.check_layer3_gy_promotion_contract"
+        return SimpleNamespace(source_replay_check_main=lambda argv: calls.append(argv) or 17)
+
+    monkeypatch.setattr(host, "importlib", SimpleNamespace(import_module=load_owner))
+    arguments = ["--output-format", "json"]
+    assert host._invoke_entry("promotion-contract-replay", arguments) == 17
+    assert calls == [arguments]
+
+
+def test_n9_source_snapshot_binds_only_the_selected_registry_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools import authority_bootstrap as host
+
+    product = tmp_path / "policy-engine"
+    registry = Path("architecture/production_quality/confidence_ledger.toml")
+    inputs = (
+        "tools/authority",
+        "tools/authority_bootstrap.py",
+        "tools/loaded_execution_capture.py",
+        "pyproject.toml",
+        "uv.lock",
+        registry,
+    )
+    for relative in inputs:
+        target = product / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((_PRODUCT / relative).read_bytes())
+    for args in (
+        ["init", "--quiet"],
+        ["add", "policy-engine"],
+        ["commit", "-qm", "source snapshot"],
+    ):
+        subprocess.run(
+            [
+                "/usr/bin/git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "user.name=Snapshot test",
+                "-c",
+                "user.email=snapshot-test@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=10,
+        )
+    monkeypatch.setattr(host, "_REPOSITORY", tmp_path)
+    monkeypatch.setattr(host, "_PRODUCT", product)
+    ordinary = host._selected_snapshot()[3]
+    selected = host._selected_snapshot(include_n9_registry=True)[3]
+    assert "n9_registry_sha256" not in ordinary
+    expected = hashlib.sha256((product / registry).read_bytes()).hexdigest()
+    assert selected == {**ordinary, "n9_registry_sha256": expected}
+
+    with (product / registry).open("ab") as changed:
+        changed.write(b"\n# Local registry edit\n")
+    assert host._selected_snapshot()[3] == ordinary
+    with pytest.raises(RuntimeError, match="selected_host_input_mismatch:architecture/"):
+        host._selected_snapshot(include_n9_registry=True)

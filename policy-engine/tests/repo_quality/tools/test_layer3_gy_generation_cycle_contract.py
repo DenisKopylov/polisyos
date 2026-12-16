@@ -125,10 +125,90 @@ def test_generation_cycle_check_rejects_forged_historical_receipt_before_reissue
     )
 
     assert report["status"] == "fail"
-    assert {
-        "comparison_content_hash_drift",
-        "embedded_promotion_open_world_reissue_required",
-    } <= _issue_codes(report)
+    assert "comparison_content_hash_drift" in _issue_codes(report)
+    assert "contract_content_hash_drift" not in _issue_codes(report)
+    replay = report["n9_replay_measurement"]
+    if replay["status"] == "UNRUN":
+        assert "n9_final_problem_session_not_reached" in _issue_codes(report)
+        assert replay["callback_attempt_count"] == replay["session_open_count"] == 0
+        assert replay["n6_gate_observation"]["promotion_port_reason"].startswith(
+            "generation_cycle_n6_census_not_established:"
+        )
+        assert replay["selector_denominator"]["n9_candidate_summaries"] is None
+        assert "embedded_promotion_open_world_reissue_required" not in _issue_codes(report)
+    else:
+        assert "embedded_promotion_open_world_reissue_required" in _issue_codes(report)
+
+
+@pytest.mark.parametrize("mutation", ["intact", "reformatted", "comparison", "outer", "missing"])
+def test_historical_envelope_integrity_precedes_live_currentness(
+    tmp_path: Path, mutation: str
+) -> None:
+    """An unavailable live owner cannot erase an observed historical binding defect."""
+    payload = historical_generation_cycle_v1()
+    if mutation in {"comparison", "outer"}:
+        receipt = payload["generation_cycle_run"]["promotion_port"]["receipts"][0]
+        assert receipt["risk_spend"]["within_budget"] is True
+        receipt["risk_spend"]["within_budget"] = False
+        if mutation == "comparison":
+            payload["contract_content_hash"] = checker._contract_content_hash(payload)
+    if mutation == "missing":
+        del payload["comparison_content_hash"]
+        payload["contract_content_hash"] = checker._contract_content_hash(payload)
+    destination = tmp_path / checker.OUTPUT_PATH
+    destination.parent.mkdir(parents=True)
+    destination.write_text(
+        json.dumps(
+            payload, sort_keys=mutation != "reformatted", indent=2 if mutation == "intact" else None
+        ),
+        encoding="utf-8",
+    )
+    report = checker.validate(tmp_path)
+    codes = _issue_codes(report)
+    replay = report["measurement"]["selector_denominator"]["n6_n9_replay"]
+    assert replay["callback_attempt_count"] == replay["session_open_count"] == 0
+    assert replay["selector_denominator"]["n9_candidate_summaries"] is None
+    if mutation in {"intact", "reformatted"}:
+        assert report["status"] == "UNRUN"
+        assert "generation_cycle_currentness_reissue_required" in codes
+        assert "comparison_content_hash_drift" not in codes
+        assert replay["currentness"]["historical_replay"]["status"] == "pass"
+    else:
+        assert report["status"] == "fail"
+        assert report["measurement"]["predicate"]["stage"] == "committed_contract_integrity"
+        assert "comparison_content_hash_drift" in codes
+        assert ("contract_content_hash_drift" in codes) == (mutation == "outer")
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement", "issue"),
+    [
+        ("schema_version", "unknown.version", "schema_version_drift"),
+        ("denominators", {}, "full_denominator_curated_subset"),
+        ("behavioral_mutations", [], "behavioral_mutations_missing"),
+    ],
+)
+def test_rehashed_envelope_still_requires_stored_evidence(
+    tmp_path: Path, field: str, replacement: object, issue: str
+) -> None:
+    payload = historical_generation_cycle_v1()
+    payload[field] = replacement
+    plan = checker.build_gy_comparison_projection_plan_from_manifest(
+        payload,
+        manifest=payload["comparison_admission_manifest"],
+        owner_rule_registry=checker.canonical_promotion_verification_comparison_owner_rule_registry(),
+    )
+    checker._set_comparison_identity(payload, plan)
+    payload["contract_content_hash"] = checker._contract_content_hash(payload)
+    destination = tmp_path / checker.OUTPUT_PATH
+    destination.parent.mkdir(parents=True)
+    destination.write_text(json.dumps(payload), encoding="utf-8")
+    report = checker.validate(tmp_path)
+    assert report["status"] == "fail"
+    assert _issue_codes(report) == {issue}
+    assert (
+        report["measurement"]["selector_denominator"]["n6_n9_replay"]["callback_attempt_count"] == 0
+    )
 
 
 def test_generation_cycle_check_rejects_rehashed_stale_live_field() -> None:
@@ -192,7 +272,12 @@ def test_current_v3_requires_authorized_reissue_and_preserves_old_bytes(
     assert destination.read_bytes() == original
     report = checker.validate(tmp_path)
     assert report["status"] == "UNRUN"
-    assert _issue_codes(report) == {"generation_cycle_currentness_reissue_required"}
+    # This isolated fixture has historical bytes and no source census.
+    assert _issue_codes(report) == {
+        "generation_cycle_currentness_reissue_required",
+        "n6_source_census_not_established",
+    }
+    assert report["n6_source_census"]["source_verdict"] == "UNRUN"
 
 
 def test_validator_types_persisted_historical_run_as_currentness_unrun(tmp_path):
@@ -212,7 +297,12 @@ def test_validator_types_persisted_historical_run_as_currentness_unrun(tmp_path)
     report = checker.validate(tmp_path)
 
     assert report["status"] == "UNRUN"
-    assert _issue_codes(report) == {"generation_cycle_currentness_reissue_required"}
+    # This isolated fixture has historical bytes and no source census.
+    assert _issue_codes(report) == {
+        "generation_cycle_currentness_reissue_required",
+        "n6_source_census_not_established",
+    }
+    assert report["n6_source_census"]["source_verdict"] == "UNRUN"
     assert report["measurement"]["predicate"]["result"] == "not_run"
     replay = report["measurement"]["selector_denominator"]["n6_n9_replay"]
     assert replay["callback_attempt_count"] == 0

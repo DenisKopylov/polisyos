@@ -1096,6 +1096,13 @@ def validate_payload(
             "issues": [{"code": "generation_cycle_contract_object_invalid"}],
         }
     issues = _validate_payload_core(payload, repo_root=repo_root)
+    issues.extend(_evidence_issues(payload))
+    return {"status": "pass" if not issues else "fail", "issues": issues}
+
+
+def _evidence_issues(payload: dict[str, Any], *, historical: bool = False) -> list[dict[str, Any]]:
+    """Check reported probes and both content bindings without running the live owner."""
+    issues: list[dict[str, Any]] = []
     mutation_reports = payload.get("behavioral_mutations")
     if not isinstance(mutation_reports, list) or not mutation_reports:
         issues.append({"code": "behavioral_mutations_missing"})
@@ -1131,8 +1138,8 @@ def validate_payload(
         for probe in probes:
             if not isinstance(probe, dict) or probe.get("status") != "fail_closed":
                 issues.append({"code": "fail_closed_probe_not_closed", "probe": probe})
+    issues.extend(_comparison_identity_issues(payload, historical=historical))
     expected_hash = _contract_content_hash(payload)
-    issues.extend(_comparison_identity_issues(payload))
     if payload.get("contract_content_hash") != expected_hash:
         issues.append(
             {
@@ -1141,7 +1148,7 @@ def validate_payload(
                 "actual": payload.get("contract_content_hash"),
             }
         )
-    return {"status": "pass" if not issues else "fail", "issues": issues}
+    return issues
 
 
 def _validate_payload_core(
@@ -1149,9 +1156,20 @@ def _validate_payload_core(
     *,
     repo_root: Path | None = None,
     current_strangle_receipt: StrangleReceipt | None = None,
+    historical: bool = False,
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
-    if payload.get("schema_version") != GENERATION_CYCLE_CONTRACT_SCHEMA_VERSION:
+    historical_v1 = (
+        historical
+        and payload.get("schema_version")
+        == "policyos.policy_design_case.layer3_gy.generation_cycle_contract.v1"
+        and isinstance(payload.get("generation_cycle_run"), dict)
+        and payload["generation_cycle_run"].get("schema_version") != GENERATION_CYCLE_SCHEMA_VERSION
+    )
+    if (
+        not historical_v1
+        and payload.get("schema_version") != GENERATION_CYCLE_CONTRACT_SCHEMA_VERSION
+    ):
         issues.append({"code": "schema_version_drift"})
     if payload.get("denominators") != _denominators():
         issues.append(
@@ -1184,7 +1202,10 @@ def _validate_payload_core(
                     "error": str(exc),
                 }
             )
-    if current_strangle_receipt is None:
+    if historical:
+        # Run history and currentness are inspected separately after these stored facts.
+        pass
+    elif current_strangle_receipt is None:
         issues.extend(validate_generation_cycle_run(run, repo_root=repo_root))
     else:
         issues.extend(
@@ -1197,7 +1218,7 @@ def _validate_payload_core(
     if not isinstance(positive, dict):
         issues.append({"code": "positive_gate_missing"})
         return issues
-    if positive.get("cycle_count", 0) < 2:
+    if type(positive.get("cycle_count")) is not int or positive["cycle_count"] < 2:
         issues.append({"code": "positive_two_cycle_run_missing"})
     if positive.get("cycle_2_driven_by") != positive.get("cycle_1_counterexample_ref"):
         issues.append({"code": "cycle_two_not_counterexample_driven"})
@@ -1214,6 +1235,16 @@ def _validate_payload_core(
     if positive.get("strangle_status") != "strangled":
         issues.append({"code": "single_pass_fixture_survives_as_production_cycle"})
     return issues
+
+
+def _persisted_envelope_issues(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Keep deterministic defects across a blocked reissue without admitting old authority."""
+    if set(payload) == {"generation_cycle_run"}:
+        return []  # Run-only input has no contract binding to verify.
+    return [
+        *_validate_payload_core(payload, historical=True),
+        *_evidence_issues(payload, historical=True),
+    ]
 
 
 def _persisted_run_currentness_observation(run_payload: dict[str, Any]) -> dict[str, Any]:
@@ -1354,8 +1385,20 @@ def validate(repo_root: Path) -> dict[str, Any]:
                     else:
                         run_payload = committed_payload.get("generation_cycle_run")
                 if isinstance(committed_payload, dict) and isinstance(run_payload, dict):
-                    currentness = _persisted_run_currentness_observation(run_payload)
-                    if currentness["status"] == "fail":
+                    integrity = _persisted_envelope_issues(committed_payload)
+                    if integrity:
+                        report = {
+                            "status": "fail",
+                            "issues": integrity,
+                            "predicate_stage": "committed_contract_integrity",
+                            "predicate_result": "fail",
+                            "n9_replay_measurement": _persisted_n9_not_reached_measurement(
+                                run_payload, reason_code=integrity[0]["code"]
+                            ),
+                        }
+                    elif (currentness := _persisted_run_currentness_observation(run_payload))[
+                        "status"
+                    ] == "fail":
                         reason_code = str(currentness["reason_code"])
                         report = {
                             "status": "fail",
@@ -1664,6 +1707,16 @@ def _validate_committed_contract_text(
                     raise
                 issues.append({"code": str(exc)})
                 expected_text = None
+        except _N6VerificationReplayUnavailableError as exc:
+            if not issues:
+                raise
+            return {
+                "status": "fail",
+                "issues": [*issues, {"code": exc.code, "stage": "live_n6_n9_replay"}],
+                "predicate_stage": "committed_payload_validation",
+                "predicate_result": "fail",
+                "n9_replay_measurement": exc.measurement,
+            }
         except _N6InputInspectionUnavailableError as exc:
             if issues:
                 return {
@@ -2300,14 +2353,19 @@ def _set_comparison_identity(
     payload["comparison_content_hash"] = _comparison_content_hash(payload, plan)
 
 
-def _comparison_identity_issues(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def _comparison_identity_issues(
+    payload: dict[str, Any], *, historical: bool = False
+) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
-    if (
-        payload.get("comparison_projection_schema_version")
-        != GY_COMPARISON_PROJECTION_SCHEMA_VERSION
-    ):
+    version = payload.get("comparison_projection_schema_version")
+    rule = payload.get("comparison_rule_version")
+    legacy = historical and (
+        version == GY_COMPARISON_PROJECTION_LEGACY_SCHEMA_VERSION
+        and rule == GY_VERIFICATION_COMPARISON_LEGACY_RULE_VERSION
+    )
+    if not legacy and version != GY_COMPARISON_PROJECTION_SCHEMA_VERSION:
         issues.append({"code": "comparison_projection_schema_version_invalid"})
-    if payload.get("comparison_rule_version") != GY_VERIFICATION_COMPARISON_RULE_VERSION:
+    if not legacy and rule != GY_VERIFICATION_COMPARISON_RULE_VERSION:
         issues.append({"code": "comparison_rule_version_invalid"})
     manifest = payload.get("comparison_admission_manifest")
     try:

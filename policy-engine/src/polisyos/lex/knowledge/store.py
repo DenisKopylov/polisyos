@@ -300,45 +300,6 @@ class LegalKnowledgeStore:
             return None
 
     @classmethod
-    def _unresolved_amendment_window_indices(
-        cls, source_rows: list[dict[str, object]]
-    ) -> frozenset[int]:
-        """Mark every member of a window chain whose chronology is not established."""
-
-        groups: dict[tuple[str, str], list[tuple[int, date | None, bool]]] = {}
-        unresolved: set[int] = set()
-        for index, row in enumerate(source_rows):
-            amended_doc_id = str(row.get("amended_doc_id") or "")
-            target_anchor = str(row.get("target_anchor") or "")
-            effective_from = cls._parse_amendment_date(row.get("effective_from"))
-            raw_effective_to = row.get("effective_to")
-            effective_to = cls._parse_amendment_date(raw_effective_to)
-            invalid_window = (
-                effective_from is None
-                or (raw_effective_to not in {None, ""} and effective_to is None)
-                or (
-                    effective_from is not None
-                    and effective_to is not None
-                    and effective_to < effective_from
-                )
-            )
-            if invalid_window:
-                unresolved.add(index)
-            if not amended_doc_id or not target_anchor:
-                unresolved.add(index)
-                continue
-            groups.setdefault((amended_doc_id, target_anchor), []).append(
-                (index, effective_from, invalid_window)
-            )
-
-        for members in groups.values():
-            starts = [start for _, start, _ in members if start is not None]
-            ambiguous_start = len(starts) != len(set(starts))
-            if ambiguous_start or any(invalid for _, _, invalid in members):
-                unresolved.update(index for index, _, _ in members)
-        return frozenset(unresolved)
-
-    @classmethod
     def _amendment_source_mapping(cls, row: tuple[object, ...]) -> dict[str, object]:
         effective_from = cls._parse_amendment_date(row[3])
         effective_to = cls._parse_amendment_date(row[4])
@@ -408,126 +369,10 @@ class LegalKnowledgeStore:
         )
         rows = self._amendment_window_rows()
         source_snapshot_rows = [self._amendment_source_mapping(row) for row in rows]
-        unresolved_window_indices = self._unresolved_amendment_window_indices(source_snapshot_rows)
-        try:
-            cutoff_text = query.visibility_knowledge_cutoff_bytes.decode().strip()
-            cutoff = datetime.fromisoformat(cutoff_text.replace("Z", "+00:00"))
-        except UnicodeDecodeError, ValueError:
-            cutoff = None
-        try:
-            admission_text = query.purpose_admission_cutoff_bytes.decode().strip()
-            admission_cutoff = datetime.fromisoformat(admission_text.replace("Z", "+00:00"))
-        except UnicodeDecodeError, ValueError:
-            admission_cutoff = None
-        assessments: list[epoch_contract.LegalAmendmentWindowAssessment] = []
-        for row_index, row in enumerate(rows):
-            amended_doc_id = str(row[1] or "")
-            effective_from = self._parse_amendment_date(row[3])
-            effective_to = self._parse_amendment_date(row[4])
-            created_at = row[5]
-            scope_values = tuple(
-                sorted(
-                    {
-                        (str(value.get("jurisdiction") or ""), str(value.get("domain") or ""))
-                        for value in (row[6] or ())
-                    }
-                )
-            )
-            failure_code: str | None = None
-            resolved_scope_ref: str | None = None
-            if not scope_values:
-                failure_code = "amendment_scope_unresolved"
-            elif len(scope_values) != 1:
-                failure_code = "amendment_scope_ambiguous"
-            else:
-                scope_raw = epoch_contract.canonical_epoch_bytes(
-                    {
-                        "jurisdiction": scope_values[0][0],
-                        "domain": scope_values[0][1],
-                    }
-                )
-                resolved_scope_ref = f"sha256:{hashlib.sha256(scope_raw).hexdigest()}"
-            valid_effect_window_unresolved = row_index in unresolved_window_indices
-            if cutoff is None or admission_cutoff is None or created_at in {None, ""}:
-                failure_code = "amendment_knowledge_cutoff_unresolved"
-            created_datetime = self._parse_amendment_datetime(created_at)
-            if created_at not in {None, ""} and created_datetime is None:
-                failure_code = "amendment_knowledge_cutoff_unresolved"
-            cutoff_comparable = cutoff
-            admission_comparable = admission_cutoff
-            if (
-                cutoff_comparable is not None
-                and created_datetime is not None
-                and created_datetime.tzinfo is None
-            ):
-                cutoff_comparable = cutoff_comparable.replace(tzinfo=None)
-            elif (
-                cutoff_comparable is not None
-                and created_datetime is not None
-                and cutoff_comparable.tzinfo is None
-            ):
-                cutoff_comparable = cutoff_comparable.replace(tzinfo=created_datetime.tzinfo)
-            if (
-                admission_comparable is not None
-                and created_datetime is not None
-                and created_datetime.tzinfo is None
-            ):
-                admission_comparable = admission_comparable.replace(tzinfo=None)
-            elif (
-                admission_comparable is not None
-                and created_datetime is not None
-                and admission_comparable.tzinfo is None
-            ):
-                admission_comparable = admission_comparable.replace(tzinfo=created_datetime.tzinfo)
-            scope_matches = scope_values == ((query.jurisdiction.upper(), query.domain),)
-            in_valid_window = (
-                not valid_effect_window_unresolved
-                and effective_from is not None
-                and (
-                    effective_from <= query.valid_effect_value
-                    and (effective_to is None or query.valid_effect_value < effective_to)
-                )
-            )
-            visible = (
-                cutoff_comparable is not None
-                and admission_comparable is not None
-                and created_datetime is not None
-                and created_datetime <= cutoff_comparable
-                and created_datetime <= admission_comparable
-            )
-            if valid_effect_window_unresolved:
-                failure_code = "amendment_valid_effect_window_unresolved"
-            if failure_code is not None:
-                disposition = "unresolved"
-            elif scope_matches and in_valid_window and visible:
-                disposition = "applicable"
-            else:
-                disposition = "not_applicable"
-            source_mapping = source_snapshot_rows[row_index]
-            source_raw = epoch_contract.canonical_epoch_bytes(source_mapping)
-            source_hash = f"sha256:{hashlib.sha256(source_raw).hexdigest()}"
-            doc_raw = amended_doc_id.encode()
-            doc_hash = f"sha256:{hashlib.sha256(doc_raw).hexdigest()}"
-            assessments.append(
-                epoch_contract.LegalAmendmentWindowAssessment(
-                    amendment_ref=ArtifactRef(
-                        artifact_id=ArtifactID.model_validate(source_hash),
-                        kind="lex.amendment",
-                        media_type="application/json",
-                    ),
-                    amendment_content_hash=source_hash,
-                    amended_doc_ref=ArtifactRef(
-                        artifact_id=ArtifactID.model_validate(doc_hash),
-                        kind="lex.document",
-                        media_type="text/plain",
-                    ),
-                    resolved_scope_ref=resolved_scope_ref,
-                    effective_from=(None if valid_effect_window_unresolved else effective_from),
-                    effective_to=(None if valid_effect_window_unresolved else effective_to),
-                    disposition=disposition,
-                    failure_code=failure_code,
-                )
-            )
+        assessments = epoch_contract.recompute_legal_amendment_window_assessments(
+            source_rows=source_snapshot_rows,
+            query=query,
+        )
         snapshot_raw = epoch_contract.canonical_epoch_bytes(
             {
                 "owner_failure_code": owner_failure_code,
@@ -543,12 +388,15 @@ class LegalKnowledgeStore:
                 }
             )
         )
-        denominator_raw = epoch_contract.canonical_epoch_bytes(
-            {
+        applicability_rule_version = epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION
+        denominator_hash = epoch_contract.epoch_semantic_content_hash(
+            domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+            value={
                 "query": query.model_dump(mode="json"),
                 "snapshot_hash": snapshot_hash,
+                "applicability_rule_version": applicability_rule_version,
                 "assessments": [row.model_dump(mode="json") for row in assessments],
-            }
+            },
         )
         return epoch_contract.LegalAmendmentWindowDenominatorReceipt(
             query=query,
@@ -560,11 +408,12 @@ class LegalKnowledgeStore:
             owner_source_snapshot_content_hash=snapshot_hash,
             declared_amendment_count=len(assessments),
             assessments=tuple(assessments),
-            denominator_hash=f"sha256:{hashlib.sha256(denominator_raw).hexdigest()}",
+            denominator_hash=denominator_hash,
             status="unresolved" if failures else "resolved",
             failure_codes=failures,
+            applicability_rule_version=applicability_rule_version,
             owner_failure_code=owner_failure_code,
-            predicate_class="independently_reconciled",
+            predicate_class="recomputed",
         )
 
     @classmethod
@@ -574,41 +423,51 @@ class LegalKnowledgeStore:
         source_rows: list[dict[str, object]],
         receipt: epoch_contract.LegalAmendmentWindowDenominatorReceipt,
     ) -> None:
-        """Reconcile receipt windows against the complete frozen Lex source chain."""
+        """Recompute each amendment disposition from frozen rows and query inputs."""
 
         if len(source_rows) != receipt.declared_amendment_count:
             raise ValueError("Lex source partition differs from receipt denominator")
-        unresolved_indices = cls._unresolved_amendment_window_indices(source_rows)
-        source_by_ref = {
-            f"sha256:{hashlib.sha256(epoch_contract.canonical_epoch_bytes(row)).hexdigest()}": (
-                index,
-                row,
-            )
-            for index, row in enumerate(source_rows)
-        }
-        if len(source_by_ref) != len(source_rows) or set(source_by_ref) != {
-            str(assessment.amendment_ref.artifact_id) for assessment in receipt.assessments
-        }:
-            raise ValueError("Lex receipt member refs differ from its source partition")
+        snapshot = epoch_contract.canonical_epoch_bytes(
+            {"owner_failure_code": receipt.owner_failure_code, "rows": source_rows}
+        )
+        snapshot_hash = f"sha256:{hashlib.sha256(snapshot).hexdigest()}"
+        if (
+            receipt.owner_source_snapshot_content_hash != snapshot_hash
+            or str(receipt.owner_source_snapshot_ref.artifact_id) != snapshot_hash
+        ):
+            raise ValueError("Lex owner snapshot hash differs from frozen source rows")
+        if receipt.applicability_rule_version != epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION:
+            raise ValueError("Lex applicability rule version is not supported")
 
-        for assessment in receipt.assessments:
-            index, source = source_by_ref[str(assessment.amendment_ref.artifact_id)]
-            effective_from = cls._parse_amendment_date(source.get("effective_from"))
-            effective_to = cls._parse_amendment_date(source.get("effective_to"))
-            if index in unresolved_indices:
-                if (
-                    assessment.effective_from is not None
-                    or assessment.effective_to is not None
-                    or assessment.failure_code != "amendment_valid_effect_window_unresolved"
-                    or assessment.disposition != "unresolved"
-                ):
-                    raise ValueError("Lex assessment window differs from frozen owner bytes")
-            elif (
-                assessment.effective_from != effective_from
-                or assessment.effective_to != effective_to
-                or assessment.failure_code == "amendment_valid_effect_window_unresolved"
-            ):
-                raise ValueError("Lex assessment window differs from frozen owner bytes")
+        expected_assessments = epoch_contract.recompute_legal_amendment_window_assessments(
+            source_rows=source_rows,
+            query=receipt.query,
+        )
+        if receipt.assessments != expected_assessments:
+            raise ValueError("Lex receipt differs from recomputed frozen source decisions")
+        failures = tuple(
+            sorted(
+                {
+                    *(row.failure_code for row in expected_assessments if row.failure_code),
+                    *((receipt.owner_failure_code,) if receipt.owner_failure_code else ()),
+                }
+            )
+        )
+        if receipt.failure_codes != failures or receipt.status != (
+            "unresolved" if failures else "resolved"
+        ):
+            raise ValueError("Lex denominator status/failures differ from frozen source decisions")
+        expected_denominator = epoch_contract.epoch_semantic_content_hash(
+            domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+            value={
+                "query": receipt.query.model_dump(mode="json"),
+                "snapshot_hash": snapshot_hash,
+                "applicability_rule_version": receipt.applicability_rule_version,
+                "assessments": [row.model_dump(mode="json") for row in receipt.assessments],
+            },
+        )
+        if receipt.denominator_hash != expected_denominator:
+            raise ValueError("Lex denominator hash is not recomputed under its rule version")
 
     def _table_exists(self, table_name: str) -> bool:
         cached = self._table_exists_cache.get(table_name)

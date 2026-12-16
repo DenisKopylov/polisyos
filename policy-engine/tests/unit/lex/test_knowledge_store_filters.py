@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import FileSystemCAS
 from polisyos.core.artifacts.manifest import ArtifactRef
@@ -329,9 +331,53 @@ def test_retroactive_row_differs_before_and_after_knowledge_cutoff(
 
     assert before.owner_source_snapshot_ref == after.owner_source_snapshot_ref
     assert before.declared_amendment_count == after.declared_amendment_count == 1
-    assert before.assessments[0].disposition == "not_applicable"
-    assert after.assessments[0].disposition == "applicable"
+    # The real owner DDL uses timezone-naive TIMESTAMP. The query coordinates
+    # carry Z, but the source schema declares no zone, so neither cutoff may
+    # promote this row by assigning the host zone or UTC after the fact.
+    assert before.status == after.status == "unresolved"
+    assert before.failure_codes == after.failure_codes == ("amendment_knowledge_cutoff_unresolved",)
+    assert before.assessments[0].disposition == after.assessments[0].disposition == "unresolved"
     assert before.denominator_hash != after.denominator_hash
+
+
+def test_lex_replay_normalizes_explicit_offsets_and_rejects_naive_instants() -> None:
+    """Offset-aware source/query instants compare in UTC; absent zones stay unknown."""
+    source_row: dict[str, object] = {
+        "amendment_id": "offset-edition",
+        "amended_doc_id": "doc-offset",
+        "target_anchor": "article-offset",
+        "effective_from": "2025-01-01",
+        "effective_to": None,
+        "created_at": "2025-02-01T23:00:00+02:00",
+        "scope_values": [["UA", "fiscal"]],
+    }
+
+    def disposition(cutoff: bytes, row: dict[str, object] = source_row) -> Any:
+        assessments = epoch_contract.recompute_legal_amendment_window_assessments(
+            source_rows=[row], query=_amendment_query(knowledge_cutoff=cutoff)
+        )
+        return assessments[0]
+
+    before = disposition(b"2025-02-01T22:30:00+02:00")  # 20:30Z, before creation.
+    after = disposition(b"2025-02-02T00:30:00+02:00")  # 22:30Z, after creation.
+    equal_offset = disposition(b"2025-02-01T23:00:00+02:00")
+    equal_z = disposition(b"2025-02-01T21:00:00Z")
+    assert before.disposition == "not_applicable"
+    assert after.disposition == "applicable"
+    assert equal_offset.disposition == "applicable"
+    assert equal_z == equal_offset
+
+    # This would look visible if 01:00 naive were compared with 02:00 after
+    # stripping the query's +02:00 offset. The source zone is undeclared.
+    naive_source = dict(source_row, created_at="2025-02-01T01:00:00")
+    naive_source_result = disposition(b"2025-02-01T02:00:00+02:00", naive_source)
+    naive_query_result = disposition(b"2025-02-02T00:30:00", source_row)
+    assert naive_source_result.disposition == naive_query_result.disposition == "unresolved"
+    assert (
+        naive_source_result.failure_code
+        == naive_query_result.failure_code
+        == ("amendment_knowledge_cutoff_unresolved")
+    )
 
 
 def test_missing_amendment_effective_window_stays_in_complete_denominator(
@@ -411,14 +457,14 @@ def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -
         )
         con.execute(
             "INSERT INTO lex_amendments VALUES "
-            "('a-inverted', 'doc-1', 'article-1', '2025-12-01', '2025-02-01'), "
-            "('b-week-date', 'doc-1', 'article-1', '2025-W02-1', '2025-02-01'), "
+            "('a-inverted', 'doc-1', 'article-1', '2025-12-01', '2025-02-01T00:00:00Z'), "
+            "('b-week-date', 'doc-1', 'article-1', '2025-W02-1', '2025-02-01T00:00:00Z'), "
             "('c-missing-window', 'doc-2', 'article-2', '', 'not-a-time'), "
             "('d-bad-created', 'doc-3', 'article-3', '2025-01-01', 'not-a-time'), "
-            "('e-calendar-before', 'doc-4', 'article-4', '2025-01-01', '2025-02-01'), "
-            "('f-calendar-after', 'doc-4', 'article-4', '2025-06-01', '2025-02-01'), "
-            "('g-duplicate-start-a', 'doc-5', 'article-5', '2025-01-01', '2025-02-01'), "
-            "('h-duplicate-start-b', 'doc-5', 'article-5', '2025-01-01', '2025-02-01')"
+            "('e-calendar-before', 'doc-4', 'article-4', '2025-01-01', '2025-02-01T00:00:00Z'), "
+            "('f-calendar-after', 'doc-4', 'article-4', '2025-06-01', '2025-02-01T00:00:00Z'), "
+            "('g-duplicate-start-a', 'doc-5', 'article-5', '2025-01-01', '2025-02-01T00:00:00Z'), "
+            "('h-duplicate-start-b', 'doc-5', 'article-5', '2025-01-01', '2025-02-01T00:00:00Z')"
         )
         con.execute(
             "INSERT INTO lex_facts VALUES "
@@ -519,14 +565,16 @@ def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -
             }
         )
     )
-    forged_denominator = epoch_contract.canonical_epoch_bytes(
-        {
+    forged_denominator = epoch_contract.epoch_semantic_content_hash(
+        domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+        value={
             "query": receipt.query.model_dump(mode="json"),
             "snapshot_hash": receipt.owner_source_snapshot_content_hash,
+            "applicability_rule_version": receipt.applicability_rule_version,
             "assessments": [
                 assessment.model_dump(mode="json") for assessment in forged_assessments
             ],
-        }
+        },
     )
     forged_receipt = epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(
         {
@@ -534,11 +582,11 @@ def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -
             "assessments": forged_assessments,
             "failure_codes": forged_failure_codes,
             "status": "unresolved" if forged_failure_codes else "resolved",
-            "denominator_hash": semantic_epoch._raw_cas_hash(forged_denominator),
+            "denominator_hash": forged_denominator,
         }
     )
     assert forged_receipt.denominator_hash != receipt.denominator_hash
-    with pytest.raises(ValueError, match="Lex assessment window differs from frozen owner bytes"):
+    with pytest.raises(ValueError, match="Lex disposition differs from recomputed source decision"):
         semantic_epoch._verify_lex_snapshot(
             owner=store,
             payload=snapshot,
@@ -740,6 +788,18 @@ def test_lex_owner_rows_are_selected_and_document_ids_are_not_content(tmp_path: 
         owner_query = _amendment_query(knowledge_cutoff=b"2025-02-02T00:00:00Z")
         receipt = owner.resolve_amendment_window_denominator(query=owner_query)
         batch = adapter.resolve_complete_batch(registration=registration, owner_query=owner_query)
+        persisted_receipt_ref, persisted_receipt_payload = (
+            semantic_epoch._load_owner_projection_mapping(artifacts, batch.denominator_receipt_ref)
+        )
+        persisted_receipt = epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(
+            persisted_receipt_payload
+        )
+        assert persisted_receipt_ref.kind == "epoch.lex_amendment_window_denominator"
+        assert persisted_receipt.applicability_rule_version == (
+            epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION
+        )
+        assert persisted_receipt.predicate_class == "recomputed"
+        assert batch.predicate_class == "independently_reconciled"
         snapshot_ref, snapshot = semantic_epoch._load_owner_projection_mapping(
             artifacts, receipt.owner_source_snapshot_ref
         )
@@ -812,14 +872,15 @@ def test_lex_owner_row_role_is_checked_before_cas_or_snapshot_verifier(tmp_path:
             changed[0] = first.model_copy(update={"amendment_ref": wrong_ref})
             values = receipt.model_dump(mode="python")
             values["assessments"] = tuple(changed)
-            denominator = epoch_contract.canonical_epoch_bytes(
-                {
+            values["denominator_hash"] = epoch_contract.epoch_semantic_content_hash(
+                domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+                value={
                     "query": receipt.query.model_dump(mode="json"),
                     "snapshot_hash": receipt.owner_source_snapshot_content_hash,
+                    "applicability_rule_version": receipt.applicability_rule_version,
                     "assessments": [row.model_dump(mode="json") for row in changed],
-                }
+                },
             )
-            values["denominator_hash"] = semantic_epoch._raw_cas_hash(denominator)
             self.receipt = epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(
                 values
             )
@@ -856,5 +917,181 @@ def test_lex_owner_row_role_is_checked_before_cas_or_snapshot_verifier(tmp_path:
         assert retagged.snapshot_verify_calls == 0
         assert not store.has(retagged.receipt.owner_source_snapshot_ref.artifact_id)
         assert not store.has(wrong_ref.artifact_id)
+    finally:
+        owner.close()
+
+
+def test_lex_window_disposition_is_recomputed_from_snapshot_before_epoch_admission(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "tampered-lex-disposition.duckdb"
+    # Preserve explicit offsets in this synthetic source. The real TIMESTAMP
+    # owner path stays covered by the fail-closed regression above.
+    with duckdb.connect(str(db_path)) as con:
+        con.execute(
+            "CREATE TABLE lex_amendments (amendment_id VARCHAR, amended_doc_id VARCHAR, target_anchor VARCHAR, effective_from TIMESTAMP, created_at VARCHAR)"
+        )
+        con.execute(
+            "CREATE TABLE lex_facts (doc_id VARCHAR, jurisdiction VARCHAR, top_domain VARCHAR)"
+        )
+        con.execute(
+            "INSERT INTO lex_amendments VALUES "
+            "('a-early', 'doc-1', 'article-1', '2024-01-01', '2024-02-01T00:00:00Z'), "
+            "('b-current', 'doc-1', 'article-1', '2025-01-01', '2025-01-02T00:00:00Z')"
+        )
+        con.execute("INSERT INTO lex_facts VALUES ('doc-1', 'UA', 'fiscal')")
+
+    owner = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path)
+    artifacts = FileSystemCAS(tmp_path / "cas")
+    query = _amendment_query(knowledge_cutoff=b"2025-02-02T00:00:00Z")
+    try:
+        receipt = owner.resolve_amendment_window_denominator(query=query)
+        payload = owner.load_amendment_owner_snapshot(ref=receipt.owner_source_snapshot_ref)
+        rows = json.loads(payload)["rows"]
+
+        legacy_values = receipt.model_dump(mode="python")
+        legacy_values.pop("applicability_rule_version")
+        with pytest.raises(ValidationError, match="applicability_rule_version"):
+            epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(legacy_values)
+        unknown_version_values = receipt.model_dump(mode="python")
+        unknown_version_values["applicability_rule_version"] = (
+            "polisyos.lex.amendment-window-decision.v0"
+        )
+        with pytest.raises(ValidationError, match="applicability_rule_version"):
+            epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(
+                unknown_version_values
+            )
+
+        assert receipt.predicate_class == "recomputed"
+        overclaimed_values = receipt.model_dump(mode="python")
+        overclaimed_values["predicate_class"] = "independently_reconciled"
+        with pytest.raises(ValidationError, match="predicate_class"):
+            epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(overclaimed_values)
+        assert [row.disposition for row in receipt.assessments] == [
+            "not_applicable",
+            "applicable",
+        ]
+        semantic_epoch._verify_lex_snapshot(
+            owner=owner,
+            payload=payload,
+            receipt=receipt,
+            expected_query=query,
+        )
+        with pytest.raises(ValueError, match="Lex source partition"):
+            owner.verify_amendment_window_snapshot(source_rows=rows[:1], receipt=receipt)
+        with pytest.raises(ValueError, match="owner snapshot hash"):
+            owner.verify_amendment_window_snapshot(
+                source_rows=list(reversed(rows)), receipt=receipt
+            )
+
+        def rehash_receipt(
+            *, query_value: Any = receipt.query, assessments_value: Any = receipt.assessments
+        ) -> Any:
+            assessments = tuple(assessments_value)
+            values = receipt.model_dump(mode="python")
+            values["query"] = query_value
+            values["assessments"] = assessments
+            values["denominator_hash"] = epoch_contract.epoch_semantic_content_hash(
+                domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+                value={
+                    "query": query_value.model_dump(mode="json"),
+                    "snapshot_hash": receipt.owner_source_snapshot_content_hash,
+                    "applicability_rule_version": receipt.applicability_rule_version,
+                    "assessments": [row.model_dump(mode="json") for row in assessments],
+                },
+            )
+            return epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(values)
+
+        changed_to_not_applicable = list(receipt.assessments)
+        changed_to_not_applicable[1] = changed_to_not_applicable[1].model_copy(
+            update={"disposition": "not_applicable"}
+        )
+        changed_receipt = rehash_receipt(assessments_value=changed_to_not_applicable)
+        with pytest.raises(ValueError, match="recomputed frozen source decisions"):
+            owner.verify_amendment_window_snapshot(source_rows=rows, receipt=changed_receipt)
+
+        changed_to_applicable = list(receipt.assessments)
+        changed_to_applicable[0] = changed_to_applicable[0].model_copy(
+            update={"disposition": "applicable"}
+        )
+        with pytest.raises(ValueError, match="recomputed frozen source decisions"):
+            owner.verify_amendment_window_snapshot(
+                source_rows=rows,
+                receipt=rehash_receipt(assessments_value=changed_to_applicable),
+            )
+
+        reordered = rehash_receipt(assessments_value=reversed(receipt.assessments))
+        with pytest.raises(ValueError, match="recomputed frozen source decisions"):
+            owner.verify_amendment_window_snapshot(source_rows=rows, receipt=reordered)
+
+        changed_jurisdiction = query.model_dump(mode="python")
+        changed_jurisdiction["jurisdiction"] = "DE"
+        mismatched_query = epoch_contract.LegalAmendmentWindowResolutionQuery.model_validate(
+            changed_jurisdiction
+        )
+        with pytest.raises(ValueError, match="recomputed frozen source decision"):
+            owner.verify_amendment_window_snapshot(
+                source_rows=rows, receipt=rehash_receipt(query_value=mismatched_query)
+            )
+
+        changed_effect_date = query.model_dump(mode="python")
+        changed_effect_date["valid_effect_value"] = date(2024, 3, 1)
+        changed_effect_date["valid_effect_coordinate_ref"] = epoch_contract.native_coordinate_ref(
+            family="lex_amendment_window",
+            role="valid_effect",
+            schema_profile=query.valid_effect_coordinate_schema_profile,
+            coordinate_bytes=b"2024-03-01",
+        )
+        historical_query = epoch_contract.LegalAmendmentWindowResolutionQuery.model_validate(
+            changed_effect_date
+        )
+        with pytest.raises(ValueError, match="recomputed frozen source decision"):
+            owner.verify_amendment_window_snapshot(
+                source_rows=rows, receipt=rehash_receipt(query_value=historical_query)
+            )
+
+        changed_purpose = query.model_dump(mode="python")
+        changed_purpose["authority_purpose"] = "analysis"
+        wrong_purpose_query = epoch_contract.LegalAmendmentWindowResolutionQuery.model_validate(
+            changed_purpose
+        )
+        with pytest.raises(
+            ValueError, match="owner receipt query differs from the selected request"
+        ):
+            semantic_epoch._verify_lex_snapshot(
+                owner=owner,
+                payload=payload,
+                receipt=rehash_receipt(query_value=wrong_purpose_query),
+                expected_query=query,
+            )
+
+        class MisstatedLexOwner:
+            def __init__(self) -> None:
+                self.verifier_calls = 0
+
+            def resolve_amendment_window_denominator(self, *, query: Any) -> Any:
+                assert query == changed_receipt.query
+                return changed_receipt
+
+            def load_amendment_owner_snapshot(self, *, ref: Any) -> bytes:
+                return owner.load_amendment_owner_snapshot(ref=ref)
+
+            def verify_amendment_window_snapshot(self, *, source_rows: Any, receipt: Any) -> None:
+                self.verifier_calls += 1
+
+        misstatement = MisstatedLexOwner()
+        adapter = semantic_epoch.LexEpochBoundaryOwnerAdapter(
+            owner=misstatement, artifacts=artifacts
+        )
+        registration = semantic_epoch.EpochBoundarySourceRegistration(
+            registration_id="tampered-lex-disposition",
+            owner_kind="lex_amendment_window",
+            owner_source_ref="sha256:" + "2" * 64,
+            opaque_scope_binding_ref="sha256:" + "3" * 64,
+        )
+        with pytest.raises(ValueError, match="recomputed source decision"):
+            adapter.resolve_complete_batch(registration=registration, owner_query=query)
+        assert misstatement.verifier_calls == 0
+        assert not artifacts.has(receipt.owner_source_snapshot_ref.artifact_id)
     finally:
         owner.close()

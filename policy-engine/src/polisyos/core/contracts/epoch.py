@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, Protocol, Self
 
 if TYPE_CHECKING:
@@ -36,6 +36,8 @@ Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$", strict=True)]
 L5_CANDIDATE_SCOPE_ASSUMPTION_KIND = "l5.schema_regime_scope_relation.candidate.v1"
 L5_CANDIDATE_SCOPE_ASSUMPTION_MEDIA = "application/vnd.polisyos.l5-scope-assumption+json"
 L5_CANDIDATE_SCOPE_ASSUMPTION_SCHEMA = "polisyos.l5.SchemaRegimeScopeAssumption"
+LEX_AMENDMENT_WINDOW_RULE_VERSION = "polisyos.lex.amendment-window-decision.v1"
+LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN = "polisyos.epoch.lex-amendment-window-denominator.v1"
 
 _CANON = CanonSpec(
     name="polisyos.canon.json",
@@ -1092,6 +1094,184 @@ class LegalAmendmentWindowAssessment(_EpochModel):
         return self
 
 
+def recompute_legal_amendment_window_assessments(
+    *,
+    source_rows: list[dict[str, Any]],
+    query: LegalAmendmentWindowResolutionQuery,
+) -> tuple[LegalAmendmentWindowAssessment, ...]:
+    """Recompute amendment-window decisions from an ordered frozen snapshot.
+
+    Timestamp semantics are strict: source creation times and both query cutoffs
+    must carry an explicit UTC offset. The rule normalizes them to UTC before
+    comparison. A naive Lex ``TIMESTAMP`` has no declared zone, so it remains
+    unresolved; this rule never assigns it the host zone or UTC by assumption.
+
+    Args:
+        source_rows: Complete canonical amendment rows in snapshot order.
+        query: The jurisdiction, purpose, effective date, and visibility cutoffs.
+
+    Returns:
+        Recomputed assessment for each source row in the same order.
+
+    Raises:
+        ValueError: If a snapshot row or scope binding is malformed.
+    """
+    unresolved: set[int] = set()
+    groups: dict[tuple[str, str], list[tuple[int, date | None, bool]]] = {}
+    parsed_rows: list[tuple[date | None, date | None, datetime | None]] = []
+    scopes: list[tuple[tuple[str, str], ...]] = []
+
+    def parse_date(value: object) -> date | None:
+        if value is None or value == "":
+            return None
+        try:
+            return date.fromisoformat(str(value)[:10])
+        except ValueError:
+            return None
+
+    def parse_utc_instant(value: object) -> datetime | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, datetime):
+            parsed = value
+        elif isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        else:
+            return None
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return parsed.astimezone(UTC)
+
+    for index, source in enumerate(source_rows):
+        if not isinstance(source, dict):
+            raise ValueError("Lex amendment snapshot row is malformed")
+        effective_from = parse_date(source.get("effective_from"))
+        effective_to = parse_date(source.get("effective_to"))
+        created_at = parse_utc_instant(source.get("created_at"))
+        raw_to = source.get("effective_to")
+        invalid_window = (
+            effective_from is None
+            or (raw_to is not None and raw_to != "" and effective_to is None)
+            or (
+                effective_from is not None
+                and effective_to is not None
+                and effective_to < effective_from
+            )
+        )
+        if invalid_window:
+            unresolved.add(index)
+        document_id = str(source.get("amended_doc_id") or "")
+        target_anchor = str(source.get("target_anchor") or "")
+        if not document_id or not target_anchor:
+            unresolved.add(index)
+        else:
+            groups.setdefault((document_id, target_anchor), []).append(
+                (index, effective_from, invalid_window)
+            )
+
+        raw_scopes = source.get("scope_values")
+        if not isinstance(raw_scopes, list) or any(
+            not isinstance(scope, list) or len(scope) != 2 for scope in raw_scopes
+        ):
+            raise ValueError("Lex amendment snapshot scope rows are malformed")
+        scope_values = tuple(sorted({(str(scope[0]), str(scope[1])) for scope in raw_scopes}))
+        if [list(value) for value in scope_values] != raw_scopes:
+            raise ValueError("Lex amendment snapshot scope rows are not canonical")
+        scopes.append(scope_values)
+        parsed_rows.append((effective_from, effective_to, created_at))
+
+    for members in groups.values():
+        starts = [start for _, start, _ in members if start is not None]
+        if len(starts) != len(set(starts)) or any(invalid for _, _, invalid in members):
+            unresolved.update(index for index, _, _ in members)
+
+    try:
+        cutoff = parse_utc_instant(query.visibility_knowledge_cutoff_bytes.decode())
+    except UnicodeDecodeError:
+        cutoff = None
+    try:
+        admission_cutoff = parse_utc_instant(query.purpose_admission_cutoff_bytes.decode())
+    except UnicodeDecodeError:
+        admission_cutoff = None
+
+    assessments: list[LegalAmendmentWindowAssessment] = []
+    for index, (source, scope_values, dates) in enumerate(
+        zip(source_rows, scopes, parsed_rows, strict=True)
+    ):
+        effective_from, effective_to, created_at = dates
+        failure_code: str | None = None
+        resolved_scope_ref: Digest | None = None
+        if not scope_values:
+            failure_code = "amendment_scope_unresolved"
+        elif len(scope_values) != 1:
+            failure_code = "amendment_scope_ambiguous"
+        else:
+            resolved_scope_ref = _sha256(
+                canonical_epoch_bytes(
+                    {"jurisdiction": scope_values[0][0], "domain": scope_values[0][1]}
+                )
+            )
+
+        if cutoff is None or admission_cutoff is None or created_at is None:
+            failure_code = "amendment_knowledge_cutoff_unresolved"
+
+        window_unresolved = index in unresolved
+        scope_matches = scope_values == ((query.jurisdiction.upper(), query.domain),)
+        in_valid_window = (
+            not window_unresolved
+            and effective_from is not None
+            and effective_from <= query.valid_effect_value
+            and (effective_to is None or query.valid_effect_value < effective_to)
+        )
+        visible = (
+            cutoff is not None
+            and admission_cutoff is not None
+            and created_at is not None
+            and created_at <= cutoff
+            and created_at <= admission_cutoff
+        )
+        if window_unresolved:
+            failure_code = "amendment_valid_effect_window_unresolved"
+        disposition = (
+            "unresolved"
+            if failure_code is not None
+            else "applicable"
+            if scope_matches and in_valid_window and visible
+            else "not_applicable"
+        )
+        if window_unresolved:
+            effective_from = None
+            effective_to = None
+
+        amendment_ref = _sha256(canonical_epoch_bytes(source))
+        amended_doc_id = str(source.get("amended_doc_id") or "")
+        amended_doc_ref = _sha256(amended_doc_id.encode())
+        assessments.append(
+            LegalAmendmentWindowAssessment(
+                amendment_ref=ArtifactRef(
+                    artifact_id=ArtifactID.model_validate(amendment_ref),
+                    kind="lex.amendment",
+                    media_type="application/json",
+                ),
+                amendment_content_hash=amendment_ref,
+                amended_doc_ref=ArtifactRef(
+                    artifact_id=ArtifactID.model_validate(amended_doc_ref),
+                    kind="lex.document",
+                    media_type="text/plain",
+                ),
+                resolved_scope_ref=resolved_scope_ref,
+                effective_from=effective_from,
+                effective_to=effective_to,
+                disposition=disposition,
+                failure_code=failure_code,
+            )
+        )
+    return tuple(assessments)
+
+
 class LegalAmendmentWindowDenominatorReceipt(_EpochModel):
     query: LegalAmendmentWindowResolutionQuery
     owner_source_snapshot_ref: ArtifactRef
@@ -1101,13 +1281,18 @@ class LegalAmendmentWindowDenominatorReceipt(_EpochModel):
     denominator_hash: Digest
     status: Literal["resolved", "unresolved"]
     failure_codes: tuple[str, ...]
+    applicability_rule_version: Literal["polisyos.lex.amendment-window-decision.v1"]
     owner_failure_code: Literal["amendment_owner_table_not_established"] | None = None
-    predicate_class: Literal["independently_reconciled"]
+    predicate_class: Literal["recomputed"]
 
     @model_validator(mode="after")
     def _complete_denominator(self) -> Self:
         if self.declared_amendment_count != len(self.assessments):
             raise ValueError("legal declared amendment count differs from assessments")
+        if str(self.owner_source_snapshot_ref.artifact_id) != (
+            self.owner_source_snapshot_content_hash
+        ):
+            raise ValueError("legal source snapshot ref differs from its content hash")
         failures = tuple(
             sorted(
                 {
@@ -1122,6 +1307,17 @@ class LegalAmendmentWindowDenominatorReceipt(_EpochModel):
             "unresolved" if failures else "resolved"
         ):
             raise ValueError("legal denominator status/failures are not recomputed")
+        expected_hash = epoch_semantic_content_hash(
+            domain=LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+            value={
+                "query": self.query.model_dump(mode="json"),
+                "snapshot_hash": self.owner_source_snapshot_content_hash,
+                "applicability_rule_version": self.applicability_rule_version,
+                "assessments": [row.model_dump(mode="json") for row in self.assessments],
+            },
+        )
+        if self.denominator_hash != expected_hash:
+            raise ValueError("legal denominator hash is not recomputed under its rule version")
         return self
 
 
@@ -1874,6 +2070,8 @@ __all__ = [
     "L5_CANDIDATE_SCOPE_ASSUMPTION_KIND",
     "L5_CANDIDATE_SCOPE_ASSUMPTION_MEDIA",
     "L5_CANDIDATE_SCOPE_ASSUMPTION_SCHEMA",
+    "LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN",
+    "LEX_AMENDMENT_WINDOW_RULE_VERSION",
     "AcquisitionArtifactCodec",
     "AcquisitionBoundaryResolutionQuery",
     "AcquisitionNativeMemberAssessment",
@@ -1915,6 +2113,7 @@ __all__ = [
     "load_l5_candidate_scope_assumption",
     "load_verified_epoch_statement",
     "native_coordinate_ref",
+    "recompute_legal_amendment_window_assessments",
     "scoped_schema_regime_projection_content_hash",
     "verify_l5_candidate_scope_assumption",
 ]

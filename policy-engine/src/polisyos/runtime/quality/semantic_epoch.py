@@ -4283,6 +4283,37 @@ def _verify_l5_snapshot(
         raise ValueError("L5 denominator hash is not recomputed")
 
 
+def _verify_lex_applicability_from_snapshot(
+    *,
+    snapshot_rows: list[dict[str, object]],
+    owner_failure_code: str | None,
+    receipt: epoch_contract.LegalAmendmentWindowDenominatorReceipt,
+) -> None:
+    """Replay the versioned Lex rule over frozen rows before semantic admission."""
+    if receipt.applicability_rule_version != epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION:
+        raise ValueError("Lex applicability rule version is not supported")
+    if receipt.predicate_class != "recomputed":
+        raise ValueError("Lex owner receipt overstates its predicate classification")
+    expected = epoch_contract.recompute_legal_amendment_window_assessments(
+        source_rows=snapshot_rows,
+        query=receipt.query,
+    )
+    if receipt.assessments != expected:
+        raise ValueError("Lex disposition differs from recomputed source decision")
+    failures = tuple(
+        sorted(
+            {
+                *(row.failure_code for row in expected if row.failure_code),
+                *((owner_failure_code,) if owner_failure_code else ()),
+            }
+        )
+    )
+    if receipt.failure_codes != failures or receipt.status != (
+        "unresolved" if failures else "resolved"
+    ):
+        raise ValueError("Lex receipt status differs from recomputed source decisions")
+
+
 def _verify_lex_snapshot(
     *,
     owner: LegalAmendmentWindowOwner,
@@ -4298,24 +4329,27 @@ def _verify_lex_snapshot(
     )
     value = json.loads(payload)
     _validate_owner_snapshot_reference_graph(value, owner_kind="lex_amendment_window")
+    snapshot = _LexOwnerSnapshot.model_validate(value)
     rows = value.get("rows") if isinstance(value, dict) else None
     owner_failure_code = value.get("owner_failure_code") if isinstance(value, dict) else None
+    snapshot_hash = _raw_cas_hash(payload)
     if (
         not isinstance(rows, list)
         or any(not isinstance(row, dict) for row in rows)
         or len(rows) != receipt.declared_amendment_count
         or owner_failure_code != receipt.owner_failure_code
+        or receipt.owner_source_snapshot_content_hash != snapshot_hash
+        or str(receipt.owner_source_snapshot_ref.artifact_id) != snapshot_hash
     ):
         raise ValueError("Lex owner receipt is not complete over its snapshot")
-    by_ref = {_raw_cas_hash(epoch_contract.canonical_epoch_bytes(row)): row for row in rows}
-    if len(by_ref) != len(rows) or set(by_ref) != {
+    source_refs = [_raw_cas_hash(epoch_contract.canonical_epoch_bytes(row)) for row in rows]
+    if len(set(source_refs)) != len(source_refs) or source_refs != [
         str(assessment.amendment_ref.artifact_id) for assessment in receipt.assessments
-    }:
-        raise ValueError("Lex assessment set differs from frozen owner bytes")
-    for assessment in receipt.assessments:
+    ]:
+        raise ValueError("Lex assessment order or membership differs from frozen owner bytes")
+    for row, assessment in zip(rows, receipt.assessments, strict=True):
         if assessment.amendment_content_hash != str(assessment.amendment_ref.artifact_id):
             raise ValueError("Lex assessment content hash differs from its native ref")
-        row = by_ref[str(assessment.amendment_ref.artifact_id)]
         row_payload = epoch_contract.canonical_epoch_bytes(row)
         _require_owner_reference_payload(
             assessment.amendment_ref, row_payload, expected_kind="lex.amendment"
@@ -4326,16 +4360,23 @@ def _verify_lex_snapshot(
         _require_owner_identity_reference(
             assessment.amended_doc_ref, document_id, expected_kind="lex.document"
         )
-    owner.verify_amendment_window_snapshot(source_rows=rows, receipt=receipt)
-    denominator = epoch_contract.canonical_epoch_bytes(
-        {
-            "query": receipt.query.model_dump(mode="json"),
-            "snapshot_hash": receipt.owner_source_snapshot_content_hash,
-            "assessments": [row.model_dump(mode="json") for row in receipt.assessments],
-        }
+    _verify_lex_applicability_from_snapshot(
+        snapshot_rows=rows,
+        owner_failure_code=snapshot.owner_failure_code,
+        receipt=receipt,
     )
-    if receipt.denominator_hash != _raw_cas_hash(denominator):
-        raise ValueError("Lex denominator hash is not recomputed")
+    owner.verify_amendment_window_snapshot(source_rows=rows, receipt=receipt)
+    expected_denominator = epoch_contract.epoch_semantic_content_hash(
+        domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+        value={
+            "query": receipt.query.model_dump(mode="json"),
+            "snapshot_hash": snapshot_hash,
+            "applicability_rule_version": receipt.applicability_rule_version,
+            "assessments": [row.model_dump(mode="json") for row in receipt.assessments],
+        },
+    )
+    if receipt.denominator_hash != expected_denominator:
+        raise ValueError("Lex denominator hash is not recomputed under its rule version")
 
 
 def _verify_acquisition_snapshot(

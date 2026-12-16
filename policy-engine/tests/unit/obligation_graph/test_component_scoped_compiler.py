@@ -440,3 +440,139 @@ def test_unanchored_shared_rule_is_emitted_once_for_the_whole_policy() -> None:
     assert graph.candidate_ledger[0].candidate_id == "rule:shared-context"
     assert "component_id" not in graph.candidate_ledger[0].metadata
     assert graph.candidate_ledger[0].scope == "municipal"
+
+
+def _scoped_service(
+    *,
+    region: str = "rural",
+    period: str = "annual",
+    issuer: str = "office:one",
+) -> tuple[FacetSnapshot, ...]:
+    case = PolicyGrammarCompiler().compile(
+        intent=PolicyGrammarIntent(
+            intent_id="service",
+            text=f"Provide a {period} health service for {region} children with budget funding.",
+        ),
+        authority_profile=UniversalAuthorityProfile(
+            profile_id=issuer,
+            authority_type=PolicyLayerLevel.LOCAL,
+        ),
+        concept_spine_refs=PolicyGrammarConceptSpineRefs(
+            concept_spine_ref="cas://spine",
+            jurisdiction_spine_ref="cas://jurisdiction",
+            canonical_concept_refs=("concept://service",),
+        ),
+    )
+    return tuple(
+        FacetSnapshot.model_validate(r) for r in facet_snapshots_for_obligation_graph(case)
+    )
+
+
+@pytest.mark.parametrize(
+    "change", [{"region": "urban"}, {"period": "multi_year"}, {"issuer": "office-one"}]
+)
+def test_scalar_scope_survives_bundle_and_audit_identity(change: dict[str, str]) -> None:
+    from polisyos.obligation_graph import obligation_graph_audit_surface
+
+    rule = _rule(required_facets={"instrument_type": "service"})
+    original = _scoped_service()
+    changed = _scoped_service(**change)
+    first = _graph(original, rule)
+    second = _graph(changed, rule)
+    reverse = _graph(tuple(reversed(original)), rule)
+    assert first.bundle_ledger == reverse.bundle_ledger
+    assert first.blocking_frontier == reverse.blocking_frontier
+    assert first.facets[0].facet_id != second.facets[0].facet_id
+    assert first.bundle_ledger[0].bundle_id != second.bundle_ledger[0].bundle_id
+    for graph in (first, second):
+        key = graph.bundle_ledger[0].bundle_key
+        source = graph.facets[0]
+        assert key.applicability_scope == source.scope
+        assert key.applicability_authority_profile == source.authority_profile
+        assert key.applicability_temporal_window == source.temporal_window
+        assert graph.blocking_frontier[0].bundle_id == graph.bundle_ledger[0].bundle_id
+        audit = obligation_graph_audit_surface(graph)
+        assert audit["bundle_ledger"][0]["bundle_key"]["applicability_scope"] == source.scope
+
+
+@pytest.mark.parametrize(
+    "loss",
+    [
+        "source_vocabulary_refs",
+        "concept_spine_refs",
+        "derivation_rule_ref",
+        "changed_concept",
+        "strip_metadata",
+        "drop_geography",
+        "unknown_geography",
+        "scope_relabel",
+        "case_splice",
+        "window_relabel",
+        "conflict",
+    ],
+)
+def test_scalar_grammar_facet_loss_cannot_retain_a_promoted_rule(loss: str) -> None:
+    rule = _rule(required_facets={"instrument_type": "service"})
+    rows = list(_scoped_service())
+    assert _graph(tuple(rows), rule).blocking_frontier
+    index = next(i for i, row in enumerate(rows) if row.facet_type == "instrument_type")
+    original = rows[index]
+    if loss == "conflict":
+        rows.append(
+            original.model_copy(
+                update={"facet_id": original.facet_id + ":extra", "value": "credit"}
+            )
+        )
+    elif loss == "changed_concept":
+        rows[index] = original.model_copy(update={"concept_ref": "concept://unrelated"})
+    elif loss == "drop_geography":
+        rows = [row for row in rows if row.facet_type != "geography_predicate"]
+    elif loss == "unknown_geography":
+        rows = [
+            row.model_copy(update={"value": "unknown"})
+            if row.facet_type == "geography_predicate"
+            else row
+            for row in rows
+        ]
+    elif loss == "case_splice":
+        other = _scoped_service(issuer="another-office")
+        rows[index] = other[index]
+    elif loss in {"scope_relabel", "window_relabel"}:
+        update = (
+            {"scope": "children:urban"}
+            if loss == "scope_relabel"
+            else {"temporal_window": "multi_year"}
+        )
+        rows = [row.model_copy(update=update) for row in rows]
+    elif loss == "strip_metadata":
+        rows = [row.model_copy(update={"metadata": {}}) for row in rows]
+    else:
+        metadata = dict(original.metadata)
+        metadata.pop(loss)
+        rows[index] = original.model_copy(update={"metadata": metadata})
+    with pytest.raises(ObligationGraphCompileError, match="grammar_facet"):
+        _graph(tuple(rows), rule)
+
+
+def test_case_identity_cannot_reorder_a_tied_budget_frontier() -> None:
+    from polisyos.obligation_graph import ComplexityBudget
+
+    rules = tuple(
+        _rule(
+            rule_id="source-" + remedy, required_facets={"instrument_type": "service"}
+        ).model_copy(update={"remedy_path": remedy})
+        for remedy in ("one", "two", "three", "four")
+    )
+    winners = []
+    for issuer in ("office:one", "office-one", "office:two"):
+        graph = compile_obligation_graph(
+            run_id="service",
+            facets=_scoped_service(issuer=issuer),
+            governed_rules=rules,
+            complexity_budget=ComplexityBudget(max_frontier_items=1),
+            generated_at=NOW,
+        )
+        assert len(graph.blocking_frontier) == 1
+        assert len(graph.deferred_or_rejected) == 3
+        winners.append(graph.blocking_frontier[0].candidate_refs)
+    assert winners == [("rule:source-four",)] * 3

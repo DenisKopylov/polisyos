@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .models import (
     BundleKey,
@@ -27,6 +27,10 @@ from .models import (
     PriorityClass,
     SourceClass,
 )
+
+if TYPE_CHECKING:
+    from polisyos.core.contracts import UniversalPolicyDesignCase
+
 
 _PRIORITY_RANK: dict[PriorityClass, int] = {
     PriorityClass.AUTHORITY_LEVEL_MANDATORY: 0,
@@ -76,6 +80,7 @@ def compile_obligation_graph(
     *,
     run_id: str,
     facets: Sequence[FacetSnapshot | Mapping[str, Any]],
+    source_case: UniversalPolicyDesignCase | None = None,
     governed_rules: Sequence[GovernedObligationRule | Mapping[str, Any]] = (),
     candidate_sources: Sequence[ObligationCandidateInput | Mapping[str, Any]] = (),
     complexity_budget: ComplexityBudget | Mapping[str, Any] | None = None,
@@ -89,6 +94,9 @@ def compile_obligation_graph(
         run_id: Runtime case/run id.
         facets: W6.A facet snapshots. At least one facet is required because
             W6.C must not invent obligations without grammar grounding.
+        source_case: Selected case on the live grammar route. Its presence
+            requires exact projection reconciliation even if all markers disappear.
+            Independent legacy snapshot inputs establish only graph structure.
         governed_rules: W6.B governed rule snapshots. Only ``status=governed``
             rules whose facet requirements match the supplied facets are
             converted into candidates.
@@ -110,6 +118,7 @@ def compile_obligation_graph(
             "facet_derivation_missing",
             "W6.C cannot compile an ObligationGraph without W6.A facet derivation.",
         )
+    _validate_grammar_facets(facet_rows, source_case)
     budget = _coerce_budget(complexity_budget)
     rule_rows = tuple(_coerce_rule(rule) for rule in governed_rules)
     source_rows = tuple(_coerce_candidate(candidate) for candidate in candidate_sources)
@@ -302,6 +311,136 @@ def _candidates_from_governed_rules(
             )
         )
     return tuple(candidates)
+
+
+def _validate_grammar_facets(
+    facets: Sequence[FacetSnapshot], source_case: UniversalPolicyDesignCase | None
+) -> None:
+    """Reject damaged grammar projections before matching even unanchored rules."""
+    prefix = "universal-policy-design-case:"
+    if source_case is None and not any(
+        row.facet_id.startswith(prefix) or str(row.metadata.get("case_id", "")).startswith(prefix)
+        for row in facets
+    ):
+        return
+
+    from polisyos.core import contracts
+
+    groups: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    selected = facets[0].metadata
+    expected = {}
+    if source_case is not None:
+        expected = {c.component_id: c.facets for c in source_case.components}
+        if source_case.facets is not None:
+            expected[""] = source_case.facets
+        # The v1 scalar projection predates the schema marker.
+        expected_schema = (
+            None
+            if source_case.schema_version == "policyos.universal_policy_design_case.v1"
+            else source_case.schema_version
+        )
+        if source_case.status != "compiled" or any(
+            row.metadata.get("case_id") != source_case.case_id
+            or row.metadata.get("intent_id") != source_case.intent_id
+            or row.authority_profile != source_case.authority_profile.profile_id
+            or row.metadata.get("grammar_case_schema_version") != expected_schema
+            or row.metadata.get("source_intent_sha256") != source_case.source_intent_sha256
+            for row in facets
+        ):
+            raise ObligationGraphCompileError(
+                "grammar_facet_source_mismatch", "The selected case and facet source do not agree."
+            )
+    shared = ("case_id", "intent_id", "source_intent_sha256", "grammar_case_schema_version")
+    if not isinstance(selected.get("intent_id"), str) or not selected["intent_id"].strip():
+        raise ObligationGraphCompileError(
+            "grammar_facet_lineage_missing", "The intent id is required."
+        )
+    coordinates: dict[str, tuple[str, str, str]] = {}
+    for row in facets:
+        metadata = row.metadata
+        case_id = metadata.get("case_id")
+        component = metadata.get("component_id", "")
+        rule = metadata.get("derivation_rule_ref")
+        concepts = metadata.get("concept_spine_refs")
+        sources = metadata.get("source_vocabulary_refs")
+        expected_id = (
+            f"{case_id}:component:{component}:{row.facet_type}"
+            if component
+            else f"{case_id}:{row.facet_type}"
+        )
+        if (
+            not isinstance(case_id, str)
+            or not case_id.startswith(prefix)
+            or any(metadata.get(field) != selected.get(field) for field in shared)
+            or not isinstance(component, str)
+            or row.facet_id != expected_id
+            or not isinstance(rule, str)
+            or not rule.strip()
+            or any(
+                not isinstance(refs, (list, tuple))
+                or not refs
+                or any(not isinstance(ref, str) or not ref.strip() for ref in refs)
+                for refs in (concepts, sources)
+            )
+            or not concepts
+            or concepts[0] != row.concept_ref
+        ):
+            raise ObligationGraphCompileError(
+                "grammar_facet_lineage_missing",
+                "Recompile the source case with its exact identity, concept, vocabulary and rule.",
+            )
+        axes = groups[component]
+        scope = (row.scope, row.authority_profile, row.temporal_window)
+        if row.facet_type in axes or coordinates.setdefault(component, scope) != scope:
+            raise ObligationGraphCompileError(
+                "grammar_facet_binding_conflict",
+                "A case component must bind each axis once in one scope, profile and time window.",
+            )
+        axes[row.facet_type] = {
+            "value": row.value,
+            "concept_spine_refs": concepts,
+            "source_vocabulary_refs": sources,
+            "derivation_rule_ref": rule,
+        }
+
+    if source_case is not None:
+        if set(groups) != set(expected):
+            raise ObligationGraphCompileError(
+                "grammar_facet_source_mismatch", "The complete set of actions is required."
+            )
+        originals = {c.component_id: c for c in source_case.components}
+        for row in facets:
+            original = originals.get(row.metadata.get("component_id", ""))
+            if original is not None and (
+                row.metadata.get("source_intervention_sha256")
+                != original.source_intervention_sha256
+                or row.metadata.get("source_contract_refs")
+                not in (original.source_contract_refs, list(original.source_contract_refs))
+            ):
+                raise ObligationGraphCompileError(
+                    "grammar_facet_source_mismatch", "Action source or vocabulary changed."
+                )
+
+    for component, axes in groups.items():
+        try:
+            typed = contracts.UniversalPolicyFacets.model_validate(axes)
+        except ValueError as exc:
+            raise ObligationGraphCompileError(
+                "grammar_facet_set_invalid",
+                "A grammar projection must preserve the complete governed facet set.",
+            ) from exc
+        if source_case is not None and typed != expected[component]:
+            raise ObligationGraphCompileError(
+                "grammar_facet_source_mismatch", "The selected case does not contain these facets."
+            )
+        population = typed.population_predicate.value
+        geography = typed.geography_predicate.value
+        scope, _, window = coordinates[component]
+        if scope != f"{population}:{geography}" or window != typed.time_predicate.value:
+            raise ObligationGraphCompileError(
+                "grammar_facet_binding_conflict",
+                "Projected scope and window must be derived from the same declared facets.",
+            )
 
 
 def _component_facet_groups(
@@ -1060,9 +1199,16 @@ def _bundle_ledger(
             lineage_ref for entry in entries for lineage_ref in entry.lineage_refs
         )
         dominated = tuple(ref for ref in candidate_refs if ref != canonical.candidate_id)
+        # Slugs lose punctuation and case. Preserve the legacy wire only for
+        # unbound rules and bind the exact tuple for scoped applications.
+        identity = (
+            _slug("|".join(key_tuple))
+            if key.applicability_scope is None
+            else sha256(json.dumps(key_tuple, separators=(",", ":")).encode()).hexdigest()
+        )
         bundles.append(
             ObligationBundle(
-                bundle_id=f"bundle-{_slug('|'.join(key_tuple))}",
+                bundle_id=f"bundle-{identity}",
                 bundle_key=key,
                 canonical_obligation_text=canonical.obligation_text,
                 canonical_priority=canonical.effective_priority,
@@ -1160,6 +1306,9 @@ def _promote_frontier(
             _PRIORITY_RANK[bundle.canonical_priority],
             -bundle.marginal_assurance_value,
             bundle.expected_cost + bundle.degradation_risk + bundle.reviewer_burden_minutes,
+            # Rank the obligation itself before the case-specific digest.
+            _slug("|".join(_key_tuple(bundle.bundle_key)[:5])),
+            bundle.bundle_key.component_id or "",
             bundle.bundle_id,
         )
     )
@@ -1369,6 +1518,29 @@ def _bundle_key(candidate: ObligationCandidateInput) -> BundleKey:
             ),
         }
 
+    case_binding = candidate.metadata.get("selected_case_binding")
+    if case_binding is not None:
+        if (
+            not isinstance(case_binding, Mapping)
+            or candidate.source_class is not SourceClass.GOVERNED_RULE
+        ):
+            raise ObligationGraphCompileError(
+                "selected_case_binding_invalid", "Only a scoped governed rule can bind a case."
+            )
+        selected = {
+            "applicability_case_id": _required_text(case_binding.get("case_id")),
+            "applicability_scope": _required_text(case_binding.get("scope")),
+            "applicability_temporal_window": _required_text(case_binding.get("temporal_window")),
+            "applicability_authority_profile": _required_text(
+                case_binding.get("authority_profile")
+            ),
+        }
+        if any(component_binding.get(k, v) != v for k, v in selected.items()):
+            raise ObligationGraphCompileError(
+                "selected_case_binding_invalid", "Case and component applicability must agree."
+            )
+        component_binding.update(selected)
+
     return BundleKey(
         family=_canonical_token(candidate.family),
         scope=_canonical_token(candidate.scope),
@@ -1387,10 +1559,11 @@ def _key_tuple(key: BundleKey) -> tuple[str, ...]:
         key.temporal_window,
         key.remedy_path,
     )
-    if key.component_id is None:
+    if key.component_id is None and key.applicability_case_id is None:
         return base
     return (
         *base,
+        key.applicability_case_id or "",
         key.component_id or "",
         key.source_intervention_sha256 or "",
         key.applicability_scope or "",

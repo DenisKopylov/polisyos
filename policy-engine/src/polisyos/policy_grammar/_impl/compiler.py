@@ -64,6 +64,7 @@ class PolicyGrammarCompiler:
         )
         case_id = _case_id(
             intent_id=intent.intent_id,
+            facets=derivation.facets,
             authority_profile=authority_profile,
             concept_spine_refs=concept_spine_refs,
         )
@@ -289,11 +290,13 @@ class PolicyGrammarCompiler:
 def _case_id(
     *,
     intent_id: str,
+    facets: UniversalPolicyFacets | None,
     authority_profile: UniversalAuthorityProfile,
     concept_spine_refs: PolicyGrammarConceptSpineRefs,
 ) -> str:
     payload = {
         "intent_id": intent_id,
+        "facets": facets.model_dump(mode="json") if facets is not None else None,
         "authority_profile": authority_profile.model_dump(mode="json"),
         "concept_spine_refs": concept_spine_refs.model_dump(mode="json"),
     }

@@ -834,6 +834,7 @@ class DataRequirementCompiler:
         obligation_graph = compile_obligation_graph(
             run_id=run_id,
             facets=facets,
+            source_case=case,
             governed_rules=select_governed_rules(rule_catalog),
             generated_at=generated_at,
             intent_text=intent_text,
@@ -884,6 +885,7 @@ class DataRequirementCompiler:
         graph = compile_obligation_graph(
             run_id=f"scenario-{scenario_id}",
             facets=facets,
+            source_case=case,
             governed_rules=build_seed_obligation_rule_catalog().rules,
             complexity_budget=ComplexityBudget(max_frontier_items=8),
             intent_text=text,

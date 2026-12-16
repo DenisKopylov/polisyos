@@ -267,6 +267,12 @@ class BundleKey(BaseModel):
         strict=True,
         exclude_if=lambda value: value is None,
     )
+    applicability_case_id: str | None = Field(
+        default=None,
+        min_length=1,
+        strict=True,
+        exclude_if=lambda value: value is None,
+    )
     applicability_scope: str | None = Field(
         default=None,
         min_length=1,
@@ -288,17 +294,16 @@ class BundleKey(BaseModel):
 
     @model_validator(mode="after")
     def _component_binding_is_complete(self) -> BundleKey:
-        """Require all selected component coordinates when any are present."""
-        component_fields = (
-            self.component_id,
-            self.source_intervention_sha256,
+        """Keep the rule scope separate from a complete case or component binding."""
+        if (self.component_id is None) != (self.source_intervention_sha256 is None):
+            raise ValueError("component_bundle_applicability_binding_incomplete")
+        scoped = self.component_id is not None or self.applicability_case_id is not None
+        coordinates = (
             self.applicability_scope,
             self.applicability_temporal_window,
             self.applicability_authority_profile,
         )
-        if any(value is not None for value in component_fields) and any(
-            value is None for value in component_fields
-        ):
+        if any((value is not None) != scoped for value in coordinates):
             raise ValueError("component_bundle_applicability_binding_incomplete")
         return self
 

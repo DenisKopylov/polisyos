@@ -3801,3 +3801,54 @@ def test_service_target_reaches_data_compiler_without_inventing_income_rules(gro
     proposals = report.metadata["candidate_construct_proposals"]
     assert ("housing_rent_burden" in proposals) is (group == "low_income_renters")
     assert not report.specs
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["strip_identity", "replace_issuer", "replace_scope", "replace_rule", "replace_schema"],
+)
+def test_obligation_basis_checks_projected_facets_against_its_source_case(
+    mutation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.obligation_graph import ObligationGraphCompileError
+
+    def corrupt_bridge(case):
+        rows = facet_snapshots_for_obligation_graph(case)
+        for row in rows:
+            if mutation == "strip_identity":
+                row["metadata"] = {}
+                row["facet_id"] = f"legacy:{row['facet_type']}"
+            elif mutation == "replace_issuer":
+                row["authority_profile"] = "substituted"
+            elif mutation == "replace_schema":
+                row["metadata"]["grammar_case_schema_version"] = "unrelated.v100"
+            elif mutation == "replace_rule":
+                row["metadata"]["derivation_rule_ref"] = "unrelated-rule"
+            else:
+                row["scope"] = "children:urban"
+                if row["facet_type"] == "geography_predicate":
+                    row["value"] = "urban"
+        return rows
+
+    monkeypatch.setattr(compiler_module, "facet_snapshots_for_obligation_graph", corrupt_bridge)
+    intent = PolicyGrammarIntent(
+        intent_id="readback",
+        text="Deliver an annual public service to rural children with budget funding.",
+    )
+    with pytest.raises(ObligationGraphCompileError, match="grammar_facet_source_mismatch"):
+        DataRequirementCompiler().compile_obligation_basis(
+            intent=intent,
+            authority_profile=UniversalAuthorityProfile(
+                profile_id="declared",
+                authority_type=PolicyLayerLevel.LOCAL,
+            ),
+            concept_spine_refs=PolicyGrammarConceptSpineRefs(
+                concept_spine_ref="cas://concept-spine/service",
+                jurisdiction_spine_ref="cas://jurisdiction/service",
+                canonical_concept_refs=("concept://service",),
+            ),
+            run_id="service",
+            generated_at=NOW,
+            intent_text=intent.text,
+        )

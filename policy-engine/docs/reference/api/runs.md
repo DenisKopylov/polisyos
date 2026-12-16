@@ -2,10 +2,10 @@
 
 Related explanation: [Architecture](../../explanation/architecture.md).
 
-Freshness: 2026-11-18
+Freshness: 2026-12-17
 Owner: `@runtime-owners`
 Source of truth: `src/polisyos/runtime/http/routes/runs.py`, `src/polisyos/runtime/http/routes/human_decisions.py`, `src/polisyos/runtime/http/resource_binding.py`, `src/polisyos/runtime/http/dependencies.py`, `src/polisyos/runtime/http/services/human_decision_contracts.py`, `src/polisyos/runtime/http/routes/analysis.py`, `src/polisyos/runtime/http/services/attractors.py`, `src/polisyos/foundry/analysis/attractors.py`, and `schemas/runtime_api_v1.openapi.json`
-Source pin: External candidate freeze manifest `policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/i4-v4-v7-author-r8-20261020/freeze-r8a/source-freeze.json`; the post-commit receipt will bind the adopted frozen source hash.
+Source pin: Generated contract blocks bind the committed OpenAPI snapshot and owning API code by SHA-256.
 Validation:
 
 - `uv run pytest -q tests/unit/runtime/http/test_runs_api.py tests/unit/runtime/http/test_timeline_api.py tests/unit/runtime/http/test_runtime_api_authz.py`
@@ -13,9 +13,7 @@ Validation:
 - `uv run pytest -q tests/integration/runtime_quality/test_generic_n4_child_profile_set_served.py`
 - `PYTHONPATH=src:. uv run --extra runtime --extra ml python tools/ops_runners/runtime/check_runtime_api_contract.py`
 
-Validation status: Source and test-reference inspection only for this
-documentation update; the listed tests, generator, SQLite cross-process checks,
-and PostgreSQL behavior were not run.
+The documentation gate checks the generated schema against the selected sources. Runtime behavior and deployment readiness require separate checks.
 
 The runs surface provides scoped operational views over Runtime executions and
 protected candidate-experiment actions. Every run-specific endpoint enforces
@@ -173,6 +171,947 @@ no-store`, `Content-Encoding: identity`, an exact-CAS `ETag`,
 `X-Content-Type-Options: nosniff`, and the exposure-session response header.
 Its exposure audit receipt completes only after the exact terminal body frame is
 accepted.
+
+<!-- BEGIN POLICYOS GENERATED: human-decision-gate-schema -->
+### Human-decision gate response contract
+
+This is a reviewer projection. The committed Runtime OpenAPI snapshot defines the response and every schema it references.
+
+| Response property | Value |
+| --- | --- |
+| Contract | policyos.runtime.human_decision_gate.v1 |
+| Purpose | review_projection |
+| Audience | ["reviewer","expert","machine"] |
+| Tenant field | tenant_id |
+| Values of `status` | ["invalid_source","artifact_missing","producer_missing","revalidation_required","blocked","available"] |
+| Provenance fields | ["source_kind","source_ref","run_id","verifier_epoch"] |
+| Resolution time field | resolved_at |
+| Fixed value of `operational_authority` | false |
+
+- OpenAPI snapshot SHA-256 `5ed8c21afa738e31f927b0ccbb5b6700551f4eeaef9bdb9c769a9c199437c2ba`.
+- Response and referenced components SHA-256 `fc6293fdf3bb251b4642795f66176af6c24aae15fe954387d99c1d45c267f412`.
+- Owning model SHA-256 `367df61d633edab66a0d37d3e59fec3f06d29ff3b2652522d394bcef29708409`. Route owner SHA-256 `c6e515f66e262ff54d4ce2a95589c46e4d072070cd01c2314837d4be13c1c419`.
+
+Regenerate these blocks with `uv run --offline python -m tools.quality.validation.check_docs_accuracy --write-contract-docs --repo-root .`.
+
+??? example "OpenAPI response and referenced components"
+
+    ```json
+    {
+      "referenced_components": {
+        "FiveRightsRequirement": {
+          "additionalProperties": false,
+          "description": "Required S7 five-rights dimensions for a human decision request.",
+          "properties": {
+            "right_decision": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Right Decision",
+              "type": "string"
+            },
+            "right_format_channel": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Right Format Channel",
+              "type": "string"
+            },
+            "right_information": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Right Information",
+              "type": "string"
+            },
+            "right_person": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Right Person",
+              "type": "string"
+            },
+            "right_time": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Right Time",
+              "type": "string"
+            },
+            "schema_version": {
+              "default": "policyos.policy_design_case.layer2_s7_delegation.v1",
+              "minLength": 1,
+              "title": "Schema Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "right_decision",
+            "right_person",
+            "right_information",
+            "right_format_channel",
+            "right_time"
+          ],
+          "title": "FiveRightsRequirement",
+          "type": "object"
+        },
+        "HumanDecisionAllowedDecision": {
+          "additionalProperties": false,
+          "description": "One signed offered action and the server-admitted decision modes.",
+          "properties": {
+            "action": {
+              "enum": [
+                "request_evidence",
+                "approve",
+                "reject",
+                "revise_scope",
+                "escalate"
+              ],
+              "title": "Action",
+              "type": "string"
+            },
+            "decision_modes": {
+              "items": {
+                "enum": [
+                  "ordinary",
+                  "override",
+                  "blocking"
+                ],
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 1,
+              "title": "Decision Modes",
+              "type": "array"
+            }
+          },
+          "required": [
+            "action",
+            "decision_modes"
+          ],
+          "title": "HumanDecisionAllowedDecision",
+          "type": "object"
+        },
+        "HumanDecisionContestabilitySurface": {
+          "additionalProperties": false,
+          "description": "Case/source-bound internal appeal navigation; never an appeal outcome.",
+          "properties": {
+            "case_id": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Case Id",
+              "type": "string"
+            },
+            "href": {
+              "maxLength": 1000,
+              "minLength": 1,
+              "title": "Href",
+              "type": "string"
+            },
+            "source_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Source Ref",
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "source_ref",
+            "href"
+          ],
+          "title": "HumanDecisionContestabilitySurface",
+          "type": "object"
+        },
+        "HumanDecisionExposureSurface": {
+          "additionalProperties": false,
+          "description": "Exact evidence-session and completed-delivery projection.",
+          "properties": {
+            "channel": {
+              "anyOf": [
+                {
+                  "maxLength": 160,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            },
+            "completed_artifact_digests": {
+              "items": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "title": "Completed Artifact Digests",
+              "type": "array"
+            },
+            "exposure_session_ref": {
+              "anyOf": [
+                {
+                  "pattern": "^sha256:[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Exposure Session Ref"
+            },
+            "renderer_id": {
+              "anyOf": [
+                {
+                  "maxLength": 240,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Renderer Id"
+            },
+            "renderer_version": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Renderer Version"
+            },
+            "representation": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "full",
+                    "redacted",
+                    "truncated"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Representation"
+            },
+            "required_artifact_digests": {
+              "items": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "title": "Required Artifact Digests",
+              "type": "array"
+            }
+          },
+          "required": [
+            "required_artifact_digests",
+            "completed_artifact_digests"
+          ],
+          "title": "HumanDecisionExposureSurface",
+          "type": "object"
+        },
+        "HumanDecisionFiveRightsBinding": {
+          "additionalProperties": false,
+          "description": "Typed signed inputs used to reconcile the five rights without prose parsing.",
+          "properties": {
+            "decision_class_id": {
+              "maxLength": 120,
+              "minLength": 1,
+              "title": "Decision Class Id",
+              "type": "string"
+            },
+            "decision_rights_matrix_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Decision Rights Matrix Ref",
+              "type": "string"
+            },
+            "required_channel": {
+              "enum": [
+                "reviewer_console",
+                "governed_review"
+              ],
+              "title": "Required Channel",
+              "type": "string"
+            },
+            "required_information_refs": {
+              "default": [],
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 20,
+              "title": "Required Information Refs",
+              "type": "array"
+            },
+            "required_representation": {
+              "const": "full",
+              "title": "Required Representation",
+              "type": "string"
+            },
+            "required_role": {
+              "enum": [
+                "principal",
+                "mandate_owner",
+                "legal_approver",
+                "budget_owner",
+                "data_steward",
+                "affected_person_representative",
+                "domain_expert",
+                "governance_board",
+                "policy_design_governance_reviewer",
+                "technical_reviewer"
+              ],
+              "title": "Required Role",
+              "type": "string"
+            },
+            "schema_version": {
+              "default": "policyos.policy_design_case.layer2_s7_delegation.v2",
+              "minLength": 1,
+              "title": "Schema Version",
+              "type": "string"
+            },
+            "time_rule": {
+              "const": "intersection_of_signed_validity_intervals_pre_action",
+              "title": "Time Rule",
+              "type": "string"
+            }
+          },
+          "required": [
+            "decision_class_id",
+            "decision_rights_matrix_ref",
+            "required_role",
+            "required_channel",
+            "required_representation",
+            "time_rule"
+          ],
+          "title": "HumanDecisionFiveRightsBinding",
+          "type": "object"
+        },
+        "HumanDecisionGateReason": {
+          "additionalProperties": false,
+          "description": "One surfaced, typed reason contributing to a gate status.",
+          "properties": {
+            "code": {
+              "maxLength": 160,
+              "minLength": 1,
+              "title": "Code",
+              "type": "string"
+            },
+            "message": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Message",
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "invalid_source",
+                "artifact_missing",
+                "producer_missing",
+                "revalidation_required",
+                "blocked",
+                "available"
+              ],
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message",
+            "status"
+          ],
+          "title": "HumanDecisionGateReason",
+          "type": "object"
+        },
+        "HumanDecisionMandateSurface": {
+          "additionalProperties": false,
+          "description": "Mandate-owner envelope shown before any decision action.",
+          "properties": {
+            "action_kind": {
+              "maxLength": 120,
+              "pattern": "^[a-z][a-z0-9_.:-]*$",
+              "title": "Action Kind",
+              "type": "string"
+            },
+            "mandate_owner_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Mandate Owner Ref",
+              "type": "string"
+            },
+            "mandate_record_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Mandate Record Ref",
+              "type": "string"
+            },
+            "operation_id": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Operation Id",
+              "type": "string"
+            },
+            "valid_from": {
+              "format": "date-time",
+              "title": "Valid From",
+              "type": "string"
+            },
+            "valid_until": {
+              "format": "date-time",
+              "title": "Valid Until",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mandate_record_ref",
+            "mandate_owner_ref",
+            "operation_id",
+            "action_kind",
+            "valid_from",
+            "valid_until"
+          ],
+          "title": "HumanDecisionMandateSurface",
+          "type": "object"
+        },
+        "HumanDecisionPA2ReplaySelector": {
+          "additionalProperties": false,
+          "description": "Verified selector arm for one S7 delegation decision.",
+          "properties": {
+            "action_kind": {
+              "maxLength": 120,
+              "pattern": "^[a-z][a-z0-9_.:-]*$",
+              "title": "Action Kind",
+              "type": "string"
+            },
+            "basis_digest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Basis Digest",
+              "type": "string"
+            },
+            "basis_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Basis Ref",
+              "type": "string"
+            },
+            "decision_request_digest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Decision Request Digest",
+              "type": "string"
+            },
+            "decision_request_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Decision Request Ref",
+              "type": "string"
+            },
+            "exposure_session_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Exposure Session Ref",
+              "type": "string"
+            },
+            "operational_authority": {
+              "const": false,
+              "default": false,
+              "title": "Operational Authority",
+              "type": "boolean"
+            },
+            "presentation_contract_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Presentation Contract Ref",
+              "type": "string"
+            },
+            "principal_binding_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Principal Binding Ref",
+              "type": "string"
+            },
+            "reviewer_separation_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Reviewer Separation Ref",
+              "type": "string"
+            },
+            "source_kind": {
+              "const": "agent_action_authority",
+              "title": "Source Kind",
+              "type": "string"
+            },
+            "source_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Source Ref",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source_ref",
+            "decision_request_ref",
+            "decision_request_digest",
+            "basis_ref",
+            "basis_digest",
+            "principal_binding_ref",
+            "reviewer_separation_ref",
+            "presentation_contract_ref",
+            "exposure_session_ref",
+            "source_kind",
+            "action_kind"
+          ],
+          "title": "HumanDecisionPA2ReplaySelector",
+          "type": "object"
+        },
+        "HumanDecisionProductionReplaySelector": {
+          "additionalProperties": false,
+          "description": "Verified selector arm for one production-basis decision.",
+          "properties": {
+            "basis_digest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Basis Digest",
+              "type": "string"
+            },
+            "basis_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Basis Ref",
+              "type": "string"
+            },
+            "decision_request_digest": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Decision Request Digest",
+              "type": "string"
+            },
+            "decision_request_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Decision Request Ref",
+              "type": "string"
+            },
+            "exposure_session_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Exposure Session Ref",
+              "type": "string"
+            },
+            "operational_authority": {
+              "const": false,
+              "default": false,
+              "title": "Operational Authority",
+              "type": "boolean"
+            },
+            "presentation_contract_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Presentation Contract Ref",
+              "type": "string"
+            },
+            "principal_binding_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Principal Binding Ref",
+              "type": "string"
+            },
+            "reviewer_separation_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Reviewer Separation Ref",
+              "type": "string"
+            },
+            "source_kind": {
+              "const": "production_approval",
+              "title": "Source Kind",
+              "type": "string"
+            },
+            "source_ref": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Source Ref",
+              "type": "string"
+            }
+          },
+          "required": [
+            "source_ref",
+            "decision_request_ref",
+            "decision_request_digest",
+            "basis_ref",
+            "basis_digest",
+            "principal_binding_ref",
+            "reviewer_separation_ref",
+            "presentation_contract_ref",
+            "exposure_session_ref",
+            "source_kind"
+          ],
+          "title": "HumanDecisionProductionReplaySelector",
+          "type": "object"
+        },
+        "HumanDecisionRequestSurface": {
+          "additionalProperties": false,
+          "description": "Signed request fields required to understand the offered action.",
+          "properties": {
+            "available_actions": {
+              "items": {
+                "enum": [
+                  "request_evidence",
+                  "approve",
+                  "reject",
+                  "revise_scope",
+                  "escalate"
+                ],
+                "type": "string"
+              },
+              "title": "Available Actions",
+              "type": "array"
+            },
+            "case_id": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Case Id",
+              "type": "string"
+            },
+            "decidable_until": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Decidable Until"
+            },
+            "decision_due_at": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Decision Due At"
+            },
+            "decision_rights_matrix_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Decision Rights Matrix Ref",
+              "type": "string"
+            },
+            "delegation_contract_ref": {
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Delegation Contract Ref",
+              "type": "string"
+            },
+            "five_rights_binding": {
+              "$ref": "#/components/schemas/HumanDecisionFiveRightsBinding"
+            },
+            "five_rights_requirements": {
+              "$ref": "#/components/schemas/FiveRightsRequirement"
+            },
+            "requested_at": {
+              "format": "date-time",
+              "title": "Requested At",
+              "type": "string"
+            },
+            "required_role": {
+              "enum": [
+                "principal",
+                "mandate_owner",
+                "legal_approver",
+                "budget_owner",
+                "data_steward",
+                "affected_person_representative",
+                "domain_expert",
+                "governance_board",
+                "policy_design_governance_reviewer",
+                "technical_reviewer"
+              ],
+              "title": "Required Role",
+              "type": "string"
+            }
+          },
+          "required": [
+            "case_id",
+            "delegation_contract_ref",
+            "decision_rights_matrix_ref",
+            "required_role",
+            "available_actions",
+            "requested_at",
+            "five_rights_requirements",
+            "five_rights_binding"
+          ],
+          "title": "HumanDecisionRequestSurface",
+          "type": "object"
+        },
+        "HumanDecisionSubmissionSurface": {
+          "additionalProperties": false,
+          "description": "Non-authoritative verified selectors plus offered mutation shapes.",
+          "properties": {
+            "allowed_decisions": {
+              "items": {
+                "$ref": "#/components/schemas/HumanDecisionAllowedDecision"
+              },
+              "maxItems": 5,
+              "minItems": 1,
+              "title": "Allowed Decisions",
+              "type": "array"
+            },
+            "operational_authority": {
+              "const": false,
+              "default": false,
+              "title": "Operational Authority",
+              "type": "boolean"
+            },
+            "selector": {
+              "discriminator": {
+                "mapping": {
+                  "agent_action_authority": "#/components/schemas/HumanDecisionPA2ReplaySelector",
+                  "production_approval": "#/components/schemas/HumanDecisionProductionReplaySelector"
+                },
+                "propertyName": "source_kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/HumanDecisionPA2ReplaySelector"
+                },
+                {
+                  "$ref": "#/components/schemas/HumanDecisionProductionReplaySelector"
+                }
+              ],
+              "title": "Selector"
+            }
+          },
+          "required": [
+            "selector",
+            "allowed_decisions"
+          ],
+          "title": "HumanDecisionSubmissionSurface",
+          "type": "object"
+        }
+      },
+      "route": {
+        "component": "HumanDecisionGateResponse",
+        "media_type": "application/json",
+        "method": "GET",
+        "path": "/api/v1/runs/{run_id}/human-decision-gate",
+        "response_status": "200"
+      },
+      "schema": {
+        "additionalProperties": false,
+        "description": "REVIEWER/EXPERT/MACHINE projection of one freshly resolved gate.",
+        "properties": {
+          "contestability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HumanDecisionContestabilitySurface"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "continuation": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "agent_action_authority": "#/components/schemas/HumanDecisionPA2ReplaySelector",
+                    "production_approval": "#/components/schemas/HumanDecisionProductionReplaySelector"
+                  },
+                  "propertyName": "source_kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/HumanDecisionPA2ReplaySelector"
+                  },
+                  {
+                    "$ref": "#/components/schemas/HumanDecisionProductionReplaySelector"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continuation"
+          },
+          "decision_request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HumanDecisionRequestSurface"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision_request_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Request Digest"
+          },
+          "decision_request_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Request Ref"
+          },
+          "exposure": {
+            "$ref": "#/components/schemas/HumanDecisionExposureSurface"
+          },
+          "governed_action_key": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Governed Action Key"
+          },
+          "mandate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HumanDecisionMandateSurface"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operational_authority": {
+            "const": false,
+            "title": "Operational Authority",
+            "type": "boolean"
+          },
+          "reason_codes": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/components/schemas/HumanDecisionGateReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "title": "Resolved At",
+            "type": "string"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "agent_action_authority",
+              "production_approval"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "status": {
+            "enum": [
+              "invalid_source",
+              "artifact_missing",
+              "producer_missing",
+              "revalidation_required",
+              "blocked",
+              "available"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "submission": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HumanDecisionSubmissionSurface"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tenant_id": {
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "verifier_epoch": {
+            "minLength": 1,
+            "title": "Verifier Epoch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reasons",
+          "reason_codes",
+          "source_kind",
+          "tenant_id",
+          "run_id",
+          "decision_request_ref",
+          "exposure",
+          "resolved_at",
+          "verifier_epoch",
+          "operational_authority"
+        ],
+        "title": "HumanDecisionGateResponse",
+        "type": "object",
+        "x-policyos": {
+          "audience": [
+            "reviewer",
+            "expert",
+            "machine"
+          ],
+          "authority": "operational_authority",
+          "contract": "policyos.runtime.human_decision_gate.v1",
+          "decision_status": "status",
+          "provenance": [
+            "source_kind",
+            "source_ref",
+            "run_id",
+            "verifier_epoch"
+          ],
+          "purpose": "review_projection",
+          "resolution_time": "resolved_at",
+          "tenant": "tenant_id"
+        }
+      }
+    }
+    ```
+<!-- END POLICYOS GENERATED: human-decision-gate-schema -->
 
 ## `GET /api/v1/runs/{run_id}/candidate-acquisition-experiment`
 

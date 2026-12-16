@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tools.lib.imports import repo_root_from
-from tools.quality.validation import docs_review_git
+from tools.quality.validation import docs_review_git, docs_semantic_contracts
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
@@ -62,6 +62,11 @@ IR_OR_SCHEMA_PATTERNS = (
     "schemas/**",
 )
 RUNTIME_HTTP_PATTERNS = ("src/polisyos/runtime/http/**",)
+RUNTIME_OPENAPI_SNAPSHOT_PATTERNS = ("schemas/runtime_api_v1.openapi.json",)
+POLICY_CONTRACT_SOURCE_PATTERNS = (
+    "tools/quality/validation/docs_semantic_contracts.py",
+    *(path.as_posix() for path in docs_semantic_contracts.SOURCE_PATHS),
+)
 SEMANTIC_DOCSTRING_PATTERNS = (
     "src/polisyos/**/__init__.py",
     "src/polisyos/runtime/http/*.py",
@@ -548,6 +553,10 @@ def build_gate_plan(
     docs_or_readme_changed = _has_changed(changed_paths, DOCS_OR_README_PATTERNS)
     facade_changed = _has_changed(changed_paths, FACADE_PATTERNS)
     runtime_http_changed = _has_changed(changed_paths, RUNTIME_HTTP_PATTERNS)
+    runtime_openapi_snapshot_changed = _has_changed(
+        changed_paths, RUNTIME_OPENAPI_SNAPSHOT_PATTERNS
+    )
+    policy_contract_source_changed = _has_changed(changed_paths, POLICY_CONTRACT_SOURCE_PATTERNS)
     ir_or_schema_changed = _has_changed(changed_paths, IR_OR_SCHEMA_PATTERNS)
     frontend_api_changed = _has_changed(changed_paths, FRONTEND_API_PATTERNS)
     fabric_connector_changed = _has_changed(changed_paths, FABRIC_CONNECTOR_PATTERNS)
@@ -559,10 +568,10 @@ def build_gate_plan(
         add_command("public_surface")
     if ir_or_schema_changed:
         add_command("schema_docs")
-    if runtime_http_changed or frontend_api_changed:
+    if runtime_http_changed or frontend_api_changed or runtime_openapi_snapshot_changed:
         add_command("runtime_api")
     publication_config_changed = _has_changed(changed_paths, PUBLICATION_CONFIG_PATTERNS)
-    if docs_or_readme_changed or publication_config_changed:
+    if docs_or_readme_changed or publication_config_changed or policy_contract_source_changed:
         add_command("docs_accuracy")
         add_command("strict_docs_build")
     if semantic_docstring_paths and (facade_changed or runtime_http_changed):

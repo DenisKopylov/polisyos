@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tools.cli import main as cli_main
-from tools.quality.validation import check_docs_accuracy, check_docs_gate
+from tools.quality.validation import check_docs_accuracy, check_docs_gate, docs_semantic_contracts
 from tools.quality.validation.check_docs_gate import build_gate_plan, normalize_changed_paths
 from tools.quality.validation.check_docstring_quality import (
     DocstringSubject,
@@ -724,3 +724,166 @@ def test_docs_selector_refuses_included_symlink_outside_docs_root(tmp_path: Path
 
     with pytest.raises(ValueError, match="resolves outside the repository docs root"):
         check_docs_accuracy.published_docs_config(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/polisyos/runtime/http/services/human_decision_contracts.py",
+        "src/polisyos/runtime/http/routes/human_decisions.py",
+        "schemas/runtime_api_v1.openapi.json",
+        "src/polisyos/core/contracts/owned_attempt_anchor.py",
+        "src/polisyos/core/artifacts/manifest.py",
+        "src/polisyos/core/artifacts/ids.py",
+        "tools/quality/validation/docs_semantic_contracts.py",
+        "src/polisyos/core/contracts/migration.py",
+        "src/polisyos/runtime/persistence/migration.py",
+        "src/polisyos/fabric/data_plane/record_session_migration.py",
+        "src/polisyos/fabric/data_plane/replay_store.py",
+        "ops/migrations/migration-contracts.toml",
+    ],
+)
+def test_contract_owner_changes_run_docs_content_check_and_strict_build(path: str) -> None:
+    plan = build_gate_plan((path,))
+    keys = _command_keys(plan)
+
+    assert {"docs_accuracy", "strict_docs_build"} <= keys
+    if path == "schemas/runtime_api_v1.openapi.json":
+        assert "runtime_api" in keys
+
+
+def test_openapi_contract_closure_includes_transitive_status_semantics() -> None:
+    document = {
+        "paths": {
+            docs_semantic_contracts.HUMAN_GATE_ROUTE: {
+                "get": {
+                    "responses": {
+                        "200": {
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "$ref": "#/components/schemas/HumanDecisionGateResponse"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "components": {
+            "schemas": {
+                "HumanDecisionGateResponse": {
+                    "type": "object",
+                    "properties": {
+                        "tenant_id": {"type": "string"},
+                        "source_ref": {"type": "string"},
+                        "resolved_at": {"type": "string", "format": "date-time"},
+                        "status": {"$ref": "#/components/schemas/GateStatus"},
+                        "operational_authority": {"const": False},
+                    },
+                    "x-policyos": {
+                        "contract": "gate.v1",
+                        "purpose": "review_projection",
+                        "audience": ["reviewer"],
+                        "tenant": "tenant_id",
+                        "provenance": ["source_ref"],
+                        "resolution_time": "resolved_at",
+                        "decision_status": "status",
+                        "authority": "operational_authority",
+                    },
+                },
+                "GateStatus": {"type": "string", "enum": ["blocked", "available"]},
+            }
+        },
+    }
+
+    payload, _ = docs_semantic_contracts.openapi_contract(document)
+
+    assert payload["referenced_components"]["GateStatus"]["enum"] == [
+        "blocked",
+        "available",
+    ]
+
+
+def test_stale_generated_content_fails_when_headings_and_links_are_unchanged() -> None:
+    expected = "\n".join(
+        (
+            "<!-- BEGIN POLICYOS GENERATED: schema -->",
+            "### Human-decision gate response contract",
+            "See [the API](runs.md).",
+            "```json",
+            '{"status":{"enum":["blocked","available"]}}',
+            "```",
+            "<!-- END POLICYOS GENERATED: schema -->",
+        )
+    ).replace("`", chr(96))
+    stale = expected.replace('["blocked","available"]', '["blocked","publishable"]')
+
+    issue = docs_semantic_contracts.block_mismatch(stale, "schema", expected)
+
+    assert issue is not None
+    assert "stale" in issue[1]
+    assert "Human-decision gate response contract" in stale
+    assert "[the API](runs.md)" in stale
+
+
+def test_docs_accuracy_contract_caller_rejects_stale_generated_content(
+    tmp_path: Path, monkeypatch
+) -> None:
+    blocks = {
+        docs_semantic_contracts.RUNS_PAGE: "\n".join(
+            (
+                "<!-- BEGIN POLICYOS GENERATED: human-decision-gate-schema -->",
+                "### Human-decision gate response contract",
+                "Response field status has enum blocked, available.",
+                "<!-- END POLICYOS GENERATED: human-decision-gate-schema -->",
+            )
+        ),
+        docs_semantic_contracts.GUIDE_PAGE: "\n".join(
+            (
+                "<!-- BEGIN POLICYOS GENERATED: human-decision-gate-client-migration -->",
+                "## Human-decision gate response compatibility",
+                "The response is a review projection.",
+                "<!-- END POLICYOS GENERATED: human-decision-gate-client-migration -->",
+            )
+        ),
+        docs_semantic_contracts.RUNBOOK_PAGE: "\n".join(
+            (
+                "<!-- BEGIN POLICYOS GENERATED: migration-receipt-lifecycle -->",
+                "## Current migration contract and receipt",
+                "The selected rule does not activate the target.",
+                "<!-- END POLICYOS GENERATED: migration-receipt-lifecycle -->",
+            )
+        ),
+    }
+    for relative, block in blocks.items():
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(block + "\n", encoding="utf-8")
+    trigger = tmp_path / docs_semantic_contracts.OPENAPI
+    trigger.parent.mkdir(parents=True, exist_ok=True)
+    trigger.write_text("selected\n", encoding="utf-8")
+    monkeypatch.setattr(
+        docs_semantic_contracts,
+        "build_generated_contract_blocks",
+        lambda _root: (blocks, {"selected": True, "source_manifest": []}),
+    )
+
+    page = tmp_path / docs_semantic_contracts.RUNS_PAGE
+    page.write_text(
+        page.read_text(encoding="utf-8").replace("blocked, available", "blocked, publishable"),
+        encoding="utf-8",
+    )
+    receipt, violations = docs_semantic_contracts.check_generated_contract_docs(
+        tmp_path,
+        {
+            tmp_path / docs_semantic_contracts.RUNS_PAGE,
+            tmp_path / docs_semantic_contracts.GUIDE_PAGE,
+            tmp_path / docs_semantic_contracts.RUNBOOK_PAGE,
+        },
+    )
+
+    assert receipt["selected"] is True
+    assert len(violations) == 1
+    assert "human-decision-gate-schema" in violations[0][2]

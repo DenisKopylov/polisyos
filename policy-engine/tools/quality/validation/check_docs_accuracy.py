@@ -42,6 +42,10 @@ from urllib.parse import unquote, urlparse
 
 from tools.lib.fs import measure_file_reads, measured_is_dir, measured_is_file, measured_read_text
 from tools.lib.imports import repo_root_from
+from tools.quality.validation.docs_semantic_contracts import (
+    check_generated_contract_docs,
+    write_generated_contract_docs,
+)
 
 try:
     import yaml
@@ -73,10 +77,13 @@ GENERATED_REFERENCE_ALLOWLIST = (
 MEASURED = (
     "Measured: navigation policy; actual MkDocs included files; inline and reference-style "
     "Markdown page links (including two-line inline labels); literal .yml workflows; existing "
-    "generated-reference publication and regeneration checks; reference metadata."
+    "generated-reference publication and regeneration checks; reference metadata; the selected "
+    "HumanDecisionGateResponse OpenAPI closure; and migration receipt schema, lifecycle owners, "
+    "and migration-contract metadata bound to source fingerprints."
 )
 OMISSION = (
-    "Not measured: prose truth, runtime behavior, raw HTML links, image/asset existence, "
+    "Not measured: prose truth outside the named generated contract blocks, runtime behavior, "
+    "raw HTML links, image/asset existence, "
     "unpublished document contents, root-relative URL targets, fragment-anchor existence, unsupported multiline link forms, "
     "presence of generated-reference allowlist entries absent from the repository, extensionless links with no .md/index.md target, "
     "external URL availability, .yaml workflows, rendered deployment, or hosted CI."
@@ -679,7 +686,12 @@ def markdown_link_targets(text: str) -> list[tuple[int, str]]:
         for name in ("link", "reference", "short_reference"):
             collector.inlinePatterns[name].line_number = line_number
         before = len(targets)
-        collector.convert(visible_text[start:end])
+        fragment = visible_text[start:end]
+        # The span begins at the link bracket, so blockquote markers on
+        # continuation lines survive while the opening quote prefix is outside it.
+        # Remove only those container markers before resolving this inline fragment.
+        fragment = "\n".join(re.sub(r"^ {0,3}>[ \t]?", "", line) for line in fragment.split("\n"))
+        collector.convert(fragment)
         if len(targets) == before:
             raise ValueError(f"line {line_number}: Markdown parser did not resolve multiline link")
 
@@ -845,6 +857,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=repo_root_from(__file__),
         help="Repository root containing docs/, mkdocs.yml, and .github/workflows/.",
     )
+    parser.add_argument(
+        "--write-contract-docs",
+        action="store_true",
+        help="Regenerate only the named Runtime API and migration contract blocks.",
+    )
     return parser
 
 
@@ -863,6 +880,7 @@ def _input_receipt(
     complete_verdict: bool,
     config: PublishedDocsConfig | None,
     workflow_names: set[str] | None,
+    policy_contract_docs: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Build the explicit input and selection receipt printed with every verdict."""
     return {
@@ -882,6 +900,7 @@ def _input_receipt(
         "generated_reference_allowlist": (
             list(config.generated_reference_presence) if config else None
         ),
+        "policy_contract_documentation": policy_contract_docs,
         "workflow_inventory_boundary": (
             "Filename discovery uses Git root resolution and directory enumeration; "
             "those subprocess/directory operations are not in the explicit file-read receipt."
@@ -894,6 +913,9 @@ def _input_receipt(
             "Generated-reference allowlist completeness is unestablished for absent candidates; only existing allowlisted files are checked for publication.",
             "External URL availability and rendered deployment are not checked.",
             "MkDocs config loader/plugin internal reads are not observed by measure_file_reads; the resolved source YAML chain is read separately and recorded.",
+            "Pydantic/module import dependency reads for MigrationReceipt JSON Schema and rule resolution are outside the explicit receipt; imported owner origins and source bytes are pinned.",
+            "Model-level validators are not encoded in JSON Schema; their current implementation and rule sources are SHA-256 bound.",
+            "Only the named API schema closure and migration lifecycle sources are content-compared; other prose and runtime behavior remain unresolved.",
         ],
     }
 
@@ -904,11 +926,34 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
+    if args.write_contract_docs:
+        print(MEASURED)
+        try:
+            with measure_file_reads(repo_root) as measurement:
+                generation = write_generated_contract_docs(repo_root)
+                print("Contract documentation generation receipt JSON:")
+                print(
+                    json.dumps(
+                        {
+                            **generation,
+                            "explicit_file_reads": measurement.snapshot(complete_verdict=True),
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                )
+        except (OSError, UnicodeError, ValueError, ImportError) as exc:
+            print(f"UNRUN: contract documentation generation failed: {type(exc).__name__}: {exc}")
+            return 2
+        print("Generated policy contract documentation blocks.")
+        return 0
     print(MEASURED)
     print(OMISSION)
     violations: list[Violation] = []
     config: PublishedDocsConfig | None = None
     workflow_names: set[str] | None = None
+    policy_contract_docs: dict[str, Any] | None = None
     unrun_error: Exception | None = None
     with measure_file_reads(repo_root) as measurement:
         try:
@@ -925,6 +970,13 @@ def main(argv: list[str] | None = None) -> int:
                         workflow_names=workflow_names,
                     )
                 )
+            policy_contract_docs, contract_violations = check_generated_contract_docs(
+                repo_root, published_files
+            )
+            violations.extend(
+                Violation(file_path, lineno, message)
+                for file_path, lineno, message in contract_violations
+            )
         except (OSError, UnicodeError, ValueError) as exc:
             unrun_error = exc
         complete_verdict = unrun_error is None
@@ -934,6 +986,7 @@ def main(argv: list[str] | None = None) -> int:
             complete_verdict=complete_verdict,
             config=config,
             workflow_names=workflow_names,
+            policy_contract_docs=policy_contract_docs,
         )
         print("Input receipt JSON:")
         print(json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")))

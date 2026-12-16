@@ -104,7 +104,7 @@ execution plan against the selected rule and manifest. Ordered plans use the
 existing execution capture to retain each invoked, skipped or failed
 occurrence. With zero selected metrics the compiler binds an empty metric
 set for capture. The independent
-[numerical integration check](../../../tests/integration/foundry/test_program_graph_ordered_composition.py)
+numerical integration check (`tests/integration/foundry/test_program_graph_ordered_composition.py`)
 compares both orders, the joint and independent arms, and the removed-edge
 case. It uses candidate simulation state and fiscal outcomes.
 

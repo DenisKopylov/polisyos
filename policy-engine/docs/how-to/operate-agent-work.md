@@ -1,6 +1,6 @@
 # Operate agent work
 
-Use this entry point for repository work coordinated in Codex. The repository-wide requirements live in the [root instructions](../../../AGENTS.md), contributor commands in [CONTRIBUTING.md](../../CONTRIBUTING.md), and acceptance patterns in the [failure and repair register](../reference/policy-design-case-failure-patterns.md).
+Use this entry point for repository work coordinated in Codex. The repository-wide requirements live in the root instructions (`AGENTS.md`), contributor commands in `CONTRIBUTING.md`, and acceptance patterns in the [failure and repair register](../reference/policy-design-case-failure-patterns.md).
 
 ## Bind the session
 
@@ -26,12 +26,12 @@ When the selected Codex binary exposes `debug prompt-input`, it can render start
 
 | Target or task | Scope and canonical input | Check owner |
 | --- | --- | --- |
-| Any repository task | Root `AGENTS.md` and applicable [contributor rules](../../CONTRIBUTING.md) | Owner of the touched package or surface |
-| `tools/devx/workspace/**` | Root instructions, contributor rules, [tools/AGENTS.md](../../tools/AGENTS.md), and the [workspace README](../../tools/devx/workspace/README.md) | Workspace tool owner |
-| `tools/quality/validation/**` | Root instructions, contributor rules, [tools/AGENTS.md](../../tools/AGENTS.md), and [measurement-instrument guidance](author-measurement-instruments.md) | Validator owner |
+| Any repository task | Root `AGENTS.md` and applicable contributor rules (`CONTRIBUTING.md`) | Owner of the touched package or surface |
+| `tools/devx/workspace/**` | Root instructions, contributor rules, `tools/AGENTS.md`, and the workspace README (`tools/devx/workspace/README.md`) | Workspace tool owner |
+| `tools/quality/validation/**` | Root instructions, contributor rules, `tools/AGENTS.md`, and [measurement-instrument guidance](author-measurement-instruments.md) | Validator owner |
 | `tests/**` | Root instructions, contributor rules, and the producer's observable contract for the behavior under test | Producer owner and assigned test reviewer |
-| Architecture contract, gate, inventory or baseline | [Architecture instructions](../../architecture/AGENTS.md), [taxonomy and owners](../../architecture/README.md) | `team-architecture` and the applicable gate owner |
-| Runtime dashboard, generated client or design artifact | [Dashboard instructions](../../apps/runtime-dashboard/AGENTS.md), package scripts and linked owners | Package or generated-artifact owner |
+| Architecture contract, gate, inventory or baseline | Architecture instructions (`architecture/AGENTS.md`), taxonomy and owners (`architecture/README.md`) | `team-architecture` and the applicable gate owner |
+| Runtime dashboard, generated client or design artifact | Dashboard instructions (`apps/runtime-dashboard/AGENTS.md`), package scripts and linked owners | Package or generated-artifact owner |
 | Generated or public artifact | [Generated lifecycle](../reference/generated-artifacts.md), [public surface](../reference/public-surface.md), owner writer and linked checker | Named lifecycle or contract owner |
 | Plan assignment | Active route and card, exact input bytes and applicable repo rules | Orchestrator, result owner and independent reviewer |
 
@@ -59,7 +59,7 @@ Return `ID | base/result ref or digest | changed paths | command/outcome | artif
 
 For a pause record the exact base, actual changed paths and result identity, last confirmed effect, unresolved risk and next safe action in the same task record. The receiving worker verifies the live ref, result and diff, skips the completed effect and runs the remainder once. The orchestrator rereads the output before integration.
 
-For local changes follow the [workspace checkpoint procedure](../../tools/devx/workspace/README.md#checkpoint-a-local-assignment). Use one external record for the assignment, with its last digest held separately by the coordinator. Include the exact command and exit code, outstanding checks (`--pending`), known limits (`--limitation`) and next action. Keep the program journal as the status owner. Use the [platform handoff guide](../reference/operations/handoff-and-platform-review.md) for changes in long-term operational ownership.
+For local changes follow the “Checkpoint a local assignment” in `tools/devx/workspace/README.md`. Use one external record for the assignment, with its last digest held separately by the coordinator. Include the exact command and exit code, outstanding checks (`--pending`), known limits (`--limitation`) and next action. Keep the program journal as the status owner. Use the [platform handoff guide](../reference/operations/handoff-and-platform-review.md) for changes in long-term operational ownership.
 
 Before resuming, derive the checkout, identity, scope, resources and environment from the record. Match them against the live checkout using `workspace task resume --expect …`. A mismatch or missing history leaves the evidence in place for a coordinator decision. A matching result can be projected with `--summary`. Never replay a reported command as a shell script. Verify the last effect independently.
 
@@ -80,4 +80,4 @@ An inherited failure requires an identical red replay and disjoint inputs. A pas
 
 ## Use the local toolchain
 
-[CONTRIBUTING.md](../../CONTRIBUTING.md) owns bootstrap and verification. Use `corepack pnpm` and a frozen-lockfile install in a fresh checkout before relying on TypeScript owner scanners that resolve workspace packages. Edit governed JSON surgically. Use `.venv/bin/python -m ruff` where installed. Start searches with `rg` or `rg --files` and quote ripgrep glob arguments in zsh. Missing platform tools are setup outcomes. Worktree data can be linked read-only and dependencies provisioned offline when available. A validator requiring an isolation-local `.venv` must be checked in that environment.
+`CONTRIBUTING.md` owns bootstrap and verification. Use `corepack pnpm` and a frozen-lockfile install in a fresh checkout before relying on TypeScript owner scanners that resolve workspace packages. Edit governed JSON surgically. Use `.venv/bin/python -m ruff` where installed. Start searches with `rg` or `rg --files` and quote ripgrep glob arguments in zsh. Missing platform tools are setup outcomes. Worktree data can be linked read-only and dependencies provisioned offline when available. A validator requiring an isolation-local `.venv` must be checked in that environment.

@@ -3,11 +3,11 @@
 Related reference: [REST API Reference](index.md), [Runtime API Versioning and
 Deprecation Policy](versioning.md).
 
-Freshness: 2026-10-14
+Freshness: 2026-12-17
 Owner: `@runtime-owners`
-Source of truth: `schemas/runtime_api_v1.openapi.json`, `src/polisyos/runtime/http/{app.py,mutation_policy.py,response_policies.py}`, and the route handlers under `src/polisyos/runtime/http/routes/`
-Source pin: `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`
-Validation status: Source inspection only for this documentation update; the contract check and listed test anchors were not run.
+Source of truth: `schemas/runtime_api_v1.openapi.json`, `src/polisyos/runtime/http/services/human_decision_contracts.py`, `src/polisyos/runtime/http/{app.py,mutation_policy.py,response_policies.py}`, and route handlers under `src/polisyos/runtime/http/routes/`
+Source pin: Generated Runtime API contract blocks bind the OpenAPI snapshot and owning source by SHA-256.
+The documentation gate checks the generated schema against the selected sources. Runtime behavior and deployment readiness require separate checks.
 Validation:
 
 - `PYTHONPATH=src:. uv run --extra runtime --extra ml python tools/ops_runners/runtime/check_runtime_api_contract.py`
@@ -218,6 +218,27 @@ matching validators. Client caches should preserve and replay:
 - `If-None-Match`
 - `Last-Modified`
 - `If-Modified-Since`
+
+<!-- BEGIN POLICYOS GENERATED: human-decision-gate-client-migration -->
+## Human-decision gate response compatibility
+
+Clients reading `policyos.runtime.human_decision_gate.v1` must handle each response status and retain the tenant, provenance and resolution time.
+
+| Response property | Value |
+| --- | --- |
+| Contract | policyos.runtime.human_decision_gate.v1 |
+| Purpose | review_projection |
+| Audience | ["reviewer","expert","machine"] |
+| Tenant field | tenant_id |
+| Values of `status` | ["invalid_source","artifact_missing","producer_missing","revalidation_required","blocked","available"] |
+| Provenance fields | ["source_kind","source_ref","run_id","verifier_epoch"] |
+| Resolution time field | resolved_at |
+| Fixed value of `operational_authority` | false |
+
+Reading the gate gives the reviewer a record of the decision. Submitting a decision requires a separate protected operation. Regenerate strict API clients when the response or a referenced component changes.
+
+See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `5ed8c21afa738e31f927b0ccbb5b6700551f4eeaef9bdb9c769a9c199437c2ba`. The response and its referenced components have SHA-256 `fc6293fdf3bb251b4642795f66176af6c24aae15fe954387d99c1d45c267f412`.
+<!-- END POLICYOS GENERATED: human-decision-gate-client-migration -->
 
 ## Rollout Checklist
 

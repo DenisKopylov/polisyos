@@ -80,6 +80,7 @@ __all__ = [
     "execute_legal_corpus_review",
     "is_transport_blocked",
     "lex_evidence_from_fabric_decision_data",
+    "project_claim_norm_rule",
     "propose_changes",
     "read_legal_corpus_review",
     "read_legal_edition_comparison",
@@ -180,6 +181,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "evaluate_transport_constraints": (
         "polisyos.lex.api",
         "evaluate_transport_constraints",
+    ),
+    "project_claim_norm_rule": (
+        "polisyos.lex.normpack.assemble_pack",
+        "project_claim_norm_rule",
     ),
     "propose_changes": ("polisyos.lex.api", "propose_changes"),
     "resolve_active_version": ("polisyos.lex.api", "resolve_active_version"),
@@ -424,6 +429,9 @@ if TYPE_CHECKING:
     )
     from polisyos.lex.normpack.applicability_report import (
         build_runtime_normative_applicability_report as build_runtime_normative_applicability_report,
+    )
+    from polisyos.lex.normpack.assemble_pack import (
+        project_claim_norm_rule as project_claim_norm_rule,
     )
     from polisyos.lex.normpack.corpus_review import LegalCorpusRead as LegalCorpusRead
     from polisyos.lex.normpack.corpus_review import (

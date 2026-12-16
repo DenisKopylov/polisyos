@@ -84,12 +84,14 @@ Ingestion and retrieval names remain typed operational contracts; their presence
   [`connectors/ingestion/`](connectors/ingestion/).
   [`ingestion/partition_capture.py`](ingestion/partition_capture.py) verifies
   a complete local finite source cut for the data plane's conditional commit. The
-  `polisyos.fabric.ingestion` facade exposes `VerifiedPartitionCapture`,
+  `polisyos.fabric.ingestion.source_capture` facade exposes `VerifiedPartitionCapture`,
   `read_verified_partition_capture()`, and `require_current_partition_capture()`
   for the selected capture and its local source replay. A capture declares
   `admission_scope=finite_source_fixture` and
   `production_currentness=not_established`. Provider freshness and source-use rights
-  remain separate checks.
+  remain separate checks. The read port omits publication. Runtime also checks
+  the exact installed owner type via `is_finite_source_owner()` before admitting
+  a held read. A lookalike or subclass cannot replace the host owner.
 - [`trust/`](trust/) owns trust comparison helpers and trust-envelope adapters.
 - [`quality/`](quality/) owns quality indicators, safety guardrails, fitness
   reports, and processing-guarantee contracts.

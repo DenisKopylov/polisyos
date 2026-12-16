@@ -45,28 +45,24 @@ from polisyos.ir.analytics.interventions import (
 )
 
 
-def test_selected_intervention_symbols_are_curated_facade_exports_by_identity() -> None:
+def test_intervention_query_symbols_use_narrow_facade_by_identity() -> None:
     import polisyos.ir.analytics as analytics
-    from polisyos.ir.analytics import interventions
+    from polisyos.ir.analytics import intervention_query, interventions
     from polisyos.ir.api import ANALYTICS_FACADE_EXPORTS
 
-    expected = {
-        "QueryTarget": ("polisyos.ir.analytics.interventions", "QueryTarget"),
-        "VariableAssignment": (
-            "polisyos.ir.analytics.interventions",
-            "VariableAssignment",
-        ),
-        "identification_plan_for_intervention": (
-            "polisyos.ir.analytics.interventions",
-            "identification_plan_for_intervention",
-        ),
-    }
-    missing = set(expected).difference(analytics.__all__)
-    assert not missing, f"missing curated exports: {sorted(missing)}"
-    assert {name: ANALYTICS_FACADE_EXPORTS.get(name) for name in expected} == expected
+    expected = (
+        "QueryTarget",
+        "VariableAssignment",
+        "identification_plan_for_intervention",
+    )
+    assert tuple(intervention_query.__all__) == expected
+    assert not set(expected).intersection(analytics.__all__)
+    assert not set(expected).intersection(ANALYTICS_FACADE_EXPORTS)
     for name in expected:
-        assert getattr(analytics, name) is getattr(interventions, name)
+        assert getattr(intervention_query, name) is getattr(interventions, name)
+        assert getattr(analytics, name, None) is None
 
+    assert "QueryTargetKind" not in intervention_query.__all__
     assert "QueryTargetKind" not in analytics.__all__
     assert getattr(analytics, "QueryTargetKind", None) is None
 

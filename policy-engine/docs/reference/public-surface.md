@@ -99,7 +99,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.evidence` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
-| `polisyos.lex` | `public_stable` | `lazy_facade` | 73 | `team-polisyos` | `src/polisyos/lex/README.md` |
+| `polisyos.lex` | `public_stable` | `lazy_facade` | 74 | `team-polisyos` | `src/polisyos/lex/README.md` |
 | `polisyos.scholar` | `public_experimental` | `lazy_facade` | 30 | `team-polisyos` | `src/polisyos/scholar/README.md` |
 | `polisyos.data_forge` | `public_experimental` | `lazy_facade` | 49 | `team-data-forge` | `src/polisyos/data_forge/README.md` |
 | `polisyos.berl` | `public_experimental` | `eager_exports` | 16 | `team-scientist` | `src/polisyos/berl/README.md` |
@@ -2560,7 +2560,7 @@ security
 ## `polisyos.ir`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.ir`, `polisyos.ir.analytics`, `polisyos.ir.analytics.calibration_diagnostics`, `polisyos.ir.api`, `polisyos.ir.artifacts`, `polisyos.ir.governance`, `polisyos.ir.observation`, `polisyos.ir.connectors`, `polisyos.ir.kernel`, `polisyos.ir.loading`, `polisyos.ir.model_layer`, `polisyos.ir.registry`, `polisyos.ir.trinity`, `polisyos.ir.world`
+- Supported entrypoints: `polisyos.ir`, `polisyos.ir.analytics`, `polisyos.ir.analytics.calibration_diagnostics`, `polisyos.ir.analytics.intervention_query`, `polisyos.ir.api`, `polisyos.ir.artifacts`, `polisyos.ir.governance`, `polisyos.ir.observation`, `polisyos.ir.connectors`, `polisyos.ir.kernel`, `polisyos.ir.loading`, `polisyos.ir.model_layer`, `polisyos.ir.registry`, `polisyos.ir.trinity`, `polisyos.ir.world`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/ir/README.md`
@@ -2573,8 +2573,9 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 549 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 345 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 342 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
+| `polisyos.ir.analytics.intervention_query` | `src/polisyos/ir/analytics/intervention_query.py` | `eager_exports` | 3 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
 | `polisyos.ir.artifacts` | `src/polisyos/ir/artifacts/__init__.py` | `eager_exports` | 34 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 107 |
@@ -3155,7 +3156,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (345)</summary>
+<details><summary>Entrypoint exports (342)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3371,7 +3372,6 @@ PrivacyAwareTransportCertificateRef
 PrivacyObservedMode
 ProofKernelInterventionType
 PropagationMethod
-QueryTarget
 QueryType
 ReadinessImpact
 ReconciliationCertificate
@@ -3455,7 +3455,6 @@ TruthfulnessStatus
 TruthfulnessTier
 UncertaintyEnvelope
 UncertaintySource
-VariableAssignment
 VersionedClaimVocabularyEnvelope
 WelfareBundle
 WelfareBundleRef
@@ -3468,7 +3467,6 @@ WinnersLosersEntry
 WinnersLosersTable
 adapt_legacy_claim_occurrence_as_v2_absence
 extract_truthfulness_receipt
-identification_plan_for_intervention
 load_ate_inference_basis
 load_backtest_pooling_policy
 load_backtest_report_candidate
@@ -3522,6 +3520,22 @@ CalibrationDiagnosticsReport
 CalibrationMetricInterval
 CalibrationMetrics
 CalibrationTestResult
+```
+
+</details>
+
+#### `polisyos.ir.analytics.intervention_query`
+
+- Source: `src/polisyos/ir/analytics/intervention_query.py`
+- Facade: `eager_exports`
+- Summary: Typed public entrypoint for intervention query declarations.
+
+<details><summary>Entrypoint exports (3)</summary>
+
+```text
+QueryTarget
+VariableAssignment
+identification_plan_for_intervention
 ```
 
 </details>
@@ -5202,7 +5216,7 @@ write_participation_requirement_bundle
 ## `polisyos.fabric`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.fabric`, `polisyos.fabric.api`, `polisyos.fabric.connectors`, `polisyos.fabric.data_plane`, `polisyos.fabric.world`, `polisyos.fabric.docs`, `polisyos.fabric.ingestion`, `polisyos.fabric.retrieval`, `polisyos.fabric.product_integration`
+- Supported entrypoints: `polisyos.fabric`, `polisyos.fabric.api`, `polisyos.fabric.connectors`, `polisyos.fabric.data_plane`, `polisyos.fabric.world`, `polisyos.fabric.docs`, `polisyos.fabric.ingestion`, `polisyos.fabric.ingestion.source_capture`, `polisyos.fabric.retrieval`, `polisyos.fabric.product_integration`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/fabric/README.md`
@@ -5220,7 +5234,8 @@ write_participation_requirement_bundle
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (41/65) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 28 |
-| `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 20 |
+| `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
+| `polisyos.fabric.ingestion.source_capture` | `src/polisyos/fabric/ingestion/source_capture.py` | `eager_exports` | 6 |
 | `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 21 |
 | `polisyos.fabric.product_integration` | `src/polisyos/fabric/product_integration/__init__.py` | `eager_exports` | 3 |
 
@@ -5846,7 +5861,7 @@ structure_doc
 - Facade: `lazy_facade`
 - Summary: Fabric ingestion runtime and provider dependencies.
 
-<details><summary>Entrypoint exports (20)</summary>
+<details><summary>Entrypoint exports (17)</summary>
 
 ```text
 ConnectorManifestSpec
@@ -5857,18 +5872,34 @@ RawFetchResultSink
 SourceCollection
 SourceCollectionMember
 SourceRightsJournal
-VerifiedPartitionCapture
 build_connector_provenance_graph
 build_filesystem_artifact_store
 canonicalize_ingestion_scalar
 load_provenance_graph
 load_source_collection
 load_source_evidence_bundle
-read_verified_partition_capture
-require_current_partition_capture
 resolve_ingestion_dependencies
 run_connectors_ingestion
 verify_live_ingestion_evidence_profile
+```
+
+</details>
+
+#### `polisyos.fabric.ingestion.source_capture`
+
+- Source: `src/polisyos/fabric/ingestion/source_capture.py`
+- Facade: `eager_exports`
+- Summary: Read one held, host-installed finite source and verify its selected capture.
+
+<details><summary>Entrypoint exports (6)</summary>
+
+```text
+FiniteSourceOwnerError
+FiniteSourceReadPort
+VerifiedPartitionCapture
+is_finite_source_owner
+read_verified_partition_capture
+require_current_partition_capture
 ```
 
 </details>
@@ -10792,7 +10823,7 @@ write_authority_envelope_json_schema
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.lex` | `src/polisyos/lex/__init__.py` | `lazy_facade` | 73 |
+| `polisyos.lex` | `src/polisyos/lex/__init__.py` | `lazy_facade` | 74 |
 | `polisyos.lex.knowledge` | `src/polisyos/lex/knowledge/__init__.py` | `lazy_facade` | 15 |
 
 #### `polisyos.lex`
@@ -10801,7 +10832,7 @@ write_authority_envelope_json_schema
 - Facade: `lazy_facade`
 - Summary: Stable Lex facade for runtime legal evaluation, NormPack assembly, and interventions.
 
-<details><summary>Entrypoint exports (73)</summary>
+<details><summary>Entrypoint exports (74)</summary>
 
 ```text
 ActiveVersionResult
@@ -10872,6 +10903,7 @@ evaluate_transport_constraints
 execute_legal_corpus_review
 is_transport_blocked
 lex_evidence_from_fabric_decision_data
+project_claim_norm_rule
 propose_changes
 read_legal_corpus_review
 read_legal_edition_comparison
@@ -10909,7 +10941,7 @@ search_legal_knowledge
 
 </details>
 
-<details><summary>Supported exports (73)</summary>
+<details><summary>Supported exports (74)</summary>
 
 ```text
 ActiveVersionResult
@@ -10980,6 +11012,7 @@ evaluate_transport_constraints
 execute_legal_corpus_review
 is_transport_blocked
 lex_evidence_from_fabric_decision_data
+project_claim_norm_rule
 propose_changes
 read_legal_corpus_review
 read_legal_edition_comparison

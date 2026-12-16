@@ -656,6 +656,31 @@ def claims_to_norm_rules(
     return [row[3] for row in sortable]
 
 
+def project_claim_norm_rule(*, claim: Claim, jurisdiction_norm: str) -> NormRule:
+    """Project one Claim into its deterministic NormPack rule representation.
+
+    The projection uses the same conversion as NormPack assembly, with no
+    conflict, trust, or extractor metadata. It does not verify source evidence
+    or establish legal authority.
+
+    Args:
+        claim: Claim record to project.
+        jurisdiction_norm: Normalized jurisdiction for applicability metadata.
+
+    Returns:
+        The NormRule derived from this claim alone without provenance maps.
+    """
+    (rule,) = claims_to_norm_rules(
+        claims_by_id={claim.claim_id: claim},
+        canonical_claim_ids=[claim.claim_id],
+        jurisdiction_norm=jurisdiction_norm,
+        conflict_set_by_winner={},
+        trust_by_target={},
+        extractor_id_by_claim={},
+    )
+    return rule
+
+
 def persist_norm_pack(
     *,
     cas: FileSystemCAS,
@@ -1239,4 +1264,5 @@ __all__ = [
     "emit_norm_pack_assemble_event",
     "emit_norm_pack_world_facts",
     "persist_norm_pack",
+    "project_claim_norm_rule",
 ]

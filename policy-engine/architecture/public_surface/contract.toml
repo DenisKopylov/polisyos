@@ -191,6 +191,7 @@ supported_entrypoints = [
   "polisyos.ir",
   "polisyos.ir.analytics",
   "polisyos.ir.analytics.calibration_diagnostics",
+  "polisyos.ir.analytics.intervention_query",
   "polisyos.ir.api",
   "polisyos.ir.artifacts",
   "polisyos.ir.governance",
@@ -266,6 +267,7 @@ supported_entrypoints = [
   "polisyos.fabric.world",
   "polisyos.fabric.docs",
   "polisyos.fabric.ingestion",
+  "polisyos.fabric.ingestion.source_capture",
   "polisyos.fabric.retrieval",
   "polisyos.fabric.product_integration",
 ]

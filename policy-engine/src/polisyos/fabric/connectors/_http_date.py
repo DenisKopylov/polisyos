@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
-from polisyos.common.logger import get_logger
+from polisyos.common import logger as _logger_owner
 
-logger = get_logger(__name__)
+logger = _logger_owner.get_logger(__name__)
 
 
 def parse_http_datetime(value: str | None) -> datetime | None:

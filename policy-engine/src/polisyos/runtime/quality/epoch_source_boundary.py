@@ -37,13 +37,12 @@ from polisyos.fabric.docs.epoch_source_basis import (
     read_document_source_observation,
     resolve_document_source_basis,
 )
-from polisyos.fabric.ingestion import (
+from polisyos.fabric.ingestion.source_capture import (
+    FiniteSourceOwnerError,
+    FiniteSourceReadPort,
+    is_finite_source_owner,
     read_verified_partition_capture,
     require_current_partition_capture,
-)
-from polisyos.fabric.ingestion.finite_source_owner import (
-    FiniteJsonlSourceOwner,
-    FiniteSourceOwnerError,
 )
 from polisyos.fabric.ingestion.source_rights import (
     SourceAccessRefusal,
@@ -702,7 +701,7 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
         frontier_artifacts: CoreJSONArtifactStore,
         cursors: CursorStore,
         bindings: Mapping[Digest, ArtifactRef],
-        source: FiniteJsonlSourceOwner,
+        source: FiniteSourceReadPort,
         capture_service: AccessScope,
         connection: ConnectionConfig,
         history: FileSemanticEpochHistoryRepository,
@@ -711,7 +710,7 @@ class ManagedFabricSourceCutEpochBoundaryAdapter(FabricSourceCutEpochBoundaryAda
         decision_validity_profile: tuple[EpochDeployment, ArtifactRef] | None = None,
     ) -> None:
         if (
-            type(source) is not FiniteJsonlSourceOwner
+            not is_finite_source_owner(source)
             or type(rights) is not SourceRightsJournal
             or type(history) is not FileSemanticEpochHistoryRepository
             or history._artifacts is not artifacts

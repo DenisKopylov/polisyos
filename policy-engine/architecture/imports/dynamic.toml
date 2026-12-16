@@ -1348,10 +1348,10 @@ allowed_targets = []
 notes = "Dynamic pattern has no static in-repo target."
 
 [[pattern]]
-id = "dynamic-7ba95c2f0db9"
+id = "dynamic-88d284a72f94"
 pattern = "module_name"
 source_file = "src/polisyos/lex/__init__.py"
-line = 432
+line = 518
 call = "importlib.import_module"
 owner = "team-architecture"
 target = "module_name"

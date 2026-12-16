@@ -33,6 +33,7 @@ typed runtime/evaluation contracts.
 | ------------------------------------------------------------ | ----------------------------------------------------------------------- |
 | `resolve_active_version()`                                   | Query active-version indexes for legal docs through Data Forge read API |
 | `assemble_norm_pack()`                                       | Assemble a `NormPack` through provider or pipeline path                 |
+| `project_claim_norm_rule()`                                   | Deterministic Claim-to-NormRule projection without source verification or authority claims |
 | `evaluate_legality()`                                        | Produce `lex.legal_report` and optional change proposals                |
 | `NormPackMutator`, `diff_norm_packs()`, `NormImpactAnalyzer` | What-if diff and impact analysis for norm changes                       |
 | `LegalKnowledgeGraph`                                        | Read-only search API over the offline legal graph                       |
@@ -40,6 +41,8 @@ typed runtime/evaluation contracts.
 | `LexInterventionCompiler`, `TemporalInterventionSequencer`   | Compile legal provisions into intervention/runtime artifacts            |
 
 Full reference: [docs/reference/lex/](../../../docs/reference/lex/index.md)
+
+`project_claim_norm_rule()` reuses NormPack's deterministic Claim-to-NormRule conversion without conflict, trust, or extractor metadata. It is only a semantic projection. Callers must verify source evidence and authority separately.
 
 The lazy facade `build_runtime_normative_applicability_report` adapts the
 selected Runtime recommendation and query context for Lex's applicability
@@ -110,7 +113,7 @@ legal corpus or graph artifacts.
 
 - Last updated: 2026-10-17
 - Files: 2 top-level Python facade modules plus 8 implementation packages
-- Exports: 61 total names in the current lazy facade `__all__`.
+- Exports: 74 total names in the current lazy facade `__all__`.
 - Notable delta: Lex owns the semantic legal benchmark; Data Forge publishes
   query fixtures through its read API and no longer imports Lex benchmark
   consumers.

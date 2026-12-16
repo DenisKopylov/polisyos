@@ -681,12 +681,6 @@ ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.ir.analytics.interventions",
         "InterventionQuery",
     ),
-    "QueryTarget": ("polisyos.ir.analytics.interventions", "QueryTarget"),
-    "VariableAssignment": ("polisyos.ir.analytics.interventions", "VariableAssignment"),
-    "identification_plan_for_intervention": (
-        "polisyos.ir.analytics.interventions",
-        "identification_plan_for_intervention",
-    ),
     "ExposureMappingType": (
         "polisyos.ir.analytics.interference",
         "ExposureMappingType",

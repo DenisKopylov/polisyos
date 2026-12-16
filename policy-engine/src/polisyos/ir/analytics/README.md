@@ -15,6 +15,7 @@ specialized surfaces remain in their defining modules.
 ## Where to Start
 
 - [`__init__.py`](./__init__.py) — curated lazy facade for the most common analytics import paths.
+- [`intervention_query.py`](./intervention_query.py) — narrow typed entrypoint for intervention query declarations.
 - [`causal.py`](./causal.py) — core effect-report surface, diagnostics, and refutations.
 - [`causal_graph.py`](./causal_graph.py) — immutable graph admission, lossless relation
   transport and the public experimental `expand_temporal_graph` finite ancestor adapter.
@@ -35,12 +36,14 @@ specialized surfaces remain in their defining modules.
 - For upstream/downstream context, see [`../observation/README.md`](../observation/README.md) and [`../artifacts/README.md`](../artifacts/README.md).
 
 ## Public entrypoints
+`QueryTarget`, `VariableAssignment`, and `identification_plan_for_intervention` are exposed through `polisyos.ir.analytics.intervention_query`, a narrow typed entrypoint. They are not re-exported from the curated `polisyos.ir.analytics` compatibility facade.
+
 `BoundSoundnessLevel` is exposed through this curated analytics facade alongside `BoundMethod` and `BoundsBundle`; it records the declared soundness grade and does not independently establish that grade.
 
 
 | Entrypoint                                                                                             | Use when                                                                                 | Defined in                                                   |
 | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `polisyos.ir.analytics.QueryTarget`, `VariableAssignment`, `identification_plan_for_intervention`     | Describe an outcome and assignments, then derive the canonical intervention identification plan | [`interventions.py`](./interventions.py)                     |
+| `polisyos.ir.analytics.intervention_query.QueryTarget`, `VariableAssignment`, `identification_plan_for_intervention` | Describe an outcome and assignments, then derive the canonical intervention identification plan | [`intervention_query.py`](./intervention_query.py) |
 | `polisyos.ir.analytics.CausalEffectReport`                                                             | Use the canonical causal effect report with diagnostics and refutations                  | [`causal.py`](./causal.py)                                   |
 | `polisyos.ir.analytics.TransportabilityResult`                                                         | Use the result of a transportability/domain-shift analysis                               | [`transportability.py`](./transportability.py)               |
 | `polisyos.ir.analytics.HTEResult`                                                                      | Use heterogeneous treatment effects and targeting outputs                                | [`hte.py`](./hte.py)                                         |

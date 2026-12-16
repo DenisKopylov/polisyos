@@ -17,6 +17,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+import polisyos.fabric.ingestion.source_capture as source_capture
 from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, FileSystemCAS
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts import chronology
@@ -40,11 +41,6 @@ from polisyos.fabric.docs.epoch_source_basis import (
     read_document_source_observation,
 )
 from polisyos.fabric.docs.library import document_representation_sha256
-from polisyos.fabric.ingestion import (
-    VerifiedPartitionCapture,
-    read_verified_partition_capture,
-    require_current_partition_capture,
-)
 from polisyos.fabric.ingestion.finite_source_owner import (
     FiniteJsonlSourceOwner,
     FiniteSourceOwnerError,
@@ -57,6 +53,11 @@ from polisyos.fabric.ingestion.partition_capture import (
 )
 from polisyos.fabric.ingestion.partition_capture import (
     require_current_partition_capture as _canonical_require_current_partition_capture,
+)
+from polisyos.fabric.ingestion.source_capture import (
+    VerifiedPartitionCapture,
+    read_verified_partition_capture,
+    require_current_partition_capture,
 )
 from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
 from polisyos.fabric.ingestion.source_rights import (
@@ -251,6 +252,9 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
     ],
 ) -> None:
     root = tmp_path.resolve()
+    assert source_capture.FiniteSourceOwnerError is FiniteSourceOwnerError
+    assert not hasattr(source_capture, "FiniteJsonlSourceOwner")
+    assert not hasattr(source_capture.FiniteSourceReadPort, "publish_event")
     assert VerifiedPartitionCapture is _CanonicalVerifiedPartitionCapture
     assert read_verified_partition_capture is _canonical_read_verified_partition_capture
     assert require_current_partition_capture is _canonical_require_current_partition_capture
@@ -430,6 +434,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             ref: ArtifactRef,
             *,
             managed: bool = False,
+            installed_source: FiniteJsonlSourceOwner = owner,
             decision_validity_profile: tuple[EpochDeployment, ArtifactRef] | None = None,
         ) -> FabricSourceCutEpochBoundaryAdapter:
             selected_frontier = FileSystemCAS(scoped_frontier)
@@ -441,7 +446,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                     frontier_artifacts=selected_frontier,
                     cursors=CursorStore(selected_frontier),
                     bindings={str(ref.artifact_id): ref},
-                    source=owner,
+                    source=installed_source,
                     capture_service=capturer,
                     connection=connection,
                     history=history,
@@ -457,6 +462,31 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                 cursors=CursorStore(selected_frontier),
                 bindings={str(ref.artifact_id): ref},
             )
+
+        if mode == "live":
+
+            class Substitute(FiniteJsonlSourceOwner):
+                pass
+
+            substitute = Substitute(
+                reader=owner.reader,
+                tenant_id=owner.tenant_id,
+                cell_id=owner.cell_id,
+                publisher_spiffe_id=owner.publisher_spiffe_id,
+                capture_spiffe_id=owner.capture_spiffe_id,
+            )
+            assert source_capture.is_finite_source_owner(owner)
+            assert not source_capture.is_finite_source_owner(
+                SimpleNamespace(
+                    reader=owner.reader,
+                    tenant_id=owner.tenant_id,
+                    cell_id=owner.cell_id,
+                    capture_spiffe_id=owner.capture_spiffe_id,
+                    hold_current_generation=owner.hold_current_generation,
+                )
+            )
+            with pytest.raises(ValueError, match="installed local owners"):
+                open_adapter(binding_ref, managed=True, installed_source=substitute)
 
         facet = artifacts.put_bytes(
             epoch_contract.canonical_epoch_bytes({"semantic_value": _LEGAL_PROFILE}),

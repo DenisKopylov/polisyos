@@ -84,6 +84,7 @@ supported_entrypoints = [
   "polisyos.fabric.world",
   "polisyos.fabric.docs",
   "polisyos.fabric.ingestion",
+  "polisyos.fabric.ingestion.source_capture",
   "polisyos.fabric.retrieval",
   "polisyos.fabric.product_integration",
 ]

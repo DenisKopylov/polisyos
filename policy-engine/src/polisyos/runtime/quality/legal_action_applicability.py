@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+import polisyos.ir.world as world
 from polisyos.core import RunManifest
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -23,7 +24,6 @@ from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts import ExecPlan, ProgramGraph
 from polisyos.foundry import read_legal_correspondence_result
 from polisyos.ir import NormPack, PolicySpec, TrinityBundle
-from polisyos.ir.world import Claim, ClaimSourceKind, claim_id_from_payload, doc_fragment_id
 from polisyos.lex import LegalCorpusTrust, read_legal_corpus_review
 from polisyos.scientist.orchestration.engine import (
     REPORT_LEGAL_REPORT_REF,
@@ -1333,7 +1333,7 @@ def _verify_check_source_basis(
     corpus_trust: LegalCorpusTrust,
 ) -> None:
     """Bind the exact numeric interpretation to current source use and its reviewer."""
-    from polisyos.lex.normpack.assemble_pack import claims_to_norm_rules
+    from polisyos.lex import project_claim_norm_rule
 
     source_ref = selection.lex_relation_ref
     claim_ref = selection.threshold_claim_ref
@@ -1361,7 +1361,7 @@ def _verify_check_source_basis(
     ):
         raise ValueError("legal_check_selected_source_mismatch")
 
-    claim = Claim.model_validate(
+    claim = world.Claim.model_validate(
         _native_payload(store, claim_ref, "fabric.world.claim", "polisyos.ir.world.Claim", "1.0")
     )
     signer = _verified_signature(
@@ -1385,8 +1385,8 @@ def _verify_check_source_basis(
         raise ValueError("legal_check_threshold_reviewer_not_independent")
     effective_from, effective_until = relation.effective_from, relation.effective_until
     if (
-        claim.claim_id != claim_id_from_payload(claim_payload=claim.model_dump())
-        or claim.source_kind != ClaimSourceKind.DOC
+        claim.claim_id != world.claim_id_from_payload(claim_payload=claim.model_dump())
+        or claim.source_kind != world.ClaimSourceKind.DOC
         or len(claim.citations) != 1
         or (claim.jurisdiction, claim.domain)
         != (relation.scope.jurisdiction, relation.scope.domain)
@@ -1408,7 +1408,7 @@ def _verify_check_source_basis(
         or citation.quote_hash != quote_hash
         or citation.text_hash not in (None, quote_hash)
         or citation.fragment_id
-        != doc_fragment_id(
+        != world.doc_fragment_id(
             doc_version_id=relation.doc_version_id,
             locator=relation.span.locator,
             text_artifact_id=quote_hash,
@@ -1432,14 +1432,7 @@ def _verify_check_source_basis(
     ):
         raise ValueError("legal_check_threshold_pack_scope_mismatch")
     rule = next((item for item in pack.norms if item.norm_id == selection.rule_id), None)
-    (expected,) = claims_to_norm_rules(
-        claims_by_id={claim.claim_id: claim},
-        canonical_claim_ids=[claim.claim_id],
-        jurisdiction_norm=jurisdiction,
-        conflict_set_by_winner={},
-        trust_by_target={},
-        extractor_id_by_claim={},
-    )
+    expected = project_claim_norm_rule(claim=claim, jurisdiction_norm=jurisdiction)
     if (
         rule is None
         or claim.value_decimal is None

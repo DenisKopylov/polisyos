@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+import polisyos.lex as lex
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.data_forge.domains.legal.contracts import LegalDocSource
@@ -27,7 +28,12 @@ from polisyos.ir.loading.citations import CitationRef, DocumentRef
 from polisyos.ir.loading.norm_pack import NormPack
 from polisyos.ir.world.claim import Claim, ClaimSourceKind
 from polisyos.lex.api import assemble_norm_pack
-from polisyos.lex.normpack.assemble_pack import claims_to_norm_rules
+from polisyos.lex.normpack.assemble_pack import (
+    claims_to_norm_rules,
+)
+from polisyos.lex.normpack.assemble_pack import (
+    project_claim_norm_rule as project_claim_norm_rule_owner,
+)
 from polisyos.lex.normpack.types import NormPackBuildRequest
 
 
@@ -257,6 +263,28 @@ def test_claim_to_norm_rule_mapping_is_deterministic() -> None:
 
     runtime_like = {"started_at", "ended_at", "event_id", "run_id", "trace_id"}
     assert not runtime_like.intersection(first[0].backend_metadata)
+
+
+def test_public_claim_rule_projection_matches_legacy_singleton_mapping() -> None:
+    claim = _claim(
+        claim_id="claim.source",
+        predicate_id="roads.max_speed_kmh",
+        value_text="50",
+        unit_id="km",
+        fragment_id="frag.source",
+    )
+    (legacy_rule,) = claims_to_norm_rules(
+        claims_by_id={claim.claim_id: claim},
+        canonical_claim_ids=[claim.claim_id],
+        jurisdiction_norm="ua",
+        conflict_set_by_winner={},
+        trust_by_target={},
+        extractor_id_by_claim={},
+    )
+
+    assert "project_claim_norm_rule" in lex.__all__
+    assert lex.project_claim_norm_rule is project_claim_norm_rule_owner
+    assert lex.project_claim_norm_rule(claim=claim, jurisdiction_norm="ua") == legacy_rule
 
 
 def test_norm_rule_sorting_is_deterministic() -> None:

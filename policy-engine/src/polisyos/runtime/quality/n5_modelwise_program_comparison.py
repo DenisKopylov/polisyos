@@ -46,7 +46,7 @@ from polisyos.ir import (
     NodeIntervention,
     load_ncm_spec_default_view,
 )
-from polisyos.ir.analytics import (
+from polisyos.ir.analytics.intervention_query import (
     QueryTarget,
     VariableAssignment,
     identification_plan_for_intervention,

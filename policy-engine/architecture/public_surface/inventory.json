@@ -5422,6 +5422,7 @@
         "polisyos.ir",
         "polisyos.ir.analytics",
         "polisyos.ir.analytics.calibration_diagnostics",
+        "polisyos.ir.analytics.intervention_query",
         "polisyos.ir.api",
         "polisyos.ir.artifacts",
         "polisyos.ir.governance",
@@ -6715,8 +6716,8 @@
         {
           "module": "polisyos.ir.analytics",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 345,
-          "known_export_count": 345,
+          "export_count": 342,
+          "known_export_count": 342,
           "exports": [
             "ABMBifurcationReport",
             "ABMIdentifiabilityCertificate",
@@ -6931,7 +6932,6 @@
             "PrivacyObservedMode",
             "ProofKernelInterventionType",
             "PropagationMethod",
-            "QueryTarget",
             "QueryType",
             "ReadinessImpact",
             "ReconciliationCertificate",
@@ -7015,7 +7015,6 @@
             "TruthfulnessTier",
             "UncertaintyEnvelope",
             "UncertaintySource",
-            "VariableAssignment",
             "VersionedClaimVocabularyEnvelope",
             "WelfareBundle",
             "WelfareBundleRef",
@@ -7028,7 +7027,6 @@
             "WinnersLosersTable",
             "adapt_legacy_claim_occurrence_as_v2_absence",
             "extract_truthfulness_receipt",
-            "identification_plan_for_intervention",
             "load_ate_inference_basis",
             "load_backtest_pooling_policy",
             "load_backtest_report_candidate",
@@ -7088,8 +7086,8 @@
                 "path": "src/polisyos/ir/analytics/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 4740,
-                "sha256": "415bb966ccd230d7a1d8946c0b0ce7cf7babe297f695d4656749846e8d5873a7"
+                "bytes": 4388,
+                "sha256": "8cfe0c576d4bf06c1f590fc003eb9f8207f1f1e3f3c69a9bb42ecad052a12e57"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -7107,8 +7105,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -7121,37 +7119,6 @@
                 "operation": "is_file",
                 "status": "absent",
                 "result": false
-              },
-              {
-                "path": "src/polisyos/ir/api.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/ir/api/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/ir/api.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/ir/api/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/ir/api.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -7181,8 +7148,39 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
+              },
+              {
+                "path": "src/polisyos/ir/api.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/api/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/api.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/api/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/api.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/analytics",
@@ -7510,6 +7508,12 @@
               },
               {
                 "path": "src/polisyos/ir/analytics/interference.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/analytics/intervention_query.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -7855,6 +7859,52 @@
           "source_export_profiles": []
         },
         {
+          "module": "polisyos.ir.analytics.intervention_query",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 3,
+          "known_export_count": 3,
+          "exports": [
+            "QueryTarget",
+            "VariableAssignment",
+            "identification_plan_for_intervention"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/ir/analytics/intervention_query.py",
+          "summary": "Typed public entrypoint for intervention query declarations.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/ir/analytics/intervention_query.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/ir/analytics/intervention_query/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/analytics/intervention_query.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 488,
+                "sha256": "ccbb641419f7c9ac72c04165367e1f61ed7d92bd93d8cab8bbc3f7da780a6ecd"
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
           "module": "polisyos.ir.api",
           "facade_mode_observed": "eager_exports",
           "export_count": 14,
@@ -7899,8 +7949,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               }
             ],
             "unresolved_by_construction": [
@@ -8788,8 +8838,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8831,8 +8881,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -8862,8 +8912,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/kernel",
@@ -9032,8 +9082,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9075,8 +9125,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9106,8 +9156,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/loading",
@@ -9234,8 +9284,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9277,8 +9327,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9308,8 +9358,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/model_layer",
@@ -9554,8 +9604,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9597,8 +9647,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9628,8 +9678,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/registry",
@@ -9860,8 +9910,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9903,8 +9953,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/api.py",
@@ -9934,8 +9984,8 @@
                 "path": "src/polisyos/ir/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 73309,
-                "sha256": "2a7252eea618f654ed67b072e0821f4fd7042128b53b68fd0f761f7866d61265"
+                "bytes": 72997,
+                "sha256": "ccea689b2a539ee38b4b9aabe8b3452c3102f51bc309e3398d8e08a863146646"
               },
               {
                 "path": "src/polisyos/ir/world",
@@ -10558,6 +10608,7 @@
         "polisyos.fabric.world",
         "polisyos.fabric.docs",
         "polisyos.fabric.ingestion",
+        "polisyos.fabric.ingestion.source_capture",
         "polisyos.fabric.retrieval",
         "polisyos.fabric.product_integration"
       ],
@@ -12196,8 +12247,8 @@
         {
           "module": "polisyos.fabric.ingestion",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 20,
-          "known_export_count": 20,
+          "export_count": 17,
+          "known_export_count": 17,
           "exports": [
             "ConnectorManifestSpec",
             "DatasetFetchSpec",
@@ -12207,15 +12258,12 @@
             "SourceCollection",
             "SourceCollectionMember",
             "SourceRightsJournal",
-            "VerifiedPartitionCapture",
             "build_connector_provenance_graph",
             "build_filesystem_artifact_store",
             "canonicalize_ingestion_scalar",
             "load_provenance_graph",
             "load_source_collection",
             "load_source_evidence_bundle",
-            "read_verified_partition_capture",
-            "require_current_partition_capture",
             "resolve_ingestion_dependencies",
             "run_connectors_ingestion",
             "verify_live_ingestion_evidence_profile"
@@ -12244,8 +12292,8 @@
                 "path": "src/polisyos/fabric/ingestion/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2450,
-                "sha256": "2df7594802841bfd3e04380c78706c24b0c83bc501644ddd0a06a0a2f8fbed33"
+                "bytes": 1647,
+                "sha256": "c41b334a1a4f1b882acf4fdb600aaca1abe8e27a4fcef20a345a351e5e742670"
               },
               {
                 "path": "src/polisyos/fabric/ingestion",
@@ -12296,6 +12344,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/fabric/ingestion/source_capture.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/fabric/ingestion/source_collection.py",
                 "operation": "is_file",
                 "status": "present",
@@ -12312,72 +12366,55 @@
                 "operation": "is_file",
                 "status": "present",
                 "result": true
-              },
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.fabric.ingestion.source_capture",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 6,
+          "known_export_count": 6,
+          "exports": [
+            "FiniteSourceOwnerError",
+            "FiniteSourceReadPort",
+            "VerifiedPartitionCapture",
+            "is_finite_source_owner",
+            "read_verified_partition_capture",
+            "require_current_partition_capture"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/fabric/ingestion/source_capture.py",
+          "summary": "Read one held, host-installed finite source and verify its selected capture.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
               {
-                "path": "src/polisyos/fabric/ingestion",
-                "operation": "is_dir",
+                "path": "src/polisyos/fabric/ingestion/source_capture.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
               {
-                "path": "src/polisyos/fabric/ingestion/__init__.py",
-                "operation": "is_dir",
-                "status": "present",
+                "path": "src/polisyos/fabric/ingestion/source_capture/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
                 "result": false
               },
               {
-                "path": "src/polisyos/fabric/ingestion/_source_evidence_schema.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/finite_source_owner.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/ingestion.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/ingestion_providers.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/partition_capture.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/private_source.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/source_collection.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/source_progress.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/ingestion/source_rights.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
+                "path": "src/polisyos/fabric/ingestion/source_capture.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1685,
+                "sha256": "c7111c9458659466ac4a9c0b18db37e55090fa24b945d84cb2792aa3332b67f2"
               }
             ],
             "unresolved_by_construction": [
@@ -23209,8 +23246,8 @@
         "polisyos.lex.knowledge"
       ],
       "major_subsystem": true,
-      "export_count": 73,
-      "known_export_count": 73,
+      "export_count": 74,
+      "known_export_count": 74,
       "exports": [
         "ActiveVersionResult",
         "ActiveVersionStrategy",
@@ -23280,6 +23317,7 @@
         "execute_legal_corpus_review",
         "is_transport_blocked",
         "lex_evidence_from_fabric_decision_data",
+        "project_claim_norm_rule",
         "propose_changes",
         "read_legal_corpus_review",
         "read_legal_edition_comparison",
@@ -23295,8 +23333,8 @@
         {
           "module": "polisyos.lex",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 73,
-          "known_export_count": 73,
+          "export_count": 74,
+          "known_export_count": 74,
           "exports": [
             "ActiveVersionResult",
             "ActiveVersionStrategy",
@@ -23366,6 +23404,7 @@
             "execute_legal_corpus_review",
             "is_transport_blocked",
             "lex_evidence_from_fabric_decision_data",
+            "project_claim_norm_rule",
             "propose_changes",
             "read_legal_corpus_review",
             "read_legal_edition_comparison",
@@ -23396,8 +23435,8 @@
                 "path": "src/polisyos/lex/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 19474,
-                "sha256": "e48c12aec9b62a0206ae049a0c1b11497480169cee3d1646cc38359b61393d5a"
+                "bytes": 19747,
+                "sha256": "2d08dbf88ad9ad837eab3c5c7079fe0a8c313a0d1da793e9215fcd38bce3d15d"
               },
               {
                 "path": "src/polisyos/lex",

@@ -93,9 +93,9 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
-| `polisyos.fabric` | `public_stable` | `lazy_facade` | 69 | `team-polisyos` | `src/polisyos/fabric/README.md` |
+| `polisyos.fabric` | `public_stable` | `lazy_facade` | 70 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 67 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 69 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -5228,8 +5228,8 @@ write_participation_requirement_bundle
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 69 |
-| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 69 |
+| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 70 |
+| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 70 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (42/66) |
@@ -5245,7 +5245,7 @@ write_participation_requirement_bundle
 - Facade: `lazy_facade`
 - Summary: Stable Fabric facade for connector ingestion, world-query, and catalog APIs.
 
-<details><summary>Entrypoint exports (69)</summary>
+<details><summary>Entrypoint exports (70)</summary>
 
 ```text
 AccessRef
@@ -5253,6 +5253,7 @@ AuthoredText
 ConnectorRegistryLike
 ConnectorSchemaContract
 DataSchema
+EntityRecord
 FabricDecisionData
 FabricDecisionDataCoverage
 FabricDecisionDataResponse
@@ -5327,7 +5328,7 @@ world
 - Facade: `eager_exports`
 - Summary: Explicit public Fabric API facade and connector bridge.
 
-<details><summary>Entrypoint exports (69)</summary>
+<details><summary>Entrypoint exports (70)</summary>
 
 ```text
 AccessRef
@@ -5335,6 +5336,7 @@ AuthoredText
 ConnectorRegistryLike
 ConnectorSchemaContract
 DataSchema
+EntityRecord
 FabricDecisionData
 FabricDecisionDataCoverage
 FabricDecisionDataResponse
@@ -5957,7 +5959,7 @@ evidence_paths_from_fabric_decision_data
 
 </details>
 
-<details><summary>Supported exports (69)</summary>
+<details><summary>Supported exports (70)</summary>
 
 ```text
 AccessRef
@@ -5965,6 +5967,7 @@ AuthoredText
 ConnectorRegistryLike
 ConnectorSchemaContract
 DataSchema
+EntityRecord
 FabricDecisionData
 FabricDecisionDataCoverage
 FabricDecisionDataResponse
@@ -7214,7 +7217,7 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 67 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 69 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 94 |
@@ -7237,7 +7240,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (67)</summary>
+<details><summary>Entrypoint exports (69)</summary>
 
 ```text
 create_n4_producer_binding
@@ -7297,7 +7300,9 @@ is_llm_simulation_mode_enabled
 discover_scientist_nodes
 get_metrics
 get_tracer
+GOVERNANCE_REPORT_OWNER_PROFILE
 load_governance_passes
+load_governance_report_artifact
 match_blueprint_hte_profile
 prepare_blueprint_hte_context
 resolve_workflow_id
@@ -8610,7 +8615,7 @@ publish_decision
 
 </details>
 
-<details><summary>Supported exports (67)</summary>
+<details><summary>Supported exports (69)</summary>
 
 ```text
 create_n4_producer_binding
@@ -8670,7 +8675,9 @@ is_llm_simulation_mode_enabled
 discover_scientist_nodes
 get_metrics
 get_tracer
+GOVERNANCE_REPORT_OWNER_PROFILE
 load_governance_passes
+load_governance_report_artifact
 match_blueprint_hte_profile
 prepare_blueprint_hte_context
 resolve_workflow_id
@@ -11041,7 +11048,7 @@ run_legal_benchmark
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.scholar` | `src/polisyos/scholar/__init__.py` | `lazy_facade` | 30 |
-| `polisyos.scholar.search` | `src/polisyos/scholar/search/__init__.py` | `eager_exports` | 55 |
+| `polisyos.scholar.search` | `src/polisyos/scholar/search/__init__.py` | `eager_exports` | 56 |
 
 #### `polisyos.scholar`
 
@@ -11092,7 +11099,7 @@ validate_web_evidence_source_binding
 - Facade: `eager_exports`
 - Summary: Scholar web-search and deep-research package.
 
-<details><summary>Entrypoint exports (55)</summary>
+<details><summary>Entrypoint exports (56)</summary>
 
 ```text
 BraveSearchProvider
@@ -11116,6 +11123,7 @@ ResearchJobCheckpoint
 ResearchJobStatus
 ResearchProgressEvent
 ScholarDeepSearchService
+ScopedSearchRequest
 SearchBudgetControls
 SearchConstraints
 SearchQueryTrace

@@ -19,6 +19,10 @@ if TYPE_CHECKING:
         ExploratoryFamilyReading,
         evaluate_exploratory_family,
     )
+    from polisyos.scientist.governance.report import (
+        GOVERNANCE_REPORT_OWNER_PROFILE,
+        load_governance_report_artifact,
+    )
     from polisyos.scientist.methods.autotune.methodjob_provider import LocalMethodJobProvider
     from polisyos.scientist.methods.autotune.paid_methodjob import (
         PaidMethodJobExecutor,
@@ -131,7 +135,9 @@ __all__ = [
     "discover_scientist_nodes",
     "get_metrics",
     "get_tracer",
+    "GOVERNANCE_REPORT_OWNER_PROFILE",
     "load_governance_passes",
+    "load_governance_report_artifact",
     "match_blueprint_hte_profile",
     "prepare_blueprint_hte_context",
     "resolve_workflow_id",
@@ -354,7 +360,15 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "discover_scientist_nodes": ("polisyos.scientist.api", "discover_scientist_nodes"),
     "get_metrics": ("polisyos.core.observability", "get_metrics"),
     "get_tracer": ("polisyos.core.observability", "get_tracer"),
+    "GOVERNANCE_REPORT_OWNER_PROFILE": (
+        "polisyos.scientist.governance.report",
+        "GOVERNANCE_REPORT_OWNER_PROFILE",
+    ),
     "load_governance_passes": ("polisyos.scientist.api", "load_governance_passes"),
+    "load_governance_report_artifact": (
+        "polisyos.scientist.governance.report",
+        "load_governance_report_artifact",
+    ),
     "resolve_workflow_id": (
         "polisyos.scientist.orchestration.workflows.selection",
         "resolve_workflow_id",

@@ -933,7 +933,7 @@ def _validated_scoped_discovery_candidates(
     if not isinstance(discovery, dict) or not isinstance(discovery.get("candidates"), list):
         return ()
 
-    from polisyos.scholar.search.planner import plan_query_graph
+    from polisyos.scholar.search import plan_query_graph
 
     expected_nodes = plan_query_graph(bundle.brief).nodes
     expected_by_id = {node.node_id: node for node in expected_nodes}

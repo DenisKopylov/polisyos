@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .catalog import FastLaneResolutionPolicy as FastLaneResolutionPolicy
+    from .entity_resolution import EntityRecord as EntityRecord
 
 __all__ = [
     "AccessRef",
@@ -25,6 +26,7 @@ __all__ = [
     "ConnectorRegistryLike",
     "ConnectorSchemaContract",
     "DataSchema",
+    "EntityRecord",
     "FabricDecisionData",
     "FabricDecisionDataCoverage",
     "FabricDecisionDataResponse",
@@ -146,6 +148,7 @@ class _LazyReexportModule(ModuleType):
 
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "EntityRecord": ("polisyos.fabric.entity_resolution", "EntityRecord"),
     "SignedHolderComputeReceipt": (
         "polisyos.fabric.connectors.federation.holder_execution",
         "SignedHolderComputeReceipt",

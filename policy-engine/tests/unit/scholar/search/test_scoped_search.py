@@ -9,7 +9,8 @@ import pytest
 from polisyos.core.artifacts import ArtifactRef, load_core_json_artifact
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import content_hash
-from polisyos.fabric.entity_resolution.models import EntityRecord
+from polisyos.fabric import EntityRecord
+from polisyos.scholar.search import ScopedSearchRequest
 from polisyos.scholar.search.cache import UrlFetchCache
 from polisyos.scholar.search.fetcher import (
     _extract_title_and_text,
@@ -27,7 +28,7 @@ from polisyos.scholar.search.models import (
     WebSearchHit,
 )
 from polisyos.scholar.search.providers import ProviderFailoverPolicy
-from polisyos.scholar.search.scoped import ScopedCitation, ScopedSearchRequest
+from polisyos.scholar.search.scoped import ScopedCitation
 from polisyos.scholar.search.scoring import build_source_metadata
 from polisyos.scholar.search.security import sanitize_untrusted_text
 from polisyos.scholar.search.service import ScholarDeepSearchService
@@ -44,6 +45,16 @@ _OWNER_ENTITY_ID = "UA-MSP"
 _POPULATION_SCOPE = "ukraine_residents"
 _AS_OF = date(2024, 6, 1)
 _ORIGINAL_QUESTION = "Хто відповідає за соціальну політику в Україні?"
+
+
+def test_scoped_search_routes_reuse_the_request_and_source_models() -> None:
+    from polisyos.fabric.entity_resolution.models import EntityRecord as SourceRecord
+    from polisyos.scholar.search.scoped import ScopedSearchRequest as OwnerRequest
+    from polisyos.scientist.agent.workers import WorkerSourcePolicy
+
+    assert EntityRecord is SourceRecord
+    assert ScopedSearchRequest is OwnerRequest
+    assert WorkerSourcePolicy.model_fields["scoped_query"].annotation == OwnerRequest | None
 
 
 class _RaisingProvider:

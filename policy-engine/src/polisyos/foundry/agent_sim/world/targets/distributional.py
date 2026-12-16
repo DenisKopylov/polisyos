@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from polisyos.ir.model_layer.canon import CanonSpec, content_hash, to_canonical_bytes
+from polisyos.common.hashing import content_hash
+from polisyos.ir import CanonSpec, to_canonical_bytes
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts.manifest import ArtifactRef
-    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
 
 
 def register_distributional_targets(

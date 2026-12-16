@@ -59,7 +59,8 @@ global search exhaustion, or absence of relevant knowledge.
 
 ## Local discovery for a named program
 
-For one evidence gap, pass a `ScopedSearchRequest` from `search.scoped` through
+For one evidence gap, import `ScopedSearchRequest` from `polisyos.scholar.search`.
+Pass the request through
 `SearchConstraints.scoped_query` to `ScholarDeepSearchService.deep_search`.
 Use the exact original question and the profiled reference returned by
 `persist_bundle` for the input corpus. Record the program's source, namespace,

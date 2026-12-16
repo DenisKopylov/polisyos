@@ -10613,14 +10613,15 @@
         "polisyos.fabric.product_integration"
       ],
       "major_subsystem": true,
-      "export_count": 69,
-      "known_export_count": 69,
+      "export_count": 70,
+      "known_export_count": 70,
       "exports": [
         "AccessRef",
         "AuthoredText",
         "ConnectorRegistryLike",
         "ConnectorSchemaContract",
         "DataSchema",
+        "EntityRecord",
         "FabricDecisionData",
         "FabricDecisionDataCoverage",
         "FabricDecisionDataResponse",
@@ -10695,14 +10696,15 @@
         {
           "module": "polisyos.fabric",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 69,
-          "known_export_count": 69,
+          "export_count": 70,
+          "known_export_count": 70,
           "exports": [
             "AccessRef",
             "AuthoredText",
             "ConnectorRegistryLike",
             "ConnectorSchemaContract",
             "DataSchema",
+            "EntityRecord",
             "FabricDecisionData",
             "FabricDecisionDataCoverage",
             "FabricDecisionDataResponse",
@@ -10792,8 +10794,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15827,
-                "sha256": "107d1000cb6d9eb3e2f8d292ea207603168172d9f9f9afb567d5922328cdc041"
+                "bytes": 15986,
+                "sha256": "3478c36897d9528b4aadb1435ac928832854197d5f761147f76a815eae6424bf"
               },
               {
                 "path": "src/polisyos/fabric",
@@ -10975,14 +10977,15 @@
         {
           "module": "polisyos.fabric.api",
           "facade_mode_observed": "eager_exports",
-          "export_count": 69,
-          "known_export_count": 69,
+          "export_count": 70,
+          "known_export_count": 70,
           "exports": [
             "AccessRef",
             "AuthoredText",
             "ConnectorRegistryLike",
             "ConnectorSchemaContract",
             "DataSchema",
+            "EntityRecord",
             "FabricDecisionData",
             "FabricDecisionDataCoverage",
             "FabricDecisionDataResponse",
@@ -11091,8 +11094,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15827,
-                "sha256": "107d1000cb6d9eb3e2f8d292ea207603168172d9f9f9afb567d5922328cdc041"
+                "bytes": 15986,
+                "sha256": "3478c36897d9528b4aadb1435ac928832854197d5f761147f76a815eae6424bf"
               },
               {
                 "path": "src/polisyos/fabric.py",
@@ -11122,8 +11125,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15827,
-                "sha256": "107d1000cb6d9eb3e2f8d292ea207603168172d9f9f9afb567d5922328cdc041"
+                "bytes": 15986,
+                "sha256": "3478c36897d9528b4aadb1435ac928832854197d5f761147f76a815eae6424bf"
               }
             ],
             "unresolved_by_construction": [
@@ -15714,8 +15717,8 @@
         "polisyos.scientist.publishing"
       ],
       "major_subsystem": true,
-      "export_count": 67,
-      "known_export_count": 67,
+      "export_count": 69,
+      "known_export_count": 69,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -15774,7 +15777,9 @@
         "discover_scientist_nodes",
         "get_metrics",
         "get_tracer",
+        "GOVERNANCE_REPORT_OWNER_PROFILE",
         "load_governance_passes",
+        "load_governance_report_artifact",
         "match_blueprint_hte_profile",
         "prepare_blueprint_hte_context",
         "resolve_workflow_id",
@@ -15794,8 +15799,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 67,
-          "known_export_count": 67,
+          "export_count": 69,
+          "known_export_count": 69,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -15854,7 +15859,9 @@
             "discover_scientist_nodes",
             "get_metrics",
             "get_tracer",
+            "GOVERNANCE_REPORT_OWNER_PROFILE",
             "load_governance_passes",
+            "load_governance_report_artifact",
             "match_blueprint_hte_profile",
             "prepare_blueprint_hte_context",
             "resolve_workflow_id",
@@ -15889,8 +15896,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 17264,
-                "sha256": "d8fa1c51f7c78c4fbf9ef48ec7c4f321439fdca3d3dfdf995e7f18731dc4b599"
+                "bytes": 17763,
+                "sha256": "e8d46e17a20d0ef865e8d3955c0195bc1725e85c323f739a1900e4d783c355a9"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -23819,8 +23826,8 @@
         {
           "module": "polisyos.scholar.search",
           "facade_mode_observed": "eager_exports",
-          "export_count": 55,
-          "known_export_count": 55,
+          "export_count": 56,
+          "known_export_count": 56,
           "exports": [
             "BraveSearchProvider",
             "CachedPageRecord",
@@ -23843,6 +23850,7 @@
             "ResearchJobStatus",
             "ResearchProgressEvent",
             "ScholarDeepSearchService",
+            "ScopedSearchRequest",
             "SearchBudgetControls",
             "SearchConstraints",
             "SearchQueryTrace",
@@ -23902,8 +23910,8 @@
                 "path": "src/polisyos/scholar/search/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3266,
-                "sha256": "df5240130ed8905bc984a72ba4d061e00cb1726c02358f9597ed4f64d52c67e9"
+                "bytes": 3333,
+                "sha256": "9d2b34e200a38cb015f5ce6283ccdb2d5ed3fa44b66f22a09d19acf3a38b9944"
               },
               {
                 "path": "src/polisyos/scholar/search",

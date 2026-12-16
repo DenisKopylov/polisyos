@@ -67,7 +67,7 @@ from polisyos.ir.analytics import (
     DataViewRequest as AnalyticsDataViewRequest,
 )
 from polisyos.ir.model_layer.queries import DataViewRequest as QueryDataViewRequest
-from polisyos.scientist.governance.report import (
+from polisyos.scientist import (
     GOVERNANCE_REPORT_OWNER_PROFILE,
     load_governance_report_artifact,
 )

@@ -32,7 +32,7 @@ from polisyos.scholar_requirement import ScholarSupportRequirementSpec
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.artifacts import ArtifactStore
     from polisyos.scholar.search.scoped import ScopedSearchRequest
 
 _LOCAL = "scholar.fixed_corpus"

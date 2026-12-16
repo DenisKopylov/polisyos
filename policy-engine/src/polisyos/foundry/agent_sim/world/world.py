@@ -14,8 +14,7 @@ import numpy as np
 if TYPE_CHECKING:
     import pandas as pd
 
-    from polisyos.core.artifacts.manifest import ArtifactRef
-    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
 
 from polisyos.ir.model_layer.canon import CanonSpec, content_hash, to_canonical_bytes
 

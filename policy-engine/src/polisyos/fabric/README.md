@@ -54,6 +54,10 @@ maps the current bridges and their gaps.
 | `file_lock()` / `atomic_write_json()`   | Existing filesystem lock and atomic metadata writer, reused by durable runtime admission accounting. |
 | `world`                                 | Lazy-loaded `polisyos.fabric.world` subpackage for lower-level write and materialization helpers.    |
 
+Use `from polisyos.fabric import EntityRecord` for a named source record.
+The search request keeps the record's source, scope and dates. Matching a
+name alone does not confirm that two records describe the same entity.
+
 `polisyos.fabric.__all__` is the stable public facade. `FastLaneResolutionPolicy`
 is available here as a lazy re-export of the exact Catalog policy type. Other
 Catalog and semantic discovery surfaces live under `polisyos.fabric.catalog`

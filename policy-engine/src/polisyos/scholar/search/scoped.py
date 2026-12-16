@@ -18,7 +18,7 @@ from pydantic import (
 )
 
 from polisyos.core.artifacts import ArtifactRef
-from polisyos.fabric.entity_resolution import EntityRecord
+from polisyos.fabric import EntityRecord
 
 SCOPED_SEARCH_RULE_VERSION = "scholar.scoped_search.v1"
 MAX_OWNER_NAMES = 32

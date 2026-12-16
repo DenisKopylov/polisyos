@@ -9,10 +9,14 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from polisyos.core.artifacts import ensure_ir_artifact_store
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
-from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
-from polisyos.ir.artifacts.io import get_json_artifact
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    FileSystemCAS,
+    PutOptions,
+    SchemaInfo,
+    ensure_ir_artifact_store,
+)
+from polisyos.ir.artifacts import get_json_artifact
 
 from .models import EntityMatchCandidate, EntityRecord
 from .resolver import WeightedEntityMatchResolver

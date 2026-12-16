@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
+from polisyos.scholar.search import ScopedSearchRequest
 from polisyos.scholar.search.models import SearchBudgetControls, SearchConstraints
-from polisyos.scholar.search.scoped import ScopedSearchRequest
 from polisyos.scientist.agent.protocols import (
     CritiqueIssue,
     CritiqueReport,

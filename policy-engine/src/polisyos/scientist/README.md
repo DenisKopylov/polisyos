@@ -44,6 +44,10 @@ governance, and publishes replayable decision artifacts across the `ir`,
   `prepare_blueprint_hte_context`. The Search owner verifies the selected
   subject, tenant and cell, experiment, input profiles, method and validity
   window. Candidate preparation carries no promotion or publication authority.
+- To inspect a stored report, import `GOVERNANCE_REPORT_OWNER_PROFILE` and
+  `load_governance_report_artifact` from `polisyos.scientist`. The loader checks
+  the selected manifest, version and contents. A missing or unreadable report
+  leaves the number of blocking issues unknown.
 - Governance helpers in [`governance/preflight.py`](governance/preflight.py) and [`governance/postflight.py`](governance/postflight.py): pre/post-flight validation surfaces
 - Governance pass discovery via `load_governance_passes()` and `build_governance_pipeline()` in [`api.py`](api.py): explicit `polisyos.scientist_governance_passes` extension path with builtin fallbacks
 - Bounded agent adapter support via the root facade: `ToolRegistry`,

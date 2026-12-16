@@ -1,0 +1,36 @@
+id = "2026-12-16-source-and-report-imports"
+title = "Read scoped source records and governance reports through package entry points"
+type = "added"
+component = "architecture"
+owner = "team-polisyos"
+summary = "Use the same record and request classes across Fabric, Scholar and Scientist. Runtime now reads the report profile and loader through Scientist."
+evidence = [
+  "tests/unit/scholar/search/test_scoped_search.py",
+  "tests/unit/scientist/facade/test_public_surface_cutover.py",
+  "tests/unit/runtime/http/test_debug_api.py",
+  "tests/unit/foundry/agent_sim/world/test_entity_cohorts.py",
+]
+compatibility = "Additive Python exports preserve defining object identities and stored formats."
+change_class = "python-public-api"
+surface_classification = "public_stable Fabric and Scientist, public_experimental Scholar search"
+migration = "Consumers can use the package entry points without converting data."
+api = "Fabric and fabric.api expose EntityRecord. Scholar search exposes ScopedSearchRequest. Scientist exposes GOVERNANCE_REPORT_OWNER_PROFILE and load_governance_report_artifact."
+limitations = "A matching name does not grant access. A validated report does not authorize publication."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/fabric/README.md", "src/polisyos/scholar/README.md", "src/polisyos/scientist/README.md"]
+runbook_docs = []
+
+[[compatibility_change]]
+id = "scoped-search-and-governance-imports"
+change_class = "python-public-api"
+impact = "additive"
+surface = "polisyos.fabric, polisyos.fabric.api, polisyos.scholar.search and polisyos.scientist"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "The supported package entry points now expose the source record, scoped search request and governance report reader."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/fabric/README.md", "src/polisyos/scholar/README.md", "src/polisyos/scientist/README.md"]
+runbook_docs = []

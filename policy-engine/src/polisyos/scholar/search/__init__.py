@@ -46,6 +46,7 @@ from .providers import (
     reconstruct_openalex_abstract,
 )
 from .public_indexes import CheckNewsHit, CheckNewsSearchProvider, PublicIndexSearchProvider
+from .scoped import ScopedSearchRequest
 from .scoring import (
     build_source_metadata,
     compress_page_to_snippets,
@@ -91,6 +92,7 @@ __all__ = [
     "ResearchJobStatus",
     "ResearchProgressEvent",
     "ScholarDeepSearchService",
+    "ScopedSearchRequest",
     "SearchBudgetControls",
     "SearchConstraints",
     "SearchQueryTrace",

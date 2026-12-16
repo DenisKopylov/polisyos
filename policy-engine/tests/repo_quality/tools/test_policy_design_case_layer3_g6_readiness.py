@@ -421,23 +421,30 @@ def test_layer3_g6_external_generation_preserves_source_and_is_order_independent
     assert "layer3_g6_replay_drift_unexplained" in issue_codes
     assert corrupted_manifest.read_bytes() == corrupted_bytes
     assert _artifact_hashes(REPO_ROOT, expected_paths) == source_hashes
-    generated_manifest = json.loads(
-        (output_dir / validator.READINESS_MANIFEST_PATH).read_text(encoding="utf-8")
-    )
-    assert generated_manifest["summary"][drift_key] == original_payload["summary"][drift_key]
+    assert report["artifacts"]["written_artifact_paths"] == []
+    assert not list(output_dir.iterdir())
+
+    monkeypatch.setattr(validator, "_resolve_repo_path", original_resolver)
     output_dirs = (tmp_path / "first", tmp_path / "second")
     for output_dir in output_dirs:
         output_dir.mkdir()
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [
-            executor.submit(validator._write_artifacts, output_dir, bundle)
+            executor.submit(
+                validator.validate_layer3_g6_readiness,
+                REPO_ROOT,
+                write=True,
+                output_dir=output_dir,
+            )
             for output_dir in output_dirs
         ]
-        written_paths = [future.result() for future in futures]
+        reports = [future.result() for future in futures]
 
     expected_order = [path.as_posix() for path in expected_paths]
-    assert written_paths == [expected_order, expected_order]
+    for completed in reports:
+        assert completed["status"] == "pass"
+        assert completed["artifacts"]["written_artifact_paths"] == expected_order
     first_hashes = _artifact_hashes(output_dirs[0], expected_paths)
     assert _artifact_hashes(output_dirs[1], expected_paths) == first_hashes
     with pytest.raises(ValueError, match="empty and dedicated"):
@@ -448,7 +455,11 @@ def test_layer3_g6_external_generation_preserves_source_and_is_order_independent
     reversed_output.mkdir()
     reverse_order = tuple(reversed(expected_paths))
     monkeypatch.setattr(validator, "EXPECTED_ARTIFACT_PATHS", reverse_order)
-    assert validator._write_artifacts(reversed_output, bundle) == [
+    reversed_report = validator.validate_layer3_g6_readiness(
+        REPO_ROOT, write=True, output_dir=reversed_output
+    )
+    assert reversed_report["status"] == "pass"
+    assert reversed_report["artifacts"]["written_artifact_paths"] == [
         path.as_posix() for path in reverse_order
     ]
     assert _artifact_hashes(reversed_output, expected_paths) == first_hashes

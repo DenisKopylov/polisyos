@@ -321,8 +321,8 @@ def validate_layer3_g6_readiness(
 ) -> dict[str, Any]:
     """Build a Layer 3 G6 readiness report from runtime and persisted artifacts.
 
-    Generated artifacts are written only to an empty, admitted directory outside
-    both the supplied source tree and the checkout containing this validator.
+    Only a passing source and runtime check may write artifacts, in an empty
+    directory outside both the source tree and the running checkout.
     """
 
     root = Path(repo_root).resolve()
@@ -366,20 +366,20 @@ def _build_readiness_report(
 ) -> dict[str, Any]:
     """Build the readiness report, keeping source checks on their input tree."""
     bundle = _build_runtime_bundle(root)
-    if write:
-        if output_root is None:
-            raise ValueError("write=True requires an admitted output directory")
-        written_artifact_paths = _write_artifacts(output_root, bundle)
-    else:
-        written_artifact_paths = []
+    written_artifact_paths: list[str] = []
     drift_keys = _manifest_runtime_drift_keys(root, bundle)
     registration_statuses = _registration_statuses(root)
     issues: list[dict[str, str]] = []
     issues.extend(_validate_persisted_artifacts(root))
-    issues.extend(_validate_written_artifact_set(written_artifact_paths) if write else [])
     issues.extend(_manifest_runtime_drift_issues(drift_keys))
     issues.extend(_validate_registration_and_docs(registration_statuses))
     issues.extend(_validate_runtime_surfaces(bundle))
+    # A failed source check must leave the separate output station untouched.
+    if write and not issues:
+        if output_root is None:
+            raise ValueError("write=True requires an admitted output directory")
+        written_artifact_paths = _write_artifacts(output_root, bundle)
+        issues.extend(_validate_written_artifact_set(written_artifact_paths))
     normalized_issues = _deduplicate_issues(issues)
     return {
         "schema_version": G6_SCHEMA_VERSION,

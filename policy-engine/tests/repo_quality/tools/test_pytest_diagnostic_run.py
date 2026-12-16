@@ -220,3 +220,24 @@ def test_candidate_batches_cover_pinned_files_once_and_reject_dirty_sources(
     (workspace / names[-1]).write_text("def test_other(): pass\n", encoding="utf-8")
     with pytest.raises(ValueError, match="pinned commit"):
         _run(workspace, "changed", candidate_batch=2, at_commit=head, collect_only=True)
+
+
+def test_junit_counts_teardown_error_events_separately(workspace: Path) -> None:
+    """Check both inverse pytest XML layouts against the observed phases."""
+    name = "tests/test_after.py"
+    (workspace / name).write_text(
+        "import pytest\n@pytest.fixture\ndef after():\n"
+        "    yield\n    raise RuntimeError('after')\n"
+        "def test_body_pass(after): pass\n"
+        "def test_body_fail(after): assert False\n",
+        encoding="utf-8",
+    )
+    for label, node, status in [
+        ("after-pass", "test_body_pass", "teardown_error"),
+        ("after-fail", "test_body_fail", "call_failed_and_teardown_error"),
+    ]:
+        selector = name + "::" + node
+        report = _run(workspace, label, selector)
+        assert report["status"] == status, report["problems"]
+        assert report["nodes"] == {selector: status}
+        assert report["exit"] == 1

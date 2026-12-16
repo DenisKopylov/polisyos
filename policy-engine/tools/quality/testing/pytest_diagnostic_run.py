@@ -71,6 +71,8 @@ def _phases(reports: Sequence[Mapping[str, Any]]) -> str:
     setup, *body, teardown = (row["outcome"] for row in reports)
     if (setup == "passed") != bool(body) or teardown not in {"passed", "failed", "skipped"}:
         return "incomplete"
+    if teardown == "failed" and body == ["failed"]:
+        return "call_failed_and_teardown_error"
     if teardown != "passed":
         return "teardown_error" if teardown == "failed" else "teardown_skipped"
     if setup != "passed":
@@ -89,9 +91,13 @@ def _junit_name(node_id: str) -> str:
 
 
 def _match_junit(
-    path: Path, states: Mapping[str, str], collectors: Sequence[dict[str, Any]]
+    path: Path,
+    states: Mapping[str, str],
+    collectors: Sequence[dict[str, Any]],
+    grouped: Mapping[str, Sequence[Mapping[str, Any]]],
 ) -> bool:
     expected: Counter[tuple[str, str]] = Counter()
+    count_adjustment = 0
     for node, state in states.items():
         if state in {"unrun", "incomplete"}:
             continue
@@ -103,6 +109,16 @@ def _match_junit(
             else "failed"
         )
         expected[_junit_name(node), outcome] += 1
+        # pytest counts a passing call and a subsequent teardown error as two
+        # suite events in one XML case. A double failure has the inverse shape.
+        if state == "call_failed_and_teardown_error":
+            expected[_junit_name(node), "failed"] += 1
+            count_adjustment -= 1
+        elif state in {"teardown_error", "teardown_skipped"} and any(
+            row["when"] == "call" and row["outcome"] in {"passed", "xpassed"}
+            for row in grouped[node]
+        ):
+            count_adjustment += 1
     for row in collectors:
         if row["outcome"] in {"failed", "skipped"}:
             expected[_junit_name(row["node_id"]), row["outcome"]] += 1
@@ -111,7 +127,7 @@ def _match_junit(
     observed = Counter((case.name, case.status) for case in cases)
     return (
         observed == expected
-        and suite.tests == len(cases)
+        and suite.tests == len(cases) + count_adjustment
         and suite.failures == sum(row.status == "failed" for row in cases)
         and suite.skipped == sum(row.status == "skipped" for row in cases)
     )
@@ -252,7 +268,7 @@ def _reconcile(
         problems.append("unexpected_exit")
     if "junit.xml" in available:
         try:
-            if not _match_junit(directory / "junit.xml", states, collectors):
+            if not _match_junit(directory / "junit.xml", states, collectors, grouped):
                 problems.append("junit_mismatch")
         except (ParseError, OSError, ValueError, TypeError):
             problems.append("invalid_junit")

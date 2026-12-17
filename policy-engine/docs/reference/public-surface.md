@@ -88,12 +88,12 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
 | `polisyos.core` | `public_stable` | `lazy_facade` | 137 | `team-polisyos` | `src/polisyos/core/README.md` |
-| `polisyos.ir` | `public_stable` | `lazy_facade` | 549 | `team-polisyos` | `src/polisyos/ir/README.md` |
+| `polisyos.ir` | `public_stable` | `lazy_facade` | 550 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
-| `polisyos.fabric` | `public_stable` | `lazy_facade` | 70 | `team-polisyos` | `src/polisyos/fabric/README.md` |
+| `polisyos.fabric` | `public_stable` | `lazy_facade` | 72 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 69 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
@@ -379,7 +379,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1017 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1027 |
 | `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 17 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
@@ -830,9 +830,19 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1017)</summary>
+<details><summary>Entrypoint exports (1027)</summary>
 
 ```text
+MIGRATION_RECEIPT_KIND
+MIGRATION_RECEIPT_SCHEMA
+MigrationEnvironment
+MigrationMaterial
+MigrationReceipt
+MigrationRefusal
+MigrationRule
+MigrationStatus
+MigrationSuccess
+MigrationHistoryView
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
 FixedUnitTransformWitness
 MeasurementAxis
@@ -2571,8 +2581,8 @@ security
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 549 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 342 |
+| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 550 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 343 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.analytics.intervention_query` | `src/polisyos/ir/analytics/intervention_query.py` | `eager_exports` | 3 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
@@ -2581,7 +2591,7 @@ security
 | `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 171 |
 | `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 52 |
 | `polisyos.ir.kernel` | `src/polisyos/ir/kernel/__init__.py` | `lazy_facade` | 81 |
-| `polisyos.ir.loading` | `src/polisyos/ir/loading/__init__.py` | `lazy_facade` | 12 |
+| `polisyos.ir.loading` | `src/polisyos/ir/loading/__init__.py` | `lazy_facade` | 13 |
 | `polisyos.ir.model_layer` | `src/polisyos/ir/model_layer/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.ir.registry` | `src/polisyos/ir/registry/__init__.py` | `lazy_facade` | 130 |
 | `polisyos.ir.trinity` | `src/polisyos/ir/trinity/__init__.py` | `lazy_facade` | 7 |
@@ -2593,10 +2603,11 @@ security
 - Facade: `lazy_facade`
 - Summary: Expose the stable IR contract surface through a lazy package facade.
 
-<details><summary>Entrypoint exports (549)</summary>
+<details><summary>Entrypoint exports (550)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
+IR_CURRENT_VERSION
 SLOT_ID_PATTERN
 ABMAlignmentReportRef
 ABMBifurcationReport
@@ -3155,7 +3166,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (342)</summary>
+<details><summary>Entrypoint exports (343)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3469,6 +3480,7 @@ extract_truthfulness_receipt
 load_ate_inference_basis
 load_backtest_pooling_policy
 load_backtest_report_candidate
+load_data_readiness_report
 load_dependent_sensitivity_result
 load_hte_outcome
 load_hte_point_result
@@ -4082,7 +4094,7 @@ resolve_registered_method_metric_unit_adapter
 - Facade: `lazy_facade`
 - Summary: Owner-curated lazy facade for IR loading and source-citation contracts.
 
-<details><summary>Entrypoint exports (12)</summary>
+<details><summary>Entrypoint exports (13)</summary>
 
 ```text
 AnchorKind
@@ -4097,6 +4109,7 @@ FactSegmentManifest
 FactTrust
 FragmentLocator
 build_fact_id
+load_trinity
 ```
 
 </details>
@@ -4350,10 +4363,11 @@ world_event_id_from_payload
 
 </details>
 
-<details><summary>Supported exports (549)</summary>
+<details><summary>Supported exports (550)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
+IR_CURRENT_VERSION
 SLOT_ID_PATTERN
 ABMAlignmentReportRef
 ABMBifurcationReport
@@ -5227,10 +5241,10 @@ write_participation_requirement_bundle
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 70 |
-| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 70 |
+| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 72 |
+| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 72 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
-| `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
+| `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 63 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (42/66) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 28 |
 | `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
@@ -5244,14 +5258,16 @@ write_participation_requirement_bundle
 - Facade: `lazy_facade`
 - Summary: Stable Fabric facade for connector ingestion, world-query, and catalog APIs.
 
-<details><summary>Entrypoint exports (70)</summary>
+<details><summary>Entrypoint exports (72)</summary>
 
 ```text
+MANIFEST_CURRENT_VERSION
 AccessRef
 AuthoredText
 ConnectorRegistryLike
 ConnectorSchemaContract
 DataSchema
+DatasetManifest
 EntityRecord
 FabricDecisionData
 FabricDecisionDataCoverage
@@ -5327,14 +5343,16 @@ world
 - Facade: `eager_exports`
 - Summary: Explicit public Fabric API facade and connector bridge.
 
-<details><summary>Entrypoint exports (70)</summary>
+<details><summary>Entrypoint exports (72)</summary>
 
 ```text
+MANIFEST_CURRENT_VERSION
 AccessRef
 AuthoredText
 ConnectorRegistryLike
 ConnectorSchemaContract
 DataSchema
+DatasetManifest
 EntityRecord
 FabricDecisionData
 FabricDecisionDataCoverage
@@ -5568,7 +5586,7 @@ with_retry
 - Facade: `lazy_facade`
 - Summary: Data Plane facade for orchestration, quarantine, snapshots, shape, and time.
 
-<details><summary>Entrypoint exports (58)</summary>
+<details><summary>Entrypoint exports (63)</summary>
 
 ```text
 AppendOnlyEvidenceJournal
@@ -5586,6 +5604,8 @@ LiveTransportTrace
 QuarantineRecord
 QuarantineReport
 QuarantineReprocessResult
+RecordSession
+ReplayStore
 StreamDatasetRunResult
 StreamOwnerConflictError
 StreamRuntimeOptions
@@ -5607,6 +5627,7 @@ iter_record_batches
 list_quarantine_records
 load_quarantine_payload
 load_quarantine_record
+migrate_record_session_1_to_2
 parse_datetime_utc
 payload_to_dataframe
 persist_cdc_schema_change_event
@@ -5616,6 +5637,7 @@ persist_quarantine_record
 process_stream_dataset
 quarantine_index_path
 query_world_table
+record_session_statuses
 register_quarantine_reprocessor
 reprocess_quarantine_records
 require_authorized_execution
@@ -5626,6 +5648,7 @@ resolve_live_attempt_terminal
 resolve_live_attempt_terminals
 resolve_live_transport_trace
 resolve_raw_response_body
+row_schema_violations
 run_orchestrated_ingestion
 verify_journal_event_ref
 verify_live_ingestion_snapshot_profile
@@ -5958,14 +5981,16 @@ evidence_paths_from_fabric_decision_data
 
 </details>
 
-<details><summary>Supported exports (70)</summary>
+<details><summary>Supported exports (72)</summary>
 
 ```text
+MANIFEST_CURRENT_VERSION
 AccessRef
 AuthoredText
 ConnectorRegistryLike
 ConnectorSchemaContract
 DataSchema
+DatasetManifest
 EntityRecord
 FabricDecisionData
 FabricDecisionDataCoverage

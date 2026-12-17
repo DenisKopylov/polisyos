@@ -3,7 +3,8 @@
 `polisyos.ir.loading` owns load-time boundaries and compatibility surfaces for
 turning external payloads into IR contracts. It contains:
 
-- `loaders.py` for Trinity bundle loading.
+- `loaders.py` for Trinity bundle loading. Use `polisyos.ir.loading.load_trinity`
+  to validate and load a selected bundle.
 - `citations.py`, `fact_log.py`, `norm_pack.py`, and `portfolio.py` for
   ingestion-facing contract models.
 - `migration_report.py` and `schema_catalog.py` for load-time reporting and

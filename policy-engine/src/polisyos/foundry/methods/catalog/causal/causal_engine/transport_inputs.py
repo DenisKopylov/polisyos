@@ -8,8 +8,8 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict
 
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
-from polisyos.fabric.connectors.contracts import DataSchema, SchemaType
-from polisyos.fabric.data_plane.schema_rows import row_schema_violations
+from polisyos.fabric import DataSchema, SchemaType
+from polisyos.fabric.data_plane import row_schema_violations
 from polisyos.foundry.methods.catalog.causal.schema_resolver import (
     DatasetSchema,
     SchemaColumn,
@@ -19,7 +19,7 @@ from polisyos.foundry.methods.catalog.causal.schema_resolver import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.ir.analytics.estimand import EstimandAST
+    from polisyos.ir import EstimandAST
 
 _WIRE = CanonSpec(forbid_floats=False)
 

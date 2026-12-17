@@ -768,3 +768,59 @@ def test_document_migration_refuses_damaged_selected_bytes(tmp_path: Path, membe
         read_migration_history(_store(tmp_path), receipt_ref, tenant_id=TENANT)
     with pytest.raises(ValueError):
         _verify_document(_store(tmp_path), receipt_ref, source, target)
+
+
+@pytest.mark.parametrize(
+    ("facade", "owner", "names"),
+    [
+        (
+            "polisyos.core.contracts",
+            "polisyos.core.contracts.migration",
+            [
+                "MIGRATION_RECEIPT_KIND",
+                "MIGRATION_RECEIPT_SCHEMA",
+                "MigrationEnvironment",
+                "MigrationMaterial",
+                "MigrationReceipt",
+                "MigrationRefusal",
+                "MigrationRule",
+                "MigrationStatus",
+                "MigrationSuccess",
+            ],
+        ),
+        ("polisyos.core.contracts", "polisyos.core.contracts.runtime", ["MigrationHistoryView"]),
+        (
+            "polisyos.fabric",
+            "polisyos.fabric.identity.manifest",
+            ["DatasetManifest", "MANIFEST_CURRENT_VERSION"],
+        ),
+        (
+            "polisyos.fabric.data_plane",
+            "polisyos.fabric.data_plane.replay_store",
+            ["RecordSession", "ReplayStore"],
+        ),
+        (
+            "polisyos.fabric.data_plane",
+            "polisyos.fabric.data_plane.record_session_migration",
+            ["migrate_record_session_1_to_2", "record_session_statuses"],
+        ),
+        (
+            "polisyos.fabric.data_plane",
+            "polisyos.fabric.data_plane.schema_rows",
+            ["row_schema_violations"],
+        ),
+        ("polisyos.ir.analytics", "polisyos.ir.analytics.causal", ["load_data_readiness_report"]),
+        ("polisyos.ir.loading", "polisyos.ir.loading.loaders", ["load_trinity"]),
+        ("polisyos.ir", "polisyos.ir.migrations", ["IR_CURRENT_VERSION"]),
+    ],
+)
+def test_migration_and_reissue_use_the_canonical_boundary(
+    facade: str, owner: str, names: list[str]
+) -> None:
+    """Readers and converters must agree on nominal types and exact implementations."""
+    from importlib import import_module
+
+    public, source = import_module(facade), import_module(owner)
+    for name in names:
+        assert name in public.__all__
+        assert getattr(public, name) is getattr(source, name)

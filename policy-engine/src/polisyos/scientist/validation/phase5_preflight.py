@@ -18,6 +18,7 @@ from polisyos.core.artifacts.manifest import (
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
 )
+from polisyos.ir import CanonSpec, to_canonical_bytes
 from polisyos.ir.analytics import ExplanationBundleRef
 from polisyos.ir.governance.validation import (
     Phase5ArtifactIdentity,
@@ -32,8 +33,7 @@ from polisyos.ir.governance.validation import (
     load_validation_report,
     persist_validation_report,
 )
-from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
-from polisyos.ir.registry.refs import ValidationReportRef
+from polisyos.ir.registry import ValidationReportRef
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DRIFT_READINESS_REF,
     ARTIFACT_EXPLANATION_BUNDLE_REF,
@@ -1711,8 +1711,7 @@ def _resolve_selected_input(
     allow_unselected_profile: bool = False,
 ) -> tuple[Any, ArtifactRef, CanonSpec]:
     """Resolve and pin one complete exact-profile artifact view."""
-    from polisyos.core.artifacts import artifact_ref_for_manifest
-    from polisyos.core.artifacts.canonical_profile import read_core_manifest_profile
+    from polisyos.core.artifacts import artifact_ref_for_manifest, read_core_manifest_profile
 
     store = _ctx_store(ctx)
     if store is None:
@@ -1864,7 +1863,7 @@ def _verified_judge_inputs(
     ):
         raise ValueError("phase5_judge_subject_mismatch")
     if bundle.data_readiness_report_ref is not None:
-        from polisyos.ir.analytics.causal import load_data_readiness_report
+        from polisyos.ir.analytics import load_data_readiness_report
         from polisyos.ir.registry import DataReadinessReportRef
 
         readiness = load_data_readiness_report(

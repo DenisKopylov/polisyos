@@ -2,6 +2,9 @@
 
 ## Purpose
 
+`polisyos.ir.IR_CURRENT_VERSION` exposes the canonical version from Migrations.
+Check it alongside the selected payload when using `polisyos.ir.loading.load_trinity`.
+
 `polisyos.ir` defines PolicyOS's canonical contract layer for policy
 authoring, schema-backed reflection, registry-aware linking, observation-driven
 readiness bundles, and analytical results. The root package acts as a lazy

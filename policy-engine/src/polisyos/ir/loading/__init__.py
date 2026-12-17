@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from polisyos.ir.loading.fact_log import (
         build_fact_id as build_fact_id,
     )
+    from polisyos.ir.loading.loaders import load_trinity as load_trinity
 
 __all__ = sorted(LOADING_FACADE_EXPORTS)
 

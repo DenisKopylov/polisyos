@@ -10,19 +10,23 @@ whole dependency trees. Root exports and package facades describe current
 supported imports; they do not imply that deprecated module paths are
 registered as compatibility aliases.
 
-Freshness: 2026-10-21
+Freshness: 2026-12-17
 Owner: `@ir-owners`
 Source of truth: `src/polisyos/ir/api.py`, `src/polisyos/ir/__init__.py`, `src/polisyos/ir/analytics/__init__.py`, `src/polisyos/ir/kernel/__init__.py`, `src/polisyos/ir/world/__init__.py`, `tests/unit/ir/test_public_surface.py`
-Snapshot and evidence level: all six table counts below were recomputed from the complete facade maps in canonical `src/polisyos/ir/api.py` (SHA-256 `4754f7212fde5a35ecc00079c1fd0596301afb64c3dc4dfac14d2bfdbb40fa18`). The full package-map census is retained in the E02 source-composition receipt. `tests/unit/ir/test_public_surface.py` checks these table counts against the export manifest, package `__all__` identity, and lazy import behavior. Those checks establish documentation/manifest consistency and import mechanics; they do not establish runtime semantics or authority/admissibility.
+The six counts below come from the complete package export maps in
+`src/polisyos/ir/api.py` (SHA-256 `717ee84821cbe224ba27bae8baab7e423bfea9ac38bb35d960eaada7aec562ba`).
+`tests/unit/ir/test_public_surface.py` checks the maps against this table, package
+`__all__` values and lazy imports. The counts describe discovery and import behavior.
+The reader remains responsible for validating the evidence behind a decision.
 Source plan phase: D1-L4 Phase 3 public surface cleanup and hot-path import optimization.
 
 ## Facade Inventory
 
 | Facade | Symbol count | Import policy |
 | --- | --- | --- |
-| `polisyos.ir.analytics` | 321 | curated lazy facade |
+| `polisyos.ir.analytics` | 343 | curated lazy facade |
 | `polisyos.ir.kernel` | 81 | full lazy facade |
-| `polisyos.ir.loading` | 12 | owner-curated lazy facade |
+| `polisyos.ir.loading` | 13 | owner-curated lazy facade |
 | `polisyos.ir.model_layer` | 6 | owner-curated lazy facade |
 | `polisyos.ir.registry` | 130 | full typed-reference lazy facade |
 | `polisyos.ir.world` | 54 | full lazy facade |

@@ -4,6 +4,8 @@
 models, and provenance payloads that let `fabric`, `foundry`, `scientist`, `lex`, `runtime`, and
 `scholar` talk to each other without ad hoc JSON shapes.
 
+`polisyos.core.contracts` exposes the migration receipt, material, rule, environment, status, typed outcomes and receipt constants to producers and readers. `MigrationHistoryView` reports that history. A successful conversion does not grant current authority.
+
 The [draft document contracts](bureaucratic.py) expose the existing types
 shared by the HTTP renderer and editable Word exporter. Blocks retain
 their quantities, units, lineage, uncertainty and time references. Creating

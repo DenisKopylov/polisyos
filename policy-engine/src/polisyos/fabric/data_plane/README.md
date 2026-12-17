@@ -31,6 +31,10 @@ do the operational recovery surfaces for quarantine and schema-drift evidence.
 
 ## Documented Entrypoints
 
+Use `polisyos.fabric.data_plane` for `RecordSession` and `ReplayStore`. The versioned `migrate_record_session_1_to_2`
+converter and `record_session_statuses` preserve the original status evidence.
+`row_schema_violations` checks rows before transport estimation and ingestion.
+
 | Entrypoint                                                                        | Description                                                                 |
 | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | `run_orchestrated_ingestion()`                                                    | Main orchestration entrypoint.                                              |

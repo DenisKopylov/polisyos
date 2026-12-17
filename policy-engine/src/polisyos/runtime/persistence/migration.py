@@ -21,7 +21,7 @@ from polisyos.core.artifacts import (
     read_core_manifest_profile,
 )
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
-from polisyos.core.contracts.migration import (
+from polisyos.core.contracts import (
     MIGRATION_RECEIPT_KIND,
     MIGRATION_RECEIPT_SCHEMA,
     MigrationEnvironment,
@@ -31,13 +31,14 @@ from polisyos.core.contracts.migration import (
     MigrationRule,
     MigrationStatus,
     MigrationSuccess,
+    SelectedArtifactRef,
 )
-from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
-from polisyos.fabric.data_plane.record_session_migration import (
+from polisyos.fabric.data_plane import (
+    RecordSession,
+    ReplayStore,
     migrate_record_session_1_to_2,
     record_session_statuses,
 )
-from polisyos.fabric.data_plane.replay_store import RecordSession, ReplayStore
 
 if TYPE_CHECKING:
     from datetime import datetime

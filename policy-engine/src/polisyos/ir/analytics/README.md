@@ -36,6 +36,8 @@ specialized surfaces remain in their defining modules.
 - For upstream/downstream context, see [`../observation/README.md`](../observation/README.md) and [`../artifacts/README.md`](../artifacts/README.md).
 
 ## Public entrypoints
+`polisyos.ir.analytics.load_data_readiness_report` reopens the persisted readiness report. Consumers must still verify which query and inputs it covers.
+
 `QueryTarget`, `VariableAssignment`, and `identification_plan_for_intervention` are exposed through `polisyos.ir.analytics.intervention_query`, a narrow typed entrypoint. They are not re-exported from the curated `polisyos.ir.analytics` compatibility facade.
 
 `BoundSoundnessLevel` is exposed through this curated analytics facade alongside `BoundMethod` and `BoundsBundle`; it records the declared soundness grade and does not independently establish that grade.

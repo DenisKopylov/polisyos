@@ -185,6 +185,7 @@ IR_NAMING_CONVENTIONS: dict[str, str] = {
 }
 
 ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
+    "load_data_readiness_report": ("polisyos.ir.analytics.causal", "load_data_readiness_report"),
     "BoundMethod": ("polisyos.ir.analytics.partial_identification", "BoundMethod"),
     "BoundsBundle": ("polisyos.ir.analytics.partial_identification", "BoundsBundle"),
     "BoundSoundnessLevel": ("polisyos.ir.analytics.partial_identification", "BoundSoundnessLevel"),
@@ -1514,6 +1515,7 @@ WORLD_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
 }
 
 LOADING_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
+    "load_trinity": ("polisyos.ir.loading.loaders", "load_trinity"),
     "AnchorKind": ("polisyos.ir.loading.citations", "AnchorKind"),
     "CitationRef": ("polisyos.ir.loading.citations", "CitationRef"),
     "DocumentRef": ("polisyos.ir.loading.citations", "DocumentRef"),

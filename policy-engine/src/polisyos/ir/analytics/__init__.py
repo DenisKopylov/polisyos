@@ -55,6 +55,9 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.backtest_pooling import (
         verify_pooling_policy_edge as verify_pooling_policy_edge,
     )
+    from polisyos.ir.analytics.causal import (
+        load_data_readiness_report as load_data_readiness_report,
+    )
     from polisyos.ir.analytics.distributional import (
         CohortDimension as CohortDimension,
     )

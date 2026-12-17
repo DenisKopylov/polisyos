@@ -11,15 +11,14 @@ from polisyos.core.artifacts import (
     ReadOnlyFileSystemCAS,
     artifact_ref_for_manifest,
 )
-from polisyos.core.contracts.migration import (
+from polisyos.core.contracts import (
     MIGRATION_RECEIPT_KIND,
     MIGRATION_RECEIPT_SCHEMA,
+    MigrationHistoryView,
     MigrationSuccess,
 )
-from polisyos.core.contracts.runtime import MigrationHistoryView
-from polisyos.core.security.identity import PolicyOSRole
-from polisyos.core.security.tenant_context import get_current_access_scope_or_none
-from polisyos.fabric.data_plane.replay_store import ReplayStore
+from polisyos.core.security import PolicyOSRole, get_current_access_scope_or_none
+from polisyos.fabric.data_plane import ReplayStore
 from polisyos.runtime.http.resilience import (
     _require_runtime_filesystem_guard,
     run_guarded_dependency_operation,
@@ -34,8 +33,7 @@ from polisyos.runtime.persistence.migration import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactManifest
-    from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.artifacts import ArtifactManifest, ArtifactStore
 
 
 class MigrationInspectionRefusedError(ValueError):
@@ -63,10 +61,9 @@ def migration_surface(manifest: ArtifactManifest) -> bool:
 
 def _require_current_document(payload: dict[str, Any], version: str) -> None:
     """Validate the typed document only. A carrier cannot certify its own conversion."""
-    from polisyos.fabric.identity.manifest import DatasetManifest
-    from polisyos.fabric.identity.migrations import MANIFEST_CURRENT_VERSION
-    from polisyos.ir.loading.loaders import load_trinity
-    from polisyos.ir.migrations import IR_CURRENT_VERSION
+    from polisyos.fabric import MANIFEST_CURRENT_VERSION, DatasetManifest
+    from polisyos.ir import IR_CURRENT_VERSION
+    from polisyos.ir.loading import load_trinity
     from polisyos.runtime.manifest import RunManifest
 
     if payload.get("schema_version") != version:

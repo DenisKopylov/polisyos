@@ -9,7 +9,7 @@ import json
 from datetime import datetime
 from typing import Any, Literal
 
-from polisyos.core.contracts.migration import MigrationStatus
+from polisyos.core.contracts import MigrationStatus
 from polisyos.fabric.data_plane.replay_store import RecordSession
 
 _SESSION_KEYS = frozenset({"session_id", "recorded_at", "connector_datasets", "fixtures"})

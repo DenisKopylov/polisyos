@@ -348,6 +348,9 @@ this check does not establish source provenance or currentness.
 
 ## Dataset manifest format compatibility
 
+The Fabric root exposes `DatasetManifest` and `MANIFEST_CURRENT_VERSION`
+from Identity for readers checking the selected schema.
+
 `identity.migrations.migrate_manifest_0_9_to_1_0` retains the finite 0.9 alias
 rename contract. It mutates/returns its input without stamping the version;
 Common's public migration engine deep-copies caller data and stamps the selected

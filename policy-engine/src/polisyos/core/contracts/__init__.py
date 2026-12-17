@@ -10,6 +10,17 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
+    ".migration": (
+        "MIGRATION_RECEIPT_KIND",
+        "MIGRATION_RECEIPT_SCHEMA",
+        "MigrationEnvironment",
+        "MigrationMaterial",
+        "MigrationReceipt",
+        "MigrationRefusal",
+        "MigrationRule",
+        "MigrationStatus",
+        "MigrationSuccess",
+    ),
     ".backtest": ("BacktestReportRef",),
     ".feedback": ("MonitoringVerdict",),
     ".bounded_liveness": (
@@ -626,6 +637,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "RelationType",
     ),
     ".runtime": (
+        "MigrationHistoryView",
         "RunModelInputInitialObservation",
         "RunModelInputInitialObservationsProjection",
         "RunRetainedFabricInputScope",
@@ -1656,6 +1668,17 @@ if TYPE_CHECKING:
         build_memory_influence_record,
         is_memory_influence_ref,
     )
+    from .migration import (
+        MIGRATION_RECEIPT_KIND,
+        MIGRATION_RECEIPT_SCHEMA,
+        MigrationEnvironment,
+        MigrationMaterial,
+        MigrationReceipt,
+        MigrationRefusal,
+        MigrationRule,
+        MigrationStatus,
+        MigrationSuccess,
+    )
     from .normative_arbitration import (
         NormativeArbitrationResultRef,
     )
@@ -1777,6 +1800,7 @@ if TYPE_CHECKING:
         MethodMetricCandidateScore,
         MethodMetricProjectionResponse,
         MethodMetricProjectionSelection,
+        MigrationHistoryView,
         MobilityBoundsRequest,
         MobilityBoundsResponse,
         MobilityDiagnosticsResponse,
@@ -2042,6 +2066,16 @@ _LAZY_IMPORTS.update(
 )
 
 __all__ = [
+    "MIGRATION_RECEIPT_KIND",
+    "MIGRATION_RECEIPT_SCHEMA",
+    "MigrationEnvironment",
+    "MigrationMaterial",
+    "MigrationReceipt",
+    "MigrationRefusal",
+    "MigrationRule",
+    "MigrationStatus",
+    "MigrationSuccess",
+    "MigrationHistoryView",
     "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
     "FixedUnitTransformWitness",
     "MeasurementAxis",

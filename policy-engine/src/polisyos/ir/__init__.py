@@ -29,10 +29,12 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.uncertainty import (
         OutputContractDeclaration as OutputContractDeclaration,
     )
+    from polisyos.ir.migrations import IR_CURRENT_VERSION as IR_CURRENT_VERSION
     from polisyos.ir.observation.contracts import IdentificationMode as IdentificationMode
 
 __all__ = [
     "GATE_REQUEST_SCHEMA_VERSION",
+    "IR_CURRENT_VERSION",
     "SLOT_ID_PATTERN",
     "ABMAlignmentReportRef",
     "ABMBifurcationReport",
@@ -584,6 +586,7 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "IR_CURRENT_VERSION": ("polisyos.ir.migrations", "IR_CURRENT_VERSION"),
     "ArticleExtractionResult": (
         "polisyos.ir.analytics.literature",
         "ArticleExtractionResult",

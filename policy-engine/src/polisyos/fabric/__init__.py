@@ -17,15 +17,22 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from polisyos.fabric.identity.manifest import (
+        MANIFEST_CURRENT_VERSION as MANIFEST_CURRENT_VERSION,
+    )
+    from polisyos.fabric.identity.manifest import DatasetManifest as DatasetManifest
+
     from .catalog import FastLaneResolutionPolicy as FastLaneResolutionPolicy
     from .entity_resolution import EntityRecord as EntityRecord
 
 __all__ = [
+    "MANIFEST_CURRENT_VERSION",
     "AccessRef",
     "AuthoredText",
     "ConnectorRegistryLike",
     "ConnectorSchemaContract",
     "DataSchema",
+    "DatasetManifest",
     "EntityRecord",
     "FabricDecisionData",
     "FabricDecisionDataCoverage",
@@ -148,6 +155,8 @@ class _LazyReexportModule(ModuleType):
 
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "MANIFEST_CURRENT_VERSION": ("polisyos.fabric.identity.manifest", "MANIFEST_CURRENT_VERSION"),
+    "DatasetManifest": ("polisyos.fabric.identity.manifest", "DatasetManifest"),
     "EntityRecord": ("polisyos.fabric.entity_resolution", "EntityRecord"),
     "SignedHolderComputeReceipt": (
         "polisyos.fabric.connectors.federation.holder_execution",

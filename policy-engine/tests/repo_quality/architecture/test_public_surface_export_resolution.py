@@ -943,6 +943,7 @@ def test_unproved_prefix_rebind_or_mutation_still_refuses(mutation: str) -> None
 
 def test_current_world_has_complete_conditional_source_profiles_and_separate_native_state() -> None:
     from polisyos.fabric import world
+    from polisyos.fabric.entity_resolution.cohorts import resolve_simulation_cohorts
 
     row = guardrails._entrypoint_inventory("polisyos.fabric.world")
     tree = ast.parse((guardrails.REPO_ROOT / row.source_file).read_bytes())
@@ -954,7 +955,9 @@ def test_current_world_has_complete_conditional_source_profiles_and_separate_nat
     )
     assert row.export_count is None
     literal_names = ast.literal_eval(literal)
-    assert len(literal_names) == 41
+    assert len(literal_names) == 42
+    assert literal_names.count("resolve_simulation_cohorts") == 1
+    assert world.resolve_simulation_cohorts is resolve_simulation_cohorts
     conditional_names = next(
         ast.literal_eval(node.value)
         for node in ast.walk(tree)
@@ -992,7 +995,7 @@ def test_current_world_has_complete_conditional_source_profiles_and_separate_nat
         tuple(literal_names),
         (*literal_names, *conditional_names, *snapshot_names),
     ]
-    assert [len(profile.exports) for profile in profiles] == [41, 65]
+    assert [len(profile.exports) for profile in profiles] == [42, 66]
     assert [profile.conditions[0].value for profile in profiles] == [False, True]
     assert all(
         len(profile.conditions) == 1
@@ -1030,7 +1033,7 @@ def test_conditional_profiles_reach_json_markdown_and_the_public_surface_check()
         for profile in served["source_export_profiles"]
     )
     markdown = guardrails.render_public_surface_markdown(inventory)
-    assert "conditional (41/65)" in markdown
+    assert "conditional (42/66)" in markdown
     assert "there is no single unconditional export count" in markdown
     assert "runtime condition evaluation: `UNRUN`" in markdown
     assert guardrails._check_public_surface_contracts(inventory) == []

@@ -28,7 +28,7 @@ from polisyos.common.producer_request import (
 from polisyos.common.producer_request import (
     validate_prepared_producer_payload as _validate_prepared_payload,
 )
-from polisyos.core.llm import normalize_llm_cost_evidence
+from polisyos.core.llm import LLMSettlementOwnershipError, normalize_llm_cost_evidence
 from polisyos.core.llm import parse_llm_usage_quantity as _usage_quantity
 from polisyos.scientist.orchestration.engine.error_semantics import emit_degraded_path
 
@@ -43,6 +43,9 @@ logger = get_logger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
+
+    from aiohttp.abc import AbstractStreamWriter
 
     from polisyos.common.producer_request import PreparedProducerEmission as _PreparedEmission
 
@@ -87,6 +90,30 @@ class GatewayToolCall:
     name: str
     arguments: dict[str, Any]
     error_envelope: dict[str, Any] | None = None
+
+
+class _CurrentBody(aiohttp.payload.BytesPayload):
+    """Recheck at the body write after connection setup, outside the response wait."""
+
+    def __init__(self, data: bytes, fence: AbstractContextManager[None]) -> None:
+        super().__init__(data, content_type="application/json")
+        self._fence = fence
+        self.refusal: LLMSettlementOwnershipError | None = None
+
+    async def write(self, writer: AbstractStreamWriter) -> None:
+        await self.write_with_length(writer, None)
+
+    async def write_with_length(
+        self, writer: AbstractStreamWriter, content_length: int | None
+    ) -> None:
+        try:
+            with self._fence:
+                await super().write_with_length(writer, content_length)
+        except LLMSettlementOwnershipError as exc:
+            # aiohttp wraps writer errors in a connection failure. Preserve
+            # the refusal so the router cannot treat it as a retryable outage.
+            self.refusal = exc
+            raise
 
 
 @dataclass(slots=True)
@@ -357,7 +384,10 @@ class GatewayLLMClient:
         return self._prepare_completion_request(kwargs)
 
     def _prepare_completion_request(
-        self, kwargs: dict[str, Any], *, before_dispatch: Callable[[], None] | None = None
+        self,
+        kwargs: dict[str, Any],
+        *,
+        before_dispatch: Callable[[], AbstractContextManager[None] | None] | None = None,
     ) -> PreparedLLMRequest:
         caller = thaw_wire_object(freeze_wire_object(kwargs))
         if before_dispatch is not None and (
@@ -425,7 +455,10 @@ class GatewayLLMClient:
         )
 
     async def _generate_single_dispatch(
-        self, kwargs: dict[str, Any], *, before_dispatch: Callable[[], None]
+        self,
+        kwargs: dict[str, Any],
+        *,
+        before_dispatch: Callable[[], AbstractContextManager[None] | None],
     ) -> GatewayLLMResponse:
         """Execute one immutable provider request under the actual owner's live fence."""
         prepared = self._prepare_completion_request(kwargs, before_dispatch=before_dispatch)
@@ -637,7 +670,7 @@ class GatewayLLMClient:
         _prepared_transport: bytes | None = None,
         _on_success: Callable[[bytes], None] | None = None,
         _producer_emission: _PreparedEmission | None = None,
-        _before_dispatch: Callable[[], None] | None = None,
+        _before_dispatch: Callable[[], AbstractContextManager[None] | None] | None = None,
     ) -> dict[str, Any]:
         if _prepared_transport is None:
             generated_nonce = not any(
@@ -667,13 +700,15 @@ class GatewayLLMClient:
 
         last_error: Exception | None = None
         for attempt in range(max_retries + 1):
+            body = None
             try:
                 session = await self._ensure_session(timeout_s)
-                if _before_dispatch is not None:
-                    _before_dispatch()
+                fence = _before_dispatch() if _before_dispatch is not None else None
+                if fence is not None:
+                    body = _CurrentBody(payload_bytes, fence)
                 async with session.post(
                     url,
-                    data=payload_bytes,
+                    data=body if body is not None else payload_bytes,
                     headers=headers,
                     timeout=self._request_timeout(timeout_s),
                     **({"allow_redirects": False} if _before_dispatch is not None else {}),
@@ -773,6 +808,8 @@ class GatewayLLMClient:
                 )
                 await asyncio.sleep(retry_delay)
             except _TRANSPORT_ERRORS as exc:  # pragma: no cover - network errors depend on env
+                if body is not None and body.refusal is not None:
+                    raise body.refusal from exc
                 last_error = exc
                 if attempt >= max_retries:
                     break

@@ -33,6 +33,7 @@ from .simulated_gateway import DEFAULT_SIMULATED_MODEL_IDS, SimulatedGatewayLLMC
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from contextlib import AbstractContextManager
 
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
@@ -213,14 +214,14 @@ def _current_producer_begin_executor[T](
 
 def _admit_scoped_gateway_dispatch(
     scope: _GatewayCacheReuseScope,
-    admit_route: Callable[[GatewayDispatch], None] | None,
+    admit_route: Callable[[GatewayDispatch], AbstractContextManager[None] | None] | None,
     dispatch: GatewayDispatch,
-) -> None:
+) -> AbstractContextManager[None] | None:
     if not dispatch.primary and admit_route is None:
         raise LLMSettlementOwnershipError("producer_gateway_alternate_route_not_admitted")
     operation = partial(admit_route, dispatch) if admit_route is not None else lambda: None
     try:
-        _current_producer_admission(scope, operation)
+        return _current_producer_admission(scope, operation)
     except LLMSettlementOwnershipError:
         raise
     except Exception as exc:
@@ -424,7 +425,8 @@ def create_traced_gateway_client(
     require_reuse_authorization: bool = False,
     producer_settlement_store: Any | None = None,
     producer_budget_key: str = "run",
-    dispatch_admission: Callable[[GatewayDispatch], None] | None = None,
+    dispatch_admission: Callable[[GatewayDispatch], AbstractContextManager[None] | None]
+    | None = None,
     allow_simulation: bool = True,
     extra_headers: Mapping[str, str] | None = None,
     route_budgets: Mapping[str, GatewayRouteBudget] | None = None,
@@ -525,12 +527,16 @@ def create_traced_gateway_client(
             raise ValueError("gateway_route_budget_configuration_mismatch")
         source_admission = dispatch_admission
 
-        def admit_budgeted_dispatch(dispatch: GatewayDispatch) -> None:
+        def admit_budgeted_dispatch(
+            dispatch: GatewayDispatch,
+        ) -> AbstractContextManager[None] | None:
+            fence = None
             if source_admission is not None:
-                source_admission(dispatch)
+                fence = source_admission(dispatch)
             elif not dispatch.primary:
                 raise LLMSettlementOwnershipError("producer_gateway_alternate_route_not_admitted")
             budget_by_route[dispatch.url].admit(dispatch)
+            return fence
 
         def retain_unknown_charge(dispatch: GatewayDispatch) -> None:
             try:

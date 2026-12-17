@@ -22,6 +22,7 @@ from .prepared_request import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
 
 _FALLBACK_ROUTER_RUNTIME_ERRORS = (
     OSError,
@@ -123,7 +124,8 @@ class FallbackRouter:
         failure_threshold: int = 3,
         recovery_timeout_s: float = 60.0,
         extra_headers: dict[str, str] | None = None,
-        dispatch_admission: Callable[[GatewayDispatch], None] | None = None,
+        dispatch_admission: Callable[[GatewayDispatch], AbstractContextManager[None] | None]
+        | None = None,
         dispatch_unknown: Callable[[GatewayDispatch], None] | None = None,
     ) -> None:
         if not endpoints:
@@ -224,12 +226,12 @@ class FallbackRouter:
         client: GatewayLLMClient,
         state: _EndpointState,
         caller: dict[str, Any],
-        admit: Callable[[GatewayDispatch], None],
+        admit: Callable[[GatewayDispatch], AbstractContextManager[None] | None],
     ) -> PreparedLLMRequest:
         cfg = state.config
         dispatched: GatewayDispatch | None = None
 
-        def before_dispatch() -> None:
+        def before_dispatch() -> AbstractContextManager[None] | None:
             nonlocal dispatched
             if request.wire_payload is None or request.dispatch_id is None:
                 raise LLMSettlementOwnershipError("gateway_managed_wire_identity_missing")
@@ -248,8 +250,9 @@ class FallbackRouter:
                 request_size_bytes=len(request.wire_payload),
                 max_completion_tokens=wire.get("max_tokens"),
             )
-            admit(dispatch)
+            fence = admit(dispatch)
             dispatched = dispatch
+            return fence
 
         request = client._prepare_completion_request(caller, before_dispatch=before_dispatch)
 

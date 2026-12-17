@@ -49,6 +49,7 @@ from polisyos.scientist import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
+    from contextlib import AbstractContextManager
 
     from polisyos.core.security import AccessScope
     from polisyos.fabric.ingestion import SourceRightsJournal
@@ -512,7 +513,8 @@ async def produce_context_candidate(
     except ValueError:
         calc = None
 
-    def gate(dispatch: GatewayDispatch) -> None:
+    @contextmanager
+    def current_recipient(dispatch: GatewayDispatch) -> Iterator[None]:
         if not isinstance(dispatch, GatewayDispatch) or dispatch.provider is None:
             raise LLMSettlementOwnershipError("model_context_dispatch_identity_not_established")
         try:
@@ -532,12 +534,19 @@ async def produce_context_candidate(
                 audience=selection.audience,
                 model_recipient=model_recipient,
             ):
-                if admit_route is not None:
-                    admit_route(dispatch)
-                elif not dispatch.primary:
-                    raise LLMSettlementOwnershipError("model_context_alternate_route_not_admitted")
+                yield
         except SourceAccessRefusal as exc:
             raise LLMSettlementOwnershipError("model_context_model_use_refused") from exc
+
+    def gate(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+        # Authorize the route before reserving its cost. Reopen current rights
+        # when the transport is ready to write, after any intervening wait.
+        with current_recipient(dispatch):
+            if admit_route is None and not dispatch.primary:
+                raise LLMSettlementOwnershipError("model_context_alternate_route_not_admitted")
+        if admit_route is not None:
+            admit_route(dispatch)
+        return current_recipient(dispatch)
 
     if route_budgets is not None:
         route_budgets = dict(route_budgets)

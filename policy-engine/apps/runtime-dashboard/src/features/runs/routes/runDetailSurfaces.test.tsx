@@ -1764,7 +1764,7 @@ describe("run detail surfaces", () => {
     {
       name: "shows an explicit report zero without a pass label",
       payload: {
-        issue_summary: { blocker_count: 0 },
+        issue_summary: { blocker_count: 0, unknown_count: 0 },
         report_ref: {
           artifact_id: "report-zero",
           kind: "scientist.governance_report",

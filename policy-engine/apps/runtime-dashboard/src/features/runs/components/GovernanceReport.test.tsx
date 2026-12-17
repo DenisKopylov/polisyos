@@ -149,9 +149,24 @@ describe("GovernanceReport", () => {
       displayedCount: "1",
     },
     {
-      name: "an explicit report zero is described as no blockers",
+      name: "a report zero with an omitted unknown count remains unresolved",
       data: {
         issue_summary: { blocker_count: 0 },
+        report_ref: {
+          artifact_id: "same-report",
+          kind: "scientist.governance_report",
+          media_type: "application/json",
+        },
+      },
+      state: "unknown",
+      source: "report",
+      message: "The number of blocking issues in the report is unknown.",
+      displayedCount: "Unknown",
+    },
+    {
+      name: "an explicit report zero is described as no blockers",
+      data: {
+        issue_summary: { blocker_count: 0, unknown_count: 0 },
         report_ref: {
           artifact_id: "same-report",
           kind: "scientist.governance_report",

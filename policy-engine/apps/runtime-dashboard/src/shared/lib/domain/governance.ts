@@ -88,8 +88,8 @@ export function resolveGovernanceBlockerProjection(
       reportedBlockerCount === 0 &&
       source === "report" &&
       issueSummary !== null &&
-      (!Object.hasOwn(issueSummary, "unknown_count") ||
-        issueSummary.unknown_count === 0)
+      Object.hasOwn(issueSummary, "unknown_count") &&
+      issueSummary.unknown_count === 0
     ) {
       state = "no_blockers_reported";
       blockerCount = 0;

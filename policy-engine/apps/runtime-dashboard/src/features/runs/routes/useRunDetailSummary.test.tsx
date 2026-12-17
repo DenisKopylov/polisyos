@@ -252,7 +252,7 @@ describe("useRunDetailSummary", () => {
     useGovernanceDebugMock.mockReturnValue({
       data: {
         debug: {
-          issue_summary: { blocker_count: 0 },
+          issue_summary: { blocker_count: 0, unknown_count: 0 },
           report_ref: reportRef,
         },
       },
@@ -570,7 +570,7 @@ describe("useRunDetailSummary", () => {
     useGovernanceDebugMock.mockReturnValue({
       data: {
         debug: {
-          issue_summary: { blocker_count: 0 },
+          issue_summary: { blocker_count: 0, unknown_count: 0 },
           issues: [],
           report_ref: {
             artifact_id: "governance-report-2",
@@ -757,7 +757,7 @@ describe("useRunDetailSummary", () => {
     {
       name: "a report with explicit zero remains clear",
       debug: {
-        issue_summary: { blocker_count: 0 },
+        issue_summary: { blocker_count: 0, unknown_count: 0 },
         report_ref: {
           artifact_id: "report-zero",
           kind: "scientist.governance_report",

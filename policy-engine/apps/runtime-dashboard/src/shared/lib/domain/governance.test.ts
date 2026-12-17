@@ -150,9 +150,20 @@ describe("governance domain", () => {
       expected: { blockerCount: null, source: "report", state: "unknown" },
     },
     {
-      name: "accepts an explicit zero only with a typed report reference",
+      name: "a report without an unknown severity count cannot clear the decision",
       value: {
         issue_summary: { blocker_count: 0 },
+        report_ref: {
+          artifact_id: "report-1",
+          kind: "scientist.governance_report",
+        },
+      },
+      expected: { blockerCount: null, source: "report", state: "unknown" },
+    },
+    {
+      name: "accepts an explicit zero only with a typed report reference",
+      value: {
+        issue_summary: { blocker_count: 0, unknown_count: 0 },
         report_kind: "scientist.governance_report",
         report_ref: {
           artifact_id: "report-1",

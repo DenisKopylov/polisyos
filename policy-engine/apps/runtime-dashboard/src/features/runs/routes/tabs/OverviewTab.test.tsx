@@ -3195,7 +3195,7 @@ describe("OverviewTab", () => {
     {
       name: "recognizes a report with explicit zero",
       debug: {
-        issue_summary: { blocker_count: 0 },
+        issue_summary: { blocker_count: 0, unknown_count: 0 },
         report_ref: {
           artifact_id: "same-report",
           kind: "scientist.governance_report",

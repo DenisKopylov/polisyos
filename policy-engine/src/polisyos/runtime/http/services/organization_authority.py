@@ -508,6 +508,27 @@ class OrganizationAuthorityLedger:
             raise OrganizationAuthorityDenied("organization_membership_projection_changed")
         return member
 
+    @contextmanager
+    def hold_membership_projection(
+        self, member: OrganizationMembership
+    ) -> Iterator[frozenset[str]]:
+        """Read the authenticated snapshot and its orders under one directory revision."""
+        who = member.principal
+        with self.connection(locked=True) as connection:
+            current = self._require_active(
+                connection, who.tenant_id, who.cell_id, who.effective_subject
+            )
+            if current != member:
+                raise OrganizationAuthorityDenied("organization_membership_changed")
+            # _require_active revalidates the signature, freshness and role mapping.
+            if not current.source_revision:
+                yield frozenset()
+                return
+            snapshot = self._signed_membership_event_for_revision(
+                connection, who, current.source_revision
+            )
+            yield snapshot.event.group_ids
+
     def require_active_subject(
         self, tenant_id: str, cell_id: str, subject: str
     ) -> OrganizationMembership:

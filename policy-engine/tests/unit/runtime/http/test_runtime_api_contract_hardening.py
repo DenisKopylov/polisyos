@@ -2213,9 +2213,10 @@ def _invoke_generated_operation(
     *,
     spec: dict[str, object],
     method_name: str,
-    params: dict[str, object],
+    params: dict[str, object] | None,
 ) -> dict[str, object]:
     operations = generate_runtime_client._extract_operations(spec)
+    arguments = json.dumps(params) if params is not None else ""
     client_path = tmp_path / "runtimeApiClient.mjs"
     client_path.write_text(
         generate_runtime_client._render_js(operations),
@@ -2239,7 +2240,7 @@ def _invoke_generated_operation(
                 "    };",
                 "  },",
                 "});",
-                f"await client[{json.dumps(method_name)}]({json.dumps(params)});",
+                f"await client[{json.dumps(method_name)}]({arguments});",
                 "process.stdout.write(JSON.stringify(calls[0]));",
             )
         ),
@@ -2256,6 +2257,30 @@ def _invoke_generated_operation(
     payload = json.loads(result.stdout)
     assert isinstance(payload, dict)
     return payload
+
+
+def test_auth_me_preserves_no_argument_client_and_explicit_document_view(tmp_path: Path) -> None:
+    """Keep the default projection safe on the wire and callable from older TS clients."""
+    spec = json.loads(
+        (Path(__file__).resolve().parents[4] / "schemas/runtime_api_v1.openapi.json").read_text()
+    )
+    operations = generate_runtime_client._extract_operations(spec)
+    rendered = generate_runtime_client._render_ts(spec, operations)
+    signature = rendered.split("async getAuthMe(", 1)[1].split("): Promise", 1)[0]
+    assert "include_appointment_fragments?: boolean;" in signature
+    assert signature.startswith("params?: {")
+    for params, suffix in (
+        (None, ""),
+        ({"include_appointment_fragments": True}, "?include_appointment_fragments=true"),
+    ):
+        call = _invoke_generated_operation(
+            tmp_path, spec=spec, method_name="getAuthMe", params=params
+        )
+        assert call == {
+            "method": "GET",
+            "url": "https://runtime.example/api/v1/auth/me" + suffix,
+            "body": None,
+        }
 
 
 def test_generated_epoch_batch_post_is_executable_not_just_typed(tmp_path: Path) -> None:

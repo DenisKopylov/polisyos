@@ -306,7 +306,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** Get Auth Me */
+    /**
+     * Get Auth Me
+     * @description Show current rights. Only an explicit document view includes scoped source excerpts.
+     */
     get: operations["get_auth_me"];
     put?: never;
     post?: never;
@@ -4889,10 +4892,40 @@ export interface components {
       user_id: string;
     };
     /**
+     * AuthOrganizationAction
+     * @description Explain an exact order effect and the current outcome for this resource.
+     */
+    AuthOrganizationAction: {
+      /**
+       * Effect
+       * @enum {string}
+       */
+      effect: "allow" | "deny";
+      permission: components["schemas"]["RuntimePermission"];
+      /** Reason */
+      reason: string;
+      /** Resource Id */
+      resource_id: string | null;
+      /** Resource Kind */
+      resource_kind: string | null;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status:
+        | "allowed"
+        | "denied"
+        | "review_required"
+        | "contested"
+        | "revoked";
+    };
+    /**
      * AuthOrganizationAppointment
      * @description Expose a scope-limited appointment source to its subject or cell administrator.
      */
     AuthOrganizationAppointment: {
+      /** Actions */
+      actions: components["schemas"]["AuthOrganizationAction"][];
       /** Appointment Id */
       appointment_id: string;
       /** Cell Id */
@@ -4921,12 +4954,14 @@ export interface components {
       /** Revision */
       revision: number;
       /** Selected Fragment */
-      selected_fragment: string;
+      selected_fragment?: string | null;
+      /** Source Id */
+      source_id: string | null;
       /**
        * Status
        * @enum {string}
        */
-      status: "verified" | "review_required";
+      status: "verified" | "review_required" | "revoked";
       /** Subject */
       subject: string;
       /** Tenant Id */
@@ -4945,8 +4980,12 @@ export interface components {
       };
       /** Appointments */
       appointments: components["schemas"]["AuthOrganizationAppointment"][];
+      /** Group Ids */
+      group_ids: string[];
       /** Membership Revision */
       membership_revision: number;
+      /** Membership Source */
+      membership_source: string | null;
       /** Source Revision */
       source_revision: number;
     };
@@ -32636,7 +32675,9 @@ export interface operations {
   };
   get_auth_me: {
     parameters: {
-      query?: never;
+      query?: {
+        include_appointment_fragments?: boolean;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -32697,12 +32738,13 @@ export interface operations {
           "application/problem+json": components["schemas"]["RuntimeApiProblem"];
         };
       };
-      /** @description Request validation failed. */
+      /** @description Validation Error */
       422: {
         headers: {
           [name: string]: unknown;
         };
         content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
           "application/problem+json": components["schemas"]["RuntimeApiProblem"];
         };
       };

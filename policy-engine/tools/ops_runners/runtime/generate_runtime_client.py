@@ -497,7 +497,16 @@ def _render_ts(spec: dict[str, Any], operations: list[OperationSpec]) -> str:
         has_params = bool(params_fields)
 
         if has_params:
-            lines.append(f"  async {operation.name}(params: {{")
+            # The query reader accepts undefined. An empty object default can instead
+            # conflict with wire keys such as "constructor" in a structural type.
+            optional_query = (
+                not operation.path_params
+                and not operation.header_params
+                and operation.body_schema is None
+                and all(not item.required for item in operation.query_params)
+            )
+            marker = "?" if optional_query else ""
+            lines.append(f"  async {operation.name}(params{marker}: {{")
             lines.extend(params_fields)
             lines.append(f"  }}): Promise<{operation.response_type}> {{")
         else:

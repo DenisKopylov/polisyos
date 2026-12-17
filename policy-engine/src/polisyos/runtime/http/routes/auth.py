@@ -19,9 +19,10 @@ from polisyos.runtime.http.dependencies import build_meta
 from polisyos.runtime.http.deployment_security_attestation import (
     require_attested_deployment_component,
 )
-from polisyos.runtime.http.errors import service_unavailable, unauthorized
+from polisyos.runtime.http.errors import forbidden, service_unavailable, unauthorized
 from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
 from polisyos.runtime.http.services.organization_authority import (
+    OrganizationAuthorityDenied,
     OrganizationAuthorityLedger,
     OrganizationAuthorityUnavailable,
     OrganizationMembership,
@@ -31,6 +32,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from fastapi import APIRouter, Request, Response
+
+    from polisyos.runtime.http.services.organization_appointments import (
+        OrganizationActionDecision,
+        OrganizationAppointmentRecord,
+    )
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import APIRouter, Request, Response
@@ -49,6 +55,19 @@ def _build_router() -> APIRouter:
 router = _build_router()
 
 
+class AuthOrganizationAction(BaseModel):
+    """Explain an exact order effect and the current outcome for this resource."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    permission: RuntimePermission
+    resource_kind: str | None
+    resource_id: str | None
+    effect: Literal["allow", "deny"]
+    status: Literal["allowed", "denied", "review_required", "contested", "revoked"]
+    reason: str
+
+
 class AuthOrganizationAppointment(BaseModel):
     """Expose a scope-limited appointment source to its subject or cell administrator."""
 
@@ -61,13 +80,15 @@ class AuthOrganizationAppointment(BaseModel):
     tenant_id: str
     cell_id: str
     document_sha256: str
-    selected_fragment: str
+    source_id: str | None
+    selected_fragment: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    actions: list[AuthOrganizationAction]
     effective_at: datetime
     expires_at: datetime
     recorded_at: datetime
     reason: str
     verifier: str | None
-    status: Literal["verified", "review_required"]
+    status: Literal["verified", "review_required", "revoked"]
 
 
 class AuthOrganizationAuthority(BaseModel):
@@ -76,6 +97,8 @@ class AuthOrganizationAuthority(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     membership_revision: int
+    membership_source: str | None
+    group_ids: list[str]
     source_revision: int
     appointments: list[AuthOrganizationAppointment]
     action_status: dict[RuntimePermission, str]
@@ -128,8 +151,65 @@ def _temporary_read_permissions(
     return permissions if RuntimePermission.ARTIFACTS_TEMPORARY_READ in permissions else None
 
 
+def _appointment_projection(
+    row: OrganizationAppointmentRecord,
+    *,
+    at: datetime,
+    subject: str,
+    decisions: dict[tuple[RuntimePermission, str | None, str | None], OrganizationActionDecision],
+    include_fragment: bool,
+) -> AuthOrganizationAppointment:
+    order = row.appointment
+    status: Literal["verified", "review_required", "revoked"] = row.outcome
+    reason = row.reason
+    if order.cancelled and row.outcome == "verified":
+        status, reason = "revoked", "organization_appointment_revoked"
+    elif order.expires_at <= at:
+        status, reason = "review_required", "organization_appointment_expired"
+    elif order.effective_at > at:
+        status, reason = "review_required", "organization_appointment_not_current"
+    actions: list[AuthOrganizationAction] = []
+    if order.principal.effective_subject == subject:
+        for action in order.actions:
+            decision = decisions.get((action.permission, action.resource_kind, action.resource_id))
+            if status != "verified":
+                outcome, why = status, reason
+            elif decision is None:
+                outcome, why = "review_required", "organization_appointment_not_current"
+            else:
+                outcome, why = decision.status, decision.reason
+            actions.append(
+                AuthOrganizationAction(
+                    permission=action.permission,
+                    resource_kind=action.resource_kind,
+                    resource_id=action.resource_id,
+                    effect=action.effect,
+                    status=outcome,
+                    reason=why,
+                )
+            )
+    return AuthOrganizationAppointment(
+        appointment_id=order.appointment_id,
+        revision=order.revision,
+        subject=order.principal.effective_subject,
+        issuer=order.institutional_issuer,
+        tenant_id=order.principal.tenant_id,
+        cell_id=order.principal.cell_id,
+        source_id=order.source_id,
+        document_sha256=order.source_document_sha256,
+        selected_fragment=order.selected_fragment if include_fragment else None,
+        effective_at=order.effective_at,
+        expires_at=order.expires_at,
+        recorded_at=row.recorded_at,
+        reason=reason,
+        verifier=row.independent_verifier,
+        status=status,
+        actions=actions,
+    )
+
+
 def _organization_authority_projection(
-    request: Request, permissions: list[RuntimePermission]
+    request: Request, permissions: list[RuntimePermission], *, include_fragments: bool
 ) -> AuthOrganizationAuthority | None:
     membership = getattr(request.state, "organization_membership", None)
     if type(membership) is not OrganizationMembership:
@@ -142,41 +222,41 @@ def _organization_authority_projection(
         )
     who = membership.principal
     scope = (who.tenant_id, who.cell_id)
-    actions = directory.appointments.governed_actions(*scope)
-    roles_allow = set(permissions) - actions - mutating_route_permissions(request.app)
-    decisions = {}
     try:
-        for permission in actions:
-            reason = organization_action_summary(directory, who, permission)
-            decisions[permission] = reason
-            if reason == "organization_appointment_verified":
-                roles_allow.add(permission)
-        visible_subject = None if PolicyOSRole.ADMIN in membership.roles else who.effective_subject
-        visible = directory.appointments.current_records(*scope, visible_subject)
+        with directory.hold_membership_projection(membership) as groups:
+            actions = directory.appointments.governed_actions(*scope)
+            at, visible, exact = directory.appointments.project_current_actions(
+                *scope, who.effective_subject
+            )
+            # Preserve the administrator's existing document inspection on explicit
+            # request only. Another subject's orders are never inputs to our commands.
+            if include_fragments and PolicyOSRole.ADMIN in membership.roles:
+                visible = directory.appointments.current_records(*scope, subject=None)
+    except OrganizationAuthorityDenied as exc:
+        raise forbidden("Organization membership or orders changed", code=str(exc)) from exc
     except OrganizationAuthorityUnavailable as exc:
         raise service_unavailable(
             "Organization appointment authority is unavailable", code=str(exc)
         ) from exc
+    decisions = {p: organization_action_summary(exact, p) for p in actions}
+    roles_allow = set(permissions) - actions - mutating_route_permissions(request.app)
+    roles_allow.update(
+        p for p, reason in decisions.items() if reason == "organization_appointment_verified"
+    )
     permissions[:] = sorted(roles_allow, key=lambda item: item.value)
+    by_scope = {(d.permission, d.resource_kind, d.resource_id): d for d in exact}
     return AuthOrganizationAuthority(
         membership_revision=membership.revision,
+        membership_source=who.issuer if membership.source_revision else None,
+        group_ids=sorted(groups),
         source_revision=membership.source_revision,
         appointments=[
-            AuthOrganizationAppointment(
-                appointment_id=row.appointment.appointment_id,
-                revision=row.appointment.revision,
-                subject=row.appointment.principal.effective_subject,
-                issuer=row.appointment.institutional_issuer,
-                tenant_id=row.appointment.principal.tenant_id,
-                cell_id=row.appointment.principal.cell_id,
-                document_sha256=row.appointment.source_document_sha256,
-                selected_fragment=row.appointment.selected_fragment,
-                effective_at=row.appointment.effective_at,
-                expires_at=row.appointment.expires_at,
-                recorded_at=row.recorded_at,
-                reason=row.reason,
-                verifier=row.independent_verifier,
-                status=row.outcome,
+            _appointment_projection(
+                row,
+                at=at,
+                subject=who.effective_subject,
+                decisions=by_scope,
+                include_fragment=include_fragments,
             )
             for row in visible
         ],
@@ -184,7 +264,9 @@ def _organization_authority_projection(
     )
 
 
-def _project_auth_me_identity(request: Request) -> AuthMeResponse:
+def _project_auth_me_identity(
+    request: Request, *, include_fragments: bool = False
+) -> AuthMeResponse:
     """Build the current identity projection shared by /auth/me and private readers."""
     claims = getattr(request.state, "user_claims", None)
     if not isinstance(claims, UserIdentityClaims):
@@ -195,7 +277,9 @@ def _project_auth_me_identity(request: Request) -> AuthMeResponse:
 
     roles = claims.roles
     permissions = permissions_for_roles(roles)
-    organization_authority = _organization_authority_projection(request, permissions)
+    organization_authority = _organization_authority_projection(
+        request, permissions, include_fragments=include_fragments
+    )
     temporary_permissions = _temporary_read_permissions(request, claims)
     if temporary_permissions is not None:
         permissions = sorted(temporary_permissions, key=lambda item: item.value)
@@ -232,7 +316,12 @@ def _project_auth_me_identity(request: Request) -> AuthMeResponse:
 if router is not None:
 
     @router.get("/me", response_model=AuthMeResponse, operation_id="get_auth_me")
-    def get_auth_me(request: Request, response: Response) -> AuthMeResponse:
-        identity = _project_auth_me_identity(request)
+    def get_auth_me(
+        request: Request, response: Response, include_appointment_fragments: bool = False
+    ) -> AuthMeResponse:
+        """Show current rights. Only an explicit document view includes scoped source excerpts."""
+        identity = _project_auth_me_identity(
+            request, include_fragments=include_appointment_fragments
+        )
         response.headers["Cache-Control"] = "no-store"
         return identity

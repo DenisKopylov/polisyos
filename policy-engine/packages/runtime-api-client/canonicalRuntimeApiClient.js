@@ -266,9 +266,14 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
-  async getAuthMe() {
+  async getAuthMe(params) {
     const path = `/api/v1/auth/me`;
-    const query = undefined;
+    const query = this.buildQuery({
+      ["include_appointment_fragments"]: this.readWireParam(
+        params,
+        "include_appointment_fragments",
+      ),
+    });
     return this.request("GET", path, query, undefined, undefined);
   }
 

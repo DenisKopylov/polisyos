@@ -64,8 +64,10 @@ if TYPE_CHECKING:
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import Request
+        from starlette.requests import HTTPConnection
     except ModuleNotFoundError:  # pragma: no cover
         Request = Any
+        HTTPConnection = Any
 
 
 @dataclass(frozen=True)

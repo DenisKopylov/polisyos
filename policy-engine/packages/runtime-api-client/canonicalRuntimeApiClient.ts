@@ -199,6 +199,9 @@ export type AudienceClass = RuntimeApiComponents["schemas"]["AudienceClass"];
 
 export type AuthMeResponse = RuntimeApiComponents["schemas"]["AuthMeResponse"];
 
+export type AuthOrganizationAction =
+  RuntimeApiComponents["schemas"]["AuthOrganizationAction"];
+
 export type AuthOrganizationAppointment =
   RuntimeApiComponents["schemas"]["AuthOrganizationAppointment"];
 
@@ -2991,9 +2994,16 @@ export class RuntimeApiClient {
     );
   }
 
-  async getAuthMe(): Promise<AuthMeResponse> {
+  async getAuthMe(params?: {
+    include_appointment_fragments?: boolean;
+  }): Promise<AuthMeResponse> {
     const path = `/api/v1/auth/me`;
-    const query = undefined;
+    const query = this.buildQuery({
+      ["include_appointment_fragments"]: this.readWireParam(
+        params,
+        "include_appointment_fragments",
+      ),
+    });
     return this.request<AuthMeResponse>(
       "GET",
       path,
@@ -3345,7 +3355,7 @@ export class RuntimeApiClient {
     );
   }
 
-  async listControlOutbox(params: {
+  async listControlOutbox(params?: {
     state?: string | null;
     limit?: number;
   }): Promise<ControlOutboxEventsResponse> {
@@ -3531,7 +3541,7 @@ export class RuntimeApiClient {
     );
   }
 
-  async listControlWorkers(params: {
+  async listControlWorkers(params?: {
     active_only?: boolean;
   }): Promise<ControlWorkersResponse> {
     const path = `/api/v1/control/workers`;
@@ -3722,7 +3732,7 @@ export class RuntimeApiClient {
     );
   }
 
-  async getConfidenceLedgerRiskSpendProjection(params: {
+  async getConfidenceLedgerRiskSpendProjection(params?: {
     artifact_content_hash?: string | null;
     projection_hash?: string | null;
     source_dependency_hash?: string | null;
@@ -3759,7 +3769,7 @@ export class RuntimeApiClient {
     >("GET", path, query, undefined, undefined);
   }
 
-  async getCycleBoardHealthProjection(params: {
+  async getCycleBoardHealthProjection(params?: {
     export_projection_hash?: string | null;
   }): Promise<CycleBoardHealthProjection> {
     const path = `/api/v1/exports/governed-projections/cycle-board-health`;
@@ -3778,7 +3788,7 @@ export class RuntimeApiClient {
     );
   }
 
-  async getDepthNCycleBoardProjection(params: {
+  async getDepthNCycleBoardProjection(params?: {
     replay_target?: "raw_v1" | "composed_v2" | null;
     artifact_content_hash?: string | null;
     projection_hash?: string | null;
@@ -4234,7 +4244,7 @@ export class RuntimeApiClient {
     >("GET", path, query, undefined, undefined);
   }
 
-  async listRuns(params: {
+  async listRuns(params?: {
     limit?: number;
     cursor?: string | null;
     q?: string | null;
@@ -5200,7 +5210,7 @@ export class RuntimeApiClient {
     );
   }
 
-  async getTemporalCapabilities(params: {
+  async getTemporalCapabilities(params?: {
     run_id?: string | null;
   }): Promise<TemporalCapabilitiesResponse> {
     const path = `/api/v1/temporal/capabilities`;

@@ -616,7 +616,10 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             == active_owner_revision
         )
         authority = mark(
-            "operator reads mandate dispositions", client.get("/api/v1/auth/me", headers=first)
+            "operator reads mandate dispositions",
+            client.get(
+                "/api/v1/auth/me", params={"include_appointment_fragments": True}, headers=first
+            ),
         )
         # The administrator can inspect both staff members' documents.
         # Only the current subject's appointments authorize this session.
@@ -671,7 +674,7 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
                 content=source_payload,
             ),
         )
-        signed_source_payload, step_up = _signed_materialization(
+        signed_source_payload, step_up, bound_source_id = _signed_materialization(
             use.model_dump(mode="json"),
             subject=initial.effective_subject,
             tenant_id=tenant,
@@ -679,6 +682,13 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             assertion_id="l03-08-fresh-acquisition-assertion",
         )
         assert signed_source_payload == source_payload
+        assert bound_source_id == actions["private-source-materialize"].resource_id
+        assert (
+            projected[f"route-{initial.subject}-private-source-materialize"]["actions"][0][
+                "resource_id"
+            ]
+            == bound_source_id
+        )
         snapshot = mark(
             "permitted first result",
             client.post(

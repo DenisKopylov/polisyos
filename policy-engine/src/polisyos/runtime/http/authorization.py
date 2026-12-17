@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         FileSystemCAS,
     )
     from polisyos.runtime.http.route_contexts import RouteDependencyNode, RuntimeAPIRoute
+    from polisyos.runtime.http.services.organization_appointments import OrganizationActionDecision
     from polisyos.runtime.http.services.organization_authority import (
         OrganizationAuthorityLedger,
         OrganizationPrincipal,
@@ -583,24 +584,11 @@ class BoundActionPermissionVerification:
 
 
 def organization_action_summary(
-    directory: OrganizationAuthorityLedger,
-    who: OrganizationPrincipal,
+    decisions: Iterable[OrganizationActionDecision],
     permission: RuntimePermission,
 ) -> str:
-    """Summarize visible scopes for display and preliminary lookup only."""
-    key = who.tenant_id, who.cell_id, who.effective_subject
-    scopes = directory.appointments.project_current_scopes(*key, permission=permission)
-    pairs = {(item.resource_kind, item.resource_id) for item in scopes}
-    reasons: set[str] = set()
-    for kind, identifier in pairs:
-        if kind is None or identifier is None:
-            reasons.add("organization_appointment_review_required")
-            continue
-        decision = directory.appointments.decide(
-            *key, permission, resource_kind=kind, resource_id=identifier
-        )
-        if decision is not None:
-            reasons.add(decision.reason)
+    """Summarize one subject's exact display decisions without granting a resource."""
+    reasons = {item.reason for item in decisions if item.permission == permission}
     for reason in (
         "organization_appointment_verified",
         "organization_appointment_conflict",

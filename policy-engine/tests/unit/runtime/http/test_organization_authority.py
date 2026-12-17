@@ -764,6 +764,23 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 != second.effective_subject
                 == b.json()["user_id"]
             )
+            first_view = a.json()
+            second_view = b.json()
+            for view, person in ((first_view, first), (second_view, second)):
+                access = view["organization_authority"]
+                assert access["group_ids"] == [_GROUP]
+                assert access["membership_source"] == person.issuer
+                assert access["membership_revision"] == access["source_revision"] == 1
+                assert view["tenant_id"] == person.tenant_id
+                assert view["cell_id"] == person.cell_id
+                assert {row["subject"] for row in access["appointments"]} == {
+                    person.effective_subject
+                }
+                assert all("selected_fragment" not in row for row in access["appointments"])
+            assert (
+                launch.value in first_view["permissions"]
+                and launch.value not in second_view["permissions"]
+            )
             assert a.json()["organization_authority"]["action_status"] == {
                 launch.value: "organization_appointment_verified",
                 review.value: "organization_appointment_verified",
@@ -785,7 +802,34 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 approved_projection["document_sha256"]
                 == approved.appointment.source_document_sha256
             )
-            admin = client.get("/api/v1/auth/me", headers=_token(owner, oidc_keys[0], 0, now=now))
+            assert approved_projection["source_id"] == approved.appointment.source_id
+            assert approved_projection["actions"] == [
+                {
+                    "permission": launch.value,
+                    "effect": "allow",
+                    "resource_kind": launch_allow.resource_kind,
+                    "resource_id": launch_allow.resource_id,
+                    "status": "allowed",
+                    "reason": "organization_appointment_verified",
+                }
+            ]
+            assert any(
+                action["status"] == "contested"
+                for order in first_view["organization_authority"]["appointments"]
+                for action in order["actions"]
+                if action["permission"] == reissue.value
+            )
+            owner_headers = _token(owner, oidc_keys[0], 0, now=now)
+            default_admin = client.get("/api/v1/auth/me", headers=owner_headers)
+            assert (
+                default_admin.status_code == 200 and "selected_fragment" not in default_admin.text
+            )
+            assert pending.appointment.appointment_id not in default_admin.text
+            admin = client.get(
+                "/api/v1/auth/me",
+                headers=owner_headers,
+                params={"include_appointment_fragments": True},
+            )
             assert admin.status_code == 200, admin.text
             assert any(
                 row["appointment_id"] == pending.appointment.appointment_id
@@ -846,6 +890,31 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             assert reached_repository == [scenario_body["id"]], withdrawn.text
             assert withdrawn.status_code == 403, withdrawn.text
             assert withdrawn.json()["code"] == "organization_appointment_not_current"
+            assert repository.get_head(str(scenario_body["id"])) is None
+            revoked_me = client.get("/api/v1/auth/me", headers=headers_a)
+            assert revoked_me.status_code == 200, revoked_me.text
+            revoked_view = revoked_me.json()
+            assert revoked_view["roles"] == first_view["roles"]
+            assert revoked_view["auth_session_revision"] != first_view["auth_session_revision"]
+            assert (
+                edit.value in first_view["permissions"]
+                and edit.value not in revoked_view["permissions"]
+            )
+            revoked_order = next(
+                row
+                for row in revoked_view["organization_authority"]["appointments"]
+                if row["appointment_id"] == cancelled_edit.appointment.appointment_id
+            )
+            assert revoked_order["revision"] == 2 and revoked_order["status"] == "revoked"
+            assert revoked_order["reason"] == "organization_appointment_revoked"
+            assert revoked_order["actions"][0]["status"] == "revoked"
+            direct_after_cancel = client.post(
+                f"/api/v1/runs/{baseline_run_id}/scenarios",
+                content=scenario_payload,
+                headers={**headers_a, "Content-Type": "application/json"},
+            )
+            assert direct_after_cancel.status_code == 403
+            assert direct_after_cancel.json()["code"] == "organization_appointment_not_current"
             assert repository.get_head(str(scenario_body["id"])) is None
             restored_edit, edit_source = appointment(
                 first, "appointment-a-edit", scenario_allow, revision=3
@@ -1203,6 +1272,8 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             assert manual_me.json()["user_id"] == manual.effective_subject
             assert manual_me.json()["roles"] == ["admin"]
             assert manual_me.json()["organization_authority"]["source_revision"] == 0
+            assert manual_me.json()["organization_authority"]["group_ids"] == []
+            assert manual_me.json()["organization_authority"]["membership_source"] is None
             assert client.get("/api/v1/auth/me", headers=headers_a).status_code == 403
 
             pending_render = client.post(
@@ -1308,7 +1379,14 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 expanded.appointments.record(overlap, source_document=overlap_doc).outcome
                 == "verified"
             )
-            approved_read = client.get("/api/v1/auth/me", headers=third_headers)
+            default_read = client.get("/api/v1/auth/me", headers=third_headers)
+            assert default_read.status_code == 200 and "selected_fragment" not in default_read.text
+            assert first_fragment not in default_read.text
+            approved_read = client.get(
+                "/api/v1/auth/me",
+                headers=third_headers,
+                params={"include_appointment_fragments": True},
+            )
             assert approved_read.status_code == 200, approved_read.text
             applicable = approved_read.json()["organization_authority"]
             primary_read = next(
@@ -1420,6 +1498,23 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
                 expanded.appointments.record(withdrawn, source_document=withdrawn_doc).outcome
                 == "review_required"
             )
+            expired_me = client.get("/api/v1/auth/me", headers=third_headers)
+            assert expired_me.status_code == 200, expired_me.text
+            expired_view = expired_me.json()
+            current_orders = {
+                row["appointment_id"]: row
+                for row in expired_view["organization_authority"]["appointments"]
+            }
+            for order_id, action in expired_orders:
+                row = current_orders[order_id]
+                assert row["actions"][0]["permission"] == action.permission.value
+                assert row["status"] == "review_required"
+                assert row["reason"] == "organization_appointment_expired"
+                assert row["actions"][0]["status"] == "review_required"
+            assert (
+                current_orders["localized-order-unproved-delegation"]["status"] == "review_required"
+            )
+            assert publish.value not in expired_view["permissions"]
             old_order = client.post(
                 render_path,
                 headers={**third_headers, "Content-Type": "application/json"},

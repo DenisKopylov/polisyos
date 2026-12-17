@@ -4585,10 +4585,81 @@
         "title": "AuthMeResponse",
         "type": "object"
       },
+      "AuthOrganizationAction": {
+        "additionalProperties": false,
+        "description": "Explain an exact order effect and the current outcome for this resource.",
+        "properties": {
+          "effect": {
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "permission": {
+            "$ref": "#/components/schemas/RuntimePermission"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "resource_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Id"
+          },
+          "resource_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Kind"
+          },
+          "status": {
+            "enum": [
+              "allowed",
+              "denied",
+              "review_required",
+              "contested",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission",
+          "resource_kind",
+          "resource_id",
+          "effect",
+          "status",
+          "reason"
+        ],
+        "title": "AuthOrganizationAction",
+        "type": "object"
+      },
       "AuthOrganizationAppointment": {
         "additionalProperties": false,
         "description": "Expose a scope-limited appointment source to its subject or cell administrator.",
         "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/AuthOrganizationAction"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
           "appointment_id": {
             "title": "Appointment Id",
             "type": "string"
@@ -4629,13 +4700,32 @@
             "type": "integer"
           },
           "selected_fragment": {
-            "title": "Selected Fragment",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Fragment"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
           },
           "status": {
             "enum": [
               "verified",
-              "review_required"
+              "review_required",
+              "revoked"
             ],
             "title": "Status",
             "type": "string"
@@ -4668,7 +4758,8 @@
           "tenant_id",
           "cell_id",
           "document_sha256",
-          "selected_fragment",
+          "source_id",
+          "actions",
           "effective_at",
           "expires_at",
           "recorded_at",
@@ -4700,9 +4791,27 @@
             "title": "Appointments",
             "type": "array"
           },
+          "group_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Group Ids",
+            "type": "array"
+          },
           "membership_revision": {
             "title": "Membership Revision",
             "type": "integer"
+          },
+          "membership_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Membership Source"
           },
           "source_revision": {
             "title": "Source Revision",
@@ -4711,6 +4820,8 @@
         },
         "required": [
           "membership_revision",
+          "membership_source",
+          "group_ids",
           "source_revision",
           "appointments",
           "action_status"
@@ -70603,7 +70714,20 @@
     },
     "/api/v1/auth/me": {
       "get": {
+        "description": "Show current rights. Only an explicit document view includes scoped source excerpts.",
         "operationId": "get_auth_me",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_appointment_fragments",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Appointment Fragments",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -70803,6 +70927,11 @@
           },
           "422": {
             "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
               "application/problem+json": {
                 "examples": {
                   "default": {
@@ -70825,7 +70954,7 @@
                 }
               }
             },
-            "description": "Request validation failed."
+            "description": "Validation Error"
           },
           "500": {
             "content": {

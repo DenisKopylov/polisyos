@@ -1225,6 +1225,38 @@ class OrganizationAppointmentBook:
             records=applicable,
         )
 
+    def project_current_actions(
+        self, tenant_id: str, cell_id: str, subject: str
+    ) -> tuple[
+        datetime, tuple[OrganizationAppointmentRecord, ...], tuple[OrganizationActionDecision, ...]
+    ]:
+        """Explain current orders at one instant using the exact enforcement composer.
+
+        The caller holds the membership projection. Return superseding orders even when
+        no longer usable so the subject can see why a command disappeared.
+        """
+        rows = self.current_records(tenant_id, cell_id, subject)
+        now = datetime.now(UTC)
+        governed = self.governed_actions(tenant_id, cell_id)
+        scopes = dict.fromkeys(
+            (action.permission, action.resource_kind, action.resource_id)
+            for row in rows
+            if row.appointment.expires_at > now
+            and not (row.appointment.cancelled and row.outcome == "verified")
+            for action in row.appointment.actions
+            if action.permission in governed
+        )
+        return (
+            now,
+            rows,
+            tuple(
+                self._compose_decision(
+                    rows, permission, resource_kind=kind, resource_id=identifier, evaluated_at=now
+                )
+                for permission, kind, identifier in scopes
+            ),
+        )
+
     def decide(
         self,
         tenant_id: str,

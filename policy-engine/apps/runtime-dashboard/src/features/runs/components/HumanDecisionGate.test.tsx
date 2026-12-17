@@ -9,6 +9,7 @@ import { buildHumanDecisionFacts } from "@/features/runs/domain/humanDecisionPre
 import { humanDecisionGateResponseSchema } from "@/api/validators";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { runPaperPacketFixture } from "@/test/fixtures/runPaper";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { renderWithProviders } from "@/test/render";
 import { server } from "@/test/msw/server";
 import {
@@ -44,6 +45,12 @@ const available = availableHumanDecisionGate();
 
 function renderGate(body: Record<string, unknown>) {
   server.use(
+    http.get("*/api/v1/auth/me", () =>
+      HttpResponse.json({
+        ...TEST_AUTH_ME_RESPONSE,
+        auth_session_revision: `sha256:${"1".repeat(64)}`,
+      }),
+    ),
     http.get("*/api/v1/runs/:runId/design-workspace", () =>
       HttpResponse.json({ code: "workspace_unavailable" }, { status: 404 }),
     ),
@@ -287,16 +294,30 @@ describe("HumanDecisionGate", () => {
       it("shows a localized submission alert and hides its code in technical details", async () => {
         const user = userEvent.setup();
         const submit = vi.fn();
+        const recover = vi.fn();
         const submissionErrorCode =
-          "fixture_human_decision_submission_unavailable";
+          "fixture_human_decision_recovery_unavailable";
         server.use(
           http.post("*/api/v1/runs/:runId/human-decisions", () => {
             submit();
             return HttpResponse.json(
               {
-                code: submissionErrorCode,
+                code: "fixture_human_decision_submission_unavailable",
                 detail:
                   "The controlled fixture could not persist the decision.",
+                status: 503,
+                title: "Unavailable",
+                type: "about:blank",
+              },
+              { status: 503 },
+            );
+          }),
+          http.post("*/api/v1/runs/:runId/human-decisions/recovery", () => {
+            recover();
+            return HttpResponse.json(
+              {
+                code: submissionErrorCode,
+                detail: "The controlled fixture could not confirm custody.",
                 status: 503,
                 title: "Unavailable",
                 type: "about:blank",
@@ -324,6 +345,7 @@ describe("HumanDecisionGate", () => {
 
         const alert = await gate.findByRole("alert");
         expect(submit).toHaveBeenCalledTimes(1);
+        expect(recover).toHaveBeenCalledTimes(1);
         expect(alert).toHaveTextContent(actionOutcomeUnconfirmed);
         expect(alert).not.toHaveTextContent(submissionErrorCode);
         const code = gate.getByText(submissionErrorCode);

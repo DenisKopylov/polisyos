@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
@@ -27,11 +27,13 @@ import {
 const {
   downloadRunPaperPacketMock,
   useAuthzDecisionMock,
+  useMaybeAuthzMock,
   useAcquisitionRoutesMock,
   useCaseInspectionMock,
 } = vi.hoisted(() => ({
   downloadRunPaperPacketMock: vi.fn(),
   useAuthzDecisionMock: vi.fn(),
+  useMaybeAuthzMock: vi.fn(),
   useAcquisitionRoutesMock: vi.fn(),
   useCaseInspectionMock: vi.fn(),
 }));
@@ -39,6 +41,7 @@ const {
 vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/app/authz/AuthzProvider")>()),
   useAuthzDecision: () => useAuthzDecisionMock(),
+  useMaybeAuthz: () => useMaybeAuthzMock(),
 }));
 
 vi.mock("@/features/runs/api/useCaseInspection", () => ({
@@ -51,8 +54,24 @@ vi.mock("@/features/runs/api/useAcquisitionRoutes", () => ({
 }));
 
 vi.mock("@/features/runs/components/AcquisitionApprovalFlow", () => ({
-  AcquisitionApprovalFlow: ({ route }: { route: { route_id: string } }) => (
-    <div data-testid="acquisition-approval-flow">{route.route_id}</div>
+  AcquisitionApprovalFlow: ({
+    route,
+    createDecision,
+  }: {
+    route: { route_id: string };
+    createDecision: {
+      scope: { authorizationGeneration: number; authorized: boolean };
+    };
+  }) => (
+    <div
+      data-authorized={String(createDecision.scope.authorized)}
+      data-authorization-generation={
+        createDecision.scope.authorizationGeneration
+      }
+      data-testid="acquisition-approval-flow"
+    >
+      {route.route_id}
+    </div>
   ),
 }));
 
@@ -70,21 +89,43 @@ import CaseWorkspacePage from "./CaseWorkspacePage";
 
 function RunSwitcher({
   destination = "/runs/run-2/case",
+  label = "Open run two",
 }: {
   destination?: string;
+  label?: string;
 }) {
   const navigate = useNavigate();
   return (
     <button onClick={() => navigate(destination)} type="button">
-      Open run two
+      {label}
     </button>
   );
+}
+
+function testAuthzContext(userId = "reviewer-1") {
+  return {
+    permissions: new Set([
+      "runs.review",
+      "runs.human_decisions.create",
+      "runs.view",
+    ]),
+    sessionGeneration: 1,
+    status: "ready",
+    user: {
+      auth_session_revision: `sha256:${"a".repeat(64)}`,
+      cell_id: "cell-a",
+      principal_type: "user",
+      tenant_id: "tenant-fixture",
+      user_id: userId,
+    },
+  };
 }
 
 function renderCase(
   entry = "/runs/run-1/case?paper_projection_hash=pin",
   switchRuns = false,
   switchDestination?: string,
+  switchLabel?: string,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -97,7 +138,10 @@ function renderCase(
             element={
               <>
                 {switchRuns ? (
-                  <RunSwitcher destination={switchDestination} />
+                  <RunSwitcher
+                    destination={switchDestination}
+                    label={switchLabel}
+                  />
                 ) : null}
                 <CaseWorkspacePage />
               </>
@@ -114,6 +158,8 @@ function renderCase(
 describe("CaseWorkspacePage", () => {
   beforeEach(() => {
     useAuthzDecisionMock.mockReset();
+    useMaybeAuthzMock.mockReset();
+    useMaybeAuthzMock.mockReturnValue(testAuthzContext());
     useAcquisitionRoutesMock.mockReset();
     useCaseInspectionMock.mockReset();
     downloadRunPaperPacketMock.mockReset();
@@ -646,6 +692,196 @@ describe("CaseWorkspacePage", () => {
     expect(recoveryCalls).toBe(2);
   });
 
+  it("drops a late create receipt after the selected run changes", async () => {
+    const entry =
+      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=` +
+      `${encodeURIComponent(humanDecisionSourceRef)}&action_kind=data_request`;
+    let completeSubmission: ((response: Response) => void) | undefined;
+    let createCalls = 0;
+    useCaseInspectionMock.mockImplementation((runId: string) => {
+      const packet = runPaperPacketFixture();
+      packet.run.run_id = runId;
+      return {
+        data: {
+          packet,
+          rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+        },
+        isError: false,
+        isLoading: false,
+      };
+    });
+    useAcquisitionRoutesMock.mockImplementation((runId: string) => ({
+      data: { packet: { routes: [], run_id: runId } },
+      isLoading: false,
+    }));
+    useAuthzDecisionMock.mockReturnValue({
+      kind: "verified",
+      can: (permission: string) =>
+        ["runs.review", "runs.human_decisions.create"].includes(permission),
+    });
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
+        HttpResponse.json(availableHumanDecisionGate()),
+      ),
+      http.post("*/api/v1/runs/:runId/human-decisions", async () => {
+        createCalls += 1;
+        return await new Promise<Response>((resolve) => {
+          completeSubmission = resolve;
+        });
+      }),
+    );
+
+    const rendered = renderCase(entry, true);
+    const user = userEvent.setup();
+    await user.type(
+      await screen.findByLabelText(
+        "pages.runs.report.humanDecision.gate.accountability",
+      ),
+      "I accept accountability.",
+    );
+    await user.type(
+      screen.getByLabelText("pages.runs.report.humanDecision.gate.dissent"),
+      "I considered dissenting evidence.",
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "pages.runs.report.humanDecision.gate.action.approve",
+      }),
+    );
+    await waitFor(() => expect(createCalls).toBe(1));
+
+    await user.click(screen.getByRole("button", { name: "Open run two" }));
+    await screen.findByTestId("case-workspace-document");
+    expect(useCaseInspectionMock).toHaveBeenLastCalledWith("run-2", "");
+
+    const finish = completeSubmission;
+    if (!finish) {
+      throw new Error("The create receipt must still be pending");
+    }
+    await act(async () => {
+      finish(
+        HttpResponse.json(
+          {
+            durable_event_id: "event-late-run-1",
+            record: {},
+            record_digest: `sha256:${"b".repeat(64)}`,
+            record_ref: `sha256:${"b".repeat(64)}`,
+            reservation_id: "reservation-late",
+            reservation_version: 1,
+            run_id: "run-1",
+          },
+          { status: 201 },
+        ),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.queryByTestId("human-decision-submission-status")).toBeNull();
+    expect(
+      screen.queryByText("pages.runs.report.humanDecision.submission.created"),
+    ).toBeNull();
+    expect(createCalls).toBe(1);
+    rendered.unmount();
+  });
+
+  it("keeps an unresolved submission unavailable to a different identity", async () => {
+    const entry =
+      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=` +
+      `${encodeURIComponent(humanDecisionSourceRef)}&action_kind=data_request`;
+    let completeSubmission: ((response: Response) => void) | undefined;
+    let createCalls = 0;
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet: runPaperPacketFixture(),
+        rawPacketBytes: new TextEncoder().encode("{}"),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    useAuthzDecisionMock.mockReturnValue({
+      kind: "verified",
+      can: (permission: string) =>
+        ["runs.review", "runs.human_decisions.create"].includes(permission),
+    });
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
+        HttpResponse.json(availableHumanDecisionGate()),
+      ),
+      http.post("*/api/v1/runs/:runId/human-decisions", async () => {
+        createCalls += 1;
+        return await new Promise<Response>((resolve) => {
+          completeSubmission = resolve;
+        });
+      }),
+    );
+
+    const rendered = renderCase(entry);
+    const user = userEvent.setup();
+    await user.type(
+      await screen.findByLabelText(
+        "pages.runs.report.humanDecision.gate.accountability",
+      ),
+      "I accept accountability.",
+    );
+    await user.type(
+      screen.getByLabelText("pages.runs.report.humanDecision.gate.dissent"),
+      "I considered dissenting evidence.",
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "pages.runs.report.humanDecision.gate.action.approve",
+      }),
+    );
+    await waitFor(() => expect(createCalls).toBe(1));
+
+    useMaybeAuthzMock.mockReturnValue(testAuthzContext("reviewer-2"));
+    rendered.rerender(
+      <QueryClientProvider client={rendered.queryClient}>
+        <MemoryRouter initialEntries={[entry]}>
+          <Routes>
+            <Route path="/runs/:runId/case" element={<CaseWorkspacePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const finish = completeSubmission;
+    if (!finish) {
+      throw new Error("The create receipt must still be pending");
+    }
+    await act(async () => {
+      finish(
+        HttpResponse.json(
+          {
+            durable_event_id: "event-late-reviewer-1",
+            record: {},
+            record_digest: `sha256:${"c".repeat(64)}`,
+            record_ref: `sha256:${"c".repeat(64)}`,
+            reservation_id: "reservation-owner",
+            reservation_version: 1,
+            run_id: "run-1",
+          },
+          { status: 201 },
+        ),
+      );
+    });
+
+    expect(
+      await screen.findByTestId("human-decision-submission-status"),
+    ).toHaveTextContent("recoveryUnavailable");
+    expect(
+      screen.queryByRole("button", {
+        name: "pages.runs.report.humanDecision.gate.action.approve",
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", {
+        name: "pages.runs.report.humanDecision.submission.checkStatus",
+      }),
+    ).toBeNull();
+    expect(createCalls).toBe(1);
+    rendered.unmount();
+  });
+
   it("keeps one run-bound acquisition route in the same case workspace", () => {
     useCaseInspectionMock.mockReturnValue({
       data: {
@@ -674,6 +910,71 @@ describe("CaseWorkspacePage", () => {
     expect(
       screen.queryByTestId("human-decision-workspace"),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps authorization stable when the same-run decision selector changes", async () => {
+    const sourceRef = humanDecisionSourceRef;
+    const selectorSearch =
+      "?paper_projection_hash=pin&source_kind=agent_action_authority&source_ref=" +
+      encodeURIComponent(sourceRef);
+    const entry = "/runs/run-1/case?paper_projection_hash=pin";
+    const packet = runPaperPacketFixture();
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    useAcquisitionRoutesMock.mockReturnValue({
+      data: {
+        packet: {
+          routes: [{ route_id: "sha256:route-current" }],
+          run_id: "run-1",
+        },
+      },
+      isLoading: false,
+    });
+    useAuthzDecisionMock.mockReturnValue({
+      kind: "verified",
+      can: (permission: string) =>
+        ["runs.review", "runs.human_decisions.create"].includes(permission),
+    });
+
+    renderCase(
+      entry,
+      true,
+      "/runs/run-1/case" + selectorSearch,
+      "Change decision selector",
+    );
+
+    const initialFlow = await screen.findByTestId("acquisition-approval-flow");
+    const initialGeneration = initialFlow.getAttribute(
+      "data-authorization-generation",
+    );
+    if (initialGeneration === null) {
+      throw new Error("The acquisition flow must receive the submission scope");
+    }
+    expect(initialFlow).toHaveAttribute("data-authorized", "true");
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Change decision selector" }));
+
+    await waitFor(() =>
+      expect(useCaseInspectionMock).toHaveBeenLastCalledWith(
+        "run-1",
+        selectorSearch,
+      ),
+    );
+    const selectedFlow = screen.getByTestId("acquisition-approval-flow");
+    expect(selectedFlow).toBe(initialFlow);
+    expect(selectedFlow).toHaveAttribute("data-authorized", "true");
+    expect(selectedFlow).toHaveAttribute(
+      "data-authorization-generation",
+      initialGeneration,
+    );
+    expect(useAcquisitionRoutesMock).toHaveBeenLastCalledWith("run-1");
   });
 
   it("keeps same-blob run-paper profiles separately identifiable in the case surface", () => {
@@ -925,7 +1226,7 @@ describe("CaseWorkspacePage", () => {
 
   it("authorizes before query", () => {
     useAuthzDecisionMock.mockReturnValue({ kind: "unknown" });
-    const { rerender } = renderCase();
+    const { rerender, queryClient } = renderCase();
     expect(
       screen.getByTestId("case-inspection-access-unsettled"),
     ).toBeInTheDocument();
@@ -936,11 +1237,13 @@ describe("CaseWorkspacePage", () => {
       kind: "verified",
     });
     rerender(
-      <MemoryRouter initialEntries={["/runs/run-1/case"]}>
-        <Routes>
-          <Route path="/runs/:runId/case" element={<CaseWorkspacePage />} />
-        </Routes>
-      </MemoryRouter>,
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/runs/run-1/case"]}>
+          <Routes>
+            <Route path="/runs/:runId/case" element={<CaseWorkspacePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
     );
     expect(
       screen.getByTestId("case-inspection-access-denied"),

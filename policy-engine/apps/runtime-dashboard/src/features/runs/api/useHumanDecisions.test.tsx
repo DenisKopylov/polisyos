@@ -34,6 +34,18 @@ vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => {
         ["runs.review", "runs.human_decisions.create"].includes(permission),
       kind: "verified",
     }),
+    useMaybeAuthz: () => ({
+      permissions: new Set(["runs.review", "runs.human_decisions.create"]),
+      sessionGeneration: 1,
+      status: "ready",
+      user: {
+        auth_session_revision: `sha256:${"a".repeat(64)}`,
+        cell_id: "cell-a",
+        principal_type: "user",
+        tenant_id: "tenant-fixture",
+        user_id: "reviewer-1",
+      },
+    }),
   };
 });
 
@@ -219,20 +231,20 @@ describe("useHumanDecisions", () => {
     expect(calls).toEqual({ create: 1, recovery: 1 });
   });
 
-  it("does not start recovery for another 503 problem code", async () => {
+  it("preserves a confirmed 4xx refusal without starting recovery", async () => {
     let recoveryCalls = 0;
     server.use(
       http.post("*/api/v1/runs/:runId/human-decisions", () =>
         HttpResponse.json(
           {
-            code: "upstream_unavailable",
-            detail: "The decision service is unavailable.",
-            status: 503,
-            title: "Unavailable",
+            code: "human_decision_refused",
+            detail: "The decision was refused before custody.",
+            status: 422,
+            title: "Unprocessable decision",
           },
           {
             headers: { "Content-Type": "application/problem+json" },
-            status: 503,
+            status: 422,
           },
         ),
       ),
@@ -248,7 +260,7 @@ describe("useHumanDecisions", () => {
         exposureSessionRef: exposureRef,
         runId: "run-1",
       }),
-    ).rejects.toMatchObject({ code: "upstream_unavailable", status: 503 });
+    ).rejects.toMatchObject({ code: "human_decision_refused", status: 422 });
     expect(recoveryCalls).toBe(0);
   });
 
@@ -471,6 +483,179 @@ describe("useHumanDecisions", () => {
     });
   });
 
+  it("keeps an ambiguous 503 in recovery-only mode with the exact saved request", async () => {
+    const queryClient = createTestQueryClient();
+    const calls = { create: 0, recovery: 0 };
+    const assertExactRequest = async (request: Request) => {
+      expect(await request.json()).toEqual(selectedDecisionBody);
+      expect(request.headers.get("X-PolicyOS-Human-Decision-Exposure")).toBe(
+        exposureRef,
+      );
+    };
+    server.use(
+      http.post("*/api/v1/runs/:runId/human-decisions", async ({ request }) => {
+        calls.create += 1;
+        await assertExactRequest(request);
+        return HttpResponse.json(
+          {
+            code: "upstream_unavailable",
+            detail: "The decision service is unavailable.",
+            status: 503,
+            title: "Unavailable",
+          },
+          {
+            headers: { "Content-Type": "application/problem+json" },
+            status: 503,
+          },
+        );
+      }),
+      http.post(
+        "*/api/v1/runs/:runId/human-decisions/recovery",
+        async ({ request }) => {
+          calls.recovery += 1;
+          await assertExactRequest(request);
+          return HttpResponse.json(recoveryPending());
+        },
+      ),
+    );
+    const { result } = renderHook(() => useCreateHumanDecision("run-1"), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    const input = {
+      body: selectedDecisionBody,
+      exposureSessionRef: exposureRef,
+      runId: "run-1",
+    };
+    const initial: {
+      value?: Awaited<ReturnType<typeof result.current.mutateAsync>>;
+    } = {};
+
+    await act(async () => {
+      initial.value = await result.current.mutateAsync(input);
+    });
+
+    expect(initial.value).toMatchObject({ kind: "recovery_pending" });
+    expect(result.current.hasUnresolvedSubmission).toBe(true);
+    expect(result.current.canRecoverPending).toBe(true);
+    await expect(result.current.mutateAsync(input)).rejects.toMatchObject({
+      code: "human_decision_recovery_pending",
+    });
+    const retry: {
+      value?: Awaited<ReturnType<typeof result.current.recoverPending>>;
+    } = {};
+    await act(async () => {
+      retry.value = await result.current.recoverPending();
+    });
+
+    expect(retry.value).toMatchObject({ kind: "recovery_pending" });
+    expect(calls).toEqual({ create: 1, recovery: 2 });
+  });
+
+  it("captures the immutable continuation and blocks a second create in flight", async () => {
+    const queryClient = createTestQueryClient();
+    let completeCreate: ((response: Response) => void) | undefined;
+    let createCalls = 0;
+    const scope = {
+      actorKey: "tenant-fixture:reviewer-1:cell-a",
+      authorizationGeneration: 4,
+      authorized: true,
+    };
+    const context = {
+      body: selectedDecisionBody,
+      continuation: {
+        action_kind: "data_request",
+        source_kind: "agent_action_authority",
+        source_ref: humanDecisionSourceRef,
+      },
+      exposureSessionRef: exposureRef,
+      input: { action: "approve" },
+      runId: "run-1",
+      scope,
+    };
+    server.use(
+      http.post("*/api/v1/runs/:runId/human-decisions", async () => {
+        createCalls += 1;
+        return await new Promise<Response>((resolve) => {
+          completeCreate = resolve;
+        });
+      }),
+    );
+    const { result } = renderHook(
+      () => useCreateHumanDecision<typeof context>("run-1", scope),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    let firstSubmission:
+      | Promise<Awaited<ReturnType<typeof result.current.mutateAsync>>>
+      | undefined;
+    await act(async () => {
+      firstSubmission = result.current.mutateAsync({
+        body: context.body,
+        context,
+        exposureSessionRef: context.exposureSessionRef,
+        runId: context.runId,
+      });
+    });
+    await waitFor(() => expect(createCalls).toBe(1));
+    context.continuation.source_ref = "changed-after-submit";
+
+    expect(result.current.isPending).toBe(true);
+    expect(result.current.hasUnresolvedSubmission).toBe(true);
+    expect(result.current.canRecoverPending).toBe(false);
+    expect(result.current.pendingContext?.continuation.source_ref).toBe(
+      humanDecisionSourceRef,
+    );
+    expect(Object.isFrozen(result.current.pendingContext?.continuation)).toBe(
+      true,
+    );
+    await expect(
+      result.current.mutateAsync({
+        body: context.body,
+        context,
+        exposureSessionRef: context.exposureSessionRef,
+        runId: context.runId,
+      }),
+    ).rejects.toMatchObject({ code: "human_decision_recovery_pending" });
+
+    const finish = completeCreate;
+    const submission = firstSubmission;
+    if (!finish || !submission) {
+      throw new Error("The original create request must remain pending");
+    }
+    await act(async () => {
+      finish(
+        HttpResponse.json(
+          {
+            durable_event_id: "event-created-1",
+            record: {},
+            record_digest: humanDecisionDigest("9"),
+            record_ref: humanDecisionDigest("9"),
+            reservation_id: "reservation-1",
+            reservation_version: 1,
+            run_id: "run-1",
+          },
+          { status: 201 },
+        ),
+      );
+      await submission;
+    });
+    expect(result.current.isPending).toBe(false);
+    expect(result.current.canRecoverPending).toBe(true);
+    expect(result.current.hasUnresolvedSubmission).toBe(true);
+
+    act(() => result.current.resolvePending());
+    expect(result.current.hasUnresolvedSubmission).toBe(false);
+  });
+
   it("clears a pending receipt when the hook is reused for another run", async () => {
     const queryClient = createTestQueryClient();
     let recoveryCalls = 0;
@@ -629,31 +814,55 @@ describe("useHumanDecisions", () => {
   it.each([
     ["cross-run", { run_id: "run-other" }],
     ["unbound digest", { record_digest: humanDecisionDigest("5") }],
-  ])("rejects a %s create receipt", async (_case, changed) => {
-    server.use(
-      http.post("*/api/v1/runs/:runId/human-decisions", () =>
-        HttpResponse.json(
-          {
-            durable_event_id: "event-1",
-            record: {},
-            record_digest: humanDecisionDigest("4"),
-            record_ref: humanDecisionDigest("4"),
-            reservation_id: "reservation-1",
-            reservation_version: 1,
-            run_id: "run-1",
-            ...changed,
+  ])(
+    "reconciles a %s success through custody recovery",
+    async (_case, changed) => {
+      const calls = { create: 0, recovery: 0 };
+      const assertExactRequest = async (request: Request) => {
+        expect(await request.json()).toEqual(selectedDecisionBody);
+        expect(request.headers.get("X-PolicyOS-Human-Decision-Exposure")).toBe(
+          exposureRef,
+        );
+      };
+      server.use(
+        http.post(
+          "*/api/v1/runs/:runId/human-decisions",
+          async ({ request }) => {
+            calls.create += 1;
+            await assertExactRequest(request);
+            return HttpResponse.json(
+              {
+                durable_event_id: "event-1",
+                record: {},
+                record_digest: humanDecisionDigest("4"),
+                record_ref: humanDecisionDigest("4"),
+                reservation_id: "reservation-1",
+                reservation_version: 1,
+                run_id: "run-1",
+                ...changed,
+              },
+              { status: 201 },
+            );
           },
-          { status: 201 },
         ),
-      ),
-    );
+        http.post(
+          "*/api/v1/runs/:runId/human-decisions/recovery",
+          async ({ request }) => {
+            calls.recovery += 1;
+            await assertExactRequest(request);
+            return HttpResponse.json(recoveryPending());
+          },
+        ),
+      );
 
-    await expect(
-      createHumanDecision({
-        body: {} as never,
-        exposureSessionRef: humanDecisionDigest("1"),
+      const result = await createHumanDecision({
+        body: selectedDecisionBody,
+        exposureSessionRef: exposureRef,
         runId: "run-1",
-      }),
-    ).rejects.toThrow();
-  });
+      });
+
+      expect(result.kind).toBe("recovery_pending");
+      expect(calls).toEqual({ create: 1, recovery: 1 });
+    },
+  );
 });

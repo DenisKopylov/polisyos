@@ -1,5 +1,5 @@
 import { onlineManager } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
   fetchEvidence: vi.fn(),
   recoverPending: vi.fn(),
   recoveryPosture: vi.fn(),
+  resolvePending: vi.fn(),
+  pendingContext: vi.fn(),
   refetchGrowth: vi.fn(),
   refetchRoute: vi.fn(),
   requestDecision: vi.fn(),
@@ -65,10 +67,44 @@ vi.mock("@/features/runs/api/useHumanDecisions", () => ({
   },
   fetchHumanDecisionEvidence: (...args: unknown[]) =>
     mocks.fetchEvidence(...args),
-  useCreateHumanDecision: () => ({
+  freezeHumanDecisionSubmissionContext: (context: unknown) => context,
+  humanDecisionSubmissionScopeKey: (scope: {
+    actorKey: string;
+    authorizationGeneration: number;
+    authorized: boolean;
+  }) =>
+    JSON.stringify([
+      scope.actorKey,
+      scope.authorizationGeneration,
+      scope.authorized,
+    ]),
+  useCreateHumanDecision: (
+    _runId: string,
+    scope: {
+      actorKey: string;
+      authorizationGeneration: number;
+      authorized: boolean;
+    },
+  ) => ({
+    get canRecoverPending() {
+      return (
+        Boolean(mocks.pendingContext()) || Boolean(mocks.recoveryPosture())
+      );
+    },
+    get hasUnresolvedSubmission() {
+      return (
+        Boolean(mocks.pendingContext()) || Boolean(mocks.recoveryPosture())
+      );
+    },
+    isPending: false,
     mutateAsync: mocks.createDecision,
+    pendingContext: mocks.pendingContext(),
     recoverPending: mocks.recoverPending,
-    recoveryPosture: mocks.recoveryPosture(),
+    get recoveryPosture() {
+      return mocks.recoveryPosture();
+    },
+    resolvePending: mocks.resolvePending,
+    scope,
   }),
   useHumanDecisionGate: (...args: unknown[]) =>
     mocks.useHumanDecisionGate(...args),
@@ -302,10 +338,11 @@ function routeCapture(route: AcquisitionRouteProjection = runRoute()) {
 function flowTree(
   route: AcquisitionRouteProjection,
   epochSemantics?: EpochSemantics,
+  canMutate = true,
 ) {
   const content = (
     <MemoryRouter initialEntries={["/runs/run-1/case?paper=kept"]}>
-      <AcquisitionApprovalFlow canMutate route={route} />
+      <AcquisitionApprovalFlow canMutate={canMutate} route={route} />
     </MemoryRouter>
   );
   return (
@@ -324,12 +361,13 @@ function flowTree(
 function renderFlow(
   route: AcquisitionRouteProjection = runRoute(),
   epochSemantics?: EpochSemantics,
+  canMutate = true,
 ) {
   mocks.useAcquisitionRoute.mockReturnValue({
     data: routeCapture(route),
     refetch: mocks.refetchRoute,
   });
-  return render(flowTree(route, epochSemantics));
+  return render(flowTree(route, epochSemantics, canMutate));
 }
 
 describe("AcquisitionApprovalFlow", () => {
@@ -352,6 +390,8 @@ describe("AcquisitionApprovalFlow", () => {
       },
     });
     mocks.recoveryPosture.mockReturnValue(null);
+    mocks.resolvePending.mockReset();
+    mocks.pendingContext.mockReturnValue(null);
     mocks.execute.mockResolvedValue(acceptedExecution());
     mocks.useControlJobStatus.mockReturnValue({ data: undefined });
     mocks.useHumanDecisionGate.mockReturnValue({
@@ -462,6 +502,24 @@ describe("AcquisitionApprovalFlow", () => {
     await waitFor(() => expect(mocks.execute).toHaveBeenCalledTimes(1));
     expect(mocks.requestDecision).toHaveBeenCalledTimes(1);
     expect(mocks.createDecision).toHaveBeenCalledTimes(1);
+    expect(mocks.createDecision.mock.calls[0]?.[0]).toMatchObject({
+      body: {
+        action: "approve",
+        source_ref: requestedDecision().authority_decision_ref,
+      },
+      context: {
+        body: {
+          action: "approve",
+          source_ref: requestedDecision().authority_decision_ref,
+        },
+        continuation: { source_kind: "agent_action_authority" },
+        exposureSessionRef: digest("x"),
+        input: { action: "approve" },
+        runId: "run-1",
+      },
+      exposureSessionRef: digest("x"),
+      runId: "run-1",
+    });
     expect(mocks.refetchRoute).toHaveBeenCalledTimes(2);
     const executeBody = mocks.execute.mock.calls[0]?.[2];
     expect(executeBody).toMatchObject({
@@ -505,6 +563,113 @@ describe("AcquisitionApprovalFlow", () => {
     expect(mocks.refetchRoute).toHaveBeenCalledTimes(3);
     expect(mocks.refetchGrowth).toHaveBeenCalledTimes(1);
     expect(mocks.execute).toHaveBeenCalledTimes(1);
+    expect(mocks.resolvePending).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not continue after the current exposure changes", async () => {
+    const gateForExposure = (exposureSessionRef: string) => ({
+      packet: {
+        continuation: { source_kind: "agent_action_authority" },
+        exposure: { exposure_session_ref: exposureSessionRef },
+        run_id: "run-1",
+        source_kind: "agent_action_authority",
+        source_ref: requestedDecision().authority_decision_ref,
+      },
+    });
+    mocks.revalidateGate
+      .mockResolvedValueOnce(gateForExposure(digest("x")))
+      .mockResolvedValueOnce(gateForExposure(digest("y")));
+    renderFlow();
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Approve through DS9" }),
+    );
+
+    await screen.findByTestId("human-decision-submission-status");
+    expect(mocks.createDecision).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidateGate).toHaveBeenCalledTimes(2);
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.resolvePending).not.toHaveBeenCalled();
+  });
+
+  it("does not continue after the current continuation changes", async () => {
+    const gateForContinuation = (continuation: object) => ({
+      packet: {
+        continuation,
+        exposure: { exposure_session_ref: digest("x") },
+        run_id: "run-1",
+        source_kind: "agent_action_authority",
+        source_ref: requestedDecision().authority_decision_ref,
+      },
+    });
+    mocks.revalidateGate
+      .mockResolvedValueOnce(
+        gateForContinuation({ source_kind: "agent_action_authority" }),
+      )
+      .mockResolvedValueOnce(
+        gateForContinuation({
+          source_kind: "agent_action_authority",
+          source_ref: digest("z"),
+        }),
+      );
+    renderFlow();
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Approve through DS9" }),
+    );
+
+    await screen.findByTestId("human-decision-submission-status");
+    expect(mocks.createDecision).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidateGate).toHaveBeenCalledTimes(2);
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.resolvePending).not.toHaveBeenCalled();
+  });
+
+  it("does not continue a protected effect after the permission scope changes", async () => {
+    let resolveSubmission:
+      | ((result: ReturnType<typeof recoveredHumanDecisionResult>) => void)
+      | undefined;
+    mocks.createDecision.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmission = resolve;
+        }),
+    );
+    const route = runRoute();
+    const { rerender } = renderFlow(route);
+    const user = userEvent.setup();
+
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Approve through DS9" }),
+    );
+    await waitFor(() => expect(mocks.createDecision).toHaveBeenCalledTimes(1));
+    expect(mocks.revalidateGate).toHaveBeenCalledTimes(1);
+
+    rerender(flowTree(route, undefined, false));
+    const completeSubmission = resolveSubmission;
+    if (!completeSubmission) {
+      throw new Error("The create request must be awaiting its receipt");
+    }
+    await act(async () => {
+      completeSubmission(recoveredHumanDecisionResult());
+    });
+
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.revalidateGate).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByTestId("human-decision-submission-status"),
+    ).not.toBeInTheDocument();
   });
 
   it("recovers a pending decision without resubmitting before current gate checks", async () => {
@@ -515,13 +680,10 @@ describe("AcquisitionApprovalFlow", () => {
       reservation_version: 1,
       status: "pending",
     };
-    mocks.createDecision.mockResolvedValueOnce({
-      kind: "recovery_pending",
-      recovery: pending,
-    });
-    mocks.recoveryPosture.mockReturnValue({
-      kind: "recovery_pending",
-      recovery: pending,
+    mocks.createDecision.mockImplementationOnce(async () => {
+      const result = { kind: "recovery_pending" as const, recovery: pending };
+      mocks.recoveryPosture.mockReturnValue(result);
+      return result;
     });
     mocks.recoverPending.mockImplementation(async () => {
       mocks.recoveryPosture.mockReturnValue(null);
@@ -553,6 +715,64 @@ describe("AcquisitionApprovalFlow", () => {
     expect(mocks.execute.mock.calls[0]?.[2]).toMatchObject({
       human_decision_record_ref: digest("h"),
     });
+  });
+
+  it("refuses the old review when its route changes before submission", async () => {
+    const { rerender } = renderFlow();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await screen.findByRole("button", { name: "Approve through DS9" });
+    const updated = runRoute({ route_projection_hash: digest("v") });
+    mocks.useAcquisitionRoute.mockReturnValue({
+      data: routeCapture(updated),
+      refetch: mocks.refetchRoute,
+    });
+    mocks.refetchRoute.mockResolvedValue({ data: routeCapture(updated) });
+    rerender(flowTree(updated));
+    await user.click(
+      screen.getByRole("button", { name: "Approve through DS9" }),
+    );
+    expect(mocks.requestDecision).toHaveBeenCalledTimes(1);
+    expect(mocks.createDecision).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it("does not apply a saved approval to a changed route in the same run", async () => {
+    const pending = {
+      binding_rule: "policyos.runtime.human_decision_submission_binding.v2",
+      binding_sha256: digest("b"),
+      reservation_id: "reservation-1",
+      reservation_version: 1,
+      status: "pending",
+    };
+    mocks.createDecision.mockImplementationOnce(async () => {
+      const result = { kind: "recovery_pending" as const, recovery: pending };
+      mocks.recoveryPosture.mockReturnValue(result);
+      return result;
+    });
+    mocks.recoverPending.mockResolvedValueOnce(recoveredHumanDecisionResult());
+    const { rerender } = renderFlow();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Approve through DS9" }),
+    );
+    await screen.findByText(/original submission remains pending/i);
+    const replacement = runRoute({ route_projection_hash: digest("v") });
+    mocks.refetchRoute.mockResolvedValue({ data: routeCapture(replacement) });
+    rerender(flowTree(replacement));
+    await user.click(
+      screen.getByRole("button", { name: "Check this submission" }),
+    );
+    await waitFor(() => expect(mocks.recoverPending).toHaveBeenCalledTimes(1));
+    expect(mocks.createDecision).toHaveBeenCalledTimes(1);
+    expect(mocks.revalidateGate).toHaveBeenCalledTimes(1);
+    expect(mocks.resolvePending).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
   });
 
   it("never executes an expired recovered record", async () => {
@@ -598,13 +818,10 @@ describe("AcquisitionApprovalFlow", () => {
     let resolveRecovery:
       | ((result: ReturnType<typeof recoveredHumanDecisionResult>) => void)
       | undefined;
-    mocks.createDecision.mockResolvedValueOnce({
-      kind: "recovery_pending",
-      recovery: pending,
-    });
-    mocks.recoveryPosture.mockReturnValue({
-      kind: "recovery_pending",
-      recovery: pending,
+    mocks.createDecision.mockImplementationOnce(async () => {
+      const result = { kind: "recovery_pending" as const, recovery: pending };
+      mocks.recoveryPosture.mockReturnValue(result);
+      return result;
     });
     mocks.recoverPending.mockImplementation(
       () =>
@@ -708,6 +925,8 @@ describe("AcquisitionApprovalFlow", () => {
     expect(mocks.useHumanDecisionGate).toHaveBeenLastCalledWith(
       route.run_id,
       expect.stringContaining("source_kind=agent_action_authority"),
+      true,
+      expect.any(String),
     );
 
     await user.click(

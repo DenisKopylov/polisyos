@@ -1,21 +1,38 @@
-import { useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useLocation, useParams } from "react-router-dom";
 
-import { useAuthzDecision } from "@/app/authz/AuthzProvider";
+import {
+  readAuthSessionCredentialGeneration,
+  subscribeAuthSession,
+} from "@/app/auth/authSession";
+import { useAuthzDecision, useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useAcquisitionRoutes } from "@/features/runs/api/useAcquisitionRoutes";
 import { useCaseInspection } from "@/features/runs/api/useCaseInspection";
 import { useEpochStaleness } from "@/features/runs/api/useEpochStaleness";
 import {
   fetchHumanDecisionEvidence,
-  HumanDecisionRecoveryAttemptError,
+  freezeHumanDecisionSubmissionContext,
+  humanDecisionSubmissionScopeKey,
+  type HumanDecisionCreateController,
   type HumanDecisionSubmissionResult,
+  type HumanDecisionSubmissionScope,
   useCreateHumanDecision,
   useHumanDecisionGate,
   useHumanDecisionReviewEffectiveness,
 } from "@/features/runs/api/useHumanDecisions";
 import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 import { CandidateCapacity } from "@/features/runs/components/CandidateCapacity";
-import { AcquisitionApprovalFlow } from "@/features/runs/components/AcquisitionApprovalFlow";
+import {
+  AcquisitionApprovalFlow,
+  type HumanDecisionRecoveryContext,
+} from "@/features/runs/components/AcquisitionApprovalFlow";
 import { CaseExecutorWorkspace } from "@/features/runs/components/CaseExecutorWorkspace";
 import { CaseRolloutWorkspace } from "@/features/runs/components/CaseRolloutWorkspace";
 import {
@@ -61,6 +78,17 @@ function semanticNodeValue(node: RunPaperSemanticNode): string {
 
 function assertNever(value: never): never {
   throw new TypeError(`Unhandled run paper case arm: ${JSON.stringify(value)}`);
+}
+
+function sameHumanDecisionScope(
+  left: HumanDecisionSubmissionScope,
+  right: HumanDecisionSubmissionScope,
+): boolean {
+  return (
+    left.actorKey === right.actorKey &&
+    left.authorizationGeneration === right.authorizationGeneration &&
+    left.authorized === right.authorized
+  );
 }
 
 function CaseRecordSummary({
@@ -384,12 +412,28 @@ function CaseWorkspaceDocument({ packet }: { packet: RunPaperPacket }) {
 
 function HumanDecisionWorkspace({
   canCreateHumanDecision,
+  createDecision,
   runId,
-}: Readonly<{ canCreateHumanDecision: boolean; runId: string }>) {
+}: Readonly<{
+  canCreateHumanDecision: boolean;
+  createDecision: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
+  runId: string;
+}>) {
   const { t } = useI18n();
   const location = useLocation();
-  const gateQuery = useHumanDecisionGate(runId, location.search);
-  const createDecision = useCreateHumanDecision(runId);
+  const activeRunId = useRef(runId);
+  const activeScope = useRef(createDecision.scope);
+  useLayoutEffect(() => {
+    activeRunId.current = runId;
+    activeScope.current = createDecision.scope;
+  }, [runId, createDecision.scope]);
+  const mounted = useRef(false);
+  const gateQuery = useHumanDecisionGate(
+    runId,
+    location.search,
+    true,
+    humanDecisionSubmissionScopeKey(createDecision.scope),
+  );
   const [submissionResult, setSubmissionResult] =
     useState<HumanDecisionSubmissionResult | null>(null);
   const [recoveryErrorCode, setRecoveryErrorCode] = useState<string | null>(
@@ -398,31 +442,98 @@ function HumanDecisionWorkspace({
   const [recoveryChecking, setRecoveryChecking] = useState(false);
   const capturedGate = gateQuery.data;
 
-  async function checkSavedSubmission() {
-    setRecoveryChecking(true);
-    try {
-      const result = await createDecision.recoverPending();
-      setSubmissionResult(result);
-      setRecoveryErrorCode(null);
-    } catch (error) {
-      setRecoveryErrorCode(
-        error &&
-          typeof error === "object" &&
-          "code" in error &&
-          typeof error.code === "string"
-          ? error.code
-          : "human_decision_recovery_unavailable",
-      );
-    } finally {
-      setRecoveryChecking(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setSubmissionResult(null);
+    setRecoveryErrorCode(null);
+    setRecoveryChecking(false);
+  }, [
+    runId,
+    createDecision.scope.actorKey,
+    createDecision.scope.authorizationGeneration,
+  ]);
+
+  function isCurrentScope(expected: HumanDecisionSubmissionScope): boolean {
+    return (
+      mounted.current &&
+      activeRunId.current === runId &&
+      sameHumanDecisionScope(activeScope.current, expected)
+    );
+  }
+
+  function isCurrentAuthority(expected: HumanDecisionSubmissionScope): boolean {
+    return (
+      isCurrentScope(expected) &&
+      canCreateHumanDecision &&
+      expected.authorized &&
+      activeScope.current.authorized
+    );
+  }
+
+  function assertCurrentScope(expected: HumanDecisionSubmissionScope) {
+    if (!isCurrentScope(expected)) {
+      throw new TypeError("human_decision_submission_scope_changed");
     }
   }
 
-  const recoveryCanBeChecked =
-    createDecision.recoveryPosture !== null ||
-    submissionResult?.kind === "recovery_pending" ||
-    submissionResult?.kind === "recovery_not_established" ||
-    recoveryErrorCode !== null;
+  function assertCurrentAuthority(expected: HumanDecisionSubmissionScope) {
+    assertCurrentScope(expected);
+    if (!isCurrentAuthority(expected)) {
+      throw new TypeError("human_decision_submission_not_authorized");
+    }
+  }
+
+  function surfacedErrorCode(error: unknown): string {
+    return error &&
+      typeof error === "object" &&
+      "code" in error &&
+      typeof error.code === "string"
+      ? error.code
+      : "human_decision_recovery_unavailable";
+  }
+
+  async function checkSavedSubmission() {
+    if (!createDecision.canRecoverPending) return;
+    const expectedScope = activeScope.current;
+    if (!isCurrentAuthority(expectedScope)) return;
+    setRecoveryChecking(true);
+    try {
+      const result = await createDecision.recoverPending();
+      if (!isCurrentAuthority(expectedScope)) return;
+      if (
+        (result.kind === "created" ||
+          result.kind === "recovered_committed" ||
+          result.kind === "recovered_expired") &&
+        result.receipt.run_id !== runId
+      ) {
+        throw new TypeError("DS15-SAME-CASE-MISMATCH");
+      }
+      setSubmissionResult(result);
+      setRecoveryErrorCode(null);
+      gateQuery.clear();
+      if (
+        result.kind !== "recovery_pending" &&
+        result.kind !== "recovery_not_established"
+      ) {
+        createDecision.resolvePending();
+      }
+    } catch (error) {
+      if (isCurrentAuthority(expectedScope)) {
+        setRecoveryErrorCode(surfacedErrorCode(error));
+      }
+    } finally {
+      if (isCurrentScope(expectedScope)) setRecoveryChecking(false);
+    }
+  }
+
+  const recoveryPosture = createDecision.recoveryPosture;
+  const recoveryCanBeChecked = createDecision.canRecoverPending;
   const submissionStatusKey = recoveryErrorCode
     ? "recoveryUnavailable"
     : submissionResult?.kind === "created"
@@ -435,7 +546,13 @@ function HumanDecisionWorkspace({
             ? "recoveryNotEstablished"
             : submissionResult?.kind === "recovered_expired"
               ? "recoveredExpired"
-              : null;
+              : recoveryPosture?.kind === "recovery_pending"
+                ? "recoveryPending"
+                : recoveryPosture?.kind === "recovery_not_established"
+                  ? "recoveryNotEstablished"
+                  : recoveryPosture?.kind === "recovery_unavailable"
+                    ? "recoveryUnavailable"
+                    : null;
   return (
     <div className="space-y-4" data-testid="human-decision-workspace">
       {submissionStatusKey ? (
@@ -446,16 +563,24 @@ function HumanDecisionWorkspace({
         >
           <p>
             {t(
-              `pages.runs.report.humanDecision.submission.${submissionStatusKey}`,
+              "pages.runs.report.humanDecision.submission." +
+                submissionStatusKey,
             )}
           </p>
           {submissionResult?.kind === "recovery_pending" ? (
             <code>{submissionResult.recovery.reservation_id}</code>
+          ) : recoveryPosture?.kind === "recovery_pending" ? (
+            <code>{recoveryPosture.recovery.reservation_id}</code>
           ) : null}
           {submissionResult?.kind === "recovery_not_established" ? (
             <code>{submissionResult.recovery.reason_code}</code>
+          ) : recoveryPosture?.kind === "recovery_not_established" ? (
+            <code>{recoveryPosture.recovery.reason_code}</code>
           ) : null}
           {recoveryErrorCode ? <code>{recoveryErrorCode}</code> : null}
+          {recoveryPosture?.kind === "recovery_unavailable" ? (
+            <code>{recoveryPosture.code}</code>
+          ) : null}
           {recoveryCanBeChecked ? (
             <Button
               disabled={recoveryChecking}
@@ -478,7 +603,7 @@ function HumanDecisionWorkspace({
           variant="ghost"
           onClick={() =>
             exportCapturedResponseBytes(
-              `policyos-run-${runId}-human-decision.json`,
+              "policyos-run-" + runId + "-human-decision.json",
               capturedGate.rawPacketBytes,
               "application/json",
             )
@@ -500,9 +625,16 @@ function HumanDecisionWorkspace({
       ) : null}
       {capturedGate ? (
         <HumanDecisionGate
-          canMutate={canCreateHumanDecision}
+          canMutate={
+            canCreateHumanDecision &&
+            createDecision.scope.authorized &&
+            !createDecision.isPending &&
+            !createDecision.hasUnresolvedSubmission
+          }
           captured={capturedGate}
           onOpenEvidence={async (artifactDigest) => {
+            const expectedScope = activeScope.current;
+            assertCurrentScope(expectedScope);
             const current = gateQuery.data?.packet;
             const continuation = current?.continuation;
             const exposureSessionRef = current?.exposure.exposure_session_ref;
@@ -514,14 +646,21 @@ function HumanDecisionWorkspace({
               artifactDigest,
               exposureSessionRef,
             );
+            assertCurrentScope(expectedScope);
             exportCapturedResponseBytes(
-              `policyos-run-${runId}-evidence-${artifactDigest.replace(":", "-")}`,
+              "policyos-run-" +
+                runId +
+                "-evidence-" +
+                artifactDigest.replace(":", "-"),
               evidence.bytes,
               evidence.mediaType,
             );
             await gateQuery.revalidate(continuation);
+            assertCurrentScope(expectedScope);
           }}
           onSubmit={async (input) => {
+            const expectedScope = activeScope.current;
+            assertCurrentAuthority(expectedScope);
             const continuation = gateQuery.data?.packet.continuation;
             if (!continuation) {
               throw new TypeError(
@@ -529,28 +668,54 @@ function HumanDecisionWorkspace({
               );
             }
             const fresh = await gateQuery.revalidate(continuation);
+            assertCurrentAuthority(expectedScope);
+            if (
+              fresh.packet.run_id !== runId ||
+              !fresh.packet.continuation ||
+              JSON.stringify(fresh.packet.continuation) !==
+                JSON.stringify(continuation)
+            ) {
+              throw new TypeError("DS15-SAME-CASE-MISMATCH");
+            }
             const exposureSessionRef =
               fresh.packet.exposure.exposure_session_ref;
             if (!exposureSessionRef) {
               throw new TypeError("DS9-EXPOSURE-SESSION-MISSING");
             }
-            const body = buildHumanDecisionMutation(fresh.packet, input);
-            try {
-              const result = await createDecision.mutateAsync({
-                body,
-                exposureSessionRef,
-                runId,
-              });
-              setSubmissionResult(result);
-              setRecoveryErrorCode(null);
-              gateQuery.clear();
-            } catch (error) {
-              if (error instanceof HumanDecisionRecoveryAttemptError) {
-                setRecoveryErrorCode(error.code);
-                gateQuery.clear();
-                return;
-              }
-              throw error;
+            const body = freezeHumanDecisionSubmissionContext(
+              buildHumanDecisionMutation(fresh.packet, input),
+            );
+            const context = freezeHumanDecisionSubmissionContext({
+              body,
+              continuation,
+              exposureSessionRef,
+              input,
+              runId,
+              scope: expectedScope,
+            });
+            const result = await createDecision.mutateAsync({
+              body,
+              context,
+              exposureSessionRef,
+              runId,
+            });
+            assertCurrentAuthority(expectedScope);
+            if (
+              (result.kind === "created" ||
+                result.kind === "recovered_committed" ||
+                result.kind === "recovered_expired") &&
+              result.receipt.run_id !== runId
+            ) {
+              throw new TypeError("DS15-SAME-CASE-MISMATCH");
+            }
+            setSubmissionResult(result);
+            setRecoveryErrorCode(null);
+            gateQuery.clear();
+            if (
+              result.kind !== "recovery_pending" &&
+              result.kind !== "recovery_not_established"
+            ) {
+              createDecision.resolvePending();
             }
           }}
         />
@@ -561,9 +726,11 @@ function HumanDecisionWorkspace({
 
 function AuthorizedCaseWorkspace({
   canCreateHumanDecision,
+  createDecision,
   runId,
 }: {
   canCreateHumanDecision: boolean;
+  createDecision: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
   runId: string;
 }) {
   const { t } = useI18n();
@@ -662,12 +829,14 @@ function AuthorizedCaseWorkspace({
         {acquisitionRoute ? (
           <AcquisitionApprovalFlow
             canMutate={canCreateHumanDecision}
+            createDecision={createDecision}
             key={acquisitionRoute.run_id}
             route={acquisitionRoute}
           />
         ) : (
           <HumanDecisionWorkspace
             canCreateHumanDecision={canCreateHumanDecision}
+            createDecision={createDecision}
             key={runId}
             runId={runId}
           />
@@ -686,6 +855,77 @@ export default function CaseWorkspacePage() {
   const { t } = useI18n();
   const { runId } = useParams();
   const authzDecision = useAuthzDecision();
+  const authz = useMaybeAuthz();
+  const credentialGeneration = useSyncExternalStore(
+    subscribeAuthSession,
+    readAuthSessionCredentialGeneration,
+    readAuthSessionCredentialGeneration,
+  );
+  const identity = authz?.user;
+  const hasVerifiedIdentity =
+    authz?.status === "ready" &&
+    authz.sessionGeneration !== null &&
+    identity?.principal_type === "user" &&
+    Boolean(identity.user_id.trim()) &&
+    Boolean(identity.tenant_id.trim()) &&
+    Boolean(identity.auth_session_revision);
+  const actorKey =
+    hasVerifiedIdentity && identity
+      ? JSON.stringify([
+          identity.tenant_id,
+          identity.user_id,
+          identity.cell_id ?? null,
+        ])
+      : "unverified";
+  const canReview =
+    authzDecision.kind === "verified" && authzDecision.can("runs.review");
+  const canCreate =
+    authzDecision.kind === "verified" &&
+    authzDecision.can("runs.human_decisions.create");
+  const scopeFingerprint = JSON.stringify([
+    runId ?? null,
+    actorKey,
+    identity?.auth_session_revision ?? null,
+    authz?.sessionGeneration ?? null,
+    authz?.status ?? null,
+    credentialGeneration,
+    [...(authz?.permissions ?? [])].sort(),
+    authzDecision.kind,
+    canReview,
+    canCreate,
+  ]);
+  const [authorityVersion, setAuthorityVersion] = useState({
+    fingerprint: scopeFingerprint,
+    generation: 1,
+  });
+  if (authorityVersion.fingerprint !== scopeFingerprint) {
+    setAuthorityVersion((current) => ({
+      fingerprint: scopeFingerprint,
+      generation: current.generation + 1,
+    }));
+  }
+  const authorizationGeneration =
+    authorityVersion.fingerprint === scopeFingerprint
+      ? authorityVersion.generation
+      : authorityVersion.generation + 1;
+  const submissionScope = useMemo<HumanDecisionSubmissionScope>(
+    () => ({
+      actorKey,
+      authorizationGeneration,
+      authorized: Boolean(hasVerifiedIdentity && canReview && canCreate),
+    }),
+    [
+      actorKey,
+      authorizationGeneration,
+      canCreate,
+      canReview,
+      hasVerifiedIdentity,
+    ],
+  );
+  const createDecision = useCreateHumanDecision<HumanDecisionRecoveryContext>(
+    runId ?? "",
+    submissionScope,
+  );
 
   if (!runId) {
     return (
@@ -722,7 +962,10 @@ export default function CaseWorkspacePage() {
   }
   return (
     <AuthorizedCaseWorkspace
-      canCreateHumanDecision={authzDecision.can("runs.human_decisions.create")}
+      canCreateHumanDecision={
+        hasVerifiedIdentity && authzDecision.can("runs.human_decisions.create")
+      }
+      createDecision={createDecision}
       runId={runId}
     />
   );

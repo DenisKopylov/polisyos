@@ -29,7 +29,10 @@ import {
   humanDecisionReviewEffectivenessSchema,
   humanDecisionReplaySelectorSchema,
 } from "@/api/validators";
-import { authAwareRuntimeFetch } from "@/app/auth/authSession";
+import {
+  AuthSessionChangedError,
+  authAwareRuntimeFetch,
+} from "@/app/auth/authSession";
 import { API_BASE_URL } from "@/shared/lib/constants";
 
 export type { HumanDecisionCreateReceipt };
@@ -56,11 +59,36 @@ export type IntegrityCheckedHumanDecisionEvidence = Readonly<{
 
 type GateQuery =
   paths["/api/v1/runs/{run_id}/human-decision-gate"]["get"]["parameters"]["query"];
-type HumanDecisionCreateInput = Readonly<{
+export type HumanDecisionSubmissionScope = Readonly<{
+  actorKey: string;
+  authorizationGeneration: number;
+  authorized: boolean;
+}>;
+
+type HumanDecisionCreateRequest = Readonly<{
   body: HumanDecisionMutationRequest;
   exposureSessionRef: string;
   runId: string;
 }>;
+
+export type HumanDecisionCreateInput<TContext = undefined> =
+  HumanDecisionCreateRequest &
+    Readonly<{
+      context?: TContext;
+    }>;
+
+type PendingHumanDecisionSubmission<TContext> = Readonly<{
+  context: TContext | undefined;
+  request: HumanDecisionCreateRequest;
+  scope: HumanDecisionSubmissionScope;
+}>;
+
+const DEFAULT_HUMAN_DECISION_SCOPE: HumanDecisionSubmissionScope =
+  Object.freeze({
+    actorKey: "unscoped-runtime-test",
+    authorizationGeneration: 0,
+    authorized: true,
+  });
 type HumanDecisionRecoveryResponse =
   paths["/api/v1/runs/{run_id}/human-decisions/recovery"]["post"]["responses"][200]["content"]["application/json"];
 type HumanDecisionRecoveryCommitted = Extract<
@@ -408,6 +436,7 @@ export function useHumanDecisionGate(
   runId: string,
   rawSearch: string,
   enabled = true,
+  authorityScopeKey = "unscoped",
 ) {
   const queryClient = useQueryClient();
   const initialSelector = useMemo(
@@ -415,10 +444,20 @@ export function useHumanDecisionGate(
     [rawSearch],
   );
   const [consumed, setConsumed] = useState(false);
-  const [latest, setLatest] =
-    useState<CapturedHumanDecisionGateResponse | null>(null);
+  const [latest, setLatest] = useState<{
+    requestScopeKey: string;
+    response: CapturedHumanDecisionGateResponse;
+  } | null>(null);
   const [online, setOnline] = useState(() => onlineManager.isOnline());
   const key = selectorKey(initialSelector);
+  const requestScopeKey = JSON.stringify([runId, key, authorityScopeKey]);
+  const activeRequestScopeKey = useRef(requestScopeKey);
+  useLayoutEffect(() => {
+    activeRequestScopeKey.current = requestScopeKey;
+  }, [requestScopeKey]);
+  const revalidationGeneration = useRef(0);
+  const mounted = useRef(false);
+  const querySelectorKey = JSON.stringify([key, authorityScopeKey]);
   const query = useGovernedQuery(
     governedQueryOptions(
       {
@@ -429,21 +468,46 @@ export function useHumanDecisionGate(
           }
           return fetchHumanDecisionGate(runId, initialSelector);
         },
-        queryKey: queryKeys.humanDecisionGate(runId, key),
+        queryKey: queryKeys.humanDecisionGate(runId, querySelectorKey),
       },
       humanDecisionGateCachePolicy(),
     ),
   );
 
   useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      revalidationGeneration.current += 1;
+    };
+  }, []);
+  const previousRequest = useRef({ querySelectorKey, runId });
+  useEffect(() => {
+    const previous = previousRequest.current;
+    if (
+      previous.runId === runId &&
+      previous.querySelectorKey === querySelectorKey
+    ) {
+      return;
+    }
+    previousRequest.current = { querySelectorKey, runId };
+    revalidationGeneration.current += 1;
     setConsumed(false);
     setLatest(null);
-  }, [key, runId]);
+    queryClient.removeQueries({
+      exact: true,
+      queryKey: queryKeys.humanDecisionGate(
+        previous.runId,
+        previous.querySelectorKey,
+      ),
+    });
+  }, [queryClient, querySelectorKey, requestScopeKey, runId]);
   useEffect(
     () =>
       onlineManager.subscribe((nextOnline) => {
         setOnline(nextOnline);
         if (!nextOnline) {
+          revalidationGeneration.current += 1;
           setLatest(null);
           queryClient.removeQueries({
             queryKey: ["runtime", "run", runId, "human-decision-gate"],
@@ -462,16 +526,30 @@ export function useHumanDecisionGate(
           "An online gate replay is required",
         );
       }
+      const capturedScopeKey = requestScopeKey;
+      const capturedGeneration = ++revalidationGeneration.current;
       const next = await fetchHumanDecisionGate(
         runId,
         replayGateSelector(selector),
       );
-      setLatest(next);
+      if (
+        !mounted.current ||
+        activeRequestScopeKey.current !== capturedScopeKey ||
+        revalidationGeneration.current !== capturedGeneration
+      ) {
+        throw humanDecisionRequestError(
+          "human_decision_gate_scope_changed",
+          "The gate changed while the current review was being revalidated",
+          409,
+        );
+      }
+      setLatest({ requestScopeKey: capturedScopeKey, response: next });
       return next;
     },
-    [runId],
+    [requestScopeKey, runId],
   );
   const clear = useCallback(() => {
+    revalidationGeneration.current += 1;
     setConsumed(true);
     setLatest(null);
     queryClient.removeQueries({
@@ -479,9 +557,15 @@ export function useHumanDecisionGate(
     });
   }, [queryClient, runId]);
 
+  const selectedLatest =
+    latest?.requestScopeKey === requestScopeKey ? latest.response : null;
   return {
     ...query,
-    data: consumed || !online ? undefined : (latest ?? query.data),
+    data:
+      consumed || !online
+        ? undefined
+        : (selectedLatest ??
+          (query.isPlaceholderData ? undefined : query.data)),
     clear,
     hasSelector: initialSelector !== null,
     revalidate,
@@ -489,8 +573,8 @@ export function useHumanDecisionGate(
 }
 
 function exactHumanDecisionInput(
-  input: HumanDecisionCreateInput,
-): HumanDecisionCreateInput {
+  input: HumanDecisionCreateRequest,
+): HumanDecisionCreateRequest {
   return Object.freeze({
     body: Object.freeze({ ...input.body }),
     exposureSessionRef: input.exposureSessionRef,
@@ -506,9 +590,23 @@ function isCustodyNonreceipt(error: unknown): error is RuntimeApiRequestError {
   );
 }
 
+function isConfirmedCreateRefusal(error: unknown): boolean {
+  return (
+    error instanceof RuntimeApiRequestError &&
+    error.status >= 400 &&
+    error.status < 500
+  );
+}
+
+function isIndeterminateCreateOutcome(error: unknown): boolean {
+  // Only an explicit 4xx response confirms refusal; all other post-send failures
+  // must reconcile custody before the user can submit again.
+  return isCustodyNonreceipt(error) || !isConfirmedCreateRefusal(error);
+}
+
 function recoveredReceiptMatchesInput(
   recovery: HumanDecisionRecoveryCommitted,
-  input: HumanDecisionCreateInput,
+  input: HumanDecisionCreateRequest,
 ): boolean {
   const selectedRef = coreArtifactRefSchema.safeParse(recovery.record_ref);
   return (
@@ -635,7 +733,7 @@ function hasExactRecoveryShape(
 }
 
 async function readRecoveredHumanDecisionRecord(
-  input: HumanDecisionCreateInput,
+  input: HumanDecisionCreateRequest,
   recovery: HumanDecisionRecoveryCommitted,
 ): Promise<HumanDecisionCreateReceipt> {
   // The authenticated server reader verifies the selected CAS blob and signature.
@@ -710,7 +808,7 @@ async function readRecoveredHumanDecisionRecord(
 }
 
 async function recoverHumanDecisionSubmission(
-  input: HumanDecisionCreateInput,
+  input: HumanDecisionCreateRequest,
 ): Promise<HumanDecisionSubmissionResult> {
   let recovery: HumanDecisionRecoveryResponse;
   try {
@@ -861,7 +959,7 @@ function recoveryAttemptError(
 }
 
 export async function createHumanDecision(
-  input: HumanDecisionCreateInput,
+  input: HumanDecisionCreateRequest,
 ): Promise<HumanDecisionSubmissionResult> {
   if (!onlineManager.isOnline()) {
     throw humanDecisionRequestError(
@@ -899,7 +997,7 @@ export async function createHumanDecision(
     }
     return { kind: "created", receipt };
   } catch (error) {
-    if (!isCustodyNonreceipt(error)) {
+    if (!isIndeterminateCreateOutcome(error)) {
       throw error;
     }
     try {
@@ -910,21 +1008,140 @@ export async function createHumanDecision(
   }
 }
 
-export function useCreateHumanDecision(runId: string) {
+function exactHumanDecisionScope(
+  scope: HumanDecisionSubmissionScope,
+): HumanDecisionSubmissionScope {
+  return Object.freeze({
+    actorKey: scope.actorKey,
+    authorizationGeneration: scope.authorizationGeneration,
+    authorized: scope.authorized,
+  });
+}
+
+function sameHumanDecisionActor(
+  left: HumanDecisionSubmissionScope,
+  right: HumanDecisionSubmissionScope,
+): boolean {
+  return left.actorKey === right.actorKey;
+}
+
+function sameHumanDecisionAuthorization(
+  left: HumanDecisionSubmissionScope,
+  right: HumanDecisionSubmissionScope,
+): boolean {
+  return (
+    sameHumanDecisionActor(left, right) &&
+    left.authorizationGeneration === right.authorizationGeneration &&
+    left.authorized === right.authorized
+  );
+}
+
+function freezeImmutableSubmissionValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return Object.freeze(value.map(freezeImmutableSubmissionValue));
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value).map(([key, child]) => [
+      key,
+      freezeImmutableSubmissionValue(child),
+    ]);
+    return Object.freeze(Object.fromEntries(entries));
+  }
+  return value;
+}
+
+/** Capture an immutable copy of the exact UI continuation for recovery. */
+export function freezeHumanDecisionSubmissionContext<TContext>(
+  context: TContext,
+): TContext {
+  return freezeImmutableSubmissionValue(context) as TContext;
+}
+
+function immutableSubmissionContext<TContext>(
+  context: TContext | undefined,
+): TContext | undefined {
+  return context === undefined
+    ? undefined
+    : freezeHumanDecisionSubmissionContext(context);
+}
+
+export function humanDecisionSubmissionScopeKey(
+  scope: HumanDecisionSubmissionScope,
+): string {
+  return JSON.stringify([
+    scope.actorKey,
+    scope.authorizationGeneration,
+    scope.authorized,
+  ]);
+}
+
+function humanDecisionScopeChangedError() {
+  return humanDecisionRequestError(
+    "human_decision_submission_scope_changed",
+    "The authenticated authority changed while this submission was unresolved",
+    409,
+  );
+}
+
+export function useCreateHumanDecision<TContext = undefined>(
+  runId: string,
+  scope: HumanDecisionSubmissionScope = DEFAULT_HUMAN_DECISION_SCOPE,
+) {
   const queryClient = useQueryClient();
-  const pendingInput = useRef<HumanDecisionCreateInput | null>(null);
+  const pendingSubmission =
+    useRef<PendingHumanDecisionSubmission<TContext> | null>(null);
+  const [pendingSubmissionState, setPendingSubmissionState] =
+    useState<PendingHumanDecisionSubmission<TContext> | null>(null);
   const activeRunId = useRef(runId);
+  const activeScope = useRef(scope);
+  const mounted = useRef(false);
+  const setPendingSubmission = useCallback(
+    (submission: PendingHumanDecisionSubmission<TContext> | null) => {
+      pendingSubmission.current = submission;
+      if (mounted.current) {
+        setPendingSubmissionState(submission);
+      }
+    },
+    [],
+  );
+  const createInFlightRun = useRef<string | null>(null);
+  const [createInFlightRunId, setCreateInFlightRunId] = useState<string | null>(
+    null,
+  );
+  const recoveryInFlightRun = useRef<string | null>(null);
+  const [recoveryInFlightRunId, setRecoveryInFlightRunId] = useState<
+    string | null
+  >(null);
   const [recoveryPosture, setRecoveryPosture] =
     useState<HumanDecisionRecoveryPosture | null>(null);
 
   useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
     activeRunId.current = runId;
-    pendingInput.current = null;
+    activeScope.current = scope;
+  }, [runId, scope]);
+
+  useLayoutEffect(() => {
+    setPendingSubmission(null);
+    if (createInFlightRun.current !== runId) {
+      createInFlightRun.current = null;
+    }
+    setCreateInFlightRunId((current) => (current === runId ? current : null));
+    if (recoveryInFlightRun.current !== runId) {
+      recoveryInFlightRun.current = null;
+    }
+    setRecoveryInFlightRunId((current) => (current === runId ? current : null));
     setRecoveryPosture(null);
-  }, [runId]);
+  }, [runId, setPendingSubmission]);
 
   const mutation = useMutation({
-    mutationFn: async (input: HumanDecisionCreateInput) => {
+    mutationFn: async (input: HumanDecisionCreateInput<TContext>) => {
       if (input.runId !== runId) {
         throw humanDecisionRequestError(
           "human_decision_submission_run_mismatch",
@@ -932,56 +1149,130 @@ export function useCreateHumanDecision(runId: string) {
           409,
         );
       }
-      if (pendingInput.current && pendingInput.current.runId !== runId) {
-        pendingInput.current = null;
-        setRecoveryPosture(null);
+      if (!scope.authorized) {
+        throw humanDecisionRequestError(
+          "human_decision_submission_not_authorized",
+          "A verified current authorization is required",
+          403,
+        );
       }
-      if (pendingInput.current !== null) {
+      if (
+        pendingSubmission.current &&
+        pendingSubmission.current.request.runId !== runId
+      ) {
+        setPendingSubmission(null);
+        if (mounted.current) setRecoveryPosture(null);
+      }
+      if (pendingSubmission.current !== null) {
         throw humanDecisionRequestError(
           "human_decision_recovery_pending",
           "Resolve the saved human-decision submission before starting another",
           409,
         );
       }
-      const savedInput = exactHumanDecisionInput(input);
+      const request = exactHumanDecisionInput(input);
+      const saved: PendingHumanDecisionSubmission<TContext> = Object.freeze({
+        context: immutableSubmissionContext(input.context),
+        request,
+        scope: exactHumanDecisionScope(scope),
+      });
+      setPendingSubmission(saved);
+      createInFlightRun.current = runId;
+      setCreateInFlightRunId(runId);
       try {
-        const result = await createHumanDecision(savedInput);
-        if (activeRunId.current !== runId) {
+        const result = await createHumanDecision(request);
+        if (!mounted.current || activeRunId.current !== runId) {
           throw humanDecisionRequestError(
             "human_decision_submission_run_mismatch",
             "The route changed before the saved submission was resolved",
             409,
           );
         }
+        if (!sameHumanDecisionAuthorization(activeScope.current, saved.scope)) {
+          setPendingSubmission(saved);
+          setRecoveryPosture({
+            code: "human_decision_recovery_scope_changed",
+            kind: "recovery_unavailable",
+          });
+          throw humanDecisionScopeChangedError();
+        }
         if (
           result.kind === "recovery_pending" ||
           result.kind === "recovery_not_established"
         ) {
-          pendingInput.current = savedInput;
+          setPendingSubmission(saved);
           setRecoveryPosture(result);
         } else {
-          pendingInput.current = null;
-          setRecoveryPosture(null);
-        }
-        return result;
-      } catch (error) {
-        if (
-          activeRunId.current === runId &&
-          error instanceof HumanDecisionRecoveryAttemptError
-        ) {
-          pendingInput.current = savedInput;
+          setPendingSubmission(saved);
           setRecoveryPosture({
-            code: error.code,
+            code: "human_decision_receipt_handling_pending",
             kind: "recovery_unavailable",
           });
         }
+        return result;
+      } catch (error) {
+        const scopeChanged =
+          error instanceof RuntimeApiRequestError &&
+          error.code === "human_decision_submission_scope_changed";
+        const unresolved =
+          error instanceof HumanDecisionRecoveryAttemptError ||
+          error instanceof AuthSessionChangedError ||
+          scopeChanged;
+        if (
+          mounted.current &&
+          activeRunId.current === runId &&
+          Object.is(pendingSubmission.current, saved)
+        ) {
+          if (!unresolved) {
+            setPendingSubmission(null);
+            setRecoveryPosture(null);
+          } else if (sameHumanDecisionActor(activeScope.current, saved.scope)) {
+            const recoveryError = recoveryAttemptError(error);
+            setRecoveryPosture({
+              code:
+                scopeChanged ||
+                !sameHumanDecisionAuthorization(
+                  activeScope.current,
+                  saved.scope,
+                )
+                  ? "human_decision_recovery_scope_changed"
+                  : recoveryError.code,
+              kind: "recovery_unavailable",
+            });
+          }
+        }
         throw error;
+      } finally {
+        if (createInFlightRun.current === runId) {
+          createInFlightRun.current = null;
+          if (mounted.current) {
+            setCreateInFlightRunId((current) =>
+              current === runId ? null : current,
+            );
+          }
+        }
       }
     },
     mutationKey: ["runtime", "run", runId, "human-decision-create"],
     networkMode: "always",
-    onSuccess: async (result) => {
-      if (activeRunId.current !== runId) return;
+    onSuccess: async (result, input) => {
+      if (!mounted.current || activeRunId.current !== runId) return;
+      if (!sameHumanDecisionAuthorization(activeScope.current, scope)) {
+        if (pendingSubmission.current === null) {
+          setPendingSubmission(
+            Object.freeze({
+              context: immutableSubmissionContext(input.context),
+              request: exactHumanDecisionInput(input),
+              scope: exactHumanDecisionScope(scope),
+            }),
+          );
+        }
+        setRecoveryPosture({
+          code: "human_decision_recovery_scope_changed",
+          kind: "recovery_unavailable",
+        });
+        return;
+      }
       if (
         result.kind === "recovery_pending" ||
         result.kind === "recovery_not_established"
@@ -998,23 +1289,34 @@ export function useCreateHumanDecision(runId: string) {
   });
 
   const recoverPending = useCallback(async () => {
-    if (activeRunId.current !== runId) {
+    if (!mounted.current || activeRunId.current !== runId) {
       throw humanDecisionRequestError(
         "human_decision_recovery_run_mismatch",
         "The route changed before the saved submission was resolved",
         409,
       );
     }
-    const savedInput = pendingInput.current;
-    if (!savedInput) {
+    if (
+      mutation.isPending ||
+      createInFlightRun.current === runId ||
+      recoveryInFlightRun.current === runId
+    ) {
+      throw humanDecisionRequestError(
+        "human_decision_recovery_already_in_flight",
+        "The saved submission is already being resolved",
+        409,
+      );
+    }
+    const saved = pendingSubmission.current;
+    if (!saved) {
       throw humanDecisionRequestError(
         "human_decision_recovery_not_pending",
         "There is no unresolved human-decision submission to recover",
         409,
       );
     }
-    if (savedInput.runId !== runId) {
-      pendingInput.current = null;
+    if (saved.request.runId !== runId) {
+      setPendingSubmission(null);
       setRecoveryPosture(null);
       throw humanDecisionRequestError(
         "human_decision_recovery_run_mismatch",
@@ -1022,14 +1324,29 @@ export function useCreateHumanDecision(runId: string) {
         409,
       );
     }
+    if (!scope.authorized || !sameHumanDecisionActor(saved.scope, scope)) {
+      throw humanDecisionScopeChangedError();
+    }
+    const recoveryScope = exactHumanDecisionScope(scope);
+    setPendingSubmission(
+      Object.freeze({
+        ...saved,
+        scope: recoveryScope,
+      }),
+    );
+    recoveryInFlightRun.current = runId;
+    setRecoveryInFlightRunId(runId);
     try {
-      const result = await recoverHumanDecisionSubmission(savedInput);
-      if (activeRunId.current !== runId) {
+      const result = await recoverHumanDecisionSubmission(saved.request);
+      if (!mounted.current || activeRunId.current !== runId) {
         throw humanDecisionRequestError(
           "human_decision_recovery_run_mismatch",
           "The route changed before the saved submission was resolved",
           409,
         );
+      }
+      if (!sameHumanDecisionAuthorization(activeScope.current, recoveryScope)) {
+        throw humanDecisionScopeChangedError();
       }
       if (
         result.kind === "recovery_pending" ||
@@ -1038,8 +1355,16 @@ export function useCreateHumanDecision(runId: string) {
         setRecoveryPosture(result);
         return result;
       }
-      pendingInput.current = null;
-      setRecoveryPosture(null);
+      setPendingSubmission(
+        Object.freeze({
+          ...saved,
+          scope: recoveryScope,
+        }),
+      );
+      setRecoveryPosture({
+        code: "human_decision_receipt_handling_pending",
+        kind: "recovery_unavailable",
+      });
       await queryClient.invalidateQueries({
         queryKey: queryKeys.humanDecisionReviewEffectiveness(runId),
       });
@@ -1048,20 +1373,84 @@ export function useCreateHumanDecision(runId: string) {
       });
       return result;
     } catch (error) {
-      if (activeRunId.current !== runId) throw error;
-      const recoveryError = recoveryAttemptError(error);
-      setRecoveryPosture({
-        code: recoveryError.code,
-        kind: "recovery_unavailable",
-      });
-      throw recoveryError;
+      if (
+        mounted.current &&
+        activeRunId.current === runId &&
+        sameHumanDecisionAuthorization(activeScope.current, recoveryScope)
+      ) {
+        const recoveryError = recoveryAttemptError(error);
+        setRecoveryPosture({
+          code: recoveryError.code,
+          kind: "recovery_unavailable",
+        });
+      }
+      throw error;
+    } finally {
+      if (recoveryInFlightRun.current === runId) {
+        recoveryInFlightRun.current = null;
+        if (mounted.current) {
+          setRecoveryInFlightRunId((current) =>
+            current === runId ? null : current,
+          );
+        }
+      }
     }
-  }, [queryClient, runId]);
+  }, [mutation.isPending, queryClient, runId, scope, setPendingSubmission]);
+
+  const resolvePending = useCallback(() => {
+    const savedSubmission = pendingSubmission.current;
+    if (
+      !savedSubmission ||
+      !mounted.current ||
+      activeRunId.current !== runId ||
+      mutation.isPending ||
+      createInFlightRun.current === runId ||
+      recoveryInFlightRun.current === runId ||
+      !sameHumanDecisionAuthorization(
+        activeScope.current,
+        savedSubmission.scope,
+      )
+    ) {
+      throw humanDecisionScopeChangedError();
+    }
+    setPendingSubmission(null);
+    setRecoveryPosture(null);
+  }, [runId, scope, setPendingSubmission]);
+
+  const saved = pendingSubmissionState;
+  const savedForRun = saved?.request.runId === runId ? saved : null;
+  const sameActor =
+    savedForRun !== null && sameHumanDecisionActor(savedForRun.scope, scope);
+  const sameAuthorization =
+    savedForRun !== null &&
+    sameHumanDecisionAuthorization(savedForRun.scope, scope);
+  // Keep the run blocked across an actor change, without showing the prior receipt.
+  const visibleRecoveryPosture = savedForRun
+    ? !sameAuthorization
+      ? {
+          code: "human_decision_recovery_scope_changed",
+          kind: "recovery_unavailable" as const,
+        }
+      : recoveryPosture
+    : null;
 
   return {
     ...mutation,
+    canRecoverPending:
+      Boolean(savedForRun) &&
+      sameActor &&
+      scope.authorized &&
+      !mutation.isPending &&
+      createInFlightRunId !== runId &&
+      recoveryInFlightRunId !== runId,
+    hasUnresolvedSubmission: Boolean(savedForRun),
+    isPending: mutation.isPending || createInFlightRunId === runId,
+    pendingContext:
+      savedForRun && sameActor ? (savedForRun.context ?? null) : null,
     recoverPending,
-    recoveryPosture,
+    recoveryPosture: visibleRecoveryPosture,
+    resolvePending,
+    scope,
   };
 }
 
@@ -1106,3 +1495,17 @@ export function useHumanDecisionReviewEffectiveness(
     ),
   );
 }
+
+export type HumanDecisionCreateController<TContext> = Readonly<{
+  canRecoverPending: boolean;
+  hasUnresolvedSubmission: boolean;
+  isPending: boolean;
+  mutateAsync: (
+    input: HumanDecisionCreateInput<TContext>,
+  ) => Promise<HumanDecisionSubmissionResult>;
+  pendingContext: TContext | null;
+  recoverPending: () => Promise<HumanDecisionSubmissionResult>;
+  recoveryPosture: HumanDecisionRecoveryPosture | null;
+  resolvePending: () => void;
+  scope: HumanDecisionSubmissionScope;
+}>;

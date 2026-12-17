@@ -71,6 +71,17 @@ vi.mock("@/features/runs/api/useAcquisitionRoutes", () => ({
 
 vi.mock("@/features/runs/api/useHumanDecisions", () => ({
   fetchHumanDecisionEvidence: vi.fn(),
+  freezeHumanDecisionSubmissionContext: (context: unknown) => context,
+  humanDecisionSubmissionScopeKey: (scope: {
+    actorKey: string;
+    authorizationGeneration: number;
+    authorized: boolean;
+  }) =>
+    JSON.stringify([
+      scope.actorKey,
+      scope.authorizationGeneration,
+      scope.authorized,
+    ]),
   withoutHumanDecisionOwnedQuery: (search: string) => search,
   useCreateHumanDecision: (...args: unknown[]) =>
     useCreateHumanDecisionMock(...args),
@@ -347,11 +358,19 @@ describe("acquisition decision-root time semantics", () => {
       isError: false,
       isLoading: false,
     });
-    useCreateHumanDecisionMock.mockReturnValue({
-      mutateAsync: vi.fn(),
-      recoverPending: vi.fn(),
-      recoveryPosture: null,
-    });
+    useCreateHumanDecisionMock.mockImplementation(
+      (_runId: string, scope: unknown) => ({
+        canRecoverPending: false,
+        hasUnresolvedSubmission: false,
+        isPending: false,
+        mutateAsync: vi.fn(),
+        pendingContext: null,
+        recoverPending: vi.fn(),
+        recoveryPosture: null,
+        resolvePending: vi.fn(),
+        scope,
+      }),
+    );
     useHumanDecisionGateMock.mockReturnValue({
       clear: vi.fn(),
       data: null,
@@ -449,6 +468,8 @@ describe("acquisition decision-root time semantics", () => {
     expect(useHumanDecisionGateMock).toHaveBeenCalledWith(
       packet.run_id,
       `?${search.toString()}`,
+      true,
+      expect.any(String),
     );
     expectGateTimes("2026-08-29T12:00:00Z");
 

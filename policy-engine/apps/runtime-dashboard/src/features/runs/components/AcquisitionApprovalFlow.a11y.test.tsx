@@ -28,10 +28,34 @@ vi.mock("@/features/runs/api/useHumanDecisions", () => ({
     readonly status = 0;
   },
   fetchHumanDecisionEvidence: vi.fn(),
-  useCreateHumanDecision: () => ({
+  freezeHumanDecisionSubmissionContext: (context: unknown) => context,
+  humanDecisionSubmissionScopeKey: (scope: {
+    actorKey: string;
+    authorizationGeneration: number;
+    authorized: boolean;
+  }) =>
+    JSON.stringify([
+      scope.actorKey,
+      scope.authorizationGeneration,
+      scope.authorized,
+    ]),
+  useCreateHumanDecision: (
+    _runId: string,
+    scope: {
+      actorKey: string;
+      authorizationGeneration: number;
+      authorized: boolean;
+    },
+  ) => ({
+    canRecoverPending: false,
+    hasUnresolvedSubmission: false,
+    isPending: false,
     mutateAsync: vi.fn(),
+    pendingContext: null,
     recoverPending: vi.fn(),
     recoveryPosture: null,
+    resolvePending: vi.fn(),
+    scope,
   }),
   useHumanDecisionGate: (...args: unknown[]) =>
     mocks.useHumanDecisionGate(...args),

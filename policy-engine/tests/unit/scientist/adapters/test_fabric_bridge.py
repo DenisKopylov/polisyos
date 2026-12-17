@@ -15,7 +15,6 @@ from polisyos.core.contracts.fabric import (
     DataSnapshot,
     DataSnapshotRef,
     DataViewRequestRef,
-    EvidenceBundleRef,
     data_snapshot_owner_input_requirements,
 )
 from polisyos.fabric.connectors.base import ConnectionConfig
@@ -23,6 +22,7 @@ from polisyos.fabric.connectors.registry import ConnectorRegistry
 from polisyos.fabric.connectors.sources.sql_query import SQLQueryConnector
 from polisyos.ir.connectors import DataVersion, FetchResult, QualityTier, VersionStrategy
 from polisyos.ir.model_layer.queries import DataViewRequest
+from polisyos.ir.registry.refs import EvidenceBundleRef
 from polisyos.scientist.adapters.fabric_bridge import DefaultFabricPort, ExecutionTierViolation
 from tests._helpers.runtime_http import _build_control_service
 
@@ -177,7 +177,8 @@ def test_default_fabric_port_snapshot_marks_survey_repeated_cross_section(tmp_pa
     assert seen["dataset_id"] == "social_trust"
     assert seen["registry"] is registry
     assert seen["constraints"] == {"page_size": 100}
-    assert snapshot.evidence_ref == evidence_ref
+    assert snapshot.evidence_ref is not None
+    assert snapshot.evidence_ref.model_dump(mode="json") == evidence_ref.model_dump(mode="json")
     evidence_edge = next(edge for edge in manifest.inputs if edge.role == "evidence_ref")
     assert evidence_edge.manifest_profile_sha256 == evidence_ref.manifest_profile_sha256
 
@@ -431,7 +432,7 @@ def test_default_fabric_port_persists_real_sql_dataframe_and_selected_lineage(
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
-    with pytest.raises(DataSnapshotLineageError, match="source_edges_mismatch"):
+    with pytest.raises(DataSnapshotLineageError, match="parent_inputs_mismatch"):
         validate_data_snapshot_owner_lineage(
             store,
             legacy_missing_request_ref,

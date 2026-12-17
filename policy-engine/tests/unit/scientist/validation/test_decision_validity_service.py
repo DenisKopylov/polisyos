@@ -770,9 +770,17 @@ def test_completed_hte_reopens_frozen_target_order_and_original_outcomes(tmp_pat
     )
     first_state = service._state.load_packet(packet_refs[0])
     assert first_state is not None
-    first_transition = first_state.transition_history[0]
+    first_transition = first_state.hte_pending_transitions[event.event_id]
     first_evaluation_ref = first_state.hte_transition_evaluations[event.event_id]
     assert first_evaluation_ref.manifest_profile_sha256 is not None
+    assert first_outcome.status == DecisionValidityStatus.STALE
+    assert first_transition.packet_ref == packet_refs[0]
+    assert first_transition.previous_status == DecisionValidityStatus.ACTIVE
+    assert first_transition.current_status == DecisionValidityStatus.STALE
+    assert first_transition.reason == event.reason
+    assert first_transition.triggered_by_event_id == event.event_id
+    assert first_transition.evaluation_ref == str(first_evaluation_ref.artifact_id)
+    assert first_transition.review_required == first_outcome.review_required
 
     fresh_store = FileSystemCAS(tmp_path)
     fresh = DecisionValidityService(fresh_store)
@@ -810,7 +818,11 @@ def test_completed_hte_reopens_frozen_target_order_and_original_outcomes(tmp_pat
         )
     first_after = fresh._state.load_packet(packet_refs[0])
     assert first_after is not None
-    assert first_after.transition_history[0] == first_transition
+    first_after_hte_transition = next(
+        row for row in first_after.transition_history if row.triggered_by_event_id == event.event_id
+    )
+    assert first_after_hte_transition == first_transition
+    assert first_after.current_status == DecisionValidityStatus.WITHDRAWN
     assert first_after.hte_transition_evaluations[event.event_id] == first_evaluation_ref
     late_state = fresh._state.load_packet(str(late_packet.artifact_id))
     assert late_state is not None

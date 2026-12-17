@@ -106,6 +106,7 @@ def test_audit_assembler_recovers_pending_finalize_journal(
         store=store,
         registry_bundle=bundle_ref,
         run_dir=run_dir,
+        run_id="R_recover_for_audit",
     )
     ctx.add_output(
         store.put_json(
@@ -171,7 +172,12 @@ def test_audit_recovery_preserves_legacy_profileless_terminal_ref(
     runs_dir = tmp_path / "runs"
     bundle_ref = _bootstrap_registry_bundle(store)
     run_dir = runs_dir / "R_legacy_terminal_for_audit"
-    ctx = RunContext.start(store=store, registry_bundle=bundle_ref, run_dir=run_dir)
+    ctx = RunContext.start(
+        store=store,
+        registry_bundle=bundle_ref,
+        run_dir=run_dir,
+        run_id="R_legacy_terminal_for_audit",
+    )
     ctx.add_output(
         store.put_json(
             {"decision": "approve"},
@@ -233,7 +239,12 @@ def test_audit_rejects_unjournaled_terminal_ref_with_foreign_manifest_profile(
     runs_dir = tmp_path / "runs"
     bundle_ref = _bootstrap_registry_bundle(store)
     run_dir = runs_dir / "R_foreign_profile_for_audit"
-    ctx = RunContext.start(store=store, registry_bundle=bundle_ref, run_dir=run_dir)
+    ctx = RunContext.start(
+        store=store,
+        registry_bundle=bundle_ref,
+        run_dir=run_dir,
+        run_id="R_foreign_profile_for_audit",
+    )
     ctx.add_output(
         store.put_json(
             {"decision": "approve"},

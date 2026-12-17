@@ -393,6 +393,55 @@ class TestAsyncWorkflowExecutor:
         node.execute.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_async_executor_routes_typed_result_through_canonical_decoder(self, monkeypatch):
+        import polisyos.scientist.orchestration.engine.async_executor as async_executor_module
+        from polisyos.scientist.orchestration.engine.protocol import OutputAwareNodeOutcome
+
+        state = ExperimentState(run_id="async-canonical-outcome-decode", params={"seed": 17})
+        node = _make_mock_node()
+        registry = MagicMock(spec=NodeRegistry)
+        registry.get.return_value = node
+        invocation = NodeInvocation(alias="producer", node_id="test.node@1.0.0")
+        workflow = WorkflowSpec(
+            workflow_id="async_canonical_outcome_decode",
+            nodes=[invocation],
+        )
+        returned = []
+        decoded_inputs = []
+
+        async def return_output_aware(_node, _ctx, node_state, **_kwargs):
+            outcome = OutputAwareNodeOutcome(
+                status="ok",
+                state=node_state,
+                output_dispositions=(),
+            )
+            returned.append(outcome)
+            return outcome
+
+        original_decode = async_executor_module.decode_node_outcome
+
+        def observe_decode(value):
+            decoded_inputs.append(value)
+            return original_decode(value)
+
+        monkeypatch.setattr(
+            async_executor_module,
+            "execute_with_retry_async",
+            return_output_aware,
+        )
+        monkeypatch.setattr(async_executor_module, "decode_node_outcome", observe_decode)
+
+        outcome, _, _, _ = await AsyncWorkflowExecutor(_make_ctx(), registry)._execute_node(
+            "producer", invocation, state, workflow
+        )
+
+        assert len(returned) == 1
+        assert decoded_inputs == returned
+        assert type(outcome) is OutputAwareNodeOutcome
+        assert outcome.output_dispositions == returned[0].output_dispositions
+        assert outcome.outcome_schema_version == "polisyos.scientist.output_aware_node_outcome.v1"
+
+    @pytest.mark.asyncio
     async def test_simple_linear_dag(self):
         """A→B→C — same result as sync."""
         state = ExperimentState(run_id="async-test-001")

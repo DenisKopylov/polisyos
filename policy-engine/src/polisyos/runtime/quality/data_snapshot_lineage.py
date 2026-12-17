@@ -272,7 +272,7 @@ def validate_data_snapshot_owner_lineage(
     elif family == "fabric_bridge":
         if not isinstance(lineage, FabricBridgeDataSnapshotLineage):
             raise DataSnapshotLineageError("fabric_bridge_lineage_invalid")
-        _verify_fabric_bridge_owner(store, snapshot, lineage)
+        _verify_fabric_bridge_owner(store, expected_snapshot, lineage)
     elif family == "derived_model_input_steps":
         from polisyos.core.contracts import DerivedModelInputStepDataSnapshotLineage
 

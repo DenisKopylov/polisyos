@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.common.logger import get_logger
 from polisyos.core.artifacts.graph import resolve_dependency_graph
 from polisyos.core.artifacts.signing import (
@@ -212,6 +213,10 @@ class AuditPackageAssembler:
             manifest = RunManifest.model_validate(
                 load_core_json_artifact(self._cas, manifest_ref, raw_payload_bytes=payload)
             )
+        except CanonicalProfileRefusalError as exc:
+            raise AuditAssemblyError(
+                "Core run terminal manifest profile is not established"
+            ) from exc
         except (OSError, ValueError, TypeError) as exc:
             raise AuditAssemblyError("Core run terminal manifest proof is unavailable") from exc
         if (

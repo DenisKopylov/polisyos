@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     import argparse
     from collections.abc import Callable
 
+    from polisyos.core.contracts.migration import MigrationReceipt
     from tools.ops_runners.migrations.migrate_duckdb_to_pg import DatabaseCopyPlan
 
 type _Object = dict[str, Any]
@@ -232,6 +233,87 @@ class _Document:
             "target": receipt.result.target.model_dump(mode="json"),
             "path": target_path.name,
         }
+
+
+def read_reconciled_document(
+    generation: Path,
+    *,
+    tenant_id: str,
+    expected_reconciliation_sha256: str,
+    selected_target: ArtifactRef,
+) -> MigrationReceipt:
+    """Open one pinned migration audit through its retained views, without the old source.
+
+    The caller supplies the independently retained reconciliation digest and the
+    target selected by the reader. An internally consistent neighbouring copy
+    cannot replace either of them. This reads historical evidence only. It
+    neither admits new uses nor asserts that the original rules still apply.
+    """
+    from polisyos.core.canon import CanonSpec, to_canonical_bytes
+    from polisyos.runtime.persistence.migration import read_migration_history
+
+    if generation.resolve(strict=True) != generation or not generation.is_dir():
+        raise ValueError("expected a canonical generation directory")
+    seal = _require_file(generation / "reconciled.json")
+    if _sha(seal) != expected_reconciliation_sha256:
+        raise ValueError("reconciliation differs from selected digest")
+    result = json.loads(seal)
+    raw_plan = _require_file(generation / "plan.json")
+    if (
+        result.get("state") != "reconciled_inactive"
+        or result.get("schema_version") != "1.0"
+        or _sha(raw_plan) != result.get("plan_sha256")
+    ):
+        raise ValueError("expected a reconciled inactive migration plan")
+    plan = json.loads(raw_plan)
+    scope = plan["scope"]
+    if (
+        plan.get("generation") != str(generation)
+        or plan.get("schema_version") != "1.0"
+        or plan.get("activation") != "not_requested"
+        or plan.get("purpose") != "migration_verification"
+        or scope["tenant_id"] != tenant_id
+        or "database" in plan
+    ):
+        raise ValueError("migration plan scope mismatch")
+    reconciliation = result["reconciliation"]
+    selector = ArtifactRef.model_validate(selected_target.model_dump(mode="json"))
+    if (
+        not selector.manifest_profile_sha256
+        or selector.model_dump(mode="json") != reconciliation["target"]["ref"]
+    ):
+        raise ValueError("selected target differs from reconciled generation")
+    receipt_ref = ArtifactRef.model_validate(reconciliation["receipt_ref"])
+    if _require_file(generation / "selected-receipt.json") != _json(
+        {"receipt_ref": reconciliation["receipt_ref"]}
+    ):
+        raise ValueError("retained receipt selection changed")
+    store = FileSystemCAS.open_existing_read_only_for_tenant(
+        generation / "cas", tenant_id=tenant_id
+    )
+    event = read_migration_history(store, receipt_ref, tenant_id=tenant_id)
+    if (
+        event.result.outcome != "converted"
+        or event.source.model_dump(mode="json") != reconciliation["source"]
+        or event.result.target.model_dump(mode="json") != reconciliation["target"]
+        or event.rule.model_dump(mode="json") != plan["rule"]
+        or event.rule.family != plan["artifact"]
+        or event.environment.model_dump(mode="json") != scope["environment"]
+        or event.actor != scope["actor"]
+        or event.origin != scope["origin"]
+        or event.event_time != _at(scope["event_time"])
+        or event.record_time != _at(scope["record_time"])
+    ):
+        raise ValueError("observed receipt differs from reconciled generation")
+    payload = _require_file(generation / "target.json")
+    if (
+        reconciliation["path"] != "target.json"
+        or _sha(payload) != plan["target_sha256"]
+        or to_canonical_bytes(json.loads(payload), spec=CanonSpec(forbid_floats=False))
+        != store.get_bytes(selector)
+    ):
+        raise ValueError("retained target differs from selected view")
+    return event
 
 
 def _document(
@@ -529,5 +611,13 @@ def run_generation(
         "state": "reconciled_inactive",
         "reconciliation": reconciliation,
     }
-    _put_once(seal, _json(summary))
+    raw_summary = _json(summary)
+    _put_once(seal, raw_summary)
+    if document is not None:
+        read_reconciled_document(
+            dest,
+            tenant_id=scope.tenant_id,
+            expected_reconciliation_sha256=_sha(raw_summary),
+            selected_target=ArtifactRef.model_validate(reconciliation["target"]["ref"]),
+        )
     return summary

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.contracts.migration import MigrationEnvironment
 from tools.ops_runners.migrations import generation, migrate
 
@@ -93,10 +94,55 @@ def test_rehearse_apply_and_reopen_same_selected_generation(
     assert selected["receipt_ref"]["manifest_profile_sha256"]
     assert result == json.loads((dest / "reconciled.json").read_bytes())
     snapshot = _tree(dest)
+    reopened = generation.read_reconciled_document(
+        dest,
+        tenant_id="synthetic-only",
+        expected_reconciliation_sha256=_hash(dest / "reconciled.json"),
+        selected_target=ArtifactRef.model_validate(selected["target"]["ref"]),
+    )
+    assert reopened.result.outcome == "converted" and reopened.rule.family == family
+    assert reopened.result.target.model_dump(mode="json") == selected["target"]
+    assert _tree(dest) == snapshot
     assert migrate.main(apply) == 0
     assert json.loads(capsys.readouterr().out) == result
     assert _tree(dest) == snapshot
     assert source.read_bytes() == original and not (tmp_path / "current").exists()
+
+
+def test_reopen_without_original_input_rejects_a_valid_sibling_session(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    selector = []
+    for i, name in enumerate(("blind_session_v1", "../fabric/migrations/record_session_v1")):
+        path = tmp_path / f"fixture-{i}.json"
+        path.write_bytes((_DATA / f"{name}.json").read_bytes())
+        dest = tmp_path / f"generation-{i}"
+        args = ["record_session", str(path), "--generation", str(dest), *_SCOPE]
+        assert migrate.main([*args, "--dry-run"]) == 0
+        digest = json.loads(capsys.readouterr().out)["plan_sha256"]
+        assert migrate.main([*args, "--expected-plan", digest]) == 0
+        result = json.loads(capsys.readouterr().out)
+        path.rename(tmp_path / f"unavailable-{i}.json")
+        ref = ArtifactRef.model_validate(result["reconciliation"]["target"]["ref"])
+        event = generation.read_reconciled_document(
+            dest,
+            tenant_id="synthetic-only",
+            expected_reconciliation_sha256=_hash(dest / "reconciled.json"),
+            selected_target=ref,
+        )
+        assert event.result.outcome == "converted"
+        selector.append((dest, ref, event.result.target.schema_version))
+    left, right = selector
+    assert left[2] == right[2] and left[1] != right[1]
+    before = _tree(tmp_path)
+    with pytest.raises(ValueError, match="selected target differs from reconciled generation"):
+        generation.read_reconciled_document(
+            left[0],
+            tenant_id="synthetic-only",
+            expected_reconciliation_sha256=_hash(left[0] / "reconciled.json"),
+            selected_target=right[1],
+        )
+    assert _tree(tmp_path) == before
 
 
 def test_refuse_changed_source_or_scope_before_first_write(

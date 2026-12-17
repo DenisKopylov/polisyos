@@ -157,6 +157,17 @@ covers conversion only. No run changes an active pointer or grants
 publication authority. On interruption keep the existing generation active
 and rerun the original pinned request. Refuse unexplained partial state.
 
+To inspect a converted document without the original input path, call
+`generation.read_reconciled_document` with the canonical generation directory,
+the expected tenant, the independently retained SHA-256 of `reconciled.json`
+(including the `sha256:` prefix) and the reader's exact target `ArtifactRef`.
+Keep the digest and selection outside the directory being checked. A digest
+computed from an untrusted directory cannot establish which generation the
+operator selected. The reader opens a tenant-scoped, read-only CAS, checks
+the plan and the receipt's selected source and target profiles, and compares
+the payload with `target.json`. The returned event is for migration audit.
+Use the owner's current rules for a new admission or publication decision.
+
 ## Offline migration environment
 
 From the product root, set `UV_PROJECT_ENVIRONMENT` to a dedicated, empty

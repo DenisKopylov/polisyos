@@ -23,6 +23,7 @@ import { SUPPORTED_LOCALES } from "@/shared/i18n/locale";
 import { formatTime } from "@/shared/lib/utils";
 import { JanusGlyph } from "@/shared/brand/JanusGlyph";
 import { Badge, Button } from "@polisyos/atlas-ui";
+import MyAccess from "./MyAccess";
 import { TrustViewToggle } from "@/shared/ui/trust-view";
 import {
   epochNonreceipt,
@@ -142,6 +143,7 @@ export default function Header({ onOpenHelp, onOpenSearch }: HeaderProps) {
             <span>{t("shell.header.help")}</span>
           </Button>
         ) : null}
+        <MyAccess />
         {!isClerk && (
           <>
             {healthQuery.isLoading ? (

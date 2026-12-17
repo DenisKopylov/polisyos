@@ -8,6 +8,10 @@ import type { RuntimePermission } from "@polisyos/runtime-api-client";
 
 import { classifyRuntimeApiError, type RuntimeApiErrorKind } from "@/api/http";
 import { readAuthMeSessionGeneration, useAuthMe } from "@/api/hooks/useAuthMe";
+import {
+  deriveCurrentPermissions,
+  governedOrganizationPermissions,
+} from "@/app/authz/organizationActions";
 import type { WorkspaceKey } from "@/app/workspaces";
 
 export type PermissionKey = RuntimePermission;
@@ -95,10 +99,7 @@ export function AuthzProvider({ children }: PropsWithChildren) {
       ? classifyRuntimeApiError(authMeQuery.error)
       : null;
   const user = identityReady ? authMeQuery.data : undefined;
-  const permissions = useMemo(
-    () => new Set(user?.permissions ?? []),
-    [user?.permissions],
-  );
+  const permissions = useMemo(() => deriveCurrentPermissions(user), [user]);
   const roles = useMemo(() => new Set(user?.roles ?? []), [user?.roles]);
 
   const value = useMemo<AuthzContextValue>(() => {
@@ -166,8 +167,12 @@ export function usePermission(permission: PermissionKey) {
 
 export function useReviewCollaborationEnabled() {
   const authz = useAuthz();
+  const reviewIsGoverned = governedOrganizationPermissions(authz.user).has(
+    "runs.review",
+  );
   return (
     authz.status === "ready" &&
-    authz.user?.feature_overrides?.enableReviewCollaboration === true
+    authz.user?.feature_overrides?.enableReviewCollaboration === true &&
+    (!reviewIsGoverned || authz.can("runs.review"))
   );
 }

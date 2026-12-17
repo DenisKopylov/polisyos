@@ -7766,6 +7766,54 @@ const capabilityExecutionPolicySchema = z
   })
   .strict();
 
+const authOrganizationActionSchema = z.object({
+  permission: z.string().min(1),
+  effect: z.enum(["allow", "deny"]),
+  resource_kind: z.string().nullable(),
+  resource_id: z.string().nullable(),
+  status: z.enum([
+    "allowed",
+    "denied",
+    "review_required",
+    "contested",
+    "revoked",
+  ]),
+  reason: z.string(),
+});
+
+const authOrganizationAppointmentSchema = z
+  .object({
+    appointment_id: z.string().min(1),
+    revision: z.number().int().positive(),
+    subject: z.string().min(1),
+    issuer: z.string().min(1),
+    tenant_id: z.string().min(1),
+    cell_id: z.string().min(1),
+    document_sha256: z.string().min(1),
+    // Accept this optional wire field, then remove it so source text never enters the UI payload.
+    selected_fragment: z.string().nullable().optional(),
+    source_id: z.string().nullable(),
+    effective_at: z.string(),
+    expires_at: z.string(),
+    recorded_at: z.string(),
+    reason: z.string(),
+    verifier: z.string().nullable(),
+    status: z.enum(["verified", "review_required", "revoked"]),
+    actions: z.array(authOrganizationActionSchema),
+  })
+  .transform(
+    ({ selected_fragment: _selectedFragment, ...appointment }) => appointment,
+  );
+
+const authOrganizationAuthoritySchema = z.object({
+  membership_revision: z.number().int().positive(),
+  source_revision: z.number().int().nonnegative(),
+  membership_source: z.string().nullable(),
+  group_ids: z.array(z.string().min(1)),
+  action_status: z.record(z.string(), z.string()),
+  appointments: z.array(authOrganizationAppointmentSchema),
+});
+
 const authMeSchemaInternal = z.object({
   meta: apiMetaSchema,
   auth_session_revision: z
@@ -7782,6 +7830,7 @@ const authMeSchemaInternal = z.object({
   permissions: z.array(z.string()).default([]),
   mfa_verified: z.boolean().default(false),
   feature_overrides: z.record(z.string(), z.boolean()).default({}),
+  organization_authority: authOrganizationAuthoritySchema.nullable().optional(),
 });
 
 export const capabilityManifestSchema = z.object({

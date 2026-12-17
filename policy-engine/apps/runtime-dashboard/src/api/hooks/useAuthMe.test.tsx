@@ -115,6 +115,44 @@ describe("useAuthMe", () => {
       jsonResponse({
         ...TEST_AUTH_ME,
         display_name: "Trace Analyst",
+        organization_authority: {
+          membership_revision: 2,
+          source_revision: 3,
+          membership_source: "https://identity.example.test",
+          group_ids: ["group/reviewers"],
+          action_status: {
+            "runs.launch": "organization_appointment_verified",
+          },
+          appointments: [
+            {
+              appointment_id: "appointment-a",
+              revision: 1,
+              subject: TEST_AUTH_ME.user_id,
+              issuer: "policy-board",
+              tenant_id: TEST_AUTH_ME.tenant_id,
+              cell_id: TEST_AUTH_ME.cell_id,
+              document_sha256: "a".repeat(64),
+              selected_fragment: "Do not expose this source excerpt.",
+              source_id: "appointment-document",
+              effective_at: "2026-01-01T00:00:00Z",
+              expires_at: "2099-01-01T00:00:00Z",
+              recorded_at: "2026-01-01T00:00:00Z",
+              reason: "Current role appointment",
+              verifier: "independent-reviewer",
+              status: "verified",
+              actions: [
+                {
+                  permission: "runs.launch",
+                  effect: "allow",
+                  resource_kind: "control_job",
+                  resource_id: "urn:polisyos:control-job:current",
+                  status: "allowed",
+                  reason: "organization_appointment_verified",
+                },
+              ],
+            },
+          ],
+        },
       }),
     );
 
@@ -125,6 +163,33 @@ describe("useAuthMe", () => {
       client: createTestQueryClient(),
     } as never);
     expect(payload.display_name).toBe("Trace Analyst");
+    expect(payload.organization_authority).toMatchObject({
+      membership_revision: 2,
+      source_revision: 3,
+      membership_source: "https://identity.example.test",
+      group_ids: ["group/reviewers"],
+      action_status: {
+        "runs.launch": "organization_appointment_verified",
+      },
+      appointments: [
+        {
+          appointment_id: "appointment-a",
+          status: "verified",
+          actions: [
+            {
+              permission: "runs.launch",
+              effect: "allow",
+              resource_kind: "control_job",
+              resource_id: "urn:polisyos:control-job:current",
+              status: "allowed",
+            },
+          ],
+        },
+      ],
+    });
+    expect(payload.organization_authority?.appointments[0]).not.toHaveProperty(
+      "selected_fragment",
+    );
     expect(readAuthMeCredentialGeneration(payload)).not.toBeNull();
     expect(authAwareRuntimeFetchMock).toHaveBeenCalledWith(expect.any(Request));
 

@@ -414,7 +414,69 @@
       "workspaceAccessChecking": "Checking workspace access…",
       "workspaceAccessUnverified": "Couldn’t verify workspace access. Check your connection and try again.",
       "workspaceSessionRequired": "Sign in to verify access to this workspace.",
-      "workspaceAccessCheckRejected": "The server refused to confirm access. This workspace stays locked."
+      "workspaceAccessCheckRejected": "The server refused to confirm access. This workspace stays locked.",
+      "myAccess": {
+        "trigger": "My access",
+        "title": "My access",
+        "intro": "Current access for this account. Each action is limited to the boundary and resource shown.",
+        "boundary": "Boundary",
+        "user": "User",
+        "tenant": "Tenant",
+        "cell": "Cell",
+        "notEstablished": "Not established",
+        "membership": "Membership",
+        "membershipRevision": "Membership revision",
+        "sourceRevision": "Source revision",
+        "membershipSource": "Membership source",
+        "localDirectory": "Local directory",
+        "groups": "Groups",
+        "noGroups": "No groups are reported for this account.",
+        "unavailable": "Organization access details are not available.",
+        "appointments": "Scoped appointments",
+        "noAppointments": "No appointments are reported for this account and boundary.",
+        "appointment": "Appointment",
+        "reason": "Reason",
+        "issuer": "Appointed by",
+        "verifier": "Verified by",
+        "validFrom": "Valid from",
+        "validUntil": "Valid until",
+        "recordedAt": "Recorded",
+        "actions": "Scoped actions",
+        "effect": "Effect",
+        "resourceKind": "Resource kind",
+        "resourceId": "Resource ID",
+        "appointmentStatus": {
+          "verified": "Verified",
+          "review_required": "Review required",
+          "revoked": "Revoked"
+        },
+        "actionStatus": {
+          "available": "Available to this account",
+          "denied": "Denied",
+          "review_required": "Review required",
+          "contested": "Contested",
+          "revoked": "Revoked",
+          "not_established": "Not established"
+        },
+        "effectValue": {
+          "allow": "Allow",
+          "deny": "Deny"
+        },
+        "reasonText": {
+          "verified": "The appointment and action are currently verified.",
+          "expired": "The appointment has expired.",
+          "notCurrent": "The appointment is not current.",
+          "revoked": "The appointment was revoked.",
+          "exactScope": "The exact resource scope or delegation is not established.",
+          "legacy": "The appointment version cannot be verified.",
+          "review": "The action needs review.",
+          "conflict": "Conflicting authority was found.",
+          "denied": "The action is denied.",
+          "exactResource": "The action does not identify an exact resource.",
+          "notEstablished": "The current projection does not establish that this action is available.",
+          "unknown": "The reason needs review."
+        }
+      }
     },
     "shortcuts": {
       "dialogLabel": "Keyboard shortcuts",

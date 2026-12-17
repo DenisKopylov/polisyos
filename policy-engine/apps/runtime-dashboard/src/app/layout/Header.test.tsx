@@ -175,6 +175,11 @@ describe("Header", () => {
     expect(screen.getByTestId("header-verified-roles")).toHaveTextContent(
       "policy_analyst, reviewer",
     );
+    expect(
+      screen.getByRole("button", {
+        name: "shell.header.myAccess.trigger",
+      }),
+    ).toBeVisible();
   });
 
   it("distinguishes a verified empty role set from an unverified identity", () => {
@@ -214,6 +219,11 @@ describe("Header", () => {
       "unverified",
     );
     expect(screen.getByText("shell.header.roleUnverified")).toBeVisible();
+    expect(
+      screen.queryByRole("button", {
+        name: "shell.header.myAccess.trigger",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("does not present a stable review queue when owner facts are absent", () => {

@@ -6,6 +6,7 @@ import ast
 import datetime
 import fnmatch
 import json
+import os
 import re
 import sys
 import tomllib
@@ -1194,7 +1195,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cache-dir",
         type=Path,
-        help="Directory for content-addressable parse cache and persisted baselines.",
+        default=os.environ.get("POLISYOS_IMPORT_CACHE_DIR") or None,
+        help=(
+            "Directory for content-addressable parse cache and persisted baselines. "
+            "Defaults to POLISYOS_IMPORT_CACHE_DIR or the repository tool cache."
+        ),
     )
     parser.add_argument(
         "--skip-if-unchanged",

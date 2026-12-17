@@ -221,6 +221,44 @@ def _run_fabric_world_import_case(
     return exit_code, json.loads(output.read_text(encoding="utf-8"))
 
 
+def test_import_cache_can_live_outside_read_only_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An isolated cache must preserve refusals across source changes and explicit overrides."""
+    checkout = tmp_path / "checkout"
+    source = checkout / "src"
+    module = source / "polisyos" / "fabric" / "sample.py"
+    module.parent.mkdir(parents=True)
+    data_forge = source / "polisyos" / "data_forge"
+    data_forge.mkdir()
+    (data_forge / "__init__.py").write_text("", encoding="utf-8")
+    policy = checkout / "policy.toml"
+    _write_narrowed_policy(policy, source)
+    isolated = tmp_path / "runner-cache"
+    override = tmp_path / "explicit-cache"
+    monkeypatch.setenv("POLISYOS_IMPORT_CACHE_DIR", str(isolated))
+    output = tmp_path / "result.json"
+    args = [
+        "--policy",
+        str(policy),
+        "--exceptions",
+        str(checkout / "missing-exceptions.toml"),
+        "--output-format",
+        "json",
+        "--output",
+        str(output),
+    ]
+    module.write_text("from polisyos.data_forge.read_api import catalog\n", encoding="utf-8")
+    assert lint_imports.main(args) == 0
+    assert list((isolated / "lint_imports").glob("*.json"))
+    module.write_text("from polisyos.data_forge.kernel import catalog\n", encoding="utf-8")
+    assert lint_imports.main(args) == 1
+    assert json.loads(output.read_text())["data"]["violation_count"] == 1
+    assert lint_imports.main([*args, "--cache-dir", str(override)]) == 1
+    assert list((override / "lint_imports").glob("*.json"))
+    assert not (checkout / "_cache").exists()
+
+
 def test_lint_imports_allows_only_the_registered_submodule_of_an_allowed_root(
     tmp_path: Path,
 ) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, get_args
 
 from polisyos.core.contracts import DataNeed
@@ -30,6 +31,8 @@ _CATALOG_REQUEST_ENVELOPE_FIELDS = frozenset(
     }
 )
 _DEFAULT_SCOPE_GEOGRAPHIES = frozenset({"geography", "scenario_geography", "state_or_region"})
+SOURCE_CONTRACT_PURPOSE_METADATA_KEY = "source_contract_purpose"
+SOURCE_CONTRACT_DECISION_TIME_METADATA_KEY = "source_contract_decision_time"
 
 
 def project_data_requirement_to_catalog_needs(
@@ -119,9 +122,7 @@ def project_data_requirement_to_catalog_needs(
 
     candidate_occurrence: CandidateScopeOccurrence | None = None
     raw_candidate_occurrence = profile.get("candidate_occurrence")
-    candidate_requirement = _candidate_occurrence_requirement_identity(
-        requirement.requirement_id
-    )
+    candidate_requirement = _candidate_occurrence_requirement_identity(requirement.requirement_id)
     if raw_candidate_occurrence is not None:
         if candidate_requirement is None:
             return (), _catalog_projection_refusal(
@@ -136,10 +137,14 @@ def project_data_requirement_to_catalog_needs(
                 detail=str(exc),
                 requirement_id=requirement.requirement_id,
             )
-        if candidate_occurrence is None or (
-            candidate_occurrence.need_id,
-            candidate_occurrence.scope_content_sha256,
-        ) != candidate_requirement:
+        if (
+            candidate_occurrence is None
+            or (
+                candidate_occurrence.need_id,
+                candidate_occurrence.scope_content_sha256,
+            )
+            != candidate_requirement
+        ):
             return (), _catalog_projection_refusal(
                 "candidate_scope_occurrence_requirement_mismatch",
                 requirement_id=requirement.requirement_id,
@@ -754,9 +759,9 @@ def build_source_contract_requirement_bindings(
             attempted to use. Nonmatching selected refs are rejected; other
             nonmatching refs remain context-only inventory.
         capability_bindings: Shared capability-graph binding results from the
-            requirement-to-capability resolver. When present, these are consumed
-            as producer-backed source-contract bindings instead of falling back
-            to source-family guesses.
+            requirement-to-capability resolver. A capability alone cannot prove
+            that a source contract governs the selected assets. Retain the
+            proposal and its limits without falling back to source-family guesses.
 
     Returns:
         A JSON-serializable selected/rejected/blocked/context_only binding report.
@@ -838,6 +843,284 @@ def build_source_contract_requirement_bindings(
     }
 
 
+def validate_source_contract_scope_applicability(
+    validation: Mapping[str, Any],
+    *,
+    purpose: object,
+    decision_time: object,
+    verified_source_contract: object | None = None,
+) -> dict[str, Any]:
+    """Compare explicit use and aware decision time with verified SourceContract terms.
+
+    This check does not translate between claim-use vocabularies or grant a
+    source-use authorization. It recomputes the content hash from the internal
+    typed contract handoff before evaluating one exact use and decision time.
+    """
+
+    source_hash = _text(validation.get("content_hash"))
+    computed_hash = _text(validation.get("computed_content_hash"))
+    evidence = validation.get("source_contract_evidence")
+    if (
+        _text(validation.get("status")).casefold() != "pass"
+        or _text(validation.get("source_contract_status")).casefold() != "active"
+        or _text(validation.get("content_hash_status")).casefold() != "verified"
+        or not source_hash.startswith("sha256:")
+        or source_hash != computed_hash
+        or not isinstance(evidence, Sequence)
+        or isinstance(evidence, str | bytes | bytearray)
+        or len(evidence) != 1
+        or not isinstance(evidence[0], Mapping)
+    ):
+        return {
+            "status": "blocked",
+            "reason_code": "source_contract_validation_not_verified",
+            "reason_codes": ["source_contract_validation_not_verified"],
+            "purpose_status": "not_established",
+            "term_status": "not_established",
+        }
+
+    row = evidence[0]
+    row_id = _text(row.get("source_contract_id"))
+    source_contract_id = _text(
+        validation.get("source_contract_id") or validation.get("source_contract_ref")
+    )
+    row_version = _text(row.get("version"))
+    row_status = _text(row.get("status")).casefold()
+    provenance = row.get("provenance")
+    issues = row.get("issues")
+    if (
+        not source_contract_id
+        or row_id != source_contract_id
+        or row_version != _text(validation.get("source_contract_version"))
+        or row_status != "active"
+        or _text(row.get("content_hash_status")).casefold() != "verified"
+        or _text(row.get("content_hash")) != source_hash
+        or _text(row.get("computed_content_hash")) != computed_hash
+        or _text(row.get("schema_status")).casefold() != "valid"
+        or not isinstance(provenance, Sequence)
+        or isinstance(provenance, str | bytes | bytearray)
+        or not provenance
+        or (
+            isinstance(issues, Sequence)
+            and not isinstance(issues, str | bytes | bytearray)
+            and issues
+        )
+    ):
+        return {
+            "status": "blocked",
+            "reason_code": "source_contract_validation_not_verified",
+            "reason_codes": ["source_contract_validation_not_verified"],
+            "purpose_status": "not_established",
+            "term_status": "not_established",
+        }
+
+    try:
+        from polisyos.fabric import SourceContract
+
+        if not isinstance(verified_source_contract, SourceContract):
+            raise TypeError("a typed SourceContract handoff is required")
+        contract = verified_source_contract
+        contract_hash = contract.content_hash
+    except (ImportError, AttributeError, TypeError, ValueError, RecursionError):
+        return {
+            "status": "blocked",
+            "reason_code": "source_contract_validation_not_verified",
+            "reason_codes": ["source_contract_validation_not_verified"],
+            "purpose_status": "not_established",
+            "term_status": "not_established",
+        }
+
+    if (
+        contract.id != row_id
+        or contract.version != row_version
+        or _text(contract.status).casefold() != "active"
+        or contract_hash != source_hash
+        or contract_hash != computed_hash
+    ):
+        return {
+            "status": "blocked",
+            "reason_code": "source_contract_validation_not_verified",
+            "reason_codes": ["source_contract_validation_not_verified"],
+            "purpose_status": "not_established",
+            "term_status": "not_established",
+        }
+
+    typed_terms = contract.terms
+    allowed_uses = _source_contract_use_values(typed_terms.allowed_uses)
+    disallowed_uses = _source_contract_use_values(typed_terms.disallowed_uses)
+    typed_deprecation = contract.deprecation
+    expected_terms = {
+        "allowed_uses": list(allowed_uses) if allowed_uses is not None else None,
+        "disallowed_uses": list(disallowed_uses) if disallowed_uses is not None else None,
+        "terms_url": _text(typed_terms.terms_url) or None,
+        "attribution_required": typed_terms.attribution_required,
+    }
+    expected_deprecation = {
+        "deprecated_at": _source_contract_datetime_text(
+            typed_deprecation.deprecated_at if typed_deprecation is not None else None
+        ),
+        "sunset_at": _source_contract_datetime_text(
+            typed_deprecation.sunset_at if typed_deprecation is not None else None
+        ),
+        "replacement_contract_id": (
+            _text(typed_deprecation.replacement_contract_id) or None
+            if typed_deprecation is not None
+            else None
+        ),
+    }
+    if row.get("terms") != expected_terms or row.get("deprecation") != expected_deprecation:
+        return {
+            "status": "blocked",
+            "reason_code": "source_contract_validation_not_verified",
+            "reason_codes": ["source_contract_validation_not_verified"],
+            "purpose_status": "not_established",
+            "term_status": "not_established",
+            "source_contract_id": row_id,
+            "source_contract_version": row_version,
+            "content_hash": source_hash,
+        }
+    terms = expected_terms
+    deprecation = expected_deprecation
+    allowed_uses = _source_contract_use_values(terms.get("allowed_uses"))
+    disallowed_uses = _source_contract_use_values(terms.get("disallowed_uses"))
+    purpose_text = purpose.strip() if isinstance(purpose, str) and purpose.strip() else None
+    purpose_status = "not_established"
+    purpose_reasons: list[str] = []
+    if purpose is None or (isinstance(purpose, str) and not purpose.strip()):
+        purpose_reasons.append("source_contract_purpose_missing")
+    elif not isinstance(purpose, str):
+        purpose_reasons.append("source_contract_purpose_invalid")
+    elif allowed_uses is None or disallowed_uses is None:
+        purpose_reasons.append("source_contract_terms_missing")
+    elif purpose_text in disallowed_uses:
+        purpose_status = "blocked"
+        purpose_reasons.append("source_contract_purpose_disallowed")
+    elif purpose_text not in allowed_uses:
+        purpose_status = "blocked"
+        purpose_reasons.append("source_contract_purpose_not_allowed")
+    else:
+        purpose_status = "pass"
+
+    parsed_decision_time, decision_time_error = _source_contract_aware_datetime(decision_time)
+    decision_time_text = (
+        parsed_decision_time.isoformat().replace("+00:00", "Z")
+        if parsed_decision_time is not None
+        else None
+    )
+    deprecated_at, deprecated_error = _optional_source_contract_datetime(
+        deprecation.get("deprecated_at")
+    )
+    sunset_at, sunset_error = _optional_source_contract_datetime(deprecation.get("sunset_at"))
+    term_reasons: list[str] = []
+    if decision_time_error == "missing":
+        term_reasons.append("source_contract_decision_time_missing")
+        term_status = "not_established"
+    elif decision_time_error == "not_aware":
+        term_reasons.append("source_contract_decision_time_not_aware")
+        term_status = "blocked"
+    elif decision_time_error:
+        term_reasons.append("source_contract_decision_time_invalid")
+        term_status = "blocked"
+    else:
+        term_status = "pass"
+    if deprecated_error or sunset_error:
+        term_reasons.append("source_contract_effective_term_invalid")
+        term_status = "blocked"
+    elif deprecated_at is not None and sunset_at is not None and deprecated_at >= sunset_at:
+        term_reasons.append("source_contract_effective_term_interval_invalid")
+        term_status = "blocked"
+    elif (
+        parsed_decision_time is not None
+        and sunset_at is not None
+        and parsed_decision_time >= sunset_at
+    ):
+        term_reasons.append("source_contract_sunset")
+        term_status = "blocked"
+    elif (
+        parsed_decision_time is not None
+        and deprecated_at is not None
+        and parsed_decision_time >= deprecated_at
+    ):
+        term_reasons.append("source_contract_deprecation_effective")
+        term_status = "blocked"
+
+    reason_codes = [*purpose_reasons, *term_reasons]
+    return {
+        "status": "pass" if not reason_codes else "blocked",
+        "reason_code": reason_codes[0] if reason_codes else None,
+        "reason_codes": reason_codes,
+        "source_contract_id": row_id,
+        "source_contract_version": row_version,
+        "content_hash": source_hash,
+        "purpose": purpose_text,
+        "purpose_status": purpose_status,
+        "decision_time": decision_time_text,
+        "term_status": term_status,
+        "allowed_uses": list(allowed_uses) if allowed_uses is not None else None,
+        "disallowed_uses": list(disallowed_uses) if disallowed_uses is not None else None,
+        "terms_url": _text(terms.get("terms_url")) or None,
+        "attribution_required": (
+            terms.get("attribution_required")
+            if isinstance(terms.get("attribution_required"), bool)
+            else None
+        ),
+        "deprecated_at": (
+            deprecated_at.isoformat().replace("+00:00", "Z") if deprecated_at is not None else None
+        ),
+        "sunset_at": sunset_at.isoformat().replace("+00:00", "Z")
+        if sunset_at is not None
+        else None,
+    }
+
+
+def _source_contract_datetime_text(value: object) -> str | None:
+    parsed, error = _source_contract_aware_datetime(value)
+    if error or parsed is None:
+        return None
+    return parsed.isoformat().replace("+00:00", "Z")
+
+
+def _source_contract_use_values(value: object) -> tuple[str, ...] | None:
+    if not isinstance(value, Sequence) or isinstance(value, str | bytes | bytearray):
+        return None
+    if any(not isinstance(item, str) or not item.strip() for item in value):
+        return None
+    return tuple(sorted({item.strip() for item in value}))
+
+
+def _source_contract_aware_datetime(value: object) -> tuple[datetime | None, str | None]:
+    if value is None or value == "":
+        return None, "missing"
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None, "missing"
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(raw)
+        except ValueError:
+            return None, "invalid"
+    else:
+        return None, "invalid"
+    try:
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None, "not_aware"
+        return parsed.astimezone(UTC), None
+    except (OverflowError, ValueError):
+        return None, "invalid"
+
+
+def _optional_source_contract_datetime(
+    value: object,
+) -> tuple[datetime | None, str | None]:
+    if value is None or value == "":
+        return None, None
+    return _source_contract_aware_datetime(value)
+
+
 def _candidate_requirement_binding(
     spec: DataRequirementSpec,
     source_family: str,
@@ -847,13 +1130,33 @@ def _candidate_requirement_binding(
     missing_facets = sorted(facet for facet in spec.mandatory_facets if facet not in present_facets)
     validation = dict(candidate["source_contract_validation"])
     validation_status = _text(validation.get("status")).casefold()
-    if not missing_facets and validation_status == "pass":
+    scope_applicability: Mapping[str, Any] | None = None
+    if validation_status == "pass":
+        scope_applicability = validate_source_contract_scope_applicability(
+            validation,
+            purpose=spec.metadata.get(SOURCE_CONTRACT_PURPOSE_METADATA_KEY),
+            decision_time=spec.metadata.get(SOURCE_CONTRACT_DECISION_TIME_METADATA_KEY),
+            verified_source_contract=candidate.get("_verified_source_contract_model"),
+        )
+        validation["scope_applicability"] = dict(scope_applicability)
+    else:
+        validation.pop("scope_applicability", None)
+    scope_status = (
+        _text(scope_applicability.get("status")).casefold()
+        if scope_applicability is not None
+        else "not_established"
+    )
+    if not missing_facets and validation_status == "pass" and scope_status == "pass":
         binding_status = "selected"
         reason_code = None
         authority_surface = "compiled_data_requirement"
     else:
         binding_status = "rejected"
-        reason_code = _candidate_rejection_reason(missing_facets, validation_status)
+        reason_code = (
+            _text(scope_applicability.get("reason_code"))
+            if validation_status == "pass" and scope_status != "pass" and scope_applicability
+            else _candidate_rejection_reason(missing_facets, validation_status)
+        )
         authority_surface = "fabric_source_contract_validation"
     return {
         "data_requirement_id": spec.requirement_id,
@@ -919,12 +1222,35 @@ def _capability_requirement_bindings(
         capability_ref = _text(
             binding.get("selected_capability_ref") or binding.get("capability_ref")
         )
-        if not capability_ref and status.startswith("selected_"):
+        capability_selected = status.startswith("selected_")
+        capability_blocked = status.startswith("blocked_")
+        if not (capability_selected or capability_blocked):
             continue
-        selected = status.startswith("selected_")
-        blocked = status.startswith("blocked_")
-        if not (selected or blocked):
-            continue
+        raw_validation = binding.get("source_contract_validation")
+        validation = (
+            dict(raw_validation)
+            if isinstance(raw_validation, Mapping)
+            else {"status": "missing", "reason_code": "source_contract_validation_missing"}
+        )
+        verified_source_contract = _take_contract_model(binding, validation)
+        scope_applicability = validate_source_contract_scope_applicability(
+            validation,
+            purpose=spec.metadata.get(SOURCE_CONTRACT_PURPOSE_METADATA_KEY),
+            decision_time=spec.metadata.get(SOURCE_CONTRACT_DECISION_TIME_METADATA_KEY),
+            verified_source_contract=verified_source_contract,
+        )
+        validation["scope_applicability"] = scope_applicability
+        # CapabilityBindingResult selects a capability, not a source contract for
+        # its assets. Even a valid contract alongside that result cannot supply
+        # the missing owner link. Preserve both observations for acquisition.
+        if not capability_selected:
+            reason = _text(binding.get("blocked_reasons")) or status
+        elif scope_applicability.get("status") != "pass":
+            reason = _text(scope_applicability.get("reason_code"))
+        elif not capability_ref:
+            reason = "capability_binding_reference_missing"
+        else:
+            reason = "capability_source_contract_link_not_verified"
         source_assets = _mapping_list(binding.get("source_assets"))
         base = {
             "data_requirement_id": spec.requirement_id,
@@ -943,6 +1269,12 @@ def _capability_requirement_bindings(
             or None,
             "authority_envelope_result": _text(binding.get("authority_envelope_result")) or None,
             "authority_surface": "capability_graph",
+            "capability_binding_status": status,
+            "source_contract_scope_context": {
+                "requirement_id": spec.requirement_id,
+                "purpose": spec.metadata.get(SOURCE_CONTRACT_PURPOSE_METADATA_KEY),
+                "decision_time": spec.metadata.get(SOURCE_CONTRACT_DECISION_TIME_METADATA_KEY),
+            },
             "source_assets": source_assets,
             "source_asset_refs": [
                 _text(asset.get("ref")) for asset in source_assets if _text(asset.get("ref"))
@@ -954,34 +1286,20 @@ def _capability_requirement_bindings(
             "quality_score": _payload(binding.get("quality_score")),
             "limitations": _text_list(binding.get("limitations")),
             "conflict_markers": _mapping_list(binding.get("conflict_markers")),
-            "present_facets": list(spec.mandatory_facets) if selected else [],
-            "missing_facets": [] if selected else list(spec.mandatory_facets),
+            "present_facets": [],
+            "missing_facets": list(spec.mandatory_facets),
             "mandatory_facets": list(spec.mandatory_facets),
             "admissibility_predicates": list(spec.admissibility_predicates),
-            "source_contract_validation": {
-                "status": "pass" if selected else "blocked",
-                "reason_code": status or "capability_binding_unavailable",
-            },
+            "source_contract_validation": validation,
         }
-        if selected:
-            rows.append(
-                {
-                    **base,
-                    "binding_status": "selected",
-                    "reason_code": _text(binding.get("binding_reasons"))
-                    or "capability_binding_selected",
-                }
-            )
-        else:
-            rows.append(
-                {
-                    **base,
-                    "binding_status": "blocked",
-                    "reason_code": _text(binding.get("blocked_reasons"))
-                    or status
-                    or "capability_binding_blocked",
-                }
-            )
+        rows.append(
+            {
+                **base,
+                "binding_status": "blocked",
+                "source_contract_link_status": "verification_missing",
+                "reason_code": reason,
+            }
+        )
         for rejected in _mapping_list(binding.get("rejected_alternatives")):
             rejected_ref = _text(
                 rejected.get("capability_ref")
@@ -1045,16 +1363,34 @@ def _best_candidate(
     )
 
 
+def _take_contract_model(
+    candidate: Mapping[str, Any], validation: dict[str, Any] | None
+) -> object | None:
+    """Consume private typed evidence once and keep it out of the projection."""
+    model = candidate.get("_verified_source_contract_model")
+    nested = (
+        validation.pop("_verified_source_contract_model", None) if validation is not None else None
+    )
+    if model is not None and nested is not None and nested is not model:
+        return None
+    return nested if model is None else model
+
+
 def _candidate(candidate: Mapping[str, Any]) -> dict[str, Any]:
     validation = candidate.get("source_contract_validation")
+    validation_payload = dict(validation) if isinstance(validation, Mapping) else None
+    verified_source_contract = _take_contract_model(candidate, validation_payload)
     return {
         "candidate_ref": _text(candidate.get("candidate_ref"))
         or f"source-contract-candidate:{_text(candidate.get('source_family')) or 'unknown'}",
         "source_family": _text(candidate.get("source_family")) or "unknown",
         "present_facets": _text_set(candidate.get("present_facets")),
         "source_contract_validation": (
-            dict(validation) if isinstance(validation, Mapping) else {"status": "pass"}
+            validation_payload
+            if validation_payload is not None
+            else {"status": "missing", "reason_code": "source_contract_validation_missing"}
         ),
+        "_verified_source_contract_model": verified_source_contract,
     }
 
 

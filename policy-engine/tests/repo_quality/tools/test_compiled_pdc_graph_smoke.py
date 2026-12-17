@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
 from polisyos.core.contracts.runtime import UniversalAuthorityProfile
 from polisyos.ir.governance.policy_composition import PolicyLayerLevel
 from polisyos.ir.governance.problem_frame import ProblemDomain
@@ -82,39 +84,74 @@ class _SmokeCapabilityResolver:
         )
 
 
-def test_i8_compiled_pdc_graph_smoke_passes_or_emits_typed_blocker() -> None:
-    for intent_id, text, domain in INTENTS:
-        artifacts = _compile_w6_artifacts(intent_id=intent_id, text=text, domain=domain)
-        report = run_requirement_spec_producer_pipeline(
-            run_id=f"run-i8-smoke-{intent_id}",
-            job_id=f"job-i8-smoke-{intent_id}",
-            tenant_id="tenant-i8-smoke",
-            request_ref=f"request:{intent_id}",
-            authority_profile="production",
-            spine_context={
-                "concept_spine_ref": f"concept-spine:{intent_id}",
-                "jurisdiction_spine_ref": f"jurisdiction-spine:{intent_id}",
-                "canonical_concept_refs": [f"concept:{intent_id}:policy"],
-            },
-            claims=artifacts["claims"],
-            universal_grammar_compilation=artifacts["universal_grammar_compilation"],
-            obligation_graph=artifacts["obligation_graph"],
-            claim_decomposition=artifacts["claim_decomposition"],
-            data_requirement_specs=artifacts["data_requirement_specs"],
-            legal_authority_requirement_specs=artifacts["legal_authority_requirement_specs"],
-            method_validity_requirement_specs=artifacts["method_validity_requirement_specs"],
-            scholar_support_requirement_specs=artifacts["scholar_support_requirement_specs"],
-            participation_provenance_requirement_specs=artifacts[
-                "participation_provenance_requirement_specs"
-            ],
+# Only the credit case already has a source family in the governed corpus.
+# Test-owned declarations exercise the full bridge without promoting text proposals.
+_MEASUREMENTS = {
+    "health_intervention": ("clinic_coverage", "mobile_clinic_observations"),
+    "housing_subsidy": ("housing_rent_burden", "household_rent_observations"),
+}
+
+
+@pytest.mark.parametrize(
+    ("intent_id", "text", "domain", "scope"),
+    [
+        pytest.param(*intent, scope, id=f"{intent[0]}-{scope}")
+        for intent in INTENTS
+        for scope in (
+            ("complete", "undeclared", "unmapped") if intent[0] in _MEASUREMENTS else ("complete",)
         )
+    ],
+)
+def test_i8_compiled_pdc_graph_smoke_passes_or_emits_typed_blocker(
+    intent_id: str, text: str, domain: ProblemDomain, scope: str
+) -> None:
+    artifacts = _compile_w6_artifacts(intent_id=intent_id, text=text, domain=domain, scope=scope)
+    report = run_requirement_spec_producer_pipeline(
+        run_id=f"run-i8-smoke-{intent_id}",
+        job_id=f"job-i8-smoke-{intent_id}",
+        tenant_id="tenant-i8-smoke",
+        request_ref=f"request:{intent_id}",
+        authority_profile="production",
+        spine_context={
+            "concept_spine_ref": f"concept-spine:{intent_id}",
+            "jurisdiction_spine_ref": f"jurisdiction-spine:{intent_id}",
+            "canonical_concept_refs": [f"concept:{intent_id}:policy"],
+        },
+        claims=artifacts["claims"],
+        universal_grammar_compilation=artifacts["universal_grammar_compilation"],
+        obligation_graph=artifacts["obligation_graph"],
+        claim_decomposition=artifacts["claim_decomposition"],
+        data_requirement_specs=artifacts["data_requirement_specs"],
+        legal_authority_requirement_specs=artifacts["legal_authority_requirement_specs"],
+        method_validity_requirement_specs=artifacts["method_validity_requirement_specs"],
+        scholar_support_requirement_specs=artifacts["scholar_support_requirement_specs"],
+        participation_provenance_requirement_specs=artifacts[
+            "participation_provenance_requirement_specs"
+        ],
+    )
 
-        smoke = report["compiled_pdc_graph_smoke"]
+    gate = report["compiled_requirement_exit_gate"]
+    if intent_id in _MEASUREMENTS:
+        _, family = _MEASUREMENTS[intent_id]
+        if scope != "complete":
+            assert not artifacts["data_requirement_specs"]
+            assert gate["status"] == "blocked"
+            assert gate["missing_spec_families"] == ["data_requirement"]
+            assert gate["missing_binding_producers"] == ["fabric"]
+            assert gate["capability_reality_label"] == "bridge_missing"
+            assert report["status"] == "blocked"
+            return
+        assert {family} == {
+            source
+            for spec in artifacts["data_requirement_specs"]
+            for source in spec.required_data_families
+        }
 
-        assert report["compiled_requirement_exit_gate"]["status"] == "pass"
-        assert smoke["status"] == "pass"
-        assert smoke["runtime_pdc_graph_ref"].startswith("sha256:")
-        assert smoke["capability_reality_label"] == "implemented"
+    smoke = report["compiled_pdc_graph_smoke"]
+    assert gate["status"] == "pass"
+    assert smoke["status"] == "pass"
+    assert smoke["runtime_pdc_graph_ref"].startswith("sha256:")
+    assert smoke["capability_reality_label"] == "implemented"
 
 
 def _compile_w6_artifacts(
@@ -122,6 +159,7 @@ def _compile_w6_artifacts(
     intent_id: str,
     text: str,
     domain: ProblemDomain,
+    scope: str = "undeclared",
 ) -> dict[str, Any]:
     from polisyos.data_requirement import DataRequirementCompiler
     from polisyos.legal_requirement import LegalAuthorityRequirementCompiler
@@ -204,8 +242,29 @@ def _compile_w6_artifacts(
         }
         for claim in claim_ledger.claims[:3]
     ]
+    aliases = None
+    if intent_id in _MEASUREMENTS and scope != "undeclared":
+        construct, family = _MEASUREMENTS[intent_id]
+        facets = [
+            {**facet, "required_evidence_constructs": [construct]}
+            if facet["facet_type"] == "population_predicate"
+            else facet
+            for facet in facets
+        ]
+        aliases = (
+            (
+                {
+                    "scenario_family": family,
+                    "construct": construct,
+                    "producer_ref": f"fixture://compiled-pdc-smoke/{intent_id}",
+                },
+            )
+            if scope == "complete"
+            else ()
+        )
     data_report = DataRequirementCompiler(
-        capability_resolver=_SmokeCapabilityResolver()
+        capability_resolver=_SmokeCapabilityResolver(),
+        scenario_family_construct_rows=aliases,
     ).compile_for_claim_ledger(
         run_id=f"run-{intent_id}",
         scenario_id=intent_id,

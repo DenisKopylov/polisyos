@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 # ruff: noqa: S101
+from pathlib import Path
+
+import pytest
+
 from polisyos.data_requirement import (
     DataQualityMinimums,
     DataRequirementScope,
@@ -25,7 +29,44 @@ from polisyos.runtime.quality.producer_pipeline import (
 from polisyos.scholar_requirement import ScholarSupportRequirementSpec
 
 
-def test_requirement_spec_pipeline_runs_real_w7_adapters_and_acquisition_bridge() -> None:
+@pytest.mark.parametrize("verified", [True, False])
+def test_requirement_spec_pipeline_runs_real_w7_adapters_and_acquisition_bridge(
+    tmp_path: Path, verified: bool
+) -> None:
+    from polisyos.runtime.quality.production_data_contract_index import (
+        ProductionDataContractIndex,
+        _candidate_for_data_requirement_adapter,
+    )
+    from tests.unit.runtime.quality.test_production_data_contract_index import (
+        _complete_contract,
+        _production_root,
+    )
+
+    family = "production_msme_panel"
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(contract_id="contract.credit_registry", source_family=family)
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": family,
+                "connector_id": "ministry.credit_registry",
+                "dataset_id": "wartime_credit_programs",
+            }
+        ],
+    )
+    [source] = [
+        c for c in ProductionDataContractIndex.load(root).candidates if c.source_family == family
+    ]
+    candidate = (
+        _candidate_for_data_requirement_adapter(source)
+        if verified
+        else _source_contract_candidate()
+    )
+
     report = run_requirement_spec_producer_pipeline(
         run_id="run-wave7-real-adapters",
         job_id="job-wave7-real-adapters",
@@ -52,7 +93,7 @@ def test_requirement_spec_pipeline_runs_real_w7_adapters_and_acquisition_bridge(
         obligation_graph={"status": "pass", "graph_ref": "obligation-graph:wave7"},
         claim_decomposition={"status": "pass", "ref": "claim-ledger:wave7"},
         data_requirement_specs=[_data_spec()],
-        source_contract_candidates=[_source_contract_candidate()],
+        source_contract_candidates=[candidate],
         legal_authority_requirement_specs=[_legal_spec()],
         candidate_norms=[_legal_norm()],
         method_validity_requirement_specs=[_method_spec()],
@@ -74,7 +115,17 @@ def test_requirement_spec_pipeline_runs_real_w7_adapters_and_acquisition_bridge(
         "participation": "emitted_binding",
         "scholar": "emitted_binding",
     }
-    assert report["compiled_requirement_interfaces"]["fabric"]["summary"]["selected"] == 1
+    fabric = report["compiled_requirement_interfaces"]["fabric"]
+    [binding] = fabric["source_contract_bindings"]
+    if verified:
+        assert fabric["summary"]["selected"] == 1
+        assert binding["binding_status"] == "selected"
+        assert binding["source_contract_validation"]["scope_applicability"]["status"] == "pass"
+    else:
+        assert fabric["summary"]["selected"] == 0
+        assert binding["binding_status"] == "rejected"
+        assert binding["reason_code"] == "source_contract_validation_not_verified"
+    assert "_verified_source_contract_model" not in str(report)
     legal = report["compiled_requirement_interfaces"]["lex"]
     assert legal["summary"]["candidate_norm_count"] == 1
     assert legal["summary"]["selected_norm_ref_count"] == 0
@@ -102,6 +153,10 @@ def test_requirement_spec_pipeline_runs_real_w7_adapters_and_acquisition_bridge(
 
 def _data_spec() -> DataRequirementSpec:
     return DataRequirementSpec(
+        metadata={
+            "source_contract_purpose": "policy_analysis",
+            "source_contract_decision_time": "2026-06-01T00:00:00Z",
+        },
         requirement_id="data-requirement:claim-msme-effect",
         claim_id="claim-msme-effect",
         required_data_families=("production_msme_panel",),

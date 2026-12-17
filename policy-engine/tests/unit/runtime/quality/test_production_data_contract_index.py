@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from copy import deepcopy
+from datetime import UTC, datetime
 from functools import lru_cache
 from itertools import permutations
 from pathlib import Path
@@ -11,11 +15,13 @@ from typing import Any
 import pytest
 
 from polisyos.core.canon import content_hash as core_content_hash
+from polisyos.data_requirement import DataRequirementCompiler, DataRequirementSpec
 from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
 from polisyos.runtime.quality import production_data_contract_index as contract_index
 from polisyos.runtime.quality.production_data_contract_index import (
     PRODUCTION_DATA_CONTRACT_INDEX_SCHEMA_VERSION,
     ProductionDataContractIndex,
+    SourceContractScopeContext,
 )
 from polisyos.runtime.quality.scenario_evidence_contract import (
     DATA_REQUIRED_FACETS,
@@ -23,6 +29,46 @@ from polisyos.runtime.quality.scenario_evidence_contract import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+@pytest.mark.parametrize("order", ["fabric_first", "index_first"])
+def test_contract_index_source_contract_validation_is_import_order_independent(
+    order: str,
+) -> None:
+    script = """
+import json
+import sys
+from pathlib import Path
+
+order = sys.argv[1]
+if order == "fabric_first":
+    import polisyos.fabric
+    from polisyos.runtime.quality import production_data_contract_index as index
+else:
+    from polisyos.runtime.quality import production_data_contract_index as index
+
+payload = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+contract = payload["contracts"]["ckan.catalog.generic"]["contract"]
+validated = index._validate_source_contract_model(contract)
+assert validated.id == contract["id"]
+"""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(REPO_ROOT / "src")}
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            script,
+            order,
+            str(REPO_ROOT / "schemas/snapshots/fabric/source_contracts_v2.json"),
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_contract_index_maps_curated_source_binding_to_scenario_family(
@@ -758,6 +804,11 @@ def test_contract_index_validates_source_contract_snapshot_and_exports_lineage_f
         == (finding["source_contract_validation"]["computed_content_hash"])
     )
     assert finding["source_contract_validation"]["content_hash_status"] == "verified"
+    scope_applicability = finding["source_contract_validation"]["scope_applicability"]
+    assert scope_applicability["status"] == "pass"
+    assert scope_applicability["purpose"] == "policy_analysis"
+    assert scope_applicability["decision_time"] == "2026-06-01T00:00:00Z"
+    assert scope_applicability["term_status"] == "pass"
     assert finding["selected_refs"] == [
         "production_data:curated:credit_program_registry:contract.credit_registry"
     ]
@@ -776,6 +827,206 @@ def test_contract_index_validates_source_contract_snapshot_and_exports_lineage_f
     assert openlineage["dataset"]["facets"]["lineage"]["lineageRefs"] == [
         "lineage:ministry-credit-registry:v1"
     ]
+
+
+@pytest.mark.parametrize(
+    ("purpose", "decision_time", "disallowed_uses", "sunset_at", "expected_reason"),
+    [
+        (None, "2026-06-01T00:00:00Z", None, None, "source_contract_purpose_missing"),
+        (
+            "decision_support",
+            "2026-06-01T00:00:00Z",
+            None,
+            None,
+            "source_contract_purpose_not_allowed",
+        ),
+        ("policy_analysis", None, None, None, "source_contract_decision_time_missing"),
+        (
+            "policy_analysis",
+            "2026-06-01T00:00:00",
+            None,
+            None,
+            "source_contract_decision_time_not_aware",
+        ),
+        (
+            "policy_analysis",
+            "2026-06-01T00:00:00Z",
+            ["policy_analysis"],
+            None,
+            "source_contract_purpose_disallowed",
+        ),
+        (
+            "policy_analysis",
+            "2030-01-01T00:00:00Z",
+            None,
+            "2030-01-01T00:00:00Z",
+            "source_contract_sunset",
+        ),
+        (
+            "policy_analysis",
+            "2029-01-01T00:00:00Z",
+            None,
+            "2030-01-01T00:00:00Z",
+            "source_contract_deprecation_effective",
+        ),
+    ],
+)
+def test_contract_index_blocks_unbound_or_inapplicable_source_contract_scope(
+    tmp_path: Path,
+    purpose: str | None,
+    decision_time: str | None,
+    disallowed_uses: list[str] | None,
+    sunset_at: str | None,
+    expected_reason: str,
+) -> None:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    record = _source_contract_record(
+        source_contract_id=source_contract_ref,
+        version="1.1.0",
+        status="active",
+        disallowed_uses=disallowed_uses,
+        sunset_at=sunset_at,
+    )
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+                source_contract_ref=source_contract_ref,
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+        source_contracts=[record],
+    )
+
+    report = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+        _scenario_contract(
+            _requirement("credit_program_registry"),
+            source_contract_purpose=purpose,
+            source_contract_decision_time=decision_time,
+        )
+    )
+    finding = report["scenario_binding_findings"][0]
+    validation = finding["source_contract_validation"]
+    scope = validation["scope_applicability"]
+
+    assert validation["status"] == "pass"
+    assert scope["status"] == "blocked"
+    assert expected_reason in scope["reason_codes"]
+    assert finding["status"] == "failed"
+    assert finding["blocker_code"] == expected_reason
+    assert finding["selected_refs"] == []
+    assert finding["rejected_refs"]
+    contract_binding = next(
+        row
+        for row in report["source_contract_bindings"]
+        if row.get("source_family") == "credit_program_registry"
+    )
+    assert contract_binding["binding_status"] == "rejected"
+    assert contract_binding["reason_code"] == expected_reason
+
+
+def test_contract_index_requires_scope_for_every_grouped_data_requirement(
+    tmp_path: Path,
+) -> None:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    record = _source_contract_record(
+        source_contract_id=source_contract_ref,
+        version="1.1.0",
+        status="active",
+    )
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+                source_contract_ref=source_contract_ref,
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+        source_contracts=[record],
+    )
+    first = _data_requirement_spec("credit_program_registry")
+    second = deepcopy(first)
+    second["requirement_id"] = "data-requirement:credit:missing-purpose"
+    second["claim_id"] = "claim-credit-missing-purpose"
+    second["metadata"].pop("source_contract_purpose")
+    second["metadata"]["source_contract_decision_time"] = "2026-06-02T00:00:00Z"
+
+    finding = ProductionDataContractIndex.load(root).build_data_requirement_binding_report(
+        [first, second]
+    )["scenario_binding_findings"][0]
+    scope = finding["source_contract_validation"]["scope_applicability"]
+
+    assert finding["status"] == "failed"
+    assert finding["blocker_code"] == "source_contract_purpose_missing"
+    assert finding["selected_refs"] == []
+    assert scope["status"] == "blocked"
+    assert [row["requirement_id"] for row in scope["decision_contexts"]] == [
+        first["requirement_id"],
+        second["requirement_id"],
+    ]
+    assert scope["decision_contexts"][0]["status"] == "pass"
+    assert scope["decision_contexts"][1]["purpose_status"] == "not_established"
+    assert scope["decision_contexts"][1]["source_contract_decision_time"] == "2026-06-02T00:00:00Z"
+
+
+def test_contract_index_accepts_explicit_scope_before_scheduled_deprecation(
+    tmp_path: Path,
+) -> None:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    record = _source_contract_record(
+        source_contract_id=source_contract_ref,
+        version="1.1.0",
+        status="active",
+        sunset_at="2030-01-01T00:00:00Z",
+    )
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+                source_contract_ref=source_contract_ref,
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+        source_contracts=[record],
+    )
+
+    finding = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+        _scenario_contract(
+            _requirement("credit_program_registry"),
+            source_contract_decision_time="2028-01-01T00:00:00Z",
+        )
+    )["scenario_binding_findings"][0]
+    scope = finding["source_contract_validation"]["scope_applicability"]
+
+    assert finding["status"] == "satisfied"
+    assert scope["status"] == "pass"
+    assert scope["decision_time"] == "2028-01-01T00:00:00Z"
+    assert scope["deprecated_at"] == "2029-01-01T00:00:00Z"
+    assert scope["sunset_at"] == "2030-01-01T00:00:00Z"
 
 
 def test_contract_index_blocks_inactive_source_contract_snapshot(
@@ -818,7 +1069,7 @@ def test_contract_index_blocks_inactive_source_contract_snapshot(
     ]
 
 
-@pytest.mark.parametrize("case", ["declared", "hashless", "malformed"])
+@pytest.mark.parametrize("case", ["declared", "hashless", "malformed", "purpose_term"])
 def test_contract_index_source_contract_conflicts_are_order_independent(
     tmp_path: Path,
     case: str,
@@ -841,7 +1092,23 @@ def test_contract_index_source_contract_conflicts_are_order_independent(
             status="sunset",
         ),
     )
-    if case == "malformed":
+    if case == "purpose_term":
+        # Reuse one ID and version with active contracts that declare different uses and terms.
+        records = tuple(
+            _source_contract_record(
+                source_contract_id=source_contract_ref,
+                version="1.1.0",
+                status="active",
+                allowed_uses=uses,
+                sunset_at=sunset_at,
+            )
+            for uses, sunset_at in (
+                (["policy_analysis"], "2030-01-01T00:00:00Z"),
+                (["reporting"], "2031-01-01T00:00:00Z"),
+                (["policy_analysis", "reporting"], "2032-01-01T00:00:00Z"),
+            )
+        )
+    elif case == "malformed":
         # Same outer identity and schema error. Distinct inputs remain visible.
         records = tuple(
             {
@@ -890,8 +1157,20 @@ def test_contract_index_source_contract_conflicts_are_order_independent(
         assert validation["reason_code"] == "source_contract_conflict"
         evidence = validation["source_contract_evidence"]
         assert len(evidence) == 3
-        if case != "declared":
+        if case in {"hashless", "malformed"}:
             assert all(row["content_hash"] is None for row in evidence)
+        if case == "purpose_term":
+            assert {tuple(row["terms"]["allowed_uses"]) for row in evidence} == {
+                ("policy_analysis",),
+                ("reporting",),
+                ("policy_analysis", "reporting"),
+            }
+            assert {row["deprecation"]["sunset_at"] for row in evidence} == {
+                "2030-01-01T00:00:00Z",
+                "2031-01-01T00:00:00Z",
+                "2032-01-01T00:00:00Z",
+            }
+        assert "scope_applicability" not in validation
         if case == "malformed":
             assert len({row["invalid_record_sha256"] for row in evidence}) == 3
             assert all(row["computed_content_hash"] is None for row in evidence)
@@ -917,36 +1196,51 @@ def test_contract_index_collapses_content_equivalent_source_contract_records(
         version="1.1.0",
         status="active",
     )
-    root = _production_root(
-        tmp_path,
-        contracts=[
-            _complete_contract(
-                contract_id="contract.credit_registry",
-                source_family="credit_program_registry",
-                source_contract_ref=source_contract_ref,
-            )
-        ],
-        bindings=[
-            {
-                "binding_id": "binding.credit_registry",
-                "contract_id": "contract.credit_registry",
-                "scenario_source_family": "credit_program_registry",
-                "source_contract": record,
-            }
-        ],
-        source_contracts=[record],
-    )
-    _write_source_contract_records(root, [record, dict(record), dict(record)])
+    outcomes = []
+    for index, ordered_records in enumerate(permutations((record, dict(record), dict(record)))):
+        root = _production_root(
+            tmp_path / f"order-{index}",
+            contracts=[
+                _complete_contract(
+                    contract_id="contract.credit_registry",
+                    source_family="credit_program_registry",
+                    source_contract_ref=source_contract_ref,
+                )
+            ],
+            bindings=[
+                {
+                    "binding_id": "binding.credit_registry",
+                    "contract_id": "contract.credit_registry",
+                    "scenario_source_family": "credit_program_registry",
+                    "source_contract": record,
+                }
+            ],
+            source_contracts=[ordered_records[0]],
+        )
+        _write_source_contract_records(root, list(ordered_records))
 
-    finding = ProductionDataContractIndex.load(root).build_scenario_binding_report(
-        _scenario_contract(_requirement("credit_program_registry"))
-    )["scenario_binding_findings"][0]
-    validation = finding["source_contract_validation"]
+        finding = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+            _scenario_contract(_requirement("credit_program_registry"))
+        )["scenario_binding_findings"][0]
+        validation = finding["source_contract_validation"]
+        evidence = validation["source_contract_evidence"]
 
-    assert finding["status"] == "satisfied"
-    assert validation["status"] == "pass"
-    assert len(validation["source_contract_evidence"]) == 1
-    assert validation["source_contract_evidence"][0]["provenance"] == ["bundle", "embedded"]
+        assert finding["status"] == "satisfied"
+        assert validation["status"] == "pass"
+        assert validation["scope_applicability"]["status"] == "pass"
+        assert validation["scope_applicability"]["purpose"] == "policy_analysis"
+        assert validation["scope_applicability"]["decision_time"] == "2026-06-01T00:00:00Z"
+        assert validation["scope_applicability"]["purpose_status"] == "pass"
+        assert validation["scope_applicability"]["term_status"] == "pass"
+        assert len(evidence) == 1
+        assert evidence[0]["provenance"] == ["bundle", "embedded"]
+        assert evidence[0]["terms"]["allowed_uses"] == ["policy_analysis", "reporting"]
+        assert evidence[0]["deprecation"]["sunset_at"] is None
+        assert "contract_payload" not in evidence[0]
+        assert "_verified_source_contract_model" not in validation
+        outcomes.append((finding["status"], validation, finding["selected_refs"]))
+
+    assert all(outcome == outcomes[0] for outcome in outcomes[1:])
 
 
 def test_contract_index_blocks_same_source_scope_records_with_different_ids(
@@ -1090,8 +1384,52 @@ def test_contract_index_blocks_missing_source_contract_status_version_and_hash(
 
         assert finding["status"] == "failed"
         assert finding["blocker_code"] == expected_reason
-        assert finding["source_contract_validation"]["reason_code"] == expected_reason
+        validation = finding["source_contract_validation"]
+        assert validation["reason_code"] == expected_reason
+        assert "scope_applicability" not in validation
         assert finding["selected_refs"] == []
+
+
+def test_contract_index_blocks_source_contract_missing_terms(
+    tmp_path: Path,
+) -> None:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    record = _source_contract_record(
+        source_contract_id=source_contract_ref,
+        version="1.1.0",
+        status="active",
+    )
+    record["contract"].pop("terms")
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+                source_contract_ref=source_contract_ref,
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+        source_contracts=[record],
+    )
+
+    finding = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+        _scenario_contract(_requirement("credit_program_registry"))
+    )["scenario_binding_findings"][0]
+    validation = finding["source_contract_validation"]
+
+    assert finding["status"] == "failed"
+    assert finding["blocker_code"] == "source_contract_schema_invalid"
+    assert validation["reason_code"] == "source_contract_schema_invalid"
+    assert validation["source_contract_evidence"][0]["terms"]["allowed_uses"] is None
+    assert "scope_applicability" not in validation
+    assert finding["selected_refs"] == []
 
 
 def test_contract_index_blocks_source_contract_content_hash_mismatch(
@@ -1522,6 +1860,193 @@ def test_contract_index_can_bind_directly_against_compiled_data_requirement_spec
     assert report["source_contract_bindings"][0]["binding_status"] == "selected"
 
 
+def test_compiled_requirement_accepts_explicit_source_contract_scope_context(
+    tmp_path: Path,
+) -> None:
+    index = _scope_test_index(tmp_path)
+    compiler_report = DataRequirementCompiler().compile_for_scenario(
+        {
+            "scenario_id": "compiled-source-contract-scope",
+            "domain": "fiscal",
+            "text": (
+                "Create a concessional credit guarantee programme for displaced MSMEs in "
+                "northern regions in 2026."
+            ),
+            "expected_evidence_contract": {
+                "admissible_data_source_families": ["credit_program_registry"]
+            },
+        }
+    )
+    matching_specs = tuple(
+        spec
+        for spec in compiler_report.specs
+        if spec.required_data_families == ("credit_program_registry",)
+    )
+    assert len(matching_specs) == 1
+    spec = matching_specs[0]
+    original_spec = spec.model_dump(mode="json")
+    assert "source_contract_purpose" not in spec.metadata
+    assert "source_contract_decision_time" not in spec.metadata
+
+    report = index.build_data_requirement_binding_report(
+        [spec],
+        source_contract_scope_contexts={
+            spec.requirement_id: SourceContractScopeContext(
+                purpose="policy_analysis",
+                decision_time=datetime(2026, 6, 1, tzinfo=UTC),
+            )
+        },
+    )
+
+    finding = report["scenario_binding_findings"][0]
+    scope = finding["source_contract_validation"]["scope_applicability"]
+    assert finding["status"] == "satisfied"
+    assert scope["status"] == "pass"
+    assert scope["purpose"] == "policy_analysis"
+    assert scope["decision_time"] == "2026-06-01T00:00:00Z"
+    assert scope["decision_contexts"][0]["requirement_id"] == spec.requirement_id
+    assert report["source_contract_bindings"][0]["binding_status"] == "selected"
+    assert report["compiled_data_requirement_specs"] == [original_spec]
+    assert spec.model_dump(mode="json") == original_spec
+
+
+def test_compiled_requirement_without_explicit_or_declared_scope_stays_blocked(
+    tmp_path: Path,
+) -> None:
+    index = _scope_test_index(tmp_path)
+    spec = _compiled_credit_requirement()
+
+    report = index.build_data_requirement_binding_report([spec])
+
+    finding = report["scenario_binding_findings"][0]
+    scope = finding["source_contract_validation"]["scope_applicability"]
+    assert finding["status"] == "failed"
+    assert finding["blocker_code"] == "source_contract_purpose_missing"
+    assert scope["status"] == "blocked"
+    assert set(scope["reason_codes"]) >= {
+        "source_contract_purpose_missing",
+        "source_contract_decision_time_missing",
+    }
+    assert finding["selected_refs"] == []
+
+
+def test_grouped_compiled_requirements_keep_exact_scope_context_ids_and_expiry(
+    tmp_path: Path,
+) -> None:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    index = _scope_test_index(tmp_path, sunset_at="2030-01-01T00:00:00Z")
+    first = DataRequirementSpec.model_validate(_data_requirement_spec("credit_program_registry"))
+    first_payload = first.model_dump(mode="python")
+    first_payload["metadata"].pop("source_contract_purpose")
+    first_payload["metadata"].pop("source_contract_decision_time")
+    first = DataRequirementSpec.model_validate(first_payload)
+    second_payload = first.model_dump(mode="python")
+    second_payload["requirement_id"] = "data-requirement:credit:second-scope"
+    second_payload["claim_id"] = "claim-credit-second-scope"
+    second = DataRequirementSpec.model_validate(second_payload)
+
+    report = index.build_data_requirement_binding_report(
+        [first, second],
+        source_contract_scope_contexts={
+            first.requirement_id: SourceContractScopeContext(
+                purpose="policy_analysis",
+                decision_time=datetime(2028, 1, 1, tzinfo=UTC),
+            ),
+            second.requirement_id: SourceContractScopeContext(
+                purpose="policy_analysis",
+                decision_time=datetime(2030, 1, 1, tzinfo=UTC),
+            ),
+        },
+    )
+
+    finding = report["scenario_binding_findings"][0]
+    scope = finding["source_contract_validation"]["scope_applicability"]
+    assert finding["expected_family"] == "credit_program_registry"
+    assert finding["status"] == "failed"
+    assert finding["blocker_code"] == "source_contract_sunset"
+    assert scope["status"] == "blocked"
+    assert [row["requirement_id"] for row in scope["decision_contexts"]] == [
+        first.requirement_id,
+        second.requirement_id,
+    ]
+    assert [row["status"] for row in scope["decision_contexts"]] == ["pass", "blocked"]
+    assert scope["decision_contexts"][1]["source_contract_decision_time"] == (
+        "2030-01-01T00:00:00Z"
+    )
+    assert report["source_contract_bindings"]
+    assert source_contract_ref in json.dumps(report["source_contract_bindings"])
+
+
+def test_scope_context_rejects_unknown_ids_untyped_values_and_spec_conflicts(
+    tmp_path: Path,
+) -> None:
+    index = _scope_test_index(tmp_path)
+    spec = DataRequirementSpec.model_validate(_data_requirement_spec("credit_program_registry"))
+    valid_context = SourceContractScopeContext(
+        purpose="policy_analysis",
+        decision_time=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+
+    with pytest.raises(ValueError, match="source_contract_scope_requirement_id_unknown"):
+        index.build_data_requirement_binding_report(
+            [spec],
+            source_contract_scope_contexts={"unknown-requirement": valid_context},
+        )
+    with pytest.raises(TypeError, match="source_contract_scope_context_must_be_typed"):
+        index.build_data_requirement_binding_report(
+            [spec],
+            source_contract_scope_contexts={
+                spec.requirement_id: {
+                    "purpose": "policy_analysis",
+                    "decision_time": "2026-06-01T00:00:00Z",
+                }  # type: ignore[dict-item]
+            },
+        )
+    with pytest.raises(ValueError, match="source_contract_scope_context_conflicts_with_spec"):
+        index.build_data_requirement_binding_report(
+            [spec],
+            source_contract_scope_contexts={
+                spec.requirement_id: SourceContractScopeContext(
+                    purpose="reporting",
+                    decision_time=datetime(2026, 6, 1, tzinfo=UTC),
+                )
+            },
+        )
+    with pytest.raises(ValueError, match="source_contract_scope_decision_time_not_aware"):
+        SourceContractScopeContext(
+            purpose="policy_analysis",
+            decision_time=datetime(2026, 6, 1),
+        )
+
+
+def test_legacy_requirement_preserves_raw_purpose_and_invalid_numeric_is_blocked(
+    tmp_path: Path,
+) -> None:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    index = _scope_test_index(tmp_path)
+    spec = contract_index._data_requirement_spec_from_legacy_requirement(
+        {
+            "requirement_id": "legacy:credit:raw-purpose",
+            "expected_family": "credit_program_registry",
+            "source_contract_purpose": 17,
+            "source_contract_decision_time": "2026-06-01T00:00:00Z",
+        }
+    )
+    assert spec.metadata["source_contract_purpose"] == 17
+
+    report = index.build_data_requirement_binding_report([spec])
+
+    finding = report["scenario_binding_findings"][0]
+    scope = finding["source_contract_validation"]["scope_applicability"]
+    assert finding["status"] == "failed"
+    assert finding["blocker_code"] == "source_contract_purpose_invalid"
+    assert scope["status"] == "blocked"
+    assert scope["purpose_status"] == "not_established"
+    assert "source_contract_purpose_invalid" in scope["reason_codes"]
+    assert report["compiled_data_requirement_specs"][0]["metadata"]["source_contract_purpose"] == 17
+    assert source_contract_ref in json.dumps(report["source_contract_bindings"])
+
+
 def test_contract_index_reports_openlineage_facets_as_missing_facets(
     tmp_path: Path,
 ) -> None:
@@ -1739,6 +2264,7 @@ def _source_contract_record(
     status: str,
     source_scope: tuple[str, str, str] | None = None,
     allowed_uses: list[str] | None = None,
+    disallowed_uses: list[str] | None = None,
     sunset_at: str | None = None,
 ) -> dict[str, Any]:
     from polisyos.fabric.connectors.contracts import SourceContract
@@ -1760,11 +2286,14 @@ def _source_contract_record(
         source["profile_id"],
     ) = source_scope
     contract["source"] = source
-    if allowed_uses is not None:
+    if allowed_uses is not None or disallowed_uses is not None:
         terms = dict(contract["terms"])
-        terms["allowed_uses"] = allowed_uses
+        if allowed_uses is not None:
+            terms["allowed_uses"] = allowed_uses
+        if disallowed_uses is not None:
+            terms["disallowed_uses"] = disallowed_uses
         contract["terms"] = terms
-    if status in {"deprecated", "sunset"}:
+    if status in {"deprecated", "sunset"} or sunset_at is not None:
         contract["deprecation"] = {
             "deprecated_at": "2029-01-01T00:00:00Z",
             "sunset_at": sunset_at or "2030-01-01T00:00:00Z",
@@ -1792,6 +2321,56 @@ def _requirement(source_family: str) -> ScenarioEvidenceRequirement:
         producer_owner="team-fabric",
         reader_owner="team-runtime-quality",
     )
+
+
+def _compiled_credit_requirement() -> DataRequirementSpec:
+    report = DataRequirementCompiler().compile_for_scenario(
+        {
+            "scenario_id": "compiled-credit-scope-fixture",
+            "domain": "fiscal",
+            "text": "Assess a credit programme for displaced small businesses.",
+            "expected_evidence_contract": {
+                "admissible_data_source_families": ["credit_program_registry"]
+            },
+        }
+    )
+    matches = tuple(
+        spec for spec in report.specs if spec.required_data_families == ("credit_program_registry",)
+    )
+    assert len(matches) == 1
+    return matches[0]
+
+
+def _scope_test_index(
+    tmp_path: Path, *, sunset_at: str | None = None
+) -> ProductionDataContractIndex:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    root = _production_root(
+        tmp_path,
+        contracts=[
+            _complete_contract(
+                contract_id="contract.credit_registry",
+                source_family="credit_program_registry",
+                source_contract_ref=source_contract_ref,
+            )
+        ],
+        bindings=[
+            {
+                "binding_id": "binding.credit_registry",
+                "contract_id": "contract.credit_registry",
+                "scenario_source_family": "credit_program_registry",
+            }
+        ],
+        source_contracts=[
+            _source_contract_record(
+                source_contract_id=source_contract_ref,
+                version="1.1.0",
+                status="active",
+                sunset_at=sunset_at,
+            )
+        ],
+    )
+    return ProductionDataContractIndex.load(root)
 
 
 def _data_requirement_spec(source_family: str) -> dict[str, Any]:
@@ -1834,13 +2413,29 @@ def _data_requirement_spec(source_family: str) -> dict[str, Any]:
         "obligation_refs": ["obl:data"],
         "concept_spine_refs": ["concept:msme"],
         "authority_profile_refs": ["authority:production"],
+        "metadata": {
+            "source_contract_purpose": "policy_analysis",
+            "source_contract_decision_time": "2026-06-01T00:00:00Z",
+        },
     }
 
 
-def _scenario_contract(*requirements: ScenarioEvidenceRequirement) -> dict[str, Any]:
+def _scenario_contract(
+    *requirements: ScenarioEvidenceRequirement,
+    source_contract_purpose: str | None = "policy_analysis",
+    source_contract_decision_time: object | None = "2026-06-01T00:00:00Z",
+) -> dict[str, Any]:
+    requirement_rows = []
+    for requirement in requirements:
+        row = requirement.to_dict()
+        if source_contract_purpose is not None:
+            row["source_contract_purpose"] = source_contract_purpose
+        if source_contract_decision_time is not None:
+            row["source_contract_decision_time"] = source_contract_decision_time
+        requirement_rows.append(row)
     return {
         "schema_version": "policyos.scenario_evidence_contract.v1",
         "contract_id": "scenario-evidence-contract:ukraine_msme_wartime_credit_support:v1",
         "scenario_id": "ukraine_msme_wartime_credit_support",
-        "requirements": [requirement.to_dict() for requirement in requirements],
+        "requirements": requirement_rows,
     }

@@ -7,7 +7,8 @@ import importlib
 import json
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -281,6 +282,9 @@ class ProductionDataContractCandidate:
     source_contract_ref: str | None
     source_contract_validation: Mapping[str, Any]
     artifact_integrity: Mapping[str, Any]
+    _verified_source_contract: SourceContract | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def to_summary(self) -> dict[str, Any]:
         """Return a JSON-friendly non-secret candidate summary."""
@@ -295,6 +299,40 @@ class ProductionDataContractCandidate:
             "present_facets": list(self.present_facets),
             "artifact_integrity": dict(self.artifact_integrity),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class SourceContractScopeContext:
+    """Explicit in-process requested use and decision time for one requirement.
+
+    This context is supplied by the runtime owner for a specific compiled
+    requirement. It does not grant access: the SourceContract owner still checks
+    the requested purpose and time against the verified contract terms.
+    """
+
+    purpose: str
+    decision_time: datetime
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.purpose) is not str
+            or not self.purpose
+            or self.purpose != self.purpose.strip()
+        ):
+            raise ValueError("source_contract_scope_purpose_invalid")
+        if (
+            not isinstance(self.decision_time, datetime)
+            or self.decision_time.tzinfo is None
+            or self.decision_time.utcoffset() is None
+        ):
+            raise ValueError("source_contract_scope_decision_time_not_aware")
+        object.__setattr__(self, "decision_time", self.decision_time.astimezone(UTC))
+
+    @property
+    def decision_time_text(self) -> str:
+        """Return the canonical UTC timestamp passed to the shared scope check."""
+
+        return self.decision_time.isoformat().replace("+00:00", "Z")
 
 
 class ProductionDataContractIndex:
@@ -496,11 +534,36 @@ class ProductionDataContractIndex:
         subject_refs: Sequence[str] = (),
         rule_version_refs: Sequence[str] = (),
         input_content_hash: str | None = None,
+        source_contract_scope_contexts: Mapping[str, SourceContractScopeContext] | None = None,
     ) -> dict[str, Any]:
-        """Bind compiled data requirement specs to production-data candidates."""
+        """Bind compiled data requirement specs to production-data candidates.
+
+        Args:
+            data_requirement_specs: Immutable compiler-owned requirement specs.
+            scenario_contract_id: Optional legacy scenario contract reference.
+            scenario_id: Optional scenario identity.
+            requirement_basis: Producer-backed basis for these requirements.
+            requirement_basis_error: Typed refusal when the supplied basis is invalid.
+            producer_report_ref: Source compiler report reference.
+            subject_refs: Subjects bound by the compiler report.
+            rule_version_refs: Rules used to compile the requirements.
+            input_content_hash: Content hash for compiler inputs.
+            source_contract_scope_contexts: Optional runtime-owned contexts keyed by exact
+                compiled requirement ID. Each context supplies a requested purpose and aware
+                decision time. It fills missing spec metadata only; mismatches raise, unknown
+                IDs raise, and the original specs are never modified.
+
+        A purpose is a requested use, not permission. Fabric checks each requested scope
+        against the content-verified SourceContract and blocks missing, expired, or
+        disallowed uses.
+        """
 
         specs = tuple(_coerce_data_requirement_spec(item) for item in data_requirement_specs)
-        requirements = _requirements_from_data_requirement_specs(specs)
+        scoped_contexts = _validate_source_contract_scope_contexts(
+            specs, source_contract_scope_contexts
+        )
+        binding_specs = _apply_source_contract_scope_contexts(specs, scoped_contexts)
+        requirements = _requirements_from_data_requirement_specs(binding_specs)
         findings = [self.bind_requirement(requirement) for requirement in requirements]
         statuses = [str(item.get("status") or "") for item in findings]
         missing_source_families = sorted(
@@ -513,7 +576,7 @@ class ProductionDataContractIndex:
             }
         )
         source_contract_binding_report = _build_source_contract_requirement_bindings(
-            data_requirement_specs=specs,
+            data_requirement_specs=binding_specs,
             source_contract_candidates=[
                 _candidate_for_data_requirement_adapter(candidate) for candidate in self.candidates
             ],
@@ -589,6 +652,7 @@ class ProductionDataContractIndex:
         required_facets = tuple(
             str(item) for item in requirement.get("required_facets") or () if str(item).strip()
         )
+        scope_contexts = _source_contract_scope_contexts(requirement)
         admissible_required_facets = tuple(
             dict.fromkeys((*required_facets, *SCENARIO_ADMISSIBLE_REQUIRED_FACETS))
         )
@@ -614,6 +678,7 @@ class ProductionDataContractIndex:
                 "present_facets": [],
                 "claim_bindability_status": "blocked",
                 "claim_bound_limitations": [],
+                "source_contract_scope_contexts": scope_contexts,
                 "selected_refs": [],
                 "rejected_refs": [],
                 "limitation_refs": [],
@@ -638,6 +703,22 @@ class ProductionDataContractIndex:
         source_contract_status = _to_trimmed_text(
             source_contract_validation.get("status")
         ).casefold()
+        if source_contract_status == "pass":
+            source_contract_validation["scope_applicability"] = (
+                _validate_requirement_scope_contexts(
+                    source_contract_validation,
+                    scope_contexts,
+                    candidate._verified_source_contract,
+                )
+            )
+        else:
+            source_contract_validation.pop("scope_applicability", None)
+        scope_applicability = source_contract_validation.get("scope_applicability")
+        scope_status = (
+            _to_trimmed_text(scope_applicability.get("status")).casefold()
+            if isinstance(scope_applicability, Mapping)
+            else "not_established"
+        )
         limitations = _claim_bound_limitations(
             requirement=requirement,
             candidate=candidate,
@@ -649,6 +730,7 @@ class ProductionDataContractIndex:
                 not missing_facets
                 and not _has_fail_limitation(limitations)
                 and source_contract_status == "pass"
+                and scope_status == "pass"
             )
             else "failed"
         )
@@ -657,6 +739,12 @@ class ProductionDataContractIndex:
         source_contract_blocker = _source_contract_blocker_code(source_contract_validation)
         if status != "satisfied" and source_contract_blocker:
             blocker_code = source_contract_blocker
+        elif status != "satisfied" and scope_status != "pass":
+            blocker_code = (
+                _to_trimmed_text(scope_applicability.get("reason_code"))
+                if isinstance(scope_applicability, Mapping)
+                else "source_contract_scope_applicability_not_established"
+            )
         limitation_refs = [
             str(item.get("limitation_ref"))
             for item in limitations
@@ -673,6 +761,7 @@ class ProductionDataContractIndex:
             "binding_status": binding_status,
             "blocker_code": blocker_code,
             "missing_facets": missing_facets,
+            "source_contract_scope_contexts": scope_contexts,
             "present_facets": sorted(present),
             "facet_refs": {
                 str(key): _json_like(value) for key, value in candidate.facet_refs.items()
@@ -724,6 +813,208 @@ def _build_source_contract_requirement_bindings(**kwargs: object) -> dict[str, A
     return adapter.build_source_contract_requirement_bindings(**kwargs)
 
 
+def _validate_source_contract_scope_applicability(
+    validation: Mapping[str, Any],
+    *,
+    purpose: object,
+    decision_time: object,
+    verified_source_contract: object | None,
+) -> Mapping[str, Any]:
+    """Reuse Fabric's canonical purpose and decision-time check for this binding."""
+
+    adapter = importlib.import_module("polisyos.fabric.catalog.data_requirement_adapter")
+    return adapter.validate_source_contract_scope_applicability(
+        validation,
+        purpose=purpose,
+        decision_time=decision_time,
+        verified_source_contract=verified_source_contract,
+    )
+
+
+def _source_contract_scope_contexts(
+    requirement: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    contexts = requirement.get("source_contract_scope_contexts")
+    if isinstance(contexts, Sequence) and not isinstance(contexts, str | bytes | bytearray):
+        rows = [dict(item) for item in contexts if isinstance(item, Mapping)]
+        if rows:
+            return rows
+    return [
+        {
+            "requirement_id": requirement.get("requirement_id"),
+            "purpose": requirement.get("source_contract_purpose"),
+            "decision_time": requirement.get("source_contract_decision_time"),
+        }
+    ]
+
+
+def _validate_requirement_scope_contexts(
+    validation: Mapping[str, Any],
+    contexts: Sequence[Mapping[str, Any]],
+    verified_source_contract: object | None,
+) -> dict[str, Any]:
+    """Require the shared source-contract scope check to pass for every grouped spec."""
+
+    outcomes: list[dict[str, Any]] = []
+    for context in contexts:
+        outcome = dict(
+            _validate_source_contract_scope_applicability(
+                validation,
+                purpose=context.get("purpose"),
+                decision_time=context.get("decision_time"),
+                verified_source_contract=verified_source_contract,
+            )
+        )
+        outcomes.append(
+            {
+                "requirement_id": _to_trimmed_text(context.get("requirement_id")) or None,
+                "source_contract_purpose": context.get("purpose"),
+                "source_contract_decision_time": (
+                    outcome.get("decision_time")
+                    or _to_trimmed_text(context.get("decision_time"))
+                    or None
+                ),
+                "status": outcome.get("status"),
+                "reason_code": outcome.get("reason_code"),
+                "reason_codes": list(outcome.get("reason_codes") or ()),
+                "purpose_status": outcome.get("purpose_status"),
+                "term_status": outcome.get("term_status"),
+            }
+        )
+    if len(outcomes) == 1:
+        scope = dict(
+            _validate_source_contract_scope_applicability(
+                validation,
+                purpose=contexts[0].get("purpose"),
+                decision_time=contexts[0].get("decision_time"),
+                verified_source_contract=verified_source_contract,
+            )
+        )
+    else:
+        reason_codes = list(
+            dict.fromkeys(code for outcome in outcomes for code in outcome["reason_codes"] if code)
+        )
+        scope = {
+            "status": "pass"
+            if outcomes and all(row["status"] == "pass" for row in outcomes)
+            else "blocked",
+            "reason_code": reason_codes[0] if reason_codes else None,
+            "reason_codes": reason_codes,
+            "source_contract_id": validation.get("source_contract_id")
+            or validation.get("source_contract_ref"),
+            "source_contract_version": validation.get("source_contract_version"),
+            "content_hash": validation.get("content_hash"),
+            "purpose_status": _combined_scope_dimension_status(outcomes, "purpose_status"),
+            "term_status": _combined_scope_dimension_status(outcomes, "term_status"),
+        }
+    scope["decision_contexts"] = outcomes
+    return scope
+
+
+def _combined_scope_dimension_status(outcomes: Sequence[Mapping[str, Any]], field: str) -> str:
+    statuses = {_to_trimmed_text(row.get(field)).casefold() for row in outcomes}
+    if statuses == {"pass"}:
+        return "pass"
+    if "blocked" in statuses:
+        return "blocked"
+    return "not_established"
+
+
+_SOURCE_CONTRACT_SCOPE_PURPOSE_KEY = "source_contract_purpose"
+_SOURCE_CONTRACT_SCOPE_DECISION_TIME_KEY = "source_contract_decision_time"
+
+
+def _validate_source_contract_scope_contexts(
+    specs: Sequence[DataRequirementSpec],
+    contexts: Mapping[str, SourceContractScopeContext] | None,
+) -> dict[str, SourceContractScopeContext]:
+    """Validate exact requirement joins and the typed runtime scope input."""
+
+    if contexts is None:
+        return {}
+    if not isinstance(contexts, Mapping):
+        raise TypeError("source_contract_scope_contexts_must_be_a_mapping")
+    requirement_ids = [spec.requirement_id for spec in specs]
+    if len(requirement_ids) != len(set(requirement_ids)):
+        raise ValueError("source_contract_scope_requirement_id_ambiguous")
+    known_ids = set(requirement_ids)
+    validated: dict[str, SourceContractScopeContext] = {}
+    for requirement_id, context in contexts.items():
+        if (
+            type(requirement_id) is not str
+            or not requirement_id
+            or requirement_id != requirement_id.strip()
+        ):
+            raise ValueError("source_contract_scope_requirement_id_invalid")
+        if requirement_id not in known_ids:
+            raise ValueError("source_contract_scope_requirement_id_unknown")
+        if type(context) is not SourceContractScopeContext:
+            raise TypeError("source_contract_scope_context_must_be_typed")
+        validated[requirement_id] = SourceContractScopeContext(
+            purpose=context.purpose,
+            decision_time=context.decision_time,
+        )
+    return validated
+
+
+def _apply_source_contract_scope_contexts(
+    specs: Sequence[DataRequirementSpec],
+    contexts: Mapping[str, SourceContractScopeContext],
+) -> tuple[DataRequirementSpec, ...]:
+    """Apply runtime context to copies, refusing any disagreement with declared scope."""
+
+    scoped: list[DataRequirementSpec] = []
+    for spec in specs:
+        context = contexts.get(spec.requirement_id)
+        if context is None:
+            scoped.append(spec)
+            continue
+        metadata = dict(spec.metadata)
+        supplied = (
+            (_SOURCE_CONTRACT_SCOPE_PURPOSE_KEY, context.purpose),
+            (_SOURCE_CONTRACT_SCOPE_DECISION_TIME_KEY, context.decision_time_text),
+        )
+        changed = False
+        for key, value in supplied:
+            if key in metadata:
+                if not _source_contract_scope_value_matches(key, metadata[key], context):
+                    raise ValueError("source_contract_scope_context_conflicts_with_spec")
+                continue
+            metadata[key] = value
+            changed = True
+        if not changed:
+            scoped.append(spec)
+            continue
+        payload = spec.model_dump(mode="python")
+        payload["metadata"] = metadata
+        scoped.append(DataRequirementSpec.model_validate(payload))
+    return tuple(scoped)
+
+
+def _source_contract_scope_value_matches(
+    key: str, declared: object, context: SourceContractScopeContext
+) -> bool:
+    """Compare declared metadata without coercing malformed purpose or time values."""
+
+    if key == _SOURCE_CONTRACT_SCOPE_PURPOSE_KEY:
+        return type(declared) is str and declared == context.purpose
+    if key != _SOURCE_CONTRACT_SCOPE_DECISION_TIME_KEY:
+        return False
+    parsed: datetime
+    if isinstance(declared, datetime):
+        parsed = declared
+    elif isinstance(declared, str):
+        try:
+            parsed = datetime.fromisoformat(declared.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    else:
+        return False
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return False
+    return parsed.astimezone(UTC) == context.decision_time
+
+
 def _requirement_from_data_requirement_spec(
     spec: DataRequirementSpec,
     source_family: str,
@@ -741,6 +1032,15 @@ def _requirement_from_data_requirement_spec(
         "authority_scope": list(spec.authority_profile_refs),
         "instrument_type": spec.claim_type,
         "beneficiary_class": spec.scope.population,
+        "source_contract_purpose": spec.metadata.get("source_contract_purpose"),
+        "source_contract_decision_time": spec.metadata.get("source_contract_decision_time"),
+        "source_contract_scope_contexts": [
+            {
+                "requirement_id": spec.requirement_id,
+                "purpose": spec.metadata.get("source_contract_purpose"),
+                "decision_time": spec.metadata.get("source_contract_decision_time"),
+            }
+        ],
         "rights_scope": "compiled_data_requirement",
         "data_requirement_schema_version": spec.schema_version,
     }
@@ -783,6 +1083,9 @@ def _requirements_from_data_requirement_specs(
                 )
             )
             existing.setdefault("data_requirement_ids", []).append(spec.requirement_id)
+            existing.setdefault("source_contract_scope_contexts", []).extend(
+                requirement.get("source_contract_scope_contexts") or ()
+            )
     return list(requirements_by_family.values())
 
 
@@ -855,6 +1158,8 @@ def _data_requirement_spec_from_legacy_requirement(
             "claim_scope": list(claim_scope),
             "producer_owner": requirement.get("producer_owner"),
             "reader_owner": requirement.get("reader_owner"),
+            "source_contract_purpose": requirement.get("source_contract_purpose"),
+            "source_contract_decision_time": requirement.get("source_contract_decision_time"),
         },
     )
 
@@ -867,6 +1172,7 @@ def _candidate_for_data_requirement_adapter(
         "source_family": candidate.source_family,
         "present_facets": list(candidate.present_facets),
         "source_contract_validation": dict(candidate.source_contract_validation),
+        "_verified_source_contract_model": candidate._verified_source_contract,
         "artifact_integrity": dict(candidate.artifact_integrity),
     }
 
@@ -978,10 +1284,15 @@ def _candidate_from_rows(
         if _present(value)
     }
     source_contract_ref = _source_contract_ref(facet_refs.get("source_contract_ref"))
-    source_contract_validation = _validate_source_contract_ref(
-        source_contract_ref=source_contract_ref,
-        rows=rows,
-        source_contracts=source_contracts,
+    source_contract_validation = dict(
+        _validate_source_contract_ref(
+            source_contract_ref=source_contract_ref,
+            rows=rows,
+            source_contracts=source_contracts,
+        )
+    )
+    verified_source_contract = source_contract_validation.pop(
+        "_verified_source_contract_model", None
     )
     integrity_status = artifact_integrity.get("status")
     if source_contract_validation.get("status") == "pass" and integrity_status != "verified":
@@ -992,6 +1303,7 @@ def _candidate_from_rows(
             "artifact_integrity_status": integrity_status,
         }
     if _to_trimmed_text(source_contract_validation.get("status")).casefold() != "pass":
+        source_contract_validation.pop("scope_applicability", None)
         facet_refs.pop("source_contract_ref", None)
     return ProductionDataContractCandidate(
         candidate_ref=(
@@ -1009,6 +1321,11 @@ def _candidate_from_rows(
         source_contract_ref=source_contract_ref,
         source_contract_validation=source_contract_validation,
         artifact_integrity=dict(artifact_integrity),
+        _verified_source_contract=(
+            verified_source_contract
+            if _to_trimmed_text(source_contract_validation.get("status")).casefold() == "pass"
+            else None
+        ),
     )
 
 
@@ -1291,7 +1608,50 @@ def _validate_source_contract_ref(
             "status": "blocked",
             "reason_code": "source_contract_not_active",
         }
-    return {**validation, "status": "pass"}
+    contract_payload = source_contract.get("contract_payload")
+    if not isinstance(contract_payload, Mapping):
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_content_unavailable",
+        }
+    try:
+        verified_source_contract = _validate_source_contract_model(contract_payload)
+    except (TypeError, ValueError, RecursionError):
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_schema_invalid",
+        }
+    if (
+        verified_source_contract.id != source_contract_ref
+        or verified_source_contract.version != version
+        or verified_source_contract.status != status
+        or verified_source_contract.content_hash != content_hash
+        or verified_source_contract.content_hash != source_contract.get("computed_content_hash")
+    ):
+        return {
+            **validation,
+            "status": "blocked",
+            "reason_code": "source_contract_content_hash_mismatch",
+        }
+    # Keep the validated model in the internal in-process handoff only; reports
+    # retain the narrow evidence projection and never serialize connection data.
+    return {
+        **validation,
+        "status": "pass",
+        "scope_applicability": {
+            "purpose": {
+                "status": "not_established",
+                "reason_code": "source_contract_use_purpose_not_bound",
+            },
+            "term": {
+                "status": "not_established",
+                "reason_code": "source_contract_decision_time_missing",
+            },
+        },
+        "_verified_source_contract_model": verified_source_contract,
+    }
 
 
 def _source_contract_records(
@@ -1909,6 +2269,19 @@ def _source_contract_scope_key(record: Mapping[str, Any]) -> tuple[str, ...] | N
 def _source_contract_evidence(record: Mapping[str, Any]) -> dict[str, Any]:
     provenance = record.get("provenance")
     issues = record.get("issues")
+    contract = record.get("contract_payload")
+    contract_is_validated = isinstance(contract, Mapping)
+    if not contract_is_validated:
+        raw_record = record.get("raw")
+        if isinstance(raw_record, Mapping):
+            raw_contract = raw_record.get("contract")
+            contract = raw_contract if isinstance(raw_contract, Mapping) else raw_record
+    terms = contract.get("terms") if isinstance(contract, Mapping) else None
+    deprecation = contract.get("deprecation") if isinstance(contract, Mapping) else None
+    if not isinstance(terms, Mapping):
+        terms = {}
+    if not isinstance(deprecation, Mapping):
+        deprecation = {}
     return {
         "source_contract_id": record.get("id"),
         "version": record.get("version"),
@@ -1918,9 +2291,29 @@ def _source_contract_evidence(record: Mapping[str, Any]) -> dict[str, Any]:
         "content_hash_status": record.get("content_hash_status"),
         "schema_status": record.get("schema_status"),
         "invalid_record_sha256": record.get("invalid_record_sha256"),
+        "terms": {
+            "allowed_uses": _source_contract_text_values(terms.get("allowed_uses")),
+            "disallowed_uses": _source_contract_text_values(terms.get("disallowed_uses")),
+            "terms_url": _to_trimmed_text(terms.get("terms_url")) or None,
+            "attribution_required": terms.get("attribution_required")
+            if isinstance(terms.get("attribution_required"), bool)
+            else None,
+        },
+        "deprecation": {
+            "deprecated_at": _to_trimmed_text(deprecation.get("deprecated_at")) or None,
+            "sunset_at": _to_trimmed_text(deprecation.get("sunset_at")) or None,
+            "replacement_contract_id": _to_trimmed_text(deprecation.get("replacement_contract_id"))
+            or None,
+        },
         "provenance": list(provenance) if isinstance(provenance, Sequence) else [],
         "issues": list(issues) if isinstance(issues, Sequence) else [],
     }
+
+
+def _source_contract_text_values(value: object) -> list[str] | None:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return None
+    return sorted({_to_trimmed_text(item) for item in value if _to_trimmed_text(item)})
 
 
 def _validate_source_contract_model(payload: Mapping[str, Any]) -> SourceContract:
@@ -2242,4 +2635,5 @@ __all__ = [
     "SCENARIO_ADMISSIBLE_REQUIRED_FACETS",
     "ProductionDataContractCandidate",
     "ProductionDataContractIndex",
+    "SourceContractScopeContext",
 ]

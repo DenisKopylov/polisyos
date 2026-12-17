@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,7 @@ from polisyos.data_requirement import (
     DataRequirementCompiler,
     DataRequirementSpec,
 )
-from polisyos.fabric import project_data_requirement_to_catalog_needs
+from polisyos.fabric import SourceContract, project_data_requirement_to_catalog_needs
 from polisyos.fabric.catalog.data_requirement_adapter import (
     build_source_contract_requirement_bindings,
     validate_catalog_candidate_fetch_plans,
@@ -79,6 +81,13 @@ def test_unselected_extra_source_contract_is_context_only_and_matching_contract_
                 requirement_id="data-requirement:claim-credit",
                 claim_id="claim-credit",
                 families=("credit_program_registry",),
+            ).model_copy(
+                update={
+                    "metadata": {
+                        "source_contract_purpose": "policy_analysis",
+                        "source_contract_decision_time": "2026-06-01T00:00:00Z",
+                    }
+                }
             )
         ],
         source_contract_candidates=[
@@ -88,7 +97,7 @@ def test_unselected_extra_source_contract_is_context_only_and_matching_contract_
                 "present_facets": list(
                     _spec("r", "c", ("credit_program_registry",)).mandatory_facets
                 ),
-                "source_contract_validation": {"status": "pass"},
+                "source_contract_validation": _verified_source_contract_validation(),
             },
             {
                 "candidate_ref": "production_data:curated:datasets:generic",
@@ -115,13 +124,338 @@ def test_unselected_extra_source_contract_is_context_only_and_matching_contract_
     }
 
 
-def test_fabric_consumes_capability_binding_result_with_source_assets_and_rejections() -> None:
+@pytest.mark.parametrize(
+    ("purpose", "decision_time", "disallowed_uses", "sunset_at", "expected_reason"),
+    [
+        (None, "2026-06-01T00:00:00Z", (), None, "source_contract_purpose_missing"),
+        (
+            "decision_support",
+            "2026-06-01T00:00:00Z",
+            (),
+            None,
+            "source_contract_purpose_not_allowed",
+        ),
+        ("policy_analysis", None, (), None, "source_contract_decision_time_missing"),
+        (
+            "policy_analysis",
+            "2026-06-01T00:00:00",
+            (),
+            None,
+            "source_contract_decision_time_not_aware",
+        ),
+        (
+            "policy_analysis",
+            "2026-06-01T00:00:00Z",
+            ("policy_analysis",),
+            None,
+            "source_contract_purpose_disallowed",
+        ),
+        (
+            "policy_analysis",
+            "2030-01-01T00:00:00Z",
+            (),
+            "2030-01-01T00:00:00Z",
+            "source_contract_sunset",
+        ),
+        (
+            "policy_analysis",
+            "2029-01-01T00:00:00Z",
+            (),
+            "2030-01-01T00:00:00Z",
+            "source_contract_deprecation_effective",
+        ),
+    ],
+)
+def test_fabric_binding_rejects_missing_or_inapplicable_source_scope(
+    purpose: object,
+    decision_time: str | None,
+    disallowed_uses: tuple[str, ...],
+    sunset_at: str | None,
+    expected_reason: str,
+) -> None:
+    spec = _spec(
+        requirement_id="data-requirement:claim-credit",
+        claim_id="claim-credit",
+        families=("credit_program_registry",),
+    ).model_copy(
+        update={
+            "metadata": {
+                "source_contract_purpose": purpose,
+                "source_contract_decision_time": decision_time,
+            }
+        }
+    )
+    report = build_source_contract_requirement_bindings(
+        data_requirement_specs=[spec],
+        source_contract_candidates=[
+            {
+                "candidate_ref": "production_data:curated:credit:contract.credit",
+                "source_family": "credit_program_registry",
+                "present_facets": list(spec.mandatory_facets),
+                "source_contract_validation": _verified_source_contract_validation(
+                    disallowed_uses=disallowed_uses,
+                    sunset_at=sunset_at,
+                ),
+            }
+        ],
+    )
+    binding = report["source_contract_bindings"][0]
+    validation = binding["source_contract_validation"]
+
+    assert binding["binding_status"] == "rejected"
+    assert binding["reason_code"] == expected_reason
+    assert validation["status"] == "pass"
+    assert validation["scope_applicability"]["status"] == "blocked"
+    assert expected_reason in validation["scope_applicability"]["reason_codes"]
+    assert report["summary"]["selected"] == 0
+
+
+@pytest.mark.parametrize("tamper", ["allowed_uses", "sunset_at"])
+def test_fabric_binding_rejects_terms_projection_changed_after_content_verification(
+    tamper: str,
+) -> None:
+    purpose = "decision_support" if tamper == "allowed_uses" else "policy_analysis"
+    decision_time = "2026-06-01T00:00:00Z" if tamper == "allowed_uses" else "2030-01-01T00:00:00Z"
+    spec = _spec(
+        requirement_id="data-requirement:credit:tampered-terms",
+        claim_id="claim-credit-tampered-terms",
+        families=("credit_program_registry",),
+    ).model_copy(
+        update={
+            "metadata": {
+                "source_contract_purpose": purpose,
+                "source_contract_decision_time": decision_time,
+            }
+        }
+    )
+    validation = _verified_source_contract_validation(
+        sunset_at="2029-01-01T00:00:00Z" if tamper == "sunset_at" else None
+    )
+    evidence = validation["source_contract_evidence"][0]
+    if tamper == "allowed_uses":
+        evidence["terms"]["allowed_uses"] = ["decision_support", "policy_analysis", "reporting"]
+    else:
+        evidence["deprecation"]["sunset_at"] = "2035-01-01T00:00:00Z"
+    original_hash = validation["content_hash"]
+
+    report = build_source_contract_requirement_bindings(
+        data_requirement_specs=[spec],
+        source_contract_candidates=[
+            {
+                "candidate_ref": "production_data:curated:credit:contract.credit",
+                "source_family": "credit_program_registry",
+                "present_facets": list(spec.mandatory_facets),
+                "source_contract_validation": validation,
+            }
+        ],
+    )
+    binding = report["source_contract_bindings"][0]
+
+    assert validation["content_hash"] == original_hash
+    assert validation["computed_content_hash"] == original_hash
+    assert validation["content_hash_status"] == "verified"
+    assert validation["status"] == "pass"
+    assert binding["binding_status"] == "rejected"
+    assert binding["reason_code"] == "source_contract_validation_not_verified"
+    assert report["summary"]["selected"] == 0
+
+
+@pytest.mark.parametrize("scope", ["missing_purpose", "missing_contract"])
+def test_capability_selection_cannot_replace_source_contract_scope_proof(scope: str) -> None:
+    metadata = {"source_contract_decision_time": "2026-06-01T00:00:00Z"}
+    validation = _verified_source_contract_validation()
+    if scope == "missing_purpose":
+        source_validation = validation
+    else:
+        metadata["source_contract_purpose"] = "policy_analysis"
+        source_validation = None
+    spec = _spec(
+        requirement_id="data-requirement:capability:unbound",
+        claim_id="claim-capability-unbound",
+        families=("credit_program_registry",),
+    ).model_copy(update={"metadata": metadata})
+    capability = {
+        "requirement_id": spec.requirement_id,
+        "status": "selected_proxy_with_limitation",
+        "selected_capability_ref": "capability:credit-proxy",
+    }
+    if source_validation is not None:
+        capability["source_contract_validation"] = source_validation
+    report = build_source_contract_requirement_bindings(
+        data_requirement_specs=[spec],
+        source_contract_candidates=[],
+        capability_bindings=[capability],
+    )
+    binding = report["source_contract_bindings"][0]
+
+    assert binding["capability_binding_status"] == "selected_proxy_with_limitation"
+    assert binding["binding_status"] == "blocked"
+    assert binding["source_contract_validation"]["scope_applicability"]["status"] == "blocked"
+    assert report["summary"]["selected"] == 0
+
+
+def test_capability_binding_without_ref_blocks_source_family_fallback() -> None:
+    spec = _spec(
+        requirement_id="data-requirement:credit:capability-ref-missing",
+        claim_id="claim-credit-capability-ref-missing",
+        families=("credit_program_registry",),
+    ).model_copy(
+        update={
+            "metadata": {
+                "source_contract_purpose": "policy_analysis",
+                "source_contract_decision_time": "2026-06-01T00:00:00Z",
+            }
+        }
+    )
+    report = build_source_contract_requirement_bindings(
+        data_requirement_specs=[spec],
+        source_contract_candidates=[
+            {
+                "candidate_ref": "production_data:curated:credit:contract.credit",
+                "source_family": "credit_program_registry",
+                "present_facets": list(spec.mandatory_facets),
+                "source_contract_validation": _verified_source_contract_validation(),
+            }
+        ],
+        capability_bindings=[
+            {
+                "requirement_id": spec.requirement_id,
+                "status": "selected_proxy_with_limitation",
+                "source_contract_validation": _verified_source_contract_validation(),
+            }
+        ],
+    )
+    binding = report["source_contract_bindings"][0]
+
+    assert binding["candidate_ref"] is None
+    assert binding["capability_binding_status"] == "selected_proxy_with_limitation"
+    assert binding["binding_status"] == "blocked"
+    assert binding["reason_code"] == "capability_binding_reference_missing"
+    assert report["summary"]["selected"] == 0
+    assert report["summary"]["blocked"] == 1
+
+
+def test_fabric_binding_requires_verified_contract_evidence_before_scope_check() -> None:
+    spec = _spec(
+        requirement_id="data-requirement:claim-credit",
+        claim_id="claim-credit",
+        families=("credit_program_registry",),
+    ).model_copy(
+        update={
+            "metadata": {
+                "source_contract_purpose": "policy_analysis",
+                "source_contract_decision_time": "2026-06-01T00:00:00Z",
+            }
+        }
+    )
+    report = build_source_contract_requirement_bindings(
+        data_requirement_specs=[spec],
+        source_contract_candidates=[
+            {
+                "candidate_ref": "production_data:curated:credit:contract.credit",
+                "source_family": "credit_program_registry",
+                "present_facets": list(spec.mandatory_facets),
+                "source_contract_validation": {"status": "pass"},
+            }
+        ],
+    )
+    binding = report["source_contract_bindings"][0]
+
+    assert binding["binding_status"] == "rejected"
+    assert binding["reason_code"] == "source_contract_validation_not_verified"
+    assert report["summary"]["selected"] == 0
+
+
+def _verified_source_contract_validation(
+    *,
+    disallowed_uses: tuple[str, ...] = (),
+    sunset_at: str | None = None,
+) -> dict[str, object]:
+    root = Path(__file__).resolve().parents[4]
+    snapshot = json.loads(
+        (root / "schemas/snapshots/fabric/source_contracts_v2.json").read_text(encoding="utf-8")
+    )
+    contract_payload = deepcopy(snapshot["contracts"]["ckan.catalog.generic"]["contract"])
+    if disallowed_uses:
+        contract_payload["terms"]["disallowed_uses"] = list(disallowed_uses)
+    if sunset_at:
+        contract_payload["deprecation"] = {
+            "deprecated_at": "2029-01-01T00:00:00Z",
+            "sunset_at": sunset_at,
+            "replacement_contract_id": None,
+            "reason": "The source contract is being retired for this test.",
+            "migration_note": "Keep historical reads bound to the prior version.",
+        }
+    contract = SourceContract.model_validate(contract_payload)
+    deprecated_at = contract.deprecation.deprecated_at if contract.deprecation else None
+    actual_sunset_at = contract.deprecation.sunset_at if contract.deprecation else None
+    content_hash = contract.content_hash
+    return {
+        "status": "pass",
+        "source_contract_id": contract.id,
+        "source_contract_ref": contract.id,
+        "source_contract_version": contract.version,
+        "source_contract_status": contract.status,
+        "content_hash": content_hash,
+        "computed_content_hash": content_hash,
+        "content_hash_status": "verified",
+        "_verified_source_contract_model": contract,
+        "source_contract_evidence": [
+            {
+                "source_contract_id": contract.id,
+                "version": contract.version,
+                "status": contract.status,
+                "content_hash": content_hash,
+                "computed_content_hash": content_hash,
+                "content_hash_status": "verified",
+                "schema_status": "valid",
+                "terms": {
+                    "allowed_uses": sorted(set(contract.terms.allowed_uses)),
+                    "disallowed_uses": sorted(set(contract.terms.disallowed_uses)),
+                    "terms_url": contract.terms.terms_url,
+                    "attribution_required": contract.terms.attribution_required,
+                },
+                "deprecation": {
+                    "deprecated_at": (
+                        deprecated_at.isoformat().replace("+00:00", "Z")
+                        if deprecated_at is not None
+                        else None
+                    ),
+                    "sunset_at": (
+                        actual_sunset_at.isoformat().replace("+00:00", "Z")
+                        if actual_sunset_at is not None
+                        else None
+                    ),
+                    "replacement_contract_id": (
+                        contract.deprecation.replacement_contract_id
+                        if contract.deprecation
+                        else None
+                    ),
+                },
+                "provenance": ["bundle"],
+                "issues": [],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("projected_ref", [None, "wrong.source", "ckan.catalog.generic"])
+def test_capability_selection_does_not_authorize_unrelated_source_assets(
+    projected_ref: str | None,
+) -> None:
     report = build_source_contract_requirement_bindings(
         data_requirement_specs=[
             _spec(
                 requirement_id="data-requirement:claim-msme",
                 claim_id="claim-msme",
                 families=("production_msme_panel",),
+            ).model_copy(
+                update={
+                    "metadata": {
+                        "source_contract_purpose": "policy_analysis",
+                        "source_contract_decision_time": "2026-06-01T00:00:00Z",
+                    }
+                }
             )
         ],
         source_contract_candidates=[],
@@ -134,6 +468,9 @@ def test_fabric_consumes_capability_binding_result_with_source_assets_and_reject
                 "capability_index_ref": "capability-index:phase5",
                 "construct_registry_ref": "construct-registry:v1",
                 "authority_composition_rule_ref": "capability-authority-v1.0",
+                "source_contract_validation": _verified_source_contract_validation(),
+                # Even an equal self-asserted reference does not bind these files.
+                "source_contract_ref": projected_ref,
                 "source_assets": [
                     {
                         "ref": "parquet:dps_financials/firm_fundamentals_annual",
@@ -165,28 +502,33 @@ def test_fabric_consumes_capability_binding_result_with_source_assets_and_reject
         ],
     )
 
-    selected = next(
-        (row for row in report["source_contract_bindings"] if row["binding_status"] == "selected"),
+    assert report["summary"]["selected"] == 0
+    assert report["summary"]["blocked"] == 1
+    proposal = next(
+        (row for row in report["source_contract_bindings"] if row["binding_status"] == "blocked"),
         None,
     )
     rejected = next(
         (row for row in report["source_contract_bindings"] if row["binding_status"] == "rejected"),
         None,
     )
-    assert selected is not None, "expected a selected source-contract binding"
+    assert proposal is not None
+    assert proposal["reason_code"] == "capability_source_contract_link_not_verified"
+    assert proposal["capability_binding_status"] == "selected_proxy_with_limitation"
+    assert proposal["source_contract_link_status"] == "verification_missing"
     assert rejected is not None, "expected a rejected source-contract binding"
 
-    assert selected["capability_ref"] == "capability:firm_survival_signal__ua__wartime_2022"
-    assert selected["construct_ref"] == "construct:firm_survival"
-    assert selected["capability_index_ref"] == "capability-index:phase5"
-    assert selected["construct_registry_ref"] == "construct-registry:v1"
-    assert selected["authority_composition_rule_ref"] == "capability-authority-v1.0"
-    assert selected["source_asset_refs"] == [
+    assert proposal["capability_ref"] == "capability:firm_survival_signal__ua__wartime_2022"
+    assert proposal["construct_ref"] == "construct:firm_survival"
+    assert proposal["capability_index_ref"] == "capability-index:phase5"
+    assert proposal["construct_registry_ref"] == "construct-registry:v1"
+    assert proposal["authority_composition_rule_ref"] == "capability-authority-v1.0"
+    assert proposal["source_asset_refs"] == [
         "parquet:dps_financials/firm_fundamentals_annual",
         "parquet:distress_events/distress_events_panel_monthly",
         "parquet:dps_tax_risk/compliance_distress_signals_monthly",
     ]
-    assert selected["field_refs"] == [
+    assert proposal["field_refs"] == [
         "assets",
         "employees",
         "event_count",
@@ -195,8 +537,9 @@ def test_fabric_consumes_capability_binding_result_with_source_assets_and_reject
         "risk_score",
         "tax_debt",
     ]
-    assert selected["rights_envelope"]["public_export_allowed"] == "aggregate_only"
-    assert selected["quality_score"]["composite"] == 0.78
+    assert proposal["rights_envelope"]["public_export_allowed"] == "aggregate_only"
+    assert proposal["source_contract_validation"]["scope_applicability"]["status"] == "pass"
+    assert proposal["quality_score"]["composite"] == 0.78
     assert rejected["capability_ref"] == "capability:firm_survival_signal__ua__prewar"
     assert rejected["reason_code"] == "time_window_outside_claim"
     assert report["summary"]["capability_binding_count"] == 2
@@ -313,9 +656,7 @@ def test_candidate_occurrence_projection_replays_compiler_scope_and_withholds_un
         "scenario_id": "candidate-occurrence-adapter",
         "domain": "fiscal",
         "text": "Measure economic.gdp for the national economy.",
-        "expected_evidence_contract": {
-            "admissible_data_source_families": ["economic.gdp"]
-        },
+        "expected_evidence_contract": {"admissible_data_source_families": ["economic.gdp"]},
         "scenario_profile": {
             "profile_id": "candidate_acquisition_intent_case_ua_gdp",
             "jurisdiction": "UA",
@@ -357,9 +698,7 @@ def test_candidate_occurrence_projection_replays_compiler_scope_and_withholds_un
     assert report["reason_codes"] == ["candidate_scope_occurrence_missing"]
 
     changed_marker = spec.model_dump(mode="json")
-    changed_marker["metadata"]["scope_profile"]["candidate_occurrence"][
-        "measurement_unit"
-    ] = "usd"
+    changed_marker["metadata"]["scope_profile"]["candidate_occurrence"]["measurement_unit"] = "usd"
     needs, report = project_data_requirement_to_catalog_needs(
         compiled_requirement_spec=changed_marker
     )
@@ -919,3 +1258,49 @@ def _spec(
         concept_spine_refs=("concept:msme",),
         authority_profile_refs=("authority:production",),
     )
+
+
+def test_fabric_binding_keeps_each_grouped_requirement_scope_independent() -> None:
+    allowed = _spec(
+        requirement_id="data-requirement:credit:allowed",
+        claim_id="claim-credit-allowed",
+        families=("credit_program_registry",),
+    ).model_copy(
+        update={
+            "metadata": {
+                "source_contract_purpose": "policy_analysis",
+                "source_contract_decision_time": "2026-06-01T00:00:00Z",
+            }
+        }
+    )
+    unbound = _spec(
+        requirement_id="data-requirement:credit:unbound",
+        claim_id="claim-credit-unbound",
+        families=("credit_program_registry",),
+    ).model_copy(
+        update={
+            "metadata": {
+                "source_contract_decision_time": "2026-06-01T00:00:00Z",
+            }
+        }
+    )
+    report = build_source_contract_requirement_bindings(
+        data_requirement_specs=[allowed, unbound],
+        source_contract_candidates=[
+            {
+                "candidate_ref": "production_data:curated:credit:contract.credit",
+                "source_family": "credit_program_registry",
+                "present_facets": list(allowed.mandatory_facets),
+                "source_contract_validation": _verified_source_contract_validation(),
+            }
+        ],
+    )
+
+    by_requirement = {row["requirement_id"]: row for row in report["source_contract_bindings"]}
+    assert by_requirement[allowed.requirement_id]["binding_status"] == "selected"
+    assert by_requirement[unbound.requirement_id]["binding_status"] == "rejected"
+    assert (
+        by_requirement[unbound.requirement_id]["reason_code"] == "source_contract_purpose_missing"
+    )
+    assert report["summary"]["selected"] == 1
+    assert report["summary"]["rejected"] == 1

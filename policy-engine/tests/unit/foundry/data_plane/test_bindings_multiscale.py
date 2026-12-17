@@ -125,6 +125,26 @@ def _put_json(
     )
 
 
+def test_intake_uses_filesystem_names_instead_of_path_display_text(tmp_path: Path) -> None:
+    class DisplayPath:
+        def __init__(self, path: Path) -> None:
+            self.path = path
+
+        def __fspath__(self) -> str:
+            return str(self.path)
+
+        def __str__(self) -> str:
+            return "<redacted-path>"
+
+    manifests = _ukraine_intake_manifests(tmp_path)
+    intake = load_ukraine_foundry_intake(
+        FileSystemCAS(tmp_path / "cas"),
+        stage_manifests={stage: DisplayPath(path) for stage, path in manifests.items()},
+        allowed_root=DisplayPath(tmp_path),
+    )
+    assert intake.data_snapshot_ref.artifact_id.hex == "1" * 64
+
+
 def test_load_ukraine_foundry_intake_content_binds_and_validates_all_method_contracts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

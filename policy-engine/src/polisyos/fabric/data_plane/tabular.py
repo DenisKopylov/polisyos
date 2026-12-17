@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import pandas as pd
 
@@ -13,6 +13,17 @@ class _PandasConvertible(Protocol):
     """Narrow connector payloads that expose the pandas conversion contract."""
 
     def to_pandas(self) -> pd.DataFrame: ...
+
+
+def _decode_arrow_ipc_stream(payload: bytes) -> dict[str, list[Any]]:
+    """Decode one Arrow IPC stream to the column mapping consumed by Foundry."""
+    import pyarrow as pa
+
+    try:
+        table = pa.ipc.open_stream(payload).read_all()
+        return cast("dict[str, list[Any]]", table.to_pydict())
+    except (OSError, ValueError, pa.ArrowException) as exc:
+        raise ValueError("invalid Arrow IPC payload") from exc
 
 
 def payload_to_dataframe(

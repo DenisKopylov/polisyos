@@ -24,3 +24,5 @@ semantics.
 parameters for the canonical AIPW signature and checks the native 95% interval.
 It prepares the call only. The caller owns the selected input rows, method
 identity, and eligibility to run the candidate.
+
+Private infrastructure helpers `_worker_process.py` and `_source_identity.py` keep bounded worker transport and loaded-source identity checks outside the pure catalog methods. They do not add facade exports.

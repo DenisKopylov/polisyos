@@ -236,10 +236,15 @@ def test_foundry_seed_state_npz_roundtrip_preserves_multiscale_blocks(tmp_path) 
         agent_sim_runtime=runtime,
     )
 
-    path = export_seed_state_npz(state, tmp_path / "foundry_seed_state_v1.npz")
+    path = export_seed_state_npz(state, str(tmp_path / "foundry_seed_state_v1.npz"))
     restored = import_seed_state_npz(path)
 
     assert path.name == "foundry_seed_state_v1.npz"
+    unsuffixed = tmp_path / "alternate"
+    actual = export_seed_state_npz(state, unsuffixed)
+    assert actual == tmp_path / "alternate.npz"
+    assert not unsuffixed.exists()
+    assert actual.read_bytes() == path.read_bytes()
     assert restored.cells is not None
     assert restored.household_cells is not None
     assert restored.agent_sim_runtime is not None

@@ -9,7 +9,6 @@ import struct
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
-from pathlib import Path
 from types import UnionType
 from typing import Any, NoReturn, Protocol, Union, get_args, get_origin, get_type_hints
 from zipfile import ZIP_STORED, BadZipFile, ZipFile
@@ -51,8 +50,10 @@ from polisyos.core.artifacts.store import ArtifactIntegrityError, PutOptions
 from polisyos.core.contracts import ModelScalarStateLayout, ModelScalarStateLayoutRef
 from polisyos.core.contracts.foundry import StateSnapshot, StateSnapshotRef
 from polisyos.core.contracts.value_outer_set import ValueOuterSet
+from polisyos.data_forge.kernel.io.atomic import atomic_write_bytes
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.execute._internal.models import artifact_input_ref, load_model
+from polisyos.foundry.methods.artifacts._path_io import ArtifactPath, PathInput, path_text
 from polisyos.foundry.model_state_slots import (
     BoundModelState,
     ModelScalarStateAccessError,
@@ -1465,18 +1466,20 @@ def _put_model_scalar_state_layout(
         raise _SnapshotStateLayoutError("model_scalar_state_layout_ref_unselected") from exc
 
 
-def export_seed_state_npz(state: GlobalState, path: str | Path) -> Path:
-    """Write a seed GlobalState to an NPZ file for deterministic fixture reuse."""
-    destination = Path(path)
+def export_seed_state_npz(state: GlobalState, path: PathInput) -> ArtifactPath:
+    """Atomically write a seed GlobalState NPZ for deterministic fixture reuse."""
     flat = dict(_flatten_state(state))
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(destination, **flat)
-    return destination
+    buffer = BytesIO()
+    np.savez(buffer, **flat)
+    destination = path_text(path)
+    if not destination.endswith(".npz"):
+        destination += ".npz"
+    return atomic_write_bytes(destination, buffer.getvalue())
 
 
-def import_seed_state_npz(path: str | Path) -> GlobalState:
+def import_seed_state_npz(path: PathInput) -> GlobalState:
     """Load a seed GlobalState from an NPZ file produced by the exporter."""
-    with np.load(Path(path), allow_pickle=False) as loaded:
+    with np.load(path_text(path), allow_pickle=False) as loaded:
         nested = _nest_state_from_keys(loaded.files)
         try:
             _validate_legacy_global_state_layout(GlobalState, nested)

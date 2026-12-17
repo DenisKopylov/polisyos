@@ -10,19 +10,16 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
-import signal
-import subprocess
 import sys
 import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Final
 
 from polisyos.core import artifacts
+from polisyos.foundry.methods.causal import _worker_process
 
 _MAX_BYTES = 8 * 1024 * 1024
 _TIMEOUT_S = 60.0
@@ -117,20 +114,20 @@ def worker_execution_context(*, store: Any, source_ref: artifacts.ArtifactRef) -
         _CONTEXT.reset(token)
 
 
-def _worker_directory() -> Path:
+def _worker_directory() -> _worker_process.WorkerPath:
     """Resolve fixed canonical source assets or their unpacked-wheel projection."""
-    module = Path(__file__).resolve()
-    packaged = module.parent / "_dowhy_profile"
-    candidates = [packaged]
-    candidates.extend(
-        parent / "workers" / "dowhy-014"
-        for parent in module.parents
-        if (parent / "pyproject.toml").is_file()
-    )
-    for candidate in candidates:
-        if all((candidate / name).is_file() for name in _WORKER_PROFILE_REQUIRED_ASSETS):
-            return candidate
-    raise WorkerUnavailableError("selected DoWhy profile assets unavailable in this installation")
+    try:
+        return _worker_process.resolve_worker_directory(
+            module_file=str(__file__),
+            packaged_directory_name="_dowhy_profile",
+            profile_id=PROFILE_ID,
+            required_assets=tuple(sorted(_WORKER_PROFILE_REQUIRED_ASSETS)),
+            project_marker="pyproject.toml",
+        )
+    except (_worker_process.WorkerProfileUnavailableError, OSError) as exc:
+        raise WorkerUnavailableError(
+            "selected DoWhy profile assets unavailable in this installation"
+        ) from exc
 
 
 def worker_available() -> bool:
@@ -141,43 +138,24 @@ def worker_available() -> bool:
     """
     if sys.platform != "linux":
         return False
-    executable = Path(os.environ.get("POLISYOS_DOWHY_WORKER_PYTHON", ""))
-    if not executable.is_absolute() or not executable.is_file():
-        return False
     try:
+        executable = _worker_process.configured_worker_interpreter("POLISYOS_DOWHY_WORKER_PYTHON")
         directory = _worker_directory()
-        lock = tomllib.loads((directory / "uv.lock").read_text(encoding="utf-8"))
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("POLISYOS_") and key != "PYTHONPATH"
-        }
-        process = subprocess.Popen(  # noqa: S603 -- fixed probe, configured absolute interpreter
+        lock_bytes = _worker_process.read_worker_asset(directory, "uv.lock")
+        lock = tomllib.loads(lock_bytes.decode("utf-8"))
+        result = _worker_process.run_bounded_process(
             [str(executable), "-I", "-B", "-c", _READINESS_PROBE_CODE],
             cwd=directory,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
+            env=_worker_process.sanitized_worker_environment(),
+            input_bytes=None,
+            timeout_s=_READINESS_TIMEOUT_S,
+            max_stdout_bytes=_READINESS_OUTPUT_MAX_BYTES,
+            max_stderr_bytes=_READINESS_OUTPUT_MAX_BYTES,
         )
-        try:
-            stdout, stderr = process.communicate(timeout=_READINESS_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.communicate()
-            return False
-        if (
-            process.returncode != 0
-            or len(stdout) > _READINESS_OUTPUT_MAX_BYTES
-            or len(stderr) > _READINESS_OUTPUT_MAX_BYTES
-        ):
+        if result.returncode != 0:
             return False
         response = json.loads(
-            stdout,
+            result.stdout,
             object_pairs_hook=_reject_duplicates,
             parse_constant=lambda value: (_ for _ in ()).throw(WorkerBindingError(value)),
         )
@@ -411,43 +389,52 @@ def run_worker(
     raw = _json_bytes(request)
     if len(raw) > _MAX_BYTES:
         raise WorkerUnavailableError("DoWhy request exceeds selected profile byte limit")
-    executable = Path(os.environ.get("POLISYOS_DOWHY_WORKER_PYTHON", ""))
-    if not executable.is_absolute() or not executable.is_file():
-        raise WorkerUnavailableError("configured absolute Python3.12 DoWhy interpreter unavailable")
-    directory = _worker_directory()
-    script, lock_path = directory / "worker.py", directory / "uv.lock"
-    lock_bytes = lock_path.read_bytes()
-    lock = tomllib.loads(lock_bytes.decode())
-    code_hash = hashlib.sha256(
-        script.read_bytes() + (directory / "protocol.py").read_bytes()
-    ).hexdigest()
-    env = {
-        k: v for k, v in os.environ.items() if not k.startswith("POLISYOS_") and k != "PYTHONPATH"
-    }
     try:
-        process = subprocess.Popen(  # noqa: S603 -- fixed script; server-configured absolute interpreter
+        executable = _worker_process.configured_worker_interpreter("POLISYOS_DOWHY_WORKER_PYTHON")
+    except _worker_process.WorkerInterpreterUnavailableError as exc:
+        raise WorkerUnavailableError(
+            "configured absolute Python3.12 DoWhy interpreter unavailable"
+        ) from exc
+    directory = _worker_directory()
+    try:
+        script = _worker_process.worker_asset_path(directory, "worker.py")
+        script_bytes = _worker_process.read_worker_asset(directory, "worker.py")
+        protocol_bytes = _worker_process.read_worker_asset(directory, "protocol.py")
+        lock_bytes = _worker_process.read_worker_asset(directory, "uv.lock")
+    except (_worker_process.WorkerProfileUnavailableError, OSError) as exc:
+        raise WorkerUnavailableError("selected DoWhy profile assets unavailable") from exc
+    lock = tomllib.loads(lock_bytes.decode("utf-8"))
+    code_hash = hashlib.sha256(script_bytes + protocol_bytes).hexdigest()
+    try:
+        result = _worker_process.run_bounded_process(
             [str(executable), "-I", str(script)],
             cwd=directory,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
+            env=_worker_process.sanitized_worker_environment(),
+            input_bytes=raw,
+            timeout_s=_TIMEOUT_S,
+            max_stdout_bytes=_MAX_BYTES,
+            max_stderr_bytes=_MAX_BYTES,
         )
-        try:
-            stdout, stderr = process.communicate(raw, timeout=_TIMEOUT_S)
-        except subprocess.TimeoutExpired as exc:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+    except _worker_process.WorkerProcessFailure as exc:
+        if exc.reason == "timeout":
             raise WorkerUnavailableError("DoWhy worker exceeded selected profile deadline") from exc
-    except OSError as exc:
-        raise WorkerUnavailableError(f"DoWhy worker launch unavailable: {exc}") from exc
-    if process.returncode:
+        if exc.reason == "stdout_limit":
+            raise WorkerBindingError(
+                "DoWhy worker response exceeds selected profile byte limit"
+            ) from exc
+        if exc.reason == "stderr_limit":
+            raise WorkerUnavailableError(
+                "DoWhy worker diagnostics exceed selected profile byte limit"
+            ) from exc
+        if exc.reason == "launch":
+            detail = exc.__cause__ or exc
+            raise WorkerUnavailableError(f"DoWhy worker launch unavailable: {detail}") from exc
+        raise WorkerUnavailableError("DoWhy worker transport unavailable") from exc
+    if result.returncode:
         raise WorkerUnavailableError(
-            f"DoWhy worker rejected/failed request: {stderr.decode()[-4000:]}"
+            f"DoWhy worker rejected/failed request: {result.stderr.decode()[-4000:]}"
         )
-    if len(stdout) > _MAX_BYTES:
-        raise WorkerBindingError("DoWhy worker response exceeds selected profile byte limit")
+    stdout = result.stdout
     try:
         response = json.loads(
             stdout,
@@ -503,8 +490,13 @@ def _validate_persisted_binding(
             seed=binding["seed"],
         )
     directory = _worker_directory()
-    lock_bytes = (directory / "uv.lock").read_bytes()
-    code_bytes = (directory / "worker.py").read_bytes() + (directory / "protocol.py").read_bytes()
+    try:
+        lock_bytes = _worker_process.read_worker_asset(directory, "uv.lock")
+        code_bytes = _worker_process.read_worker_asset(
+            directory, "worker.py"
+        ) + _worker_process.read_worker_asset(directory, "protocol.py")
+    except (_worker_process.WorkerProfileUnavailableError, OSError) as exc:
+        raise WorkerBindingError("selected DoWhy profile assets unavailable") from exc
     if (
         observed["worker_lock_sha256"] != hashlib.sha256(lock_bytes).hexdigest()
         or observed["worker_code_sha256"] != hashlib.sha256(code_bytes).hexdigest()

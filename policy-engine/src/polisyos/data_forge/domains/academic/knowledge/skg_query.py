@@ -421,8 +421,8 @@ class SKGQuery:
     def _from_connection(
         cls,
         *,
-        db_path: Path,
-        index_dir: Path,
+        db_path: str | Path,
+        index_dir: str | Path,
         connection: duckdb.DuckDBPyConnection | _PreparedSourceConnection,
         source_sha256: str,
         confidence_vintage: ConfidenceLayerVintage | None,

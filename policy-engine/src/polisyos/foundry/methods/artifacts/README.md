@@ -6,8 +6,8 @@ method, chain, and execution evidence.
 ## Home
 
 - `parts.py` exposes the public artifact functions and dataclasses.
-- `_chain.py`, `_method.py`, `_evidence.py`, `_fingerprint.py`, and
-  `_records.py` are private implementation slices.
+- `_chain.py`, `_method.py`, `_evidence.py`, `_fingerprint.py`, `_records.py`, and
+  `_path_io.py` are private infrastructure/implementation slices.
 - Public callers should import from `polisyos.foundry.methods.artifacts`.
 
 ## Executable chain recipes
@@ -87,3 +87,5 @@ current backend reproduces old numerical behavior or scientific authority.
 - Do not add backend execution logic here; backend receipts are passed in from
   `backends/` and persisted here.
 
+
+The private `_path_io` adapter keeps filesystem, descriptor, and Git transport in the infrastructure layer; catalog authority consumes the resulting exact bytes and observations.

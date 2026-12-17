@@ -27,7 +27,6 @@ from decimal import (
     localcontext,
 )
 from io import BytesIO
-from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol
 
@@ -169,6 +168,7 @@ from polisyos.foundry.execute.executor import (
     put_state_snapshot,
     set_state_path,
 )
+from polisyos.foundry.methods.artifacts._path_io import PathInput, path_text
 from polisyos.foundry.methods.catalog.causal.protocols import (
     DynamicTreatmentData,
     HTEObservationalData,
@@ -1780,8 +1780,8 @@ def _validated_survey_diagnostic(
 def load_ukraine_foundry_intake(
     store: FileSystemCAS,
     *,
-    stage_manifests: Mapping[str, str | Path],
-    allowed_root: Path,
+    stage_manifests: Mapping[str, PathInput],
+    allowed_root: PathInput,
 ) -> UkraineFoundryIntakeResult:
     """Content-bind Ukraine producer receipts and construct Foundry method inputs.
 
@@ -1835,9 +1835,9 @@ def load_ukraine_foundry_intake(
     try:
         receipts = {
             stage_id: read_api.ukraine.load_verified_stage_artifacts(
-                Path(stage_manifests[stage_id]),
+                path_text(stage_manifests[stage_id]),
                 store=store,
-                allowed_root=allowed_root,
+                allowed_root=path_text(allowed_root),
                 expected_stage=stage_id,
                 required_outputs=outputs,
             )
@@ -7199,13 +7199,9 @@ def _reconcile_artifact_ref(
 def _decode_arrow_binding_payload(payload: bytes) -> dict[str, Any]:
     """Decode one Arrow IPC stream into the mapping shape used by bindings."""
 
-    import pyarrow as pa
+    from polisyos.fabric.data_plane.tabular import _decode_arrow_ipc_stream
 
-    try:
-        table = pa.ipc.open_stream(payload).read_all()
-        return table.to_pydict()
-    except (OSError, ValueError, pa.ArrowException) as exc:
-        raise ValueError("invalid Arrow IPC payload") from exc
+    return _decode_arrow_ipc_stream(payload)
 
 
 def _load_binding_payload(store: CoreJSONArtifactStore, snapshot: DataSnapshot) -> Any:

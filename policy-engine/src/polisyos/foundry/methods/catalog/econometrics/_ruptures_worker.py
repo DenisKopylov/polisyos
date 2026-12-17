@@ -5,15 +5,21 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
-import selectors
-import signal
-import subprocess
-import time
 import tomllib
-from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, Protocol
+
+from polisyos.foundry.methods.causal._worker_process import (
+    WorkerInterpreterUnavailableError,
+    WorkerProcessFailure,
+    WorkerProfileUnavailableError,
+    configured_worker_interpreter,
+    read_worker_asset,
+    resolve_worker_directory,
+    run_bounded_process,
+    sanitized_worker_environment,
+    worker_asset_path,
+)
 
 PROFILE_ID = "ruptures-1110"
 _MAX_BYTES: Final = 8 * 1024 * 1024
@@ -36,33 +42,36 @@ class WorkerBindingError(ValueError):
     """Indicate that the selected worker returned an invalid or unbound result."""
 
 
-def _worker_directory() -> Path:
+class _WorkerPath(Protocol):
+    """A path value returned by the worker-runtime filesystem boundary."""
+
+    def __fspath__(self) -> str: ...
+
+
+def _worker_directory() -> _WorkerPath:
     """Resolve only the packaged profile or the repository's fixed worker directory."""
-    module = Path(__file__).resolve()
-    candidates = [module.parent / "_ruptures_profile"]
-    source_suffix = Path("src/polisyos/foundry/methods/catalog/econometrics/_ruptures_worker.py")
-    candidates.extend(
-        parent / "workers" / PROFILE_ID
-        for parent in module.parents
-        if module == parent / source_suffix
-    )
-    for candidate in candidates:
-        if candidate.is_dir() and all(
-            (candidate / name).is_file() for name in _PROFILE_REQUIRED_ASSETS
-        ):
-            return candidate
-    raise WorkerUnavailableError("selected ruptures profile assets are unavailable")
+    try:
+        return resolve_worker_directory(
+            module_file=__file__,
+            packaged_directory_name="_ruptures_profile",
+            profile_id=PROFILE_ID,
+            required_assets=tuple(_PROFILE_REQUIRED_ASSETS),
+            source_module_suffix=(
+                "src/polisyos/foundry/methods/catalog/econometrics/_ruptures_worker.py"
+            ),
+        )
+    except WorkerProfileUnavailableError as exc:
+        raise WorkerUnavailableError("selected ruptures profile assets are unavailable") from exc
 
 
-def _configured_interpreter() -> Path:
+def _configured_interpreter() -> _WorkerPath:
     """Return the explicitly configured absolute interpreter without resolving symlinks."""
-    configured = os.environ.get("POLISYOS_RUPTURES_WORKER_PYTHON", "")
-    executable = Path(configured)
-    if not configured or not executable.is_absolute() or not executable.is_file():
+    try:
+        return configured_worker_interpreter("POLISYOS_RUPTURES_WORKER_PYTHON")
+    except WorkerInterpreterUnavailableError as exc:
         raise WorkerUnavailableError(
             "POLISYOS_RUPTURES_WORKER_PYTHON must name an available absolute interpreter"
-        )
-    return executable
+        ) from exc
 
 
 def _normalize_distribution(name: str) -> str:
@@ -103,16 +112,20 @@ def _locked_versions(lock_bytes: bytes, *, project_name: str) -> dict[str, str]:
     return versions
 
 
-def _read_profile(directory: Path) -> tuple[Path, bytes, bytes, dict[str, str]]:
+def _read_profile(directory: _WorkerPath) -> tuple[_WorkerPath, bytes, bytes, dict[str, str]]:
     """Read and verify the selected profile's fixed source, interpreter target, and lock."""
-    script = directory / "worker.py"
-    lock_path = directory / "uv.lock"
     try:
-        source_bytes = script.read_bytes()
-        lock_bytes = lock_path.read_bytes()
-        pyproject = tomllib.loads((directory / "pyproject.toml").read_text(encoding="utf-8"))
-        python_version = (directory / ".python-version").read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        script = worker_asset_path(directory, "worker.py")
+        source_bytes = read_worker_asset(directory, "worker.py")
+        lock_bytes = read_worker_asset(directory, "uv.lock")
+        pyproject = tomllib.loads(read_worker_asset(directory, "pyproject.toml").decode("utf-8"))
+        python_version = read_worker_asset(directory, ".python-version").decode("utf-8").strip()
+    except (
+        OSError,
+        UnicodeDecodeError,
+        tomllib.TOMLDecodeError,
+        WorkerProfileUnavailableError,
+    ) as exc:
         raise WorkerUnavailableError("ruptures profile assets could not be read") from exc
     project = pyproject.get("project")
     project_name = project.get("name") if isinstance(project, dict) else None
@@ -143,118 +156,31 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return value
 
 
-def _kill_process(process: subprocess.Popen[bytes]) -> None:
-    """Stop the selected process group and reap its leader after an abnormal exchange."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    try:
-        process.wait(timeout=2.0)
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
-def _exchange(executable: Path, script: Path, directory: Path, request_bytes: bytes) -> bytes:
+def _exchange(
+    executable: _WorkerPath, script: _WorkerPath, directory: _WorkerPath, request_bytes: bytes
+) -> bytes:
     """Exchange one bounded JSON message with the fixed worker process."""
-    child_env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("POLISYOS_") and key != "PYTHONPATH"
-    }
-    process: subprocess.Popen[bytes] | None = None
-    selector = selectors.DefaultSelector()
-    stdout = bytearray()
     try:
-        process = subprocess.Popen(  # noqa: S603 -- fixed worker and explicit server interpreter
+        result = run_bounded_process(
             [str(executable), "-I", "-B", str(script)],
             cwd=directory,
-            env=child_env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            bufsize=0,
-            start_new_session=True,
+            env=sanitized_worker_environment(),
+            input_bytes=request_bytes,
+            timeout_s=_TIMEOUT_S,
+            max_stdout_bytes=_MAX_BYTES,
+            max_stderr_bytes=_MAX_BYTES,
         )
-        deadline = time.monotonic() + _TIMEOUT_S
-        streams = {
-            process.stdin: ("stdin", selectors.EVENT_WRITE),
-            process.stdout: ("stdout", selectors.EVENT_READ),
-            process.stderr: ("stderr", selectors.EVENT_READ),
-        }
-        for stream, (name, event) in streams.items():
-            if stream is None:
-                raise WorkerUnavailableError("selected worker transport pipe is unavailable")
-            os.set_blocking(stream.fileno(), False)
-            selector.register(stream, event, name)
-        offset = 0
-        while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise WorkerUnavailableError("ruptures worker exceeded its 60-second deadline")
-            for key, _ in selector.select(remaining):
-                stream = key.fileobj
-                if key.data == "stdin":
-                    if offset >= len(request_bytes):
-                        selector.unregister(stream)
-                        stream.close()
-                        continue
-                    try:
-                        written = os.write(
-                            stream.fileno(), request_bytes[offset : offset + _IO_CHUNK]
-                        )
-                    except BrokenPipeError:
-                        selector.unregister(stream)
-                        stream.close()
-                        continue
-                    if written <= 0:
-                        raise WorkerUnavailableError("ruptures worker request pipe closed early")
-                    offset += written
-                    if offset >= len(request_bytes):
-                        selector.unregister(stream)
-                        stream.close()
-                    continue
-                try:
-                    limit = min(_IO_CHUNK, _MAX_BYTES + 1 - len(stdout))
-                    chunk = os.read(stream.fileno(), limit if key.data == "stdout" else _IO_CHUNK)
-                except BlockingIOError:
-                    continue
-                if not chunk:
-                    selector.unregister(stream)
-                    stream.close()
-                elif key.data == "stdout":
-                    stdout.extend(chunk)
-                    if len(stdout) > _MAX_BYTES:
-                        raise WorkerBindingError("ruptures worker response exceeds the 8-MiB limit")
-                # Drain stderr without retaining worker-controlled diagnostic output.
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise WorkerUnavailableError("ruptures worker exceeded its 60-second deadline")
-        try:
-            return_code = process.wait(timeout=remaining)
-        except subprocess.TimeoutExpired as exc:
+    except WorkerProcessFailure as exc:
+        if exc.reason == "timeout":
             raise WorkerUnavailableError("ruptures worker exceeded its 60-second deadline") from exc
-        if return_code != 0:
-            raise WorkerUnavailableError("ruptures worker exited unsuccessfully")
-        return bytes(stdout)
-    except WorkerBindingError:
-        if process is not None:
-            _kill_process(process)
-        raise
-    except WorkerUnavailableError:
-        if process is not None:
-            _kill_process(process)
-        raise
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        if process is not None:
-            _kill_process(process)
+        if exc.reason == "stdout_limit":
+            raise WorkerBindingError("ruptures worker response exceeds the 8-MiB limit") from exc
+        if exc.reason == "stderr_limit":
+            raise WorkerUnavailableError("ruptures worker stderr exceeds the 8-MiB limit") from exc
         raise WorkerUnavailableError("ruptures worker transport failed") from exc
-    finally:
-        selector.close()
-        if process is not None:
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream is not None and not stream.closed:
-                    stream.close()
+    if result.returncode != 0:
+        raise WorkerUnavailableError("ruptures worker exited unsuccessfully")
+    return result.stdout
 
 
 def _validate_response(
@@ -424,9 +350,9 @@ def _invoke(
         response_bytes = _exchange(executable, script, directory, request)
     finally:
         try:
-            source_after = script.read_bytes()
-            lock_after = (directory / "uv.lock").read_bytes()
-        except OSError as exc:
+            source_after = read_worker_asset(directory, "worker.py")
+            lock_after = read_worker_asset(directory, "uv.lock")
+        except (OSError, WorkerProfileUnavailableError) as exc:
             raise WorkerBindingError(
                 "ruptures worker source or lock changed during execution"
             ) from exc

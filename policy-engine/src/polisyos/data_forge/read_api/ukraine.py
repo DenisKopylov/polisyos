@@ -839,10 +839,10 @@ class VerifiedUkraineReleaseArtifacts(BaseModel):
 
 
 def load_verified_stage_artifacts(
-    manifest_path: Path,
+    manifest_path: str | Path,
     *,
     store: core_artifacts.FileSystemCAS,
-    allowed_root: Path,
+    allowed_root: str | Path,
     expected_stage: str,
     required_outputs: tuple[str, ...] = (),
 ) -> VerifiedUkraineStageArtifacts:
@@ -870,9 +870,9 @@ def load_verified_stage_artifacts(
         BuildRunManifest,
     )
 
-    root = allowed_root.resolve()
+    root = Path(allowed_root).resolve()
     resolved_manifest = _resolve_within_root(
-        manifest_path,
+        Path(manifest_path),
         root=root,
         label="manifest",
     )

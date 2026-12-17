@@ -76,7 +76,7 @@ class TestBackdoorEndToEnd:
             df_columns=["X", "Y", "Z"],
             df_dtypes={"X": "float64", "Y": "float64", "Z": "float64"},
         )
-        assert "schema_feasible" in bundle.diagnostic_scores or True  # non-crashing
+        assert bundle.diagnostic_scores["schema_feasible"] == 1.0
 
 
 class TestHedgeEndToEnd:
@@ -156,16 +156,29 @@ class TestSchemaResolutionIntegration:
             df_columns=["X", "Y", "Z"],
             df_dtypes={"X": "float64", "Y": "float64", "Z": "float64"},
         )
-        # schema_feasible should appear if schema resolution ran
-        # Just check it doesn't crash
-        assert isinstance(bundle, EvidenceBundle)
+        assert bundle.diagnostic_scores["schema_feasible"] == 1.0
+        assert bundle.compilation_steps
 
-    def test_missing_column_does_not_crash(self):
-        _, bundle, _ = self.engine.run(
+    def test_missing_column_refuses_before_compilation_without_blocking_other_runs(self):
+        effect, bundle, cert = self.engine.run(
             "X",
             "Y",
             self.graph,
-            df_columns=["X", "Y"],  # Z missing
+            df_columns=["X", "Y"],
             df_dtypes={"X": "float64", "Y": "float64"},
         )
-        assert isinstance(bundle, EvidenceBundle)
+        assert effect is None and cert is not None
+        assert cert.blocking_type == BlockingType.MISSING_DISTRIBUTION
+        assert cert.quantitative_diagnostics["missing_variables"] == ["Z"]
+        assert bundle.diagnostic_scores["schema_feasible"] == 0.0
+        assert not bundle.compilation_steps and not bundle.estimation_steps
+
+        _, other, refusal = self.engine.run(
+            "X",
+            "Y",
+            make_dag([("X", "Y")]),
+            df_columns=["X", "Y"],
+            df_dtypes={"X": "int64", "Y": "float64"},
+        )
+        assert refusal is None and other.compilation_steps
+        assert other.diagnostic_scores["schema_feasible"] == 1.0

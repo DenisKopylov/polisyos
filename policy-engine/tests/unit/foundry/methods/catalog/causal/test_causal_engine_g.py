@@ -430,12 +430,10 @@ class TestG3SensitivityCapture:
     def _ir(self) -> IdentificationResult:
         return _minimal_ir()
 
-    def test_e_value_captured(self):
-        """G3: sensitivity_result in node_outputs → e_value in diagnostic_scores."""
+    def test_raw_sensitivity_without_effect_scale_cannot_claim_an_e_value(self):
+        """Unbound sensitivity stays limited even when the node reports a number."""
         engine = CausalEngine()
-        sr = MagicMock()
-        sr.e_value = 2.5
-        sr.rosenbaum_gamma = 1.8
+        sr = {"e_value": 2.5, "rosenbaum_gamma": 1.8}
 
         bundle = engine.audit(
             self._ir(),
@@ -444,7 +442,7 @@ class TestG3SensitivityCapture:
             node_outputs={"sens": {"sensitivity_result": sr}},
         )
 
-        assert bundle.diagnostic_scores.get("e_value") == pytest.approx(2.5)
+        assert "e_value" not in bundle.diagnostic_scores
         assert bundle.diagnostic_scores.get("rosenbaum_gamma") == pytest.approx(1.8)
 
     def test_empty_node_outputs_returns_valid_bundle(self):

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from enum import Enum
+from itertools import pairwise
 from typing import Any, ClassVar, Literal, Protocol, TypeGuard
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -1753,6 +1755,9 @@ def build_data_readiness_report(
             blocking_reasons.append("low_overlap_score")
         elif positivity_report.overlap_score < 0.70:
             warnings.append("overlap_score_warn")
+    elif isinstance(positivity, dict) and positivity.get("passes_positivity") is False:
+        # An explicit negative remains blocking if auxiliary producer fields fail parsing.
+        blocking_reasons.append("positivity_failed")
 
     if support_mismatch is not None:
         passes_support = bool(support_mismatch.get("passes_support_check", True))
@@ -2017,6 +2022,37 @@ def build_data_readiness_report(
     )
 
 
+_POSITIVITY_PRODUCER_EXTRA_FIELDS = frozenset({"propensity_percentiles", "n_treated", "n_control"})
+_POSITIVITY_PERCENTILE_KEYS = ("p5", "p25", "p50", "p75", "p95")
+
+
+def _validate_positivity_percentiles(
+    percentiles: object,
+    report: PositivityDiagnosticReport,
+) -> None:
+    """Validate the producer-only percentile summary without widening the IR DTO."""
+    if not isinstance(percentiles, dict) or set(percentiles) != set(_POSITIVITY_PERCENTILE_KEYS):
+        raise ValueError("positivity percentile summary has an invalid field set")
+
+    values: list[float] = []
+    for key in _POSITIVITY_PERCENTILE_KEYS:
+        raw_value = percentiles[key]
+        if isinstance(raw_value, bool) or not isinstance(raw_value, int | float):
+            raise ValueError("positivity percentile values must be finite numbers")
+        try:
+            value = float(raw_value)
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ValueError("positivity percentile values must be finite numbers") from exc
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError("positivity percentile values must be finite and within [0, 1]")
+        values.append(value)
+
+    if any(left > right for left, right in pairwise(values)):
+        raise ValueError("positivity percentiles must be monotonically non-decreasing")
+    if values[0] < report.min_propensity_observed or values[-1] > report.max_propensity_observed:
+        raise ValueError("positivity percentiles fall outside observed propensity bounds")
+
+
 def _normalize_positivity(
     positivity: PositivityDiagnosticReport | dict[str, Any] | None,
 ) -> tuple[PositivityDiagnosticReport | None, str | None]:
@@ -2025,7 +2061,31 @@ def _normalize_positivity(
     if isinstance(positivity, PositivityDiagnosticReport):
         return positivity, None
     try:
-        return PositivityDiagnosticReport.model_validate(positivity), None
+        producer_percentiles: object = None
+        has_producer_extras = False
+        payload = positivity
+        if isinstance(positivity, dict):
+            payload = dict(positivity)
+            extra_fields = set(payload) - set(PositivityDiagnosticReport.model_fields)
+            if extra_fields:
+                if extra_fields != _POSITIVITY_PRODUCER_EXTRA_FIELDS:
+                    raise ValueError("positivity payload has unknown or incomplete producer fields")
+                has_producer_extras = True
+                producer_percentiles = payload.pop("propensity_percentiles")
+                n_treated = payload.pop("n_treated")
+                n_control = payload.pop("n_control")
+                n_obs = payload.get("n_obs")
+                if any(
+                    type(value) is not int or value < 0 for value in (n_obs, n_treated, n_control)
+                ):
+                    raise ValueError("positivity treatment counts must be non-negative integers")
+                if n_treated + n_control != n_obs:
+                    raise ValueError("positivity treatment counts must sum to n_obs")
+
+        report = PositivityDiagnosticReport.model_validate(payload)
+        if has_producer_extras:
+            _validate_positivity_percentiles(producer_percentiles, report)
+        return report, None
     except (TypeError, ValueError) as exc:
         logger.warning("Failed to parse positivity payload for readiness report: %s", exc)
         return None, "positivity_parse_failed"

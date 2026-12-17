@@ -553,7 +553,6 @@ from polisyos.ir.governance import (
 from polisyos.ir.governance import (
     load_phase1_flagship_dataset_ids as load_phase1_flagship_dataset_ids,
 )
-from polisyos.ir.registry.refs import CausalGraphModelRef as CausalGraphModelRef
 from polisyos.ir.registry.refs import (
     DynamicTreatmentRegimeRef as DynamicTreatmentRegimeRef,
 )
@@ -565,10 +564,14 @@ from polisyos.ir.registry.refs import (
 )
 
 if TYPE_CHECKING:
+    from polisyos.foundry.methods.catalog.causal.causal_engine.transport_inputs import (
+        TransportInputs,
+    )
     from polisyos.foundry.methods.catalog.causal.protocols import DynamicTreatmentData
     from polisyos.ir.analytics.dynamic_regime import GComputationResult
     from polisyos.ir.analytics.proximal import ProximalMediationCertificate
     from polisyos.ir.analytics.recoverability import JointDecisionCertificate
+    from polisyos.ir.registry.refs import CausalGraphModelRef
 
 logger = logging.getLogger(__name__)
 
@@ -3404,6 +3407,22 @@ class CausalEngineArtifactsMixin:
                             break
                 except Exception:
                     pass
+            if schema_report is not None:
+                from .transport_inputs import TransportInputReport
+
+                if isinstance(schema_report, TransportInputReport):
+                    table = (
+                        schema_report.target
+                        if dr.domain.value == "target"
+                        else schema_report.source
+                    )
+                    if table is None:
+                        avail = "unavailable"
+                        n_obs = None
+                    else:
+                        n_obs = table.row_count
+                elif not schema_report.is_feasible:
+                    avail = "unavailable"
             provenance.append(
                 DataProvenance(
                     dataset_ref=ref or "unknown",
@@ -3571,6 +3590,8 @@ class CausalEngineArtifactsMixin:
                 estimand_dict = {}
 
         method_config: dict[str, Any] = {}
+        if schema_report is not None:
+            method_config["schema_resolution"] = schema_report.model_dump(mode="json")
         kernel_spec_payload: dict[str, Any] | None = None
         resolved_kernel_spec = None
         if executor_graph is not None:
@@ -3985,6 +4006,19 @@ class CausalEngineArtifactsMixin:
                         readiness_payload,
                         resolved_dp_certificate,
                     )
+                if schema_report is not None and not schema_report.is_feasible:
+                    reasons = [
+                        *readiness_payload.blocking_reasons,
+                        "required_observations_unavailable",
+                    ]
+                    readiness_payload = readiness_payload.model_copy(
+                        update={
+                            "decision": "block",
+                            "can_compile_estimation": False,
+                            "can_run_estimation": False,
+                            "blocking_reasons": list(dict.fromkeys(reasons)),
+                        }
+                    )
                 data_readiness_report_ref = persist_data_readiness_report(
                     _ensure_ir_artifact_store(self._artifact_store),
                     readiness_payload,
@@ -4080,6 +4114,7 @@ class CausalEngineArtifactsMixin:
         graph_ref: CausalGraphModelRef | None = None,
         df_columns: list[str] | None = None,
         df_dtypes: dict[str, str] | None = None,
+        transport_inputs: TransportInputs | None = None,
         source_domains: list[Any] | None = None,
         s_nodes: list[Any] | None = None,
         z_interventions: frozenset[str] | None = None,
@@ -4096,6 +4131,9 @@ class CausalEngineArtifactsMixin:
         proximal_annotation: ProxyAnnotation | dict[str, Any] | None = None,
     ) -> tuple[Any, EvidenceBundle, NegativeCertificate | None]:
         """Run the full Pearl-Bareinboim pipeline: identify → compile → estimate → audit.
+
+        Transport requires independently bound source and target observations.
+        A missing required column prevents compilation of this query only.
 
         The optional exact ``graph_ref`` selects the static ID/IDC graph profile
         through the same-engine producer/audit chain. Other selected families
@@ -4606,41 +4644,84 @@ class CausalEngineArtifactsMixin:
             )
             return None, bundle, neg_cert
 
-        # 2. Optional schema resolution (now that we have the estimand)
-        if (
-            df_columns is not None
-            and df_dtypes is not None
-            and resolved_id_result.estimand_ast is not None
-        ):
-            resolver = SchemaResolver()
-            schema_report = resolver.resolve(
-                resolved_id_result.estimand_ast,
-                df_columns=df_columns,
-                df_dtypes=df_dtypes,
-            )
+        # Resolve only after identification has selected this query's actual factors.
+        ast = resolved_id_result.estimand_ast
+        requires_target = ast is not None and any(
+            factor.domain.value == "target" for factor in ast.collect_distribution_refs()
+        )
+        if transport_inputs is not None or requires_target:
+            if (
+                transport_inputs is None
+                or not requires_target
+                or ast is None
+                or data_dict is not None
+                or df_columns is not None
+                or df_dtypes is not None
+            ):
+                schema_report = SchemaResolutionReport(
+                    type_mismatches=[
+                        "Transport requires two role-bound tables without alternate arrays."
+                    ],
+                    is_feasible=False,
+                )
+            else:
+                from .transport_inputs import prepare_transport_inputs
 
-        # 3. Compile
-        try:
-            executor_graph = self.compile(
-                resolved_id_result,
-                graph=graph,
-                n_obs=n_obs,
-                covariate_dim=covariate_dim,
-                run_id=run_id,
-                use_cross_fitting=use_cross_fitting,
-            )
-        except Exception as exc:
+                schema_report, data_dict = prepare_transport_inputs(
+                    ast,
+                    transport_inputs,
+                    _singleton_query_name(treatment, "treatment"),
+                    _singleton_query_name(outcome, "outcome"),
+                )
+                if data_dict is not None:
+                    n_obs = sample_size = len(data_dict["outcome"])
+                    covariate_dim = data_dict["X_source"].shape[1]
+                    fallback_data_available = True
+        elif df_columns is not None or df_dtypes is not None:
+            if df_columns is None or df_dtypes is None or ast is None:
+                schema_report = SchemaResolutionReport(
+                    type_mismatches=["A column check requires an estimand, columns and dtypes."],
+                    is_feasible=False,
+                )
+            else:
+                schema_report = SchemaResolver().resolve(
+                    ast,
+                    df_columns=df_columns,
+                    df_dtypes=df_dtypes,
+                )
+
+        neg_cert = None
+        if schema_report is not None and not schema_report.is_feasible:
             neg_cert = NegativeCertificate(
                 blocking_type=BlockingType.MISSING_DISTRIBUTION,
-                blocking_description=f"Compilation failed: {exc}",
-                quantitative_diagnostics={
-                    "identification_status": str(resolved_id_result.status.value),
-                    "algorithm_version": str(
-                        getattr(resolved_id_result, "algorithm_version", "") or ""
-                    ),
-                },
-                constructive_message="Check that the estimand AST is valid.",
+                blocking_description="Required observations are absent or incompatible with the plan.",
+                quantitative_diagnostics=schema_report.model_dump(mode="json"),
+                constructive_message="Supply the required columns in their declared units and roles.",
             )
+        else:
+            # 3. Compile
+            try:
+                executor_graph = self.compile(
+                    resolved_id_result,
+                    graph=graph,
+                    n_obs=n_obs,
+                    covariate_dim=covariate_dim,
+                    run_id=run_id,
+                    use_cross_fitting=use_cross_fitting,
+                )
+            except Exception as exc:
+                neg_cert = NegativeCertificate(
+                    blocking_type=BlockingType.MISSING_DISTRIBUTION,
+                    blocking_description=f"Compilation failed: {exc}",
+                    quantitative_diagnostics={
+                        "identification_status": str(resolved_id_result.status.value),
+                        "algorithm_version": str(
+                            getattr(resolved_id_result, "algorithm_version", "") or ""
+                        ),
+                    },
+                    constructive_message="Check that the estimand AST is valid.",
+                )
+        if neg_cert is not None:
             bundle = self.audit(
                 resolved_id_result,
                 None,

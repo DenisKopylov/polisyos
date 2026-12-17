@@ -216,6 +216,8 @@ def _tabular_direct_wrapper_data(
         ],
         dtype=float,
     )
+    # Each treated row has an observed control at the same covariates.
+    covariates[1::2] = covariates[::2]
     outcome = 0.5 + 1.2 * treatment + 0.4 * covariates[:, 0]
     return {
         treatment_key: treatment,
@@ -2804,8 +2806,19 @@ class TestCausalEngineTemporal:
         )
 
         assert isinstance(restored_policy, DynamicTreatmentRegime)
-        assert restored_policy.rule in {RegimeRule.THRESHOLD, RegimeRule.ALWAYS_TREAT}
-        assert len(restored_schedule.values) == 3
+        assert restored_policy.rule is RegimeRule.LINEAR_BLIP
+        assert restored_policy.decision_rule_profile == "linear_q_current_interactions.v1"
+        assert restored_policy.stage_coefficients is not None
+        assert len(restored_policy.stage_coefficients) == len(restored_schedule.values) == 3
+        # With a single current covariate, Q(1)-Q(0) cancels all history
+        # coefficients. Independently reconstruct every majority action.
+        state = self._dynamic_data().covariate_sequence[:, :, 0]
+        expected = []
+        for t, weights in enumerate(restored_policy.stage_coefficients):
+            assert len(weights) == 2 * t + 4
+            advantage = weights[-3] + weights[-2] * state[:, t]
+            expected.append(float(np.mean(advantage > 0.0) >= 0.5))
+        assert restored_schedule.values == tuple(expected)
 
 
 @pytest.mark.parametrize(
@@ -3112,3 +3125,39 @@ def test_fairness_audit_runs_with_verified_readiness(monkeypatch):
 
     assert result["total_disparity"] == pytest.approx(0.9)
     assert result["explained_share"] == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("path", ["mediation", "interference", "fairness"])
+def test_direct_estimators_refuse_separated_covariate_support(path):
+    engine = CausalEngine(registry=None, knowledge_base=None)
+    data = _tabular_direct_wrapper_data(treatment_key="X", outcome_key="Y")
+    data["covariates"] = np.array(
+        [
+            [-1.0, 0.2],
+            [-0.6, 0.0],
+            [-0.2, 0.1],
+            [0.1, -0.1],
+            [0.4, 0.3],
+            [0.7, -0.2],
+            [1.0, 0.4],
+            [1.3, -0.3],
+        ]
+    )
+
+    def run():
+        if path == "mediation":
+            data["M"] = np.asarray([0.1, 0.4, 0.2, 0.6, 0.3, 0.7, 0.5, 0.8])
+            engine.mediation_analysis(
+                data=data, treatment="X", outcome="Y", mediators=["M"], method="linear"
+            )
+        elif path == "interference":
+            data["adjacency_matrix"] = np.eye(len(data["X"]))
+            engine.interference_effect(data=data, treatment="X", outcome="Y", method="network_aipw")
+        else:
+            engine.fairness_audit(data=data, protected="X", outcome="Y", method="tv_decomposition")
+
+    with pytest.raises(DataReadinessBlockedError) as exc:
+        run()
+    assert exc.value.report.decision == "block"
+    assert exc.value.report.positivity is not None
+    assert not exc.value.report.can_run_estimation

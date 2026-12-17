@@ -195,6 +195,41 @@ def test_attach_dual_certificate_uses_selected_best_in_class_summary_for_sharpne
     assert uncertified.certificate_ref is None
 
 
+def test_data_readiness_accepts_real_positivity_producer_failure() -> None:
+    import numpy as np
+
+    from polisyos.foundry.methods.catalog.causal.diagnostics import PositivityDiagnostic
+
+    rng = np.random.default_rng(42)
+    n_obs = 300
+    covariates = rng.normal(size=(n_obs, 2))
+    logits = 10.0 * covariates[:, 0]
+    probabilities = 1.0 / (1.0 + np.exp(-logits))
+    treatment = (probabilities > 0.5).astype(float)
+    positivity = PositivityDiagnostic.pure_step(
+        {"X": covariates, "treatment": treatment},
+        {"min_threshold": 0.05},
+    )["result"]
+
+    assert positivity["passes_positivity"] is False
+    assert positivity["overlap_score"] < 0.5
+    assert positivity["n_treated"] + positivity["n_control"] == n_obs
+
+    readiness = build_data_readiness_report(
+        positivity=positivity,
+        sample_size=n_obs,
+        fallback_data_available=True,
+    )
+
+    assert readiness.decision == "block"
+    assert readiness.can_run_estimation is False
+    assert readiness.positivity is not None
+    assert readiness.positivity.passes_positivity is False
+    assert "positivity_failed" in readiness.blocking_reasons
+    assert "positivity_parse_failed" not in readiness.warnings
+    assert readiness.metrics["overlap_score"] == positivity["overlap_score"]
+
+
 def test_data_readiness_thresholds_block_warn_unknown() -> None:
     blocked = build_data_readiness_report(
         positivity={
@@ -306,7 +341,90 @@ def test_data_readiness_marks_malformed_positivity_as_warning_not_absence() -> N
     )
 
     assert malformed.decision == "warn"
+    assert malformed.can_run_estimation is True
     assert "positivity_parse_failed" in malformed.warnings
+
+
+def test_rich_positivity_parse_failure_preserves_explicit_negative() -> None:
+    base = {
+        "passes_positivity": False,
+        "min_propensity_observed": 0.01,
+        "max_propensity_observed": 0.99,
+        "effective_sample_size": 20.0,
+        "ess_fraction": 0.2,
+        "overlap_score": 0.1,
+        "n_obs": 100,
+        "n_trimmed": 50,
+        "recommendations": [],
+        "side_conditions_violated": [],
+        "propensity_percentiles": {
+            "p5": 0.01,
+            "p25": 0.2,
+            "p50": 0.4,
+            "p75": 0.7,
+            "p95": 0.99,
+        },
+        "n_treated": 40,
+        "n_control": 60,
+    }
+    null_percentiles = {**base, "propensity_percentiles": None}
+    invalid_percentiles = dict(base)
+    invalid_percentiles["propensity_percentiles"] = {
+        **base["propensity_percentiles"],
+        "p50": float("nan"),
+    }
+    out_of_bounds_percentiles = dict(base)
+    out_of_bounds_percentiles["propensity_percentiles"] = {
+        **base["propensity_percentiles"],
+        "p95": 1.01,
+    }
+    outside_observed_bounds = dict(base)
+    outside_observed_bounds["propensity_percentiles"] = {
+        "p5": 0.0,
+        "p25": 0.2,
+        "p50": 0.4,
+        "p75": 0.7,
+        "p95": 0.99,
+    }
+    unknown_percentile_key = dict(base)
+    unknown_percentile_key["propensity_percentiles"] = {
+        **base["propensity_percentiles"],
+        "p99": 1.0,
+    }
+    non_monotonic_percentiles = dict(base)
+    non_monotonic_percentiles["propensity_percentiles"] = {
+        "p5": 0.1,
+        "p25": 0.2,
+        "p50": 0.15,
+        "p75": 0.3,
+        "p95": 0.4,
+    }
+    mismatched_counts = {**base, "n_treated": 41}
+    unknown_extra = {**base, "unrecognized_diagnostic": True}
+    incomplete_extras = dict(base)
+    incomplete_extras.pop("n_control")
+
+    for positivity in (
+        null_percentiles,
+        invalid_percentiles,
+        out_of_bounds_percentiles,
+        outside_observed_bounds,
+        unknown_percentile_key,
+        non_monotonic_percentiles,
+        mismatched_counts,
+        unknown_extra,
+        incomplete_extras,
+    ):
+        readiness = build_data_readiness_report(
+            positivity=positivity,
+            fallback_data_available=True,
+        )
+
+        assert readiness.positivity is None
+        assert readiness.decision == "block"
+        assert readiness.can_run_estimation is False
+        assert "positivity_parse_failed" in readiness.warnings
+        assert "positivity_failed" in readiness.blocking_reasons
 
 
 def test_data_readiness_blocks_not_recoverable_missingness_assessment() -> None:

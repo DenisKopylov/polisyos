@@ -595,6 +595,12 @@ def test_exact_native_policy_bundle_refuses_without_claim_admission(
         headers = {"Authorization": f"Bearer {case.bearer}"}
         view_url = f"/api/v1/artifacts/{edition.packet.artifact_id}/policy-view"
         selection = {"manifest_profile_sha256": edition.packet.manifest_profile_sha256}
+        algorithm, digest = str(edition.packet.artifact_id).split(":", 1)
+        noncanonical = f"/api/v1/artifacts/{algorithm}:{digest.upper()}/policy-view"
+        assert noncanonical != view_url
+        rejected = client.get(noncanonical, params=selection, headers=headers)
+        assert rejected.status_code == 400, rejected.text
+        assert "invalid_artifact_id" in rejected.text
         private_view = client.get(view_url, params=selection, headers=headers)
         assert private_view.status_code == 200, private_view.text
         assert private_view.json()["selected_packet"] == edition.packet.model_dump(mode="json")

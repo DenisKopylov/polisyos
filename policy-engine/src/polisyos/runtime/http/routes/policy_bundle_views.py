@@ -113,6 +113,8 @@ def get_policy_bundle_view(
         packet_id = ArtifactID.model_validate(artifact_id)
     except ValueError as exc:
         raise bad_request("Invalid artifact id", code="invalid_artifact_id") from exc
+    if str(packet_id) != artifact_id:
+        raise bad_request("Use the canonical artifact id", code="invalid_artifact_id")
     if len(request.query_params.getlist("manifest_profile_sha256")) != 1:
         raise bad_request("Select one exact manifest profile", code="ambiguous_manifest_profile")
 

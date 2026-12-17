@@ -323,6 +323,7 @@ from ..control_plane_store import (
     _PRE_ADMISSION_INTENT_V1,
     _PRE_ADMISSION_INTENT_V2,
     _PRE_ADMISSION_USER_ROLES,
+    _WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY,
     _WORKFLOW_LAUNCH_PURPOSE,
     _WORKFLOW_LAUNCH_SCOPE,
     AcquisitionActionHeadRecord,
@@ -12838,6 +12839,7 @@ class ControlPlaneService(
         policy: ResolvedExecutionPolicy,
         request_id: str | None,
         principal: RuntimePrincipal | None,
+        launch_authorization_receipt: dict[str, Any] | None,
     ) -> RunLaunchResponse:
         """Persist selected source/method pins, then enqueue a refs-only direct job."""
         from polisyos.core.contracts.runtime import (
@@ -13223,6 +13225,7 @@ class ControlPlaneService(
             payload=payload,
             policy=policy,
             request_id=request_id,
+            launch_authorization_receipt=launch_authorization_receipt,
         )
         return RunLaunchResponse(
             meta=_build_api_meta(request_id),
@@ -18650,8 +18653,228 @@ class ControlPlaneService(
                     execution_scope=admission.scope,
                 )
 
+    def _build_workflow_job_launch_authorization_receipt(
+        self,
+        *,
+        request: WorkflowRunRequest,
+        scope: ControlJobExecutionScope,
+        authorization_proof: object,
+        request_body: bytes,
+        request_query: bytes,
+        job_id: str,
+        run_id: str,
+    ) -> dict[str, Any]:
+        """Freeze the exact route-authorized resource into the selected job payload."""
+        from polisyos.core.canon import content_hash
+        from polisyos.runtime.http.authorization import BoundActionPermissionVerification
+        from polisyos.runtime.http.permissions import RuntimePermission
+        from polisyos.runtime.http.resource_binding import (
+            BindingAuthority,
+            BoundAuthorizationResource,
+        )
+        from polisyos.runtime.http.services.control.workflow_stress_intent import (
+            _verify_workflow_launch_request,
+        )
+
+        if type(authorization_proof) is not BoundActionPermissionVerification:
+            raise ValueError("workflow_launch_authorization_proof_not_established")
+        binding = _verify_workflow_launch_request(
+            request=request,
+            scope=scope,
+            authorization_proof=authorization_proof,
+            request_body=request_body,
+            request_query=request_query,
+        )
+        resource = authorization_proof.bound_resource
+        verification = authorization_proof.verification
+        if (
+            type(resource) is not BoundAuthorizationResource
+            or resource.resource_kind != "runtime.run_collection.tenant_collection"
+            or resource.authority is not BindingAuthority.TENANT_COLLECTION
+            or resource.tenant_id != binding.tenant_id
+            or resource.resource_digest != binding.resource_digest
+            or resource.body_sha256 != binding.body_sha256
+            or resource.query_sha256 != binding.query_sha256
+        ):
+            raise ValueError("workflow_launch_authorization_resource_mismatch")
+        receipt: dict[str, Any] = {
+            "schema_version": "polisyos.runtime.workflow_launch_authorization_receipt.v1",
+            "route_id": "POST /api/v1/control/runs",
+            "job_id": job_id,
+            "run_id": run_id,
+            "actor_subject": binding.actor_subject,
+            "actor_authenticated": scope.actor_authenticated,
+            "actor_roles": list(scope.actor_roles),
+            "authorization_source": verification.authorization_source,
+            "tenant_id": binding.tenant_id,
+            "cell_id": binding.cell_id,
+            "permission": RuntimePermission.RUNS_LAUNCH.value,
+            "resource_kind": resource.resource_kind,
+            "resource_id": resource.resource_id,
+            "resource_digest": resource.resource_digest,
+            "authority": resource.authority.value,
+            "body_sha256": resource.body_sha256,
+            "query_sha256": resource.query_sha256,
+        }
+        receipt["receipt_sha256"] = content_hash(to_canonical_bytes(receipt), prefix=True)
+        return receipt
+
+    def _organization_job_launch_resource(
+        self,
+        admission: ControlJobExecutionAdmission,
+        creation_event: Mapping[str, Any],
+    ) -> tuple[str, str]:
+        """Resolve one exact launch resource from its reconciled creation event."""
+        from polisyos.core.canon import content_hash
+        from polisyos.runtime.http.authorization import (
+            CANONICAL_ROLE_AUTHORIZATION_SOURCE,
+            DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
+            ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE,
+        )
+        from polisyos.runtime.http.permissions import RuntimePermission
+        from polisyos.runtime.http.services.control.job_attempt_publication import (
+            _ControlExecutionIntentBinding,
+            _validate_nl_authorization_receipt,
+        )
+        from polisyos.runtime.http.services.control.workflow_stress_intent import (
+            _workflow_launch_resource_digest,
+        )
+
+        scope = admission.scope
+        if admission.job.kind == "natural_language_run":
+            try:
+                binding = _ControlExecutionIntentBinding.model_validate_json(
+                    json.dumps(creation_event.get("execution_intent_binding"), sort_keys=True)
+                )
+                binding_payload = binding.model_dump(mode="json", exclude={"intent_digest"})
+                expected_digest = content_hash(to_canonical_bytes(binding_payload), prefix=True)
+                if (
+                    binding.intent_digest != expected_digest
+                    or creation_event.get("intent_digest") != binding.intent_digest
+                    or binding.admission_status != "established"
+                    or binding.route_id != "POST /api/v1/control/runs/nl"
+                    or binding.route_action != "control.launch_nl_run"
+                    or binding.job_id != admission.job.job_id
+                    or binding.run_id != admission.job.run_id
+                    or binding.actor_subject != scope.actor_subject
+                    or binding.actor_authenticated is not True
+                    or scope.actor_authenticated is not True
+                    or binding.actor_roles != scope.actor_roles
+                    or binding.tenant_id != scope.tenant_id
+                    or binding.cell_id != scope.cell_id
+                    or not isinstance(binding.authorization_receipt, Mapping)
+                ):
+                    raise ValueError("nl_launch_authorization_binding_mismatch")
+                receipt = _validate_nl_authorization_receipt(binding.authorization_receipt)
+                snapshot = receipt["permission_snapshot"]
+                resource = receipt["resource"]
+                if (
+                    snapshot.get("subject") != scope.actor_subject
+                    or snapshot.get("tenant_id") != scope.tenant_id
+                    or tuple(snapshot.get("roles", ())) != scope.actor_roles
+                    or snapshot.get("required_permission") != RuntimePermission.RUNS_LAUNCH.value
+                    or resource.get("tenant_id") != scope.tenant_id
+                ):
+                    raise ValueError("nl_launch_authorization_scope_mismatch")
+                return str(resource["resource_kind"]), str(resource["resource_id"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ControlJobExecutionAdmissionError(
+                    "organization_job_launch_resource_not_established"
+                ) from exc
+
+        if admission.job.kind == "workflow_run":
+            receipt_value = creation_event.get(_WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY)
+            expected_fields = {
+                "schema_version",
+                "route_id",
+                "job_id",
+                "run_id",
+                "actor_subject",
+                "actor_authenticated",
+                "actor_roles",
+                "authorization_source",
+                "tenant_id",
+                "cell_id",
+                "permission",
+                "resource_kind",
+                "resource_id",
+                "resource_digest",
+                "authority",
+                "body_sha256",
+                "query_sha256",
+                "payload_ref",
+                "receipt_sha256",
+            }
+            if type(receipt_value) is not dict or set(receipt_value) != expected_fields:
+                raise ControlJobExecutionAdmissionError(
+                    "organization_job_launch_resource_not_established"
+                )
+            receipt = dict(receipt_value)
+            receipt_digest = receipt.pop("receipt_sha256")
+            if (
+                type(scope.tenant_id) is not str
+                or not scope.tenant_id
+                or any(
+                    type(receipt.get(field)) is not str
+                    or len(receipt[field]) != 71
+                    or not receipt[field].startswith("sha256:")
+                    or any(char not in "0123456789abcdef" for char in receipt[field][7:])
+                    for field in ("resource_digest", "body_sha256", "query_sha256")
+                )
+            ):
+                raise ControlJobExecutionAdmissionError(
+                    "organization_job_launch_resource_not_established"
+                )
+            expected_resource_digest = _workflow_launch_resource_digest(
+                scope.tenant_id, receipt["body_sha256"], receipt["query_sha256"]
+            )
+            if (
+                receipt.get("schema_version")
+                != "polisyos.runtime.workflow_launch_authorization_receipt.v1"
+                or receipt.get("route_id") != "POST /api/v1/control/runs"
+                or receipt.get("job_id") != admission.job.job_id
+                or receipt.get("run_id") != admission.job.run_id
+                or receipt.get("payload_ref") != admission.job.payload_ref
+                or receipt.get("actor_subject") != scope.actor_subject
+                or receipt.get("actor_authenticated") is not True
+                or scope.actor_authenticated is not True
+                or type(receipt.get("actor_roles")) is not list
+                or any(type(role) is not str for role in receipt["actor_roles"])
+                or tuple(receipt["actor_roles"]) != scope.actor_roles
+                or type(receipt.get("authorization_source")) is not str
+                or receipt.get("authorization_source")
+                not in {
+                    CANONICAL_ROLE_AUTHORIZATION_SOURCE,
+                    DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
+                    ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE,
+                }
+                or receipt.get("tenant_id") != scope.tenant_id
+                or receipt.get("cell_id") != scope.cell_id
+                or receipt.get("permission") != RuntimePermission.RUNS_LAUNCH.value
+                or receipt.get("resource_kind") != "runtime.run_collection.tenant_collection"
+                or receipt.get("authority") != "tenant_collection"
+                or receipt.get("resource_digest") != expected_resource_digest
+                or receipt.get("resource_id")
+                != ("urn:polisyos:runtime-authorization-resource:v1:" + expected_resource_digest)
+                or receipt_digest != content_hash(to_canonical_bytes(receipt), prefix=True)
+            ):
+                raise ControlJobExecutionAdmissionError(
+                    "organization_job_launch_resource_binding_invalid"
+                )
+            return receipt["resource_kind"], receipt["resource_id"]
+
+        raise ControlJobExecutionAdmissionError("organization_job_launch_kind_unsupported")
+
     def _verify_organization_job_actor(self, admission: ControlJobExecutionAdmission) -> None:
-        """Recheck the durable creator's current membership before opening job inputs."""
+        """Check the creator at lease admission, before installing its execution scope."""
+        with self._hold_organization_job_actor(admission):
+            pass
+
+    @contextmanager
+    def _hold_organization_job_actor(
+        self, admission: ControlJobExecutionAdmission
+    ) -> Iterator[None]:
+        """Serialize membership and mandate checks with the protected job input read."""
         from polisyos.runtime.http.permissions import RuntimePermission
         from polisyos.runtime.http.services.organization_authority import (
             OrganizationAuthorityDenied,
@@ -18662,23 +18885,51 @@ class ControlPlaneService(
         directory = self._organization_authority
         tenant_id, cell_id = admission.scope.tenant_id, admission.scope.cell_id
         try:
-            managed = bool(directory and tenant_id and directory.applies_to(tenant_id, cell_id))
+            managed = bool(directory and tenant_id and directory.applies_to(tenant_id, None))
             if not managed and not (actor and actor.startswith("org-user:")):
+                yield
                 return
             if directory is None or not tenant_id or not cell_id:
                 raise ControlJobExecutionAdmissionError("organization_job_directory_unavailable")
             if not actor or not actor.startswith("org-user:"):
                 raise ControlJobExecutionAdmissionError("organization_job_creator_unqualified")
-            membership = directory.require_active_subject(tenant_id, cell_id, actor)
-            current_roles = {role.value for role in membership.roles}
-            if not current_roles.issuperset(admission.scope.actor_roles):
-                raise ControlJobExecutionAdmissionError("organization_job_membership_roles_changed")
-            if admission.job.kind in {"natural_language_run", "workflow_run"}:
-                current = directory.appointments.decide(
-                    tenant_id, cell_id, actor, RuntimePermission.RUNS_LAUNCH
-                )
-                if current is not None and current.status != "allowed":
-                    raise ControlJobExecutionAdmissionError(current.reason)
+            with directory.hold_active_subject(tenant_id, cell_id, actor) as membership:
+                current_roles = {role.value for role in membership.roles}
+                if not current_roles.issuperset(admission.scope.actor_roles):
+                    raise ControlJobExecutionAdmissionError(
+                        "organization_job_membership_roles_changed"
+                    )
+                if admission.job.kind in {"natural_language_run", "workflow_run"}:
+                    if RuntimePermission.RUNS_LAUNCH not in directory.appointments.governed_actions(
+                        tenant_id, cell_id
+                    ):
+                        yield
+                        return
+                    scope, _manifest_ref, creation_event = (
+                        self._control_store._read_control_job_creation_envelope(admission.job)
+                    )
+                    if scope != admission.scope:
+                        raise ControlJobExecutionAdmissionError(
+                            "organization_job_execution_scope_changed"
+                        )
+                    resource_kind, resource_id = self._organization_job_launch_resource(
+                        admission, creation_event
+                    )
+                    current = directory.appointments.decide(
+                        tenant_id,
+                        cell_id,
+                        actor,
+                        RuntimePermission.RUNS_LAUNCH,
+                        resource_kind=resource_kind,
+                        resource_id=resource_id,
+                    )
+                    if current is None or current.status != "allowed":
+                        raise ControlJobExecutionAdmissionError(
+                            current.reason
+                            if current is not None
+                            else "organization_job_launch_permission_changed"
+                        )
+                yield
         except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable) as exc:
             raise ControlJobExecutionAdmissionError(str(exc)) from exc
 
@@ -18788,15 +19039,18 @@ class ControlPlaneService(
             return core_run_id, core_run_context
 
         try:
-            payload_ref = self._require_control_job_payload_ref(job)
-            payload = (
-                self._load_control_nl_job_payload(job)
-                if job.kind == "natural_language_run"
-                else self._load_payload_ref(
-                    payload_ref,
-                    kind=f"runtime.control_job_payload.{job.kind}",
+            # A revocation can commit between lease admission and scope installation.
+            # Hold only for the input read. Never block a writer for the simulation.
+            with self._hold_organization_job_actor(admission):
+                payload_ref = self._require_control_job_payload_ref(job)
+                payload = (
+                    self._load_control_nl_job_payload(job)
+                    if job.kind == "natural_language_run"
+                    else self._load_payload_ref(
+                        payload_ref,
+                        kind=f"runtime.control_job_payload.{job.kind}",
+                    )
                 )
-            )
             if self._has_observational_method_job_selection(job=job, payload=payload):
                 self._read_validated_observational_method_job_intent(
                     job=job,
@@ -19155,6 +19409,9 @@ class ControlPlaneService(
             request,
             request_id=request_id,
             principal=principal,
+            authorization_proof=authorization_proof,
+            authorization_request_body=authorization_request_body,
+            authorization_query_bytes=authorization_query_bytes,
             prepared_workflow_launch=_PreparedWorkflowLaunchPublication(
                 key=key,
                 owner_token=claim.owner_token,
@@ -19196,6 +19453,25 @@ class ControlPlaneService(
             policy_flags=request.policy_flags,
             principal=principal,
         )
+        workflow_authorization_receipt = None
+        if authorization_proof is not None and request.stress_objective_intent is None:
+            try:
+                workflow_authorization_receipt = (
+                    self._build_workflow_job_launch_authorization_receipt(
+                        request=request,
+                        scope=self._execution_scope_for_policy(policy),
+                        authorization_proof=authorization_proof,
+                        request_body=authorization_request_body,
+                        request_query=authorization_query_bytes,
+                        job_id=job_id,
+                        run_id=run_id,
+                    )
+                )
+            except (TypeError, ValueError) as exc:
+                raise forbidden(
+                    "The current authorization must bind this exact workflow request.",
+                    code="workflow_launch_authorization_not_established",
+                ) from exc
         stress_selection = None
         if request.stress_objective_intent is not None:
             if (
@@ -19220,6 +19496,17 @@ class ControlPlaneService(
                     request_body=authorization_request_body,
                     request_query=authorization_query_bytes,
                 )
+                workflow_authorization_receipt = (
+                    self._build_workflow_job_launch_authorization_receipt(
+                        request=request,
+                        scope=self._execution_scope_for_policy(policy),
+                        authorization_proof=authorization_proof,
+                        request_body=authorization_request_body,
+                        request_query=authorization_query_bytes,
+                        job_id=job_id,
+                        run_id=run_id,
+                    )
+                )
             except (TypeError, ValueError) as exc:
                 raise forbidden(
                     "An exact authorized workflow request is required for this objective.",
@@ -19233,6 +19520,7 @@ class ControlPlaneService(
                 policy=policy,
                 request_id=request_id,
                 principal=principal,
+                launch_authorization_receipt=workflow_authorization_receipt,
             )
 
         # Build inputs dict
@@ -19354,6 +19642,7 @@ class ControlPlaneService(
             policy=policy,
             request_id=request_id,
             prepared_workflow_launch=prepared_workflow_launch,
+            launch_authorization_receipt=workflow_authorization_receipt,
         )
 
         if prepared_response is not None:

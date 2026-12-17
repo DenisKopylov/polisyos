@@ -12,6 +12,7 @@ from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
     ResourceBindingSpec,
     require_action_permission,
+    require_organization_action,
 )
 from polisyos.runtime.http.dependencies import (
     RuntimeApiContext,
@@ -187,13 +188,8 @@ def _current_authority(
                     raise PolicyRevisionForbiddenError("organization_membership_changed")
                 if not isinstance(claims, UserIdentityClaims) or claims.is_expired:
                     raise PolicyRevisionForbiddenError("action_identity_expired")
-                decision = directory.appointments.decide(
-                    scope.tenant_id, scope.cell_id, scope.user_sub, permission
-                )
-                if decision is not None:
-                    if decision.status != "allowed":
-                        raise PolicyRevisionForbiddenError(decision.reason)
-                elif permission not in permissions_for_roles(member.roles):
+                governed = require_organization_action(request, directory, principal, permission)
+                if not governed and permission not in permissions_for_roles(member.roles):
                     raise PolicyRevisionForbiddenError("action_permission_denied")
 
             check()

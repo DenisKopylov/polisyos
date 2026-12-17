@@ -21,6 +21,7 @@ import pytest
 if TYPE_CHECKING:
     from polisyos.runtime.http.access_audit import RuntimeAuthorizationAuditEvent
     from polisyos.runtime.http.route_contexts import RuntimeAPIRoute
+    from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityLedger
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 
 
@@ -1731,6 +1732,7 @@ def _build_secure_client(
     repo_root: Path | None = None,
     catalog_source_selection: CatalogServingSourceSelection | None = None,
     cell_spec: CellSpec | None = None,
+    organization_authority: OrganizationAuthorityLedger | None = None,
 ):
     runtime_app = runtime_api_env.get("app")
     runtime_container = getattr(getattr(runtime_app, "state", None), "runtime_container", None)
@@ -1766,6 +1768,7 @@ def _build_secure_client(
         enable_security_middlewares=True,
         identity_provider=provider,
         cell_registry=registry,
+        organization_authority=organization_authority,
         opa_client=opa_client,
         authz_enforce=authz_enforce,
         authz_shadow_mode=authz_shadow_mode,

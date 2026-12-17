@@ -43,6 +43,10 @@ if TYPE_CHECKING:
         FileSystemCAS,
     )
     from polisyos.runtime.http.route_contexts import RouteDependencyNode, RuntimeAPIRoute
+    from polisyos.runtime.http.services.organization_authority import (
+        OrganizationAuthorityLedger,
+        OrganizationPrincipal,
+    )
 
     class _Application(Protocol):
         """Minimal FastAPI application shape used by the structural gate."""
@@ -576,6 +580,79 @@ class BoundActionPermissionVerification:
             raise TypeError("bound action-permission proof must originate in the route dependency")
 
 
+def organization_action_summary(
+    directory: OrganizationAuthorityLedger,
+    who: OrganizationPrincipal,
+    permission: RuntimePermission,
+) -> str:
+    """Summarize visible scopes for display and preliminary lookup only."""
+    key = who.tenant_id, who.cell_id, who.effective_subject
+    scopes = directory.appointments.project_current_scopes(*key, permission=permission)
+    pairs = {(item.resource_kind, item.resource_id) for item in scopes}
+    reasons: set[str] = set()
+    for kind, identifier in pairs:
+        if kind is None or identifier is None:
+            reasons.add("organization_appointment_review_required")
+            continue
+        decision = directory.appointments.decide(
+            *key, permission, resource_kind=kind, resource_id=identifier
+        )
+        if decision is not None:
+            reasons.add(decision.reason)
+    for reason in (
+        "organization_appointment_verified",
+        "organization_appointment_conflict",
+        "organization_appointment_review_required",
+        "organization_appointment_denied",
+    ):
+        if reason in reasons:
+            return reason
+    return "organization_appointment_not_current"
+
+
+def require_organization_action(
+    request: Request,
+    directory: OrganizationAuthorityLedger,
+    who: OrganizationPrincipal,
+    permission: RuntimePermission,
+) -> bool:
+    """Recheck the exact governed resource before policy, handler and protected effect."""
+    from polisyos.runtime.http.resource_binding import BoundAuthorizationResource
+    from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityDenied
+
+    book = directory.appointments
+    if permission not in book.governed_actions(who.tenant_id, who.cell_id):
+        return False
+    state = request.state
+    resource = getattr(state, "authz_bound_resource", None)
+    if (
+        type(resource) is not BoundAuthorizationResource
+        or getattr(state, "authz_resource_frozen", False) is not True
+        or getattr(state, "authz_action_bound_resource", None) is not resource
+        or resource.requirement is not getattr(state, "authz_route_requirement", None)
+        or resource.requirement.permission != permission
+        or resource.tenant_id not in (None, who.tenant_id)
+    ):
+        raise OrganizationAuthorityDenied("organization_appointment_exact_resource_required")
+    decision = book.decide(
+        who.tenant_id,
+        who.cell_id,
+        who.effective_subject,
+        permission,
+        resource_kind=resource.resource_kind,
+        resource_id=resource.resource_id,
+    )
+    if decision is None or (decision.permission, decision.resource_kind, decision.resource_id) != (
+        permission,
+        resource.resource_kind,
+        resource.resource_id,
+    ):
+        raise OrganizationAuthorityDenied("organization_appointment_exact_resource_required")
+    if decision.status != "allowed":
+        raise OrganizationAuthorityDenied(decision.reason)
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class ActionPermissionDependency:
     """Executable, inspectable FastAPI dependency for exact action permission."""
@@ -627,9 +704,16 @@ class ActionPermissionDependency:
                 ) from exc
         return verification
 
+    def check_bound_organization(self, request: Request) -> None:
+        """Validate the frozen request before sending an organization grant to OPA."""
+        if getattr(request.state, "organization_principal", None) is not None:
+            self._authorize(request, before_policy=True)
+
     def _authorize(
         self,
         request: Request,
+        *,
+        before_policy: bool = False,
     ) -> ActionPermissionVerification | BoundActionPermissionVerification:
         """Return the exact route proof or raise a typed fail-closed error."""
         state = getattr(request, "state", object())
@@ -728,9 +812,31 @@ class ActionPermissionDependency:
                 membership = directory.require_active_subject(tenant_id, effective_cell_id, subject)
                 if membership.principal != org_principal or membership.roles != roles:
                     raise OrganizationAuthorityDenied("organization_membership_changed")
-                decision = directory.appointments.decide(
-                    tenant_id, effective_cell_id, subject, self.requirement.permission
-                )
+                permission = self.requirement.permission
+                if getattr(state, "authz_resource_frozen", False):
+                    governed = require_organization_action(
+                        request, directory, org_principal, permission
+                    )
+                else:
+                    governed = permission in directory.appointments.governed_actions(
+                        tenant_id, effective_cell_id
+                    )
+                    if governed:
+                        if (
+                            before_policy
+                            or getattr(state, "authz_action_dependency", None) is not self
+                        ):
+                            raise OrganizationAuthorityDenied(
+                                "organization_appointment_exact_resource_required"
+                            )
+                        # A scope for this action admits resource lookup only. The exact
+                        # decision is mandatory after binding, before OPA and at use.
+                        if not directory.appointments.project_current_scopes(
+                            tenant_id, effective_cell_id, subject, permission=permission
+                        ):
+                            raise OrganizationAuthorityDenied(
+                                "organization_appointment_not_current"
+                            )
             except OrganizationAuthorityDenied as exc:
                 raise forbidden(
                     "Current organization membership is required", code=str(exc)
@@ -739,12 +845,7 @@ class ActionPermissionDependency:
                 raise service_unavailable(
                     "Organization authority is unavailable", code=str(exc)
                 ) from exc
-            if decision is not None:
-                if decision.status != "allowed":
-                    raise forbidden(
-                        "The exact institutional appointment does not allow this action",
-                        code=decision.reason,
-                    )
+            if governed:
                 granted_permissions = [self.requirement.permission]
                 authorization_source = ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE
         if self.requirement.permission not in granted_permissions:
@@ -804,6 +905,8 @@ class ActionPermissionDependency:
                         "The action-permission proof cannot consume the frozen resource",
                         code="action_permission_resource_mismatch",
                     )
+                if before_policy:
+                    return existing
                 consumed = BoundActionPermissionVerification(
                     verification=existing,
                     bound_resource=frozen_resource,

@@ -46,6 +46,7 @@ from .._control_contracts import (
     _ControlJobAdmissionDiagnosticBinding,
 )
 from ..control_plane_store import (
+    _WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY,
     _WORKFLOW_LAUNCH_BINDING,
     ControlDiagnosticEventRecord,
     ControlJobExecutionScope,
@@ -1873,6 +1874,7 @@ class ControlJobDiagnosticsMixin:
         prepared_acquisition_action_head: _PreparedAcquisitionActionHeadPublication | None = None,
         native_step_up_expires_at: int | None = None,
         prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
+        launch_authorization_receipt: dict[str, Any] | None = None,
     ) -> ControlJobRecord:
         started = time.perf_counter()
         execution_scope = self._execution_scope_for_policy(policy)
@@ -2159,6 +2161,20 @@ class ControlJobDiagnosticsMixin:
                 creation_event_payload[_WORKFLOW_LAUNCH_BINDING] = (
                     prepared_workflow_launch.creation_binding()
                 )
+            if launch_authorization_receipt is not None:
+                if job_kind != "workflow_run" or type(launch_authorization_receipt) is not dict:
+                    raise ValueError("workflow_launch_authorization_receipt_invalid")
+                from polisyos.core.canon import content_hash, to_canonical_bytes
+
+                receipt = dict(launch_authorization_receipt)
+                supplied_digest = receipt.pop("receipt_sha256", None)
+                if "payload_ref" in receipt or supplied_digest != content_hash(
+                    to_canonical_bytes(receipt), prefix=True
+                ):
+                    raise ValueError("workflow_launch_authorization_receipt_invalid")
+                receipt["payload_ref"] = payload_ref
+                receipt["receipt_sha256"] = content_hash(to_canonical_bytes(receipt), prefix=True)
+                creation_event_payload[_WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY] = receipt
             creation_basis = self._control_store.prepare_job_creation(
                 job_id=job_id,
                 initial_state="failed" if initially_refused else "pending",

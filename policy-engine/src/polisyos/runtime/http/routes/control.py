@@ -553,6 +553,9 @@ def launch_run(
         body,
         request_id=request_id,
         principal=principal,
+        authorization_proof=getattr(request.state, "action_permission_verification", None),
+        authorization_request_body=request_bytes[0],
+        authorization_query_bytes=request_bytes[1],
     )
 
 

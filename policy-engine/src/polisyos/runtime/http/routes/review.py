@@ -100,12 +100,15 @@ def _require_review_permission(
     directory: OrganizationAuthorityLedger,
     principal: OrganizationPrincipal,
     roles: frozenset[PolicyOSRole],
+    run_id: str | None,
 ) -> None:
     decision = directory.appointments.decide(
         principal.tenant_id,
         principal.cell_id,
         principal.effective_subject,
         RuntimePermission.RUNS_REVIEW,
+        resource_kind="runtime.review.run",
+        resource_id=run_id,
     )
     if decision is not None:
         if decision.status != "allowed":
@@ -122,10 +125,12 @@ class _OrganizationReviewSocket:
         websocket: WebSocket,
         context: _ReviewSocketSecurityContext,
         logical_review_id: str,
+        run_id: str | None,
     ) -> None:
         self._websocket = websocket
         self._context = context
         self._review_id = logical_review_id
+        self._run_id = run_id
 
     def _prepare_delivery(self, stack: ExitStack) -> None:
         context = self._context
@@ -142,7 +147,7 @@ class _OrganizationReviewSocket:
         )
         if PolicyOSRole.ADMIN in membership.roles and not context.claims.mfa_verified:
             raise OrganizationAuthorityDenied("organization_admin_mfa_required")
-        _require_review_permission(directory, who, membership.roles)
+        _require_review_permission(directory, who, membership.roles, self._run_id)
 
     async def send_json(self, data: dict[str, Any]) -> None:
         """Check current rights at the last send and preserve the external review ID."""
@@ -299,7 +304,9 @@ async def _authenticate_review_socket(websocket: WebSocket) -> _ReviewSocketSecu
     principal = None
     if type(directory) is OrganizationAuthorityLedger:
         try:
-            if await to_thread.run_sync(directory.applies_to, routing.tenant_id, routing.cell_id):
+            if await to_thread.run_sync(directory.applies_to, routing.tenant_id, None):
+                if not routing.cell_id or claims.cell_id != routing.cell_id:
+                    raise OrganizationAuthorityDenied("organization_identity_binding_mismatch")
                 principal = OrganizationPrincipal.from_claims(claims)
                 member = await to_thread.run_sync(
                     directory.require_active_subject,
@@ -351,6 +358,7 @@ async def _authorize_review_action(
     principal = security_ctx.organization_principal
     directory = security_ctx.organization_authority
     scope = security_ctx.scope
+    resolved_run_id = _resolve_run_id(review_id, run_id)
     if directory is not None:
         try:
             if security_ctx.claims.is_expired:
@@ -369,7 +377,7 @@ async def _authorize_review_action(
                 if PolicyOSRole.ADMIN in member.roles and not security_ctx.claims.mfa_verified:
                     raise OrganizationAuthorityDenied("organization_admin_mfa_required")
                 await to_thread.run_sync(
-                    _require_review_permission, directory, principal, member.roles
+                    _require_review_permission, directory, principal, member.roles, resolved_run_id
                 )
                 scope = AccessScope.from_user_claims(
                     security_ctx.claims.model_copy(update={"roles": member.roles})
@@ -386,14 +394,22 @@ async def _authorize_review_action(
             return False
     runtime_ctx = resolve_runtime_api_context(websocket)
     resource_tenant_id = security_ctx.tenant_id
-    resolved_run_id = _resolve_run_id(review_id, run_id)
+    if principal is not None and resolved_run_id:
+        implied = _resolve_run_id(review_id, None)
+        if runtime_ctx is None or (implied and implied != resolved_run_id):
+            await websocket.close(code=4403, reason="Review run binding mismatch")
+            return False
     if runtime_ctx is not None and resolved_run_id:
         try:
             run = runtime_ctx.run_index.get_run(resolved_run_id)
         except KeyError:
             await websocket.close(code=4404, reason="Review run not found")
             return False
-        if not run.details.tenant_id or run.details.tenant_id != security_ctx.scope.tenant_id:
+        if (
+            not run.details.tenant_id
+            or run.details.tenant_id != security_ctx.scope.tenant_id
+            or (principal is not None and run.details.cell_id != security_ctx.cell_id)
+        ):
             await websocket.close(code=4403, reason="Cross-tenant review access denied")
             return False
         resource_tenant_id = run.details.tenant_id
@@ -421,6 +437,7 @@ async def _authorize_review_action(
         scope=scope,
         resource_tenant_id=resource_tenant_id,
         resource_kind=f"runtime.review.{channel}.{action}",
+        resource_artifact_id=(resolved_run_id or "") if principal is not None else "",
     )
     if principal is not None:
         authz_input = RuntimePrincipalAuthzInput.from_verified_principal(
@@ -523,9 +540,18 @@ if router is not None:
         transport: ReviewTransport = websocket
         internal_review_id = review_id
         if security_ctx.organization_authority is not None:
-            room = json.dumps((security_ctx.tenant_id, security_ctx.cell_id, review_id))
+            room = json.dumps(
+                (
+                    security_ctx.tenant_id,
+                    security_ctx.cell_id,
+                    review_id,
+                    _resolve_run_id(review_id, run_id),
+                )
+            )
             internal_review_id = f"org-review:{hashlib.sha256(room.encode()).hexdigest()}"
-            transport = _OrganizationReviewSocket(websocket, security_ctx, review_id)
+            transport = _OrganizationReviewSocket(
+                websocket, security_ctx, review_id, _resolve_run_id(review_id, run_id)
+            )
         participant_value = (
             participant_id
             if is_fixture_identity_claims(security_ctx.claims) and participant_id

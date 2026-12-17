@@ -10,7 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from polisyos.core.canon import fingerprint
 from polisyos.core.contracts.runtime import ApiMeta  # Pydantic resolves at runtime
 from polisyos.core.security import PolicyOSRole, UserIdentityClaims
-from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
+from polisyos.runtime.http.authorization import (
+    DeploymentPrincipalGrantResolver,
+    organization_action_summary,
+)
 from polisyos.runtime.http.dependencies import build_meta
 from polisyos.runtime.http.deployment_security_attestation import (
     require_attested_deployment_component,
@@ -143,11 +146,10 @@ def _organization_authority_projection(
     decisions = {}
     try:
         for permission in actions:
-            decision = directory.appointments.decide(*scope, who.effective_subject, permission)
-            if decision is not None:
-                decisions[permission] = decision.reason
-                if decision.status == "allowed":
-                    roles_allow.add(permission)
+            reason = organization_action_summary(directory, who, permission)
+            decisions[permission] = reason
+            if reason == "organization_appointment_verified":
+                roles_allow.add(permission)
         visible_subject = None if PolicyOSRole.ADMIN in membership.roles else who.effective_subject
         visible = directory.appointments.current_records(*scope, visible_subject)
     except OrganizationAuthorityUnavailable as exc:

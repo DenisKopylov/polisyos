@@ -819,6 +819,15 @@ class AuthzMiddleware:
                                 max_body_bytes=self._body_ceiling,
                             )
                         )
+                        self._freeze_binding(matched_request, bound_resource)
+                        if (
+                            getattr(matched_request.state, "organization_principal", None)
+                            is not None
+                        ):
+                            await to_thread.run_sync(
+                                matched_request.state.authz_action_dependency.check_bound_organization,
+                                matched_request,
+                            )
                     except RuntimeHTTPError as exc:
                         await self._send_failure(
                             matched_request,
@@ -834,7 +843,6 @@ class AuthzMiddleware:
                             send=send,
                         )
                         return
-                    self._freeze_binding(matched_request, bound_resource)
                 elif unsafe and self._path_has_unsafe_route(scope):
                     await self._send_failure(
                         request,

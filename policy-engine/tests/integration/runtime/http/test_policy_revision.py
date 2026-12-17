@@ -47,8 +47,6 @@ from polisyos.runtime.http.services.control.policy_revision import (
 )
 from polisyos.runtime.http.services.organization_appointments import (
     OrganizationAppointment,
-    OrganizationMandateAction,
-    OrganizationMandateTrust,
     SignedOrganizationAppointment,
 )
 from polisyos.runtime.http.services.organization_authority import (
@@ -62,6 +60,7 @@ from polisyos.runtime.http.services.organization_authority import (
 )
 from polisyos.scientist.policy_design import compare_current_policy, read_current_policy_comparison
 from tests._helpers.current_policy import persist_district_access_fixture
+from tests._helpers.organization_mandates import collection_action, mandate_trust, with_delegation
 from tests._helpers.runtime_http import _finalize_fixture_run
 from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
 
@@ -1132,18 +1131,8 @@ def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
         verification_key=membership_key.public_key().public_bytes_raw().hex(),
         group_bindings=(MembershipGroupBinding(group_id="editors", role=PolicyOSRole.ADMIN),),
     )
-    trust = OrganizationMandateTrust(
-        tenant_id=_TENANT,
-        cell_id=_CELL,
-        institutional_issuer="local-revision-issuer",
-        issuer_key=issuer_key.public_key().public_bytes_raw().hex(),
-        independent_verifier="independent-revision-verifier",
-        verifier_key=verifier_key.public_key().public_bytes_raw().hex(),
-        competent_actions=frozenset({RuntimePermission.RUNS_LAUNCH}),
-    )
-    directory = OrganizationAuthorityLedger(
-        tmp_path / "organization.sqlite3", membership_sources=(source,), mandate_trust=(trust,)
-    )
+    path = tmp_path / "organization.sqlite3"
+    directory = OrganizationAuthorityLedger(path, membership_sources=(source,))
     event = OrganizationMembershipEvent(
         principal=actor,
         revision=1,
@@ -1157,39 +1146,6 @@ def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
         )
     )
 
-    def appointment(revision: int, *, cancelled: bool) -> None:
-        now = datetime.now(UTC)
-        document = (
-            "Local policy revision appointment.\nCandidate revision preparation is allowed.\n"
-        )
-        order = OrganizationAppointment(
-            appointment_id="local-policy-revision",
-            revision=revision,
-            institutional_issuer=trust.institutional_issuer,
-            principal=actor,
-            source_document_sha256=hashlib.sha256(document.encode()).hexdigest(),
-            first_line=2,
-            last_line=2,
-            selected_fragment=document.splitlines()[1],
-            delegation_ref="independent-local-delegation",
-            actions=(
-                OrganizationMandateAction(permission=RuntimePermission.RUNS_LAUNCH, effect="allow"),
-            ),
-            issued_at=now - timedelta(minutes=2),
-            effective_at=now - timedelta(minutes=1),
-            expires_at=now + timedelta(hours=1),
-            cancelled=cancelled,
-        )
-        signed = SignedOrganizationAppointment(
-            appointment=order,
-            issuer_signature=issuer_key.sign(order.signature_payload()).hex(),
-            verification_signature=verifier_key.sign(
-                order.verification_payload(trust.independent_verifier)
-            ).hex(),
-        )
-        assert directory.appointments.record(signed, source_document=document).outcome == "verified"
-
-    appointment(1, cancelled=False)
     provider = SPIFFEIdentityProvider(
         keycloak_issuer_url=_ISSUER,
         keycloak_jwks_uri=f"{_ISSUER}/jwks",
@@ -1204,92 +1160,154 @@ def test_signed_revocation_after_route_admission_blocks_branch_and_confirmation(
     )
     headers = _access_headers(login_key, _OTHER)
     original_fence = revision_routes._current_authority
-    pending: list[tuple[str, int]] = []
+    revision = 0
 
-    @contextmanager
-    def revoke_after_admission(request, scope, permission):
-        if pending and request.url.path.endswith(pending[0][0]):
-            _, number = pending.pop(0)
-            appointment(number, cancelled=True)
-        with original_fence(request, scope, permission) as check:
-            yield check
+    def post(
+        endpoint: str,
+        payload: dict[str, object],
+        *,
+        revoke: bool = False,
+        unavailable: bool = False,
+    ) -> Response:
+        nonlocal directory, revision
+        # The next request includes newly issued, non-predictable references. Pin
+        # its exact content in the local test issuer before starting the reader.
+        body = json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode()
+        action = collection_action(
+            permission=RuntimePermission.RUNS_LAUNCH,
+            tenant_id=_TENANT,
+            resource_kind="runtime.policy_revision.edit",
+            body=body,
+        )
+        trust = mandate_trust(
+            tenant_id=_TENANT,
+            cell_id=_CELL,
+            institutional_issuer="local-revision-issuer",
+            issuer_key=issuer_key.public_key().public_bytes_raw().hex(),
+            independent_verifier="independent-revision-verifier",
+            verifier_key=verifier_key.public_key().public_bytes_raw().hex(),
+            actions=(action,),
+        )
+        directory = OrganizationAuthorityLedger(
+            path, membership_sources=(source,), mandate_trust=(trust,)
+        )
 
-    monkeypatch.setattr(revision_routes, "_current_authority", revoke_after_admission)
-    with TestClient(_app(tmp_path, provider, organization=directory)) as client:
-        current = _read(client.get(_API, headers=headers))
-        grant_response = client.post(
-            f"{_API}/offline-grants",
-            json=current.document.base.model_dump(mode="json"),
-            headers=headers,
-        )
-        assert grant_response.status_code == 200, grant_response.text
-        grant = PolicyRevisionOfflineGrant.model_validate_json(grant_response.text)
-        local = current.document.model_copy(update={"maximum_wait_days": 9})
-        response = client.post(
-            f"{_API}/branches",
-            json={"origin": "editable_document", "document": local.model_dump_json()},
-            headers=headers,
-        )
-        assert response.status_code == 200, response.text
-        branch = PolicyRevisionBranch.model_validate_json(response.text)
-        preview = client.post(
-            f"{_API}/preview",
-            json={
-                "origin": "form",
-                "document": local.model_dump_json(),
-                "source_branch": branch.branch.model_dump(mode="json"),
-            },
-            headers=headers,
-        )
-        assert preview.status_code == 200, preview.text
-        locator = PolicyRevisionPreview.model_validate_json(preview.text).preview
-        pending.append(("/confirm", 2))
-        denied = client.post(
-            f"{_API}/confirm", json=locator.model_dump(mode="json"), headers=headers
-        )
-        assert not pending
-        assert denied.status_code == 403, denied.text
-        assert _read(client.get(_API, headers=headers)).document == current.document
-        retained = client.get(
-            f"{_API}/branches", params=branch.branch.model_dump(mode="json"), headers=headers
-        )
-        assert retained.status_code == 200, retained.text
-        assert PolicyRevisionBranch.model_validate_json(retained.text).resolved_editions == ()
-        appointment(3, cancelled=False)
-        pending.append(("/branches", 4))
-        new_local = local.model_copy(update={"maximum_wait_days": 10})
-        offline_submission = {
-            "origin": "offline_reconnect",
-            "document": new_local.model_dump_json(),
-            "offline_grant": grant.grant.model_dump(mode="json"),
-        }
-        denied_branch = client.post(f"{_API}/branches", json=offline_submission, headers=headers)
-        assert not pending
-        assert denied_branch.status_code == 403, denied_branch.text
-        assert _read(client.get(_API, headers=headers)).document == current.document
-        with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
-            assert conn.execute("SELECT count(*) FROM policy_revision_branches").fetchone() == (1,)
-            assert conn.execute("SELECT count(*) FROM policy_revision_editions").fetchone() == (1,)
+        def appoint(*, cancelled: bool) -> None:
+            nonlocal revision
+            revision += 1
+            now = datetime.now(UTC)
+            document = f"Local policy revision appointment.\n{endpoint} {action.resource_id} cancelled={cancelled}\n"
+            order = OrganizationAppointment(
+                schema_version="polisyos.organization.appointment.v2",
+                source_id="policy-revision-order",
+                appointment_id="local-policy-revision",
+                revision=revision,
+                institutional_issuer=trust.institutional_issuer,
+                principal=actor,
+                source_document_sha256=hashlib.sha256(document.encode()).hexdigest(),
+                first_line=2,
+                last_line=2,
+                selected_fragment=document.splitlines()[1],
+                actions=(action,),
+                issued_at=now - timedelta(minutes=2),
+                effective_at=now - timedelta(minutes=1),
+                expires_at=now + timedelta(hours=1),
+                cancelled=cancelled,
+            )
+            order = with_delegation(directory, trust, issuer_key, verifier_key, order)
+            signed = SignedOrganizationAppointment(
+                appointment=order,
+                issuer_signature=issuer_key.sign(order.signature_payload()).hex(),
+                verification_signature=verifier_key.sign(
+                    order.verification_payload(trust.independent_verifier)
+                ).hex(),
+            )
+            assert (
+                directory.appointments.record(signed, source_document=document).outcome
+                == "verified"
+            )
 
-        # If the current owner cannot be read, retain this exact request at the
-        # reconnecting client and leave both the server candidate index and the
-        # current edition untouched until authority can be checked again.
-        appointment(5, cancelled=False)
+        appoint(cancelled=False)
+        intercepted = []
 
         @contextmanager
-        def hold_unavailable(*args, **kwargs):
-            del args, kwargs
-            raise OrganizationAuthorityUnavailable("organization_authority_unavailable")
-            yield
+        def revoke_after_admission(request, scope, permission):
+            assert request.url.path == f"{_API}/{endpoint}"
+            intercepted.append(request.url.path)
+            appoint(cancelled=True)
+            with original_fence(request, scope, permission) as check:
+                yield check
 
-        with monkeypatch.context() as unavailable:
-            unavailable.setattr(directory, "hold_active_subject", hold_unavailable)
-            unavailable_response = client.post(
-                f"{_API}/branches", json=offline_submission, headers=headers
-            )
-        assert unavailable_response.status_code == 503, unavailable_response.text
-        assert unavailable_response.json()["code"] == "organization_authority_unavailable"
-        assert _read(client.get(_API, headers=headers)).document == current.document
-        with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
-            assert conn.execute("SELECT count(*) FROM policy_revision_branches").fetchone() == (1,)
-            assert conn.execute("SELECT count(*) FROM policy_revision_editions").fetchone() == (1,)
+        def hold_unavailable(*_args, **_kwargs):
+            raise OrganizationAuthorityUnavailable("organization_authority_unavailable")
+
+        with monkeypatch.context() as injection:
+            if revoke:
+                injection.setattr(revision_routes, "_current_authority", revoke_after_admission)
+            if unavailable:
+                injection.setattr(directory, "hold_active_subject", hold_unavailable)
+            with TestClient(_app(tmp_path, provider, organization=directory)) as writer:
+                result = writer.post(
+                    f"{_API}/{endpoint}",
+                    content=body,
+                    headers={**headers, "Content-Type": "application/json"},
+                )
+            assert intercepted == ([f"{_API}/{endpoint}"] if revoke else [])
+            return result
+
+    def read_current() -> PolicyRevisionRead:
+        with TestClient(_app(tmp_path, provider, organization=directory)) as reader:
+            return _read(reader.get(_API, headers=headers))
+
+    current = read_current()
+    grant_response = post("offline-grants", current.document.base.model_dump(mode="json"))
+    assert grant_response.status_code == 200, grant_response.text
+    grant = PolicyRevisionOfflineGrant.model_validate_json(grant_response.text)
+    local = current.document.model_copy(update={"maximum_wait_days": 9})
+    response = post(
+        "branches", {"origin": "editable_document", "document": local.model_dump_json()}
+    )
+    assert response.status_code == 200, response.text
+    branch = PolicyRevisionBranch.model_validate_json(response.text)
+    preview = post(
+        "preview",
+        {
+            "origin": "form",
+            "document": local.model_dump_json(),
+            "source_branch": branch.branch.model_dump(mode="json"),
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    locator = PolicyRevisionPreview.model_validate_json(preview.text).preview
+    denied = post("confirm", locator.model_dump(mode="json"), revoke=True)
+    assert denied.status_code == 403, denied.text
+    assert read_current().document == current.document
+    with TestClient(_app(tmp_path, provider, organization=directory)) as reader:
+        retained = reader.get(
+            f"{_API}/branches", params=branch.branch.model_dump(mode="json"), headers=headers
+        )
+    assert retained.status_code == 200, retained.text
+    assert PolicyRevisionBranch.model_validate_json(retained.text).resolved_editions == ()
+    new_local = local.model_copy(update={"maximum_wait_days": 10})
+    offline_submission: dict[str, object] = {
+        "origin": "offline_reconnect",
+        "document": new_local.model_dump_json(),
+        "offline_grant": grant.grant.model_dump(mode="json"),
+    }
+    denied_branch = post("branches", offline_submission, revoke=True)
+    assert denied_branch.status_code == 403, denied_branch.text
+    assert read_current().document == current.document
+    with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
+        assert conn.execute("SELECT count(*) FROM policy_revision_branches").fetchone() == (1,)
+        assert conn.execute("SELECT count(*) FROM policy_revision_editions").fetchone() == (1,)
+
+    # Retry the identical bytes with a renewed grant but no usable authority owner.
+    unavailable_response = post("branches", offline_submission, unavailable=True)
+    assert unavailable_response.status_code == 503, unavailable_response.text
+    assert unavailable_response.json()["code"] == "organization_authority_unavailable"
+    assert read_current().document == current.document
+    with sqlite3.connect(tmp_path / "editor.sqlite3") as conn:
+        assert conn.execute("SELECT count(*) FROM policy_revision_branches").fetchone() == (1,)
+        assert conn.execute("SELECT count(*) FROM policy_revision_editions").fetchone() == (1,)

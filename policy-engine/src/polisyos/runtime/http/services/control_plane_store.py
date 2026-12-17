@@ -154,6 +154,7 @@ _LEASE_ELIGIBLE_CONTROL_JOB = (
 )
 _WORKFLOW_LAUNCH_SCOPE = "control.runs"
 _WORKFLOW_LAUNCH_BINDING = "workflow_launch_intent"
+_WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY = "workflow_launch_authorization_receipt"
 _CANDIDATE_REENTRY_CUSTODY_EVENT = "candidate_experiment_reentry_custody_settled"
 _ORDINARY_TERMINAL_CUSTODY_EVENT = "ordinary_acquisition_terminal_custody_settled"
 

@@ -57,6 +57,7 @@ from polisyos.runtime.http.services.organization_authority import (
 from polisyos.runtime.http.services.organization_onboarding import OrganizationOnboardingProfile
 from polisyos.runtime.http.services.source_retirement import SourceRetirementService
 from polisyos.runtime.quality.operator_comprehension import CandidateDesign
+from tests._helpers.organization_mandates import collection_action, mandate_trust, with_delegation
 from tests.unit.runtime.http.test_local_private_source_routes import _signed_materialization
 from tests.unit.runtime.http.test_runtime_step_up_authz import _jwt_step_up_verifier
 from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
@@ -143,47 +144,6 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         )
         for tenant_id in (tenant, foreign_tenant)
     )
-    trust = OrganizationMandateTrust(
-        tenant_id=tenant,
-        cell_id=cell.cell_id,
-        institutional_issuer="signed-appointments-office",
-        issuer_key=issuing_key.public_key().public_bytes_raw().hex(),
-        independent_verifier="independent-delegation-checker",
-        verifier_key=verification_key.public_key().public_bytes_raw().hex(),
-        competent_actions=frozenset(
-            {
-                RuntimePermission.RUNS_LAUNCH,
-                RuntimePermission.RUNS_REVIEW,
-                RuntimePermission.SCENARIOS_CREATE,
-            }
-        ),
-    )
-
-    def directory() -> OrganizationAuthorityLedger:
-        return OrganizationAuthorityLedger(
-            tmp_path / "organizations.sqlite3", membership_sources=facts, mandate_trust=(trust,)
-        )
-
-    ledger = directory()
-
-    def enroll(who: OrganizationPrincipal, group: str, revision: int = 1) -> None:
-        event = OrganizationMembershipEvent(
-            principal=who,
-            revision=revision,
-            state="active",
-            group_ids=frozenset({group}),
-            event_at=datetime.now(UTC),
-        )
-        ledger.apply_membership(
-            SignedOrganizationMembership(
-                event=event, signature=directory_key.sign(event.signature_payload()).hex()
-            )
-        )
-
-    enroll(initial, "owner-team")
-    enroll(unrelated, "observer-team")
-    enroll(support, "observer-team")
-    enroll(foreign, "owner-team")
     if owner_subject == "alternate-owner":
         documents = (
             (
@@ -230,9 +190,60 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
                 False,
             ),
         )
+    actions = {
+        label: OrganizationMandateAction(
+            permission=permission,
+            effect="allow",
+            resource_kind="runtime.training.assignment",
+            resource_id=label,
+        )
+        for label, permission, *_ in documents
+    }
+
+    def issue_trust() -> OrganizationMandateTrust:
+        return mandate_trust(
+            tenant_id=tenant,
+            cell_id=cell.cell_id,
+            institutional_issuer="signed-appointments-office",
+            issuer_key=issuing_key.public_key().public_bytes_raw().hex(),
+            independent_verifier="independent-delegation-checker",
+            verifier_key=verification_key.public_key().public_bytes_raw().hex(),
+            actions=tuple(actions.values()),
+        )
+
+    trust = issue_trust()
+
+    def directory() -> OrganizationAuthorityLedger:
+        return OrganizationAuthorityLedger(
+            tmp_path / "organizations.sqlite3", membership_sources=facts, mandate_trust=(trust,)
+        )
+
+    ledger = directory()
+
+    def enroll(who: OrganizationPrincipal, group: str, revision: int = 1) -> None:
+        event = OrganizationMembershipEvent(
+            principal=who,
+            revision=revision,
+            state="active",
+            group_ids=frozenset({group}),
+            event_at=datetime.now(UTC),
+        )
+        ledger.apply_membership(
+            SignedOrganizationMembership(
+                event=event, signature=directory_key.sign(event.signature_payload()).hex()
+            )
+        )
+
+    enroll(initial, "owner-team")
+    enroll(successor, "owner-team")
+    enroll(unrelated, "observer-team")
+    enroll(support, "observer-team")
+    enroll(foreign, "owner-team")
     mandates = []
-    for label, permission, source_card, first_line, last_line, checked in documents:
+    for label, _permission, source_card, first_line, last_line, checked in documents:
         mandate = OrganizationAppointment(
+            schema_version="polisyos.organization.appointment.v2",
+            source_id=f"training-card-{label}",
             appointment_id=label,
             revision=1,
             institutional_issuer=trust.institutional_issuer,
@@ -241,12 +252,13 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             first_line=first_line,
             last_line=last_line,
             selected_fragment="\n".join(source_card.splitlines()[first_line - 1 : last_line]),
-            delegation_ref="training-appointment-delegation-v1" if checked else None,
-            actions=(OrganizationMandateAction(permission=permission, effect="allow"),),
+            actions=(actions[label],),
             issued_at=now - timedelta(minutes=5),
             effective_at=now - timedelta(minutes=1),
             expires_at=now + timedelta(minutes=40),
         )
+        if checked:
+            mandate = with_delegation(ledger, trust, issuing_key, verification_key, mandate)
         check = (
             verification_key.sign(mandate.verification_payload(trust.independent_verifier)).hex()
             if checked
@@ -517,17 +529,63 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             is False
         )
         trial_path = f"{_ORG}/operator-trials/{receipt['receipt']['event_id']}"
+    # Only now is the acquired snapshot known. Bind the new order to its actual
+    # request bytes and reopen the installation with the additional exact scope.
+    launch_body = json.dumps(
+        {
+            "request": "Compile a candidate local indicator review.",
+            "llm_model": "simulated-qwen",
+            "max_iterations": 1,
+            "data_source": {"data_snapshot_ref": snapshot},
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode()
+    actions["open-training-case"] = collection_action(
+        permission=RuntimePermission.RUNS_LAUNCH,
+        tenant_id=tenant,
+        resource_kind="runtime.run_collection.nl",
+        body=launch_body,
+    )
+    trust = issue_trust()
+    ledger = directory()
+    source = "Open the training case for the selected snapshot " + snapshot["artifact_id"]
+    order = OrganizationAppointment(
+        schema_version="polisyos.organization.appointment.v2",
+        source_id="training-case-open-order",
+        appointment_id="open-training-case",
+        revision=1,
+        institutional_issuer=trust.institutional_issuer,
+        principal=initial,
+        source_document_sha256=hashlib.sha256(source.encode()).hexdigest(),
+        first_line=1,
+        last_line=1,
+        selected_fragment=source,
+        actions=(actions["open-training-case"],),
+        issued_at=now - timedelta(minutes=5),
+        effective_at=now - timedelta(minutes=1),
+        expires_at=now + timedelta(minutes=40),
+    )
+    order = with_delegation(ledger, trust, issuing_key, verification_key, order)
+    signed = SignedOrganizationAppointment(
+        appointment=order,
+        issuer_signature=issuing_key.sign(order.signature_payload()).hex(),
+        verification_signature=verification_key.sign(
+            order.verification_payload(trust.independent_verifier)
+        ).hex(),
+    )
+    assert ledger.appointments.record(signed, source_document=source).outcome == "verified"
+    with TestClient(open_app()) as client:
         opened = mark(
             "open case through ordinary API",
             client.post(
                 "/api/v1/control/runs/nl",
-                headers={**first, "Idempotency-Key": "l03-08-open-training-case"},
-                json={
-                    "request": "Compile a candidate local indicator review.",
-                    "llm_model": "simulated-qwen",
-                    "max_iterations": 1,
-                    "data_source": {"data_snapshot_ref": snapshot},
+                headers={
+                    **first,
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": "l03-08-open-training-case",
                 },
+                content=launch_body,
             ),
         )
         job_path = f"/api/v1/control/jobs/{opened['job_id']}/support-status"

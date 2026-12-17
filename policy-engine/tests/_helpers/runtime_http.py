@@ -2363,6 +2363,50 @@ def runtime_api_env(tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: py
         close_runtime_api_env(env)
 
 
+@pytest.fixture
+def postgres_control_runtime_api_env(
+    tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[dict[str, Any]]:
+    """Bind the served app, lifecycle owners and external worker to one test DB."""
+    import os
+
+    dsn = os.environ.get("POLISYOS_TEST_C57_DISPOSABLE_PG_DSN")
+    if not dsn:
+        pytest.skip("A disposable PostgreSQL control-plane schema is required")
+    from psycopg import connect, sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    # A restart leaves one live claim on purpose. No later worker may inherit it.
+    schema = f"control_http_{uuid.uuid4().hex}"
+    with connect(dsn, autocommit=True) as connection:
+        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    options = conninfo_to_dict(dsn).get("options") or ""
+    dsn = make_conninfo(dsn, options=f"{options} -csearch_path={schema}".strip())
+    with connect(dsn) as connection:
+        assert connection.execute("SELECT current_schema()").fetchone() == (schema,)
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "postgres")
+    monkeypatch.setenv("POLISYOS_CONTROL_POSTGRES_DSN", dsn)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "local-simulated-only")
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
+    try:
+        service = env["app"].state._control_service
+        assert service._control_store.backend == "postgres"
+        assert service._worker is None
+        env["control_schema"] = schema
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 class _NoOpRetrievalService:
     def list_promotion_candidates(self):
         return []

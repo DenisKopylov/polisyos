@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import threading
 import time
@@ -1120,3 +1121,509 @@ def test_postgres_generic_model_input_frontier_cas_race_rolls_back_loser_complet
     assert reopened.read_acquisition_evaluation_frontier(frontier_helpers._key(source.job_id)) == (
         legacy_initial
     )
+
+
+def test_postgres_stale_owner_cannot_complete_after_successor_succeeds(
+    postgres_dsn: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject an expired attempt after the replacement attempt commits first."""
+    suffix = uuid.uuid4().hex
+    stores = (
+        ControlPlaneStore(
+            backend="postgres",
+            sqlite_path=tmp_path / f"unused-stale-owner-first-{suffix}.sqlite3",
+            postgres_dsn=postgres_dsn,
+        ),
+        ControlPlaneStore(
+            backend="postgres",
+            sqlite_path=tmp_path / f"unused-stale-owner-second-{suffix}.sqlite3",
+            postgres_dsn=postgres_dsn,
+        ),
+    )
+    job = frontier_helpers._create_job(
+        stores[0], job_id=f"stale-owner-{suffix}", kind="acquisition", run_id="run-a"
+    )
+    stale_owner_id = f"worker-stale-{suffix}"
+    stale_lease = stores[0].lease_next_job(worker_id=stale_owner_id, lease_seconds=1)
+    assert stale_lease is not None and stale_lease.job_id == job.job_id
+    assert stale_lease.attempt == 1 and stale_lease.lease_expires_at is not None
+
+    successor_time = stale_lease.lease_expires_at + timedelta(microseconds=1)
+    monkeypatch.setattr(frontier_helpers.store_module, "_utc_now", lambda: successor_time)
+    successor_owner_id = f"worker-successor-{suffix}"
+    successor_lease = stores[1].lease_next_job(worker_id=successor_owner_id, lease_seconds=60)
+    assert successor_lease is not None and successor_lease.job_id == job.job_id
+    assert successor_lease.attempt == 2
+    # While completion is still possible, changing only the attempt must
+    # prevent the stale write even with the current owner's identity.
+    with pytest.raises(frontier_helpers.store_module.ControlJobLeaseLostError) as old_attempt:
+        stores[0].complete_job(
+            job_id=job.job_id,
+            run_id="run-a",
+            progress={"phase": "successor_completed"},
+            expected_lease_owner=successor_owner_id,
+            expected_attempt=stale_lease.attempt,
+        )
+    active_refusal = str(old_attempt.value)
+    assert stores[1].get_job(job.job_id) == successor_lease
+    assert (
+        stores[1]._fetchone(
+            "SELECT count(*) AS n FROM control_outbox_events WHERE job_id = ? AND topic = ?",
+            (job.job_id, "control.job.completed"),
+        )["n"]
+        == 0
+    )
+    cas = FileSystemCAS(tmp_path / "attempt-result")
+    result_ref = cas.put_json(
+        {"job": job.job_id, "attempt": successor_lease.attempt},
+        ArtifactWriteOptions(
+            kind="control.worker_result",
+            media_type="application/json",
+            schema=SchemaInfo(name="control.worker_result", version="1"),
+        ),
+    )
+    result_bytes = cas.get_bytes(result_ref)
+    completed_progress = {
+        "phase": "successor_completed",
+        "result_ref": result_ref.model_dump(mode="json"),
+    }
+    with stores[1].job_execution_fence(
+        job_id=job.job_id,
+        worker_id=successor_owner_id,
+        attempt=successor_lease.attempt,
+    ):
+        stores[1].complete_job(
+            job_id=job.job_id,
+            run_id="run-a",
+            progress=completed_progress,
+        )
+
+    successor_terminal_event = stores[1].get_job_terminal_source_event_record(job.job_id)
+    successor_completion_outbox = stores[1].get_job_completed_outbox_event(job.job_id)
+    successor_terminal_event_id = successor_terminal_event.event_id
+    successor_completion_outbox_id = successor_completion_outbox.event_id
+    assert successor_terminal_event.payload["attempt"] == successor_lease.attempt
+    assert successor_terminal_event.payload["lease_owner"] == successor_owner_id
+    assert successor_completion_outbox.payload["attempt"] == successor_lease.attempt
+    assert successor_completion_outbox.event_key == f"{job.job_id}:job_completed"
+
+    psycopg = importlib.import_module("psycopg")
+
+    def _read_stale_attempt_sql() -> tuple[Any, Any, Any]:
+        with psycopg.connect(postgres_dsn) as connection:
+            stale_job_sql = connection.execute(
+                "SELECT state, attempt, lease_owner, lease_expires_at "
+                "FROM control_jobs WHERE job_id = %s",
+                (job.job_id,),
+            ).fetchone()
+            stale_events_sql = connection.execute(
+                "SELECT event_id, event_type, payload_json FROM control_job_events "
+                "WHERE job_id = %s ORDER BY event_id",
+                (job.job_id,),
+            ).fetchall()
+            stale_outbox_sql = connection.execute(
+                "SELECT event_id, topic, event_key, payload_json FROM control_outbox_events "
+                "WHERE job_id = %s ORDER BY event_id",
+                (job.job_id,),
+            ).fetchall()
+        return stale_job_sql, stale_events_sql, stale_outbox_sql
+
+    stale_attempt_sql_before = _read_stale_attempt_sql()
+    with pytest.raises(
+        frontier_helpers.store_module.ControlJobLeaseLostError
+    ) as stale_write_refusal:
+        stores[0].complete_job(
+            job_id=job.job_id,
+            run_id="run-a",
+            progress={"phase": "stale_attempt_must_not_publish", "result_ref": None},
+            expected_lease_owner=stale_owner_id,
+            expected_attempt=stale_lease.attempt,
+        )
+    stale_attempt_sql_after = _read_stale_attempt_sql()
+
+    terminal_refusal = str(stale_write_refusal.value)
+    assert terminal_refusal == "control job cannot complete from terminal state"
+    assert stale_attempt_sql_after == stale_attempt_sql_before
+    stored_result = stores[0].get_job(job.job_id)
+    assert stored_result is not None
+    assert stored_result.progress["result_ref"] == result_ref.model_dump(mode="json")
+    assert (
+        successor_completion_outbox.payload["progress"]["result_ref"]
+        == stored_result.progress["result_ref"]
+    )
+    assert FileSystemCAS(tmp_path / "attempt-result").get_bytes(result_ref) == result_bytes
+    stale_job_sql_after, stale_events_sql_after, stale_outbox_sql_after = stale_attempt_sql_after
+    assert stale_job_sql_after is not None
+    assert stale_job_sql_after[0:3] == ("completed", successor_lease.attempt, None)
+    stale_terminal_event_rows = [row for row in stale_events_sql_after if row[1] == "job_completed"]
+    stale_completion_outbox_rows = [
+        row for row in stale_outbox_sql_after if row[1] == "control.job.completed"
+    ]
+    assert len(stale_terminal_event_rows) == 1
+    assert stale_terminal_event_rows[0][0] == successor_terminal_event_id
+    assert len(stale_completion_outbox_rows) == 1
+    assert stale_completion_outbox_rows[0][0] == successor_completion_outbox_id
+    assert stale_completion_outbox_rows[0][2] == f"{job.job_id}:job_completed"
+
+
+def test_postgres_generic_frontier_rollback_then_reopen_committed_manifest_use(
+    postgres_dsn: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Roll back terminal and CAS rows together, then reopen the committed exact profile."""
+    from polisyos.core.artifacts import (
+        ArtifactIntegrityError,
+        artifact_manifest_profile_sha256,
+    )
+    from polisyos.runtime.quality.acquisition_evaluation import (
+        GenericModelInputEvaluationBasisV1,
+    )
+
+    suffix = uuid.uuid4().hex
+    stores = (
+        ControlPlaneStore(
+            backend="postgres",
+            sqlite_path=tmp_path / f"unused-frontier-rollback-first-{suffix}.sqlite3",
+            postgres_dsn=postgres_dsn,
+        ),
+        ControlPlaneStore(
+            backend="postgres",
+            sqlite_path=tmp_path / f"unused-frontier-rollback-reader-{suffix}.sqlite3",
+            postgres_dsn=postgres_dsn,
+        ),
+    )
+    (
+        source_job,
+        frontier_key,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        initial_frontier,
+    ) = frontier_helpers._commit_generic_initial(
+        stores[0],
+        tmp_path,
+        source_job_id=f"frontier-rollback-source-{suffix}",
+        action_job_id=f"frontier-rollback-seed-{suffix}",
+    )
+    action_job, action_worker_id, action_attempt, _, _, _, replacement_basis, frontier_cas = (
+        frontier_helpers._prepare_generic_comparison(
+            stores[0],
+            tmp_path,
+            source_job_id=source_job.job_id,
+            prior=initial_frontier,
+            action_job_id=f"frontier-rollback-action-{suffix}",
+            result="different",
+        )
+    )
+    assert replacement_basis is not None
+    assert frontier_cas.replacement is not None
+    assert stores[1].read_generic_model_input_frontier(frontier_key) == initial_frontier
+
+    psycopg = importlib.import_module("psycopg")
+
+    def _read_frontier_completion_sql() -> tuple[Any, ...]:
+        with psycopg.connect(postgres_dsn) as connection:
+            action_job_sql = connection.execute(
+                "SELECT j.state, j.attempt, j.lease_owner, j.lease_expires_at, p.progress_json "
+                "FROM control_jobs AS j LEFT JOIN control_job_progress AS p USING (job_id) "
+                "WHERE j.job_id = %s",
+                (action_job.job_id,),
+            ).fetchone()
+            action_events_sql = connection.execute(
+                "SELECT event_id, event_type, payload_json FROM control_job_events "
+                "WHERE job_id = %s ORDER BY event_id",
+                (action_job.job_id,),
+            ).fetchall()
+            action_outbox_sql = connection.execute(
+                "SELECT event_id, topic, event_key, payload_json FROM control_outbox_events "
+                "WHERE job_id = %s ORDER BY event_id",
+                (action_job.job_id,),
+            ).fetchall()
+            frontier_head_sql = connection.execute(
+                "SELECT revision, frontier_ref FROM "
+                "runtime_generic_model_input_evaluation_frontier_heads "
+                "WHERE tenant_id = %s AND cell_id = %s AND source_job_id = %s "
+                "AND design_problem_ref = %s AND candidate_id = %s AND family = %s",
+                (
+                    frontier_key.tenant_id,
+                    frontier_key.cell_id,
+                    frontier_key.source_job_id,
+                    frontier_key.design_problem_ref,
+                    frontier_key.candidate_id,
+                    frontier_key.family,
+                ),
+            ).fetchall()
+            frontier_versions_sql = connection.execute(
+                "SELECT revision, frontier_ref FROM "
+                "runtime_generic_model_input_evaluation_frontier_versions "
+                "WHERE tenant_id = %s AND cell_id = %s AND source_job_id = %s "
+                "AND design_problem_ref = %s AND candidate_id = %s AND family = %s "
+                "ORDER BY revision",
+                (
+                    frontier_key.tenant_id,
+                    frontier_key.cell_id,
+                    frontier_key.source_job_id,
+                    frontier_key.design_problem_ref,
+                    frontier_key.candidate_id,
+                    frontier_key.family,
+                ),
+            ).fetchall()
+            action_use_sql = connection.execute(
+                "SELECT action_job_id, attempt, frontier_revision, frontier_ref "
+                "FROM runtime_generic_model_input_evaluation_uses "
+                "WHERE tenant_id = %s AND cell_id = %s AND source_job_id = %s "
+                "AND design_problem_ref = %s AND candidate_id = %s AND family = %s "
+                "AND action_job_id = %s",
+                (
+                    frontier_key.tenant_id,
+                    frontier_key.cell_id,
+                    frontier_key.source_job_id,
+                    frontier_key.design_problem_ref,
+                    frontier_key.candidate_id,
+                    frontier_key.family,
+                    action_job.job_id,
+                ),
+            ).fetchall()
+        return (
+            action_job_sql,
+            action_events_sql,
+            action_outbox_sql,
+            frontier_head_sql,
+            frontier_versions_sql,
+            action_use_sql,
+        )
+
+    frontier_rollback_sql_before = _read_frontier_completion_sql()
+    original_frontier_commit = stores[0]._commit_generic_model_input_frontier_in_transaction
+
+    def _commit_frontier_then_raise(
+        cas: Any,
+        *,
+        job_id: str,
+        run_id: str | None,
+        fence: tuple[str, int] | None,
+    ) -> None:
+        original_frontier_commit(cas, job_id=job_id, run_id=run_id, fence=fence)
+        raise RuntimeError("controlled_frontier_commit_rollback")
+
+    monkeypatch.setattr(
+        stores[0],
+        "_commit_generic_model_input_frontier_in_transaction",
+        _commit_frontier_then_raise,
+    )
+    with (
+        pytest.raises(
+            RuntimeError, match="controlled_frontier_commit_rollback"
+        ) as rollback_refusal,
+        stores[0].job_execution_fence(
+            job_id=action_job.job_id,
+            worker_id=action_worker_id,
+            attempt=action_attempt,
+        ),
+    ):
+        stores[0].complete_job(
+            job_id=action_job.job_id,
+            run_id="run-a",
+            progress={},
+            generic_model_input_frontier_cas=frontier_cas,
+        )
+    frontier_rollback_sql_after = _read_frontier_completion_sql()
+    assert "controlled_frontier_commit_rollback" in str(rollback_refusal.value)
+    assert frontier_rollback_sql_after == frontier_rollback_sql_before
+
+    rollback_reader = ControlPlaneStore(
+        backend="postgres",
+        sqlite_path=tmp_path / f"unused-frontier-rollback-reopen-{suffix}.sqlite3",
+        postgres_dsn=postgres_dsn,
+    )
+    rollback_job_consumer = rollback_reader.get_job(action_job.job_id)
+    assert rollback_job_consumer is not None and rollback_job_consumer.state == "running"
+    assert rollback_reader.read_generic_model_input_frontier(frontier_key) == initial_frontier
+    assert (
+        rollback_reader.get_generic_model_input_use(
+            key=frontier_key, action_job_id=action_job.job_id
+        )
+        is None
+    )
+    with pytest.raises(frontier_helpers.store_module.ControlJobLeaseLostError):
+        rollback_reader.get_job_terminal_source_event_record(action_job.job_id)
+
+    monkeypatch.setattr(
+        stores[0], "_commit_generic_model_input_frontier_in_transaction", original_frontier_commit
+    )
+    with stores[0].job_execution_fence(
+        job_id=action_job.job_id,
+        worker_id=action_worker_id,
+        attempt=action_attempt,
+    ):
+        stores[0].complete_job(
+            job_id=action_job.job_id,
+            run_id="run-a",
+            progress={},
+            generic_model_input_frontier_cas=frontier_cas,
+        )
+
+    committed_reader = ControlPlaneStore(
+        backend="postgres",
+        sqlite_path=tmp_path / f"unused-frontier-commit-reopen-{suffix}.sqlite3",
+        postgres_dsn=postgres_dsn,
+    )
+    committed_frontier = committed_reader.read_generic_model_input_frontier(frontier_key)
+    assert committed_frontier is not None and committed_frontier.revision == 2
+    assert committed_frontier.frontier_ref != initial_frontier.frontier_ref
+    assert committed_frontier.basis_ref == frontier_cas.replacement.basis_ref
+    committed_use = committed_reader.get_generic_model_input_use(
+        key=frontier_key, action_job_id=action_job.job_id
+    )
+    assert committed_use is not None
+    assert committed_use.frontier_ref == committed_frontier.frontier_ref
+    assert committed_use.frontier_revision == committed_frontier.revision
+    committed_job_consumer = committed_reader.get_job(action_job.job_id)
+    assert committed_job_consumer is not None and committed_job_consumer.state == "completed"
+    committed_terminal_event = committed_reader.get_job_terminal_source_event_record(
+        action_job.job_id
+    )
+    committed_completion_outbox = committed_reader.get_job_completed_outbox_event(action_job.job_id)
+    committed_terminal_event_id = committed_terminal_event.event_id
+    committed_completion_outbox_id = committed_completion_outbox.event_id
+    committed_projection = committed_terminal_event.payload["generic_model_input_current_use"]
+    assert committed_projection["frontier_ref"] == committed_frontier.frontier_ref
+    assert (
+        committed_completion_outbox.payload["generic_model_input_current_use"]
+        == committed_completion_outbox.payload["progress"]["generic_model_input_current_use"]
+        == committed_projection
+    )
+    assert (
+        committed_job_consumer.progress["generic_model_input_current_use"] == committed_projection
+    )
+
+    committed_frontier_sql = _read_frontier_completion_sql()
+    committed_terminal_event_sql = [
+        row for row in committed_frontier_sql[1] if row[1] == "job_completed"
+    ]
+    committed_outbox_sql = [
+        row for row in committed_frontier_sql[2] if row[1] == "control.job.completed"
+    ]
+    assert len(committed_terminal_event_sql) == 1
+    assert committed_terminal_event_sql[0][0] == committed_terminal_event_id
+    assert len(committed_outbox_sql) == 1
+    assert committed_outbox_sql[0][0] == committed_completion_outbox_id
+    assert committed_outbox_sql[0][2] == f"{action_job.job_id}:job_completed"
+    assert (
+        committed_reader.get_job_completed_outbox_event(action_job.job_id)
+        == committed_completion_outbox
+    )
+    assert (
+        committed_reader.get_job_terminal_source_event_record(action_job.job_id)
+        == committed_terminal_event
+    )
+    assert _read_frontier_completion_sql() == committed_frontier_sql
+    assert committed_frontier_sql[3] == [(2, committed_frontier.frontier_ref)]
+    assert committed_frontier_sql[4] == [
+        (1, initial_frontier.frontier_ref),
+        (2, committed_frontier.frontier_ref),
+    ]
+    assert committed_frontier_sql[5] == [
+        (
+            action_job.job_id,
+            action_attempt,
+            committed_frontier.revision,
+            committed_frontier.frontier_ref,
+        )
+    ]
+
+    cas_consumer = FileSystemCAS(tmp_path / "generic-frontier-artifacts")
+    committed_basis_manifest = cas_consumer.get_manifest(committed_frontier.basis_ref)
+    committed_basis_bytes = cas_consumer.get_bytes(committed_frontier.basis_ref)
+    manifest_bound_cas_consumer = GenericModelInputEvaluationBasisV1.model_validate_json(
+        committed_basis_bytes
+    )
+    assert committed_basis_manifest.kind == committed_frontier.basis_ref.kind
+    assert artifact_manifest_profile_sha256(committed_basis_manifest) == (
+        committed_frontier.basis_ref.manifest_profile_sha256
+    )
+    assert manifest_bound_cas_consumer == replacement_basis
+    assert manifest_bound_cas_consumer.content_hash == committed_frontier.basis_content_hash
+
+    wrong_manifest_profile = frontier_helpers._sha(
+        f"forged-profile:{committed_frontier.basis_ref.artifact_id}"
+    )
+    wrong_profile_same_artifact_ref = committed_frontier.basis_ref.model_copy(
+        update={"manifest_profile_sha256": wrong_manifest_profile}
+    )
+    assert wrong_profile_same_artifact_ref.artifact_id == committed_frontier.basis_ref.artifact_id
+    assert (
+        wrong_profile_same_artifact_ref.manifest_profile_sha256
+        != committed_frontier.basis_ref.manifest_profile_sha256
+    )
+    with pytest.raises(
+        (FileNotFoundError, ArtifactIntegrityError, ArtifactOwnershipError)
+    ) as manifest_profile_refusal:
+        cas_consumer.get_manifest(wrong_profile_same_artifact_ref)
+    assert manifest_profile_refusal.value is not None
+
+    # Keep the typed use, job and terminal event intact. Change only the
+    # selected profile in the durable delivery receipt.
+    changed_payload = json.loads(json.dumps(committed_completion_outbox.payload))
+    changed_payload["progress"]["generic_model_input_current_use"]["replacement_basis_ref"][
+        "manifest_profile_sha256"
+    ] = wrong_manifest_profile
+    assert (
+        committed_reader._execute(
+            "UPDATE control_outbox_events SET payload_json = ? WHERE event_id = ?",
+            (json.dumps(changed_payload), committed_completion_outbox_id),
+        )
+        == 1
+    )
+    assert (
+        committed_reader.get_job_terminal_source_event_record(action_job.job_id)
+        == committed_terminal_event
+    )
+    with pytest.raises(
+        RuntimeError, match="generic_model_input_use_completion_mismatch"
+    ) as altered:
+        committed_reader.get_generic_model_input_use(
+            key=frontier_key, action_job_id=action_job.job_id
+        )
+    altered_outcome = str(altered.value)
+
+
+def test_postgres_lease_lock_timeout_leaves_one_retryable_unleased_job(
+    postgres_dsn: str, tmp_path: Path
+) -> None:
+    """Distinguish a rolled-back SQL lock timeout from a terminal application refusal."""
+    psycopg = importlib.import_module("psycopg")
+    conninfo = importlib.import_module("psycopg.conninfo")
+    options = conninfo.conninfo_to_dict(postgres_dsn).get("options", "")
+    bounded = conninfo.make_conninfo(postgres_dsn, options=f"{options} -clock_timeout=150ms")
+    store = ControlPlaneStore(
+        backend="postgres", sqlite_path=tmp_path / "unused", postgres_dsn=bounded
+    )
+    pending = frontier_helpers._create_job(
+        store, job_id="lock-probe", kind="acquisition", run_id="lock-probe-run"
+    )
+    with psycopg.connect(postgres_dsn) as blocker:
+        blocker.execute("LOCK TABLE control_jobs IN ACCESS EXCLUSIVE MODE")
+        with pytest.raises(psycopg.errors.LockNotAvailable) as exc:
+            store.lease_next_job(worker_id="blocked")
+        sqlstate = exc.value.sqlstate
+        assert sqlstate == "55P03"
+    reader = ControlPlaneStore(
+        backend="postgres", sqlite_path=tmp_path / "unused-reader", postgres_dsn=postgres_dsn
+    )
+    after_timeout = reader.get_job(pending.job_id)
+    assert after_timeout == pending
+    transitions = reader.list_job_state_transitions(pending.job_id)
+    assert transitions == ["pending"]
+    assert [e.topic for e in reader.list_outbox_events(state=None)] == ["control.job.created"]
+    retried = reader.lease_next_job(worker_id="available")
+    assert retried is not None and retried.job_id == pending.job_id and retried.attempt == 1
+    assert retried.lease_owner == "available"

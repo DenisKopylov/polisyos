@@ -370,7 +370,7 @@ _NL_N5_CHECKPOINT_KIND = "runtime.control.nl_candidate_n5_checkpoint"
 _NLContinuationEvent = Literal[
     "job_pause_requested", "job_paused", "job_resume_requested", "job_resume_claimed"
 ]
-_EXECUTION_PROFILES = frozenset({"dev", "research", "governed", "production"})
+_EXECUTION_PROFILES = frozenset(get_args(ExecutionProfile))
 _SERIOUS_EXECUTION_PROFILES = frozenset({"research", "governed", "production"})
 # Backward-compatible name for consumers; the Literal contract above is canonical.
 CONTROL_PRE_ADMISSION_NO_CALL_FAILURE_CODES = NO_CALL_REASON_VALUES
@@ -1198,6 +1198,20 @@ def _coerce_execution_profile(value: Any) -> ExecutionProfile:
     if normalized not in _EXECUTION_PROFILES:
         raise ValueError(f"Unsupported execution profile: {normalized!r}")
     return cast(ExecutionProfile, normalized)
+
+
+def _lease_eligibility(
+    now: datetime, profile: ExecutionProfile | None
+) -> tuple[str, tuple[str | None, ...]]:
+    """Constrain both fresh and expired attempts before ordering or taking a row lock."""
+    if profile is None:
+        return _LEASE_ELIGIBLE_CONTROL_JOB, (_iso(now),)
+    if profile not in _EXECUTION_PROFILES:
+        raise ValueError("Unsupported worker execution profile")
+    return (
+        f"({_LEASE_ELIGIBLE_CONTROL_JOB}) AND effective_profile = ?",
+        (_iso(now), profile),
+    )
 
 
 def _coerce_optional_execution_profile(value: Any) -> ExecutionProfile | None:
@@ -2384,23 +2398,49 @@ def _generic_model_input_use_projection(
             revision=revision,
             value=cas.replacement,
         )
+    return _generic_model_input_checkpoint(
+        family=cas.key.family,
+        action_job_id=cas.action_job_id,
+        decision_ref=cas.decision_ref,
+        decision_content_hash=cas.decision.content_hash,
+        current_basis_ref=cas.decision.current_basis_ref,
+        replacement_basis_ref=cas.replacement.basis_ref if cas.replacement is not None else None,
+        comparison_result="initial"
+        if cas.decision.decision_kind == "initial"
+        else cas.decision.comparison_result,
+        predicate_provenance=cas.decision.predicate_provenance,
+        revision=revision,
+        frontier_ref=frontier_ref,
+    )
+
+
+def _generic_model_input_checkpoint(
+    *,
+    family: str,
+    action_job_id: str,
+    decision_ref: ArtifactRef,
+    decision_content_hash: str,
+    current_basis_ref: ArtifactRef,
+    replacement_basis_ref: ArtifactRef | None,
+    comparison_result: str,
+    predicate_provenance: str,
+    revision: int,
+    frontier_ref: str | None,
+) -> dict[str, Any]:
+    """Render the same checkpoint from a proposed decision or independent SQL readback."""
     return {
         "schema_version": "polisyos.control.generic_model_input_use_checkpoint.v1",
-        "family": cas.key.family,
-        "action_job_id": cas.action_job_id,
-        "decision_kind": cas.decision.decision_kind,
-        "decision_ref": cas.decision_ref.model_dump(mode="json"),
-        "decision_content_hash": cas.decision.content_hash,
-        "current_basis_ref": cas.decision.current_basis_ref.model_dump(mode="json"),
-        "replacement_basis_ref": (
-            cas.replacement.basis_ref.model_dump(mode="json")
-            if cas.replacement is not None
-            else None
-        ),
-        "comparison_result": (
-            "initial" if cas.decision.decision_kind == "initial" else cas.decision.comparison_result
-        ),
-        "predicate_provenance": cas.decision.predicate_provenance,
+        "family": family,
+        "action_job_id": action_job_id,
+        "decision_kind": "initial" if comparison_result == "initial" else "comparison",
+        "decision_ref": decision_ref.model_dump(mode="json"),
+        "decision_content_hash": decision_content_hash,
+        "current_basis_ref": current_basis_ref.model_dump(mode="json"),
+        "replacement_basis_ref": replacement_basis_ref.model_dump(mode="json")
+        if replacement_basis_ref is not None
+        else None,
+        "comparison_result": comparison_result,
+        "predicate_provenance": predicate_provenance,
         "frontier_revision": revision,
         "frontier_ref": frontier_ref,
     }
@@ -6475,6 +6515,7 @@ class ControlPlaneStore:
         _validate_generic_model_input_frontier_key(use_key)
         frontier_revision = int(row["frontier_revision"])
         frontier_ref = str(row["frontier_ref"]) if row["frontier_ref"] is not None else None
+        linked = None
         if frontier_revision == 0:
             if frontier_ref is not None:
                 raise RuntimeError("generic_model_input_use_frontier_binding_corrupt")
@@ -6486,7 +6527,7 @@ class ControlPlaneStore:
             )
             if linked is None or linked.key != use_key or linked.revision != frontier_revision:
                 raise RuntimeError("generic_model_input_use_frontier_binding_corrupt")
-        return GenericModelInputEvaluationUseRecord(
+        use = GenericModelInputEvaluationUseRecord(
             key=use_key,
             action_job_id=str(row["action_job_id"]),
             run_id=str(row["run_id"]),
@@ -6499,6 +6540,58 @@ class ControlPlaneStore:
             frontier_revision=frontier_revision,
             frontier_ref=frontier_ref,
         )
+
+        self._require_generic_model_input_completion(use, linked)
+        return use
+
+    def _require_generic_model_input_completion(
+        self,
+        use: GenericModelInputEvaluationUseRecord,
+        frontier: GenericModelInputEvaluationFrontierRecord | None,
+    ) -> None:
+        """Reconcile a retained use with the original attempt before returning CAS addresses."""
+        job = self.get_job(use.action_job_id)
+        terminal = self.get_job_terminal_source_event_record(use.action_job_id)
+        outbox = self.get_job_completed_outbox_event(use.action_job_id)
+        replacement = (
+            frontier.basis_ref
+            if frontier is not None and frontier.selection_decision_ref == use.decision_ref
+            else None
+        )
+        projection = _generic_model_input_checkpoint(
+            family=use.key.family,
+            action_job_id=use.action_job_id,
+            decision_ref=use.decision_ref,
+            decision_content_hash=use.decision_content_hash,
+            current_basis_ref=use.current_basis_ref,
+            replacement_basis_ref=replacement,
+            comparison_result=use.comparison_result,
+            predicate_provenance=use.predicate_provenance,
+            revision=use.frontier_revision,
+            frontier_ref=use.frontier_ref,
+        )
+        key = "generic_model_input_current_use"
+        if (
+            job is None
+            or job.state != "completed"
+            or (job.run_id, job.attempt) != (use.run_id, use.attempt)
+            or terminal.event_type != "job_completed"
+            or terminal.payload.get("state") != "completed"
+            or not _json_values_equal_strict(terminal.payload.get("attempt"), use.attempt)
+            or not _json_values_equal_strict(terminal.payload.get(key), projection)
+            or not _json_values_equal_strict(job.progress.get(key), projection)
+            or outbox is None
+            or outbox.run_id != use.run_id
+            or not _json_values_equal_strict(
+                outbox.payload,
+                {
+                    **_control_job_outbox_identity_envelope(job),
+                    **terminal.payload,
+                    "progress": job.progress,
+                },
+            )
+        ):
+            raise RuntimeError("generic_model_input_use_completion_mismatch")
 
     @staticmethod
     def _generic_model_input_frontier_key_values(
@@ -8731,8 +8824,13 @@ class ControlPlaneStore:
         worker_id: str,
         lease_seconds: int = 60,
         stop_requested: Callable[[], bool] | None = None,
+        execution_profile: ExecutionProfile | None = None,
     ) -> ControlJobRecord | None:
-        """Lease the oldest eligible job unless the optional dispatch owner has stopped."""
+        """Lease an eligible job for the requested effective profile or the shared pool.
+
+        An unscoped worker can serve all profiles. A scoped worker may only claim
+        the matching durable profile, even when reclaiming an expired attempt.
+        """
 
         def require_open_dispatch() -> None:
             if stop_requested is not None and stop_requested():
@@ -8745,11 +8843,15 @@ class ControlPlaneStore:
                 require_open_dispatch()
                 if self.backend == "sqlite":
                     record = self._lease_next_sqlite(
-                        worker_id=worker_id, lease_seconds=lease_seconds
+                        worker_id=worker_id,
+                        lease_seconds=lease_seconds,
+                        execution_profile=execution_profile,
                     )
                 else:
                     record = self._lease_next_postgres(
-                        worker_id=worker_id, lease_seconds=lease_seconds
+                        worker_id=worker_id,
+                        lease_seconds=lease_seconds,
+                        execution_profile=execution_profile,
                     )
                 if record is not None:
                     progress = append_evidence_spine_handoff(
@@ -14451,8 +14553,11 @@ class ControlPlaneStore:
             **({"require_matching_payload": True} if recovery_scoped else {}),
         )
 
-    def _lease_next_sqlite(self, *, worker_id: str, lease_seconds: int) -> ControlJobRecord | None:
+    def _lease_next_sqlite(
+        self, *, worker_id: str, lease_seconds: int, execution_profile: ExecutionProfile | None
+    ) -> ControlJobRecord | None:
         now = _utc_now()
+        predicate, parameters = _lease_eligibility(now, execution_profile)
         lease_expires_at = now + timedelta(seconds=max(lease_seconds, 1))
         with self._lock:
             with self._sqlite_mutation_connection() as conn:
@@ -14461,11 +14566,11 @@ class ControlPlaneStore:
                         f"""
                         SELECT job_id
                         FROM control_jobs
-                        WHERE {_LEASE_ELIGIBLE_CONTROL_JOB}
+                        WHERE {predicate}
                         ORDER BY created_at ASC
                         LIMIT 1
                         """,
-                        (_iso(now),),
+                        parameters,
                     ).fetchone()
                     if row is None:
                         return None
@@ -14487,9 +14592,10 @@ class ControlPlaneStore:
         return self.get_job(job_id)
 
     def _lease_next_postgres(
-        self, *, worker_id: str, lease_seconds: int
+        self, *, worker_id: str, lease_seconds: int, execution_profile: ExecutionProfile | None
     ) -> ControlJobRecord | None:
         now = _utc_now()
+        predicate, parameters = _lease_eligibility(now, execution_profile)
         lease_expires_at = now + timedelta(seconds=max(lease_seconds, 1))
         with self._postgres_mutation_cursor() as cur:
             cur.execute(
@@ -14497,7 +14603,7 @@ class ControlPlaneStore:
                 WITH candidate AS (
                     SELECT job_id
                     FROM control_jobs
-                    WHERE {_LEASE_ELIGIBLE_CONTROL_JOB}
+                    WHERE {predicate}
                     ORDER BY created_at ASC
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -14512,7 +14618,7 @@ class ControlPlaneStore:
                 WHERE j.job_id = candidate.job_id
                 RETURNING j.job_id
                 """),
-                (_iso(now), _iso(now), worker_id, _iso(lease_expires_at)),
+                (*parameters, _iso(now), worker_id, _iso(lease_expires_at)),
             )
             row = cur.fetchone()
             if row is None:

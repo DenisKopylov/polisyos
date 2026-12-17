@@ -1299,6 +1299,41 @@ def test_candidate_action_step_up_deadline_requires_an_exact_positive_int(
     )
 
 
+def test_profile_lease_filters_new_and_expired_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A different profile cannot take the head job or a later expired attempt."""
+    store = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    monkeypatch.setattr(control_plane_store_module, "_utc_now", lambda: now)
+    job = store.create_job(
+        job_id="profile-dispatch",
+        kind="workflow_run",
+        run_id="R_profile_dispatch",
+        pipeline_id=None,
+        requested_execution_profile=None,
+        effective_execution_profile="dev",
+        policy_flags={},
+        capability_manifest_ref=None,
+        payload_ref=None,
+        submitted_by="tester",
+    )
+    pending = store.list_outbox_events(state=None)
+    assert store.lease_next_job(worker_id="other", execution_profile="research") is None
+    assert store.get_job(job.job_id) == job
+    assert store.list_outbox_events(state=None) == pending
+    lease = store.lease_next_job(worker_id="first", execution_profile="dev", lease_seconds=2)
+    assert lease is not None and lease.attempt == 1 and lease.lease_owner == "first"
+    now += timedelta(seconds=3)
+    expired = store.list_outbox_events(state=None)
+    assert store.lease_next_job(worker_id="other", execution_profile="research") is None
+    assert store.get_job(job.job_id) == lease
+    assert store.list_outbox_events(state=None) == expired
+    reclaimed = store.lease_next_job(worker_id="successor", execution_profile="dev")
+    assert reclaimed is not None and reclaimed.job_id == lease.job_id
+    assert reclaimed.lease_owner == "successor" and reclaimed.attempt == 2
+
+
 def test_control_plane_store_tracks_worker_leases_and_outbox(tmp_path) -> None:
     store = _make_store(tmp_path)
     store.heartbeat_worker(

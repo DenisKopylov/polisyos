@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from datetime import UTC, datetime
 from time import monotonic
+from typing import get_args
 
 from polisyos.common.job_execution_interrupt import (
     JobExecutionInterrupt,
@@ -16,6 +17,7 @@ from polisyos.common.job_execution_interrupt import (
     job_execution_interrupt_scope,
 )
 from polisyos.common.logger import get_logger
+from polisyos.core.contracts import ExecutionProfile
 from polisyos.core.security import clear_tenant_context
 from polisyos.runtime.http.errors import (
     RuntimeDependencyTimeoutError,
@@ -97,11 +99,15 @@ class ControlWorker:
         poll_interval_s: float = 0.25,
         lease_seconds: int = 60,
         worker_id: str | None = None,
+        execution_profile: ExecutionProfile | None = None,
         maintenance_callback: MaintenanceCallback | None = None,
         maintenance_interval_s: float = 60.0,
         monotonic_clock: Callable[[], float] = monotonic,
     ) -> None:
         self._store = store
+        if execution_profile is not None and execution_profile not in get_args(ExecutionProfile):
+            raise ValueError("Unsupported worker execution profile")
+        self._execution_profile = execution_profile
         self._handler = handler
         self._poll_interval_s = max(poll_interval_s, 0.05)
         self._lease_seconds = max(lease_seconds, 1)
@@ -219,6 +225,7 @@ class ControlWorker:
             worker_id=self._worker_id,
             lease_seconds=self._lease_seconds,
             stop_requested=self._stop.is_set,
+            execution_profile=self._execution_profile,
         )
         if job is None:
             return False
@@ -494,7 +501,11 @@ class ControlWorker:
             backend="embedded",
             active_job_id=active_job_id,
             lease_seconds=self._lease_seconds,
-            metadata=metadata or {},
+            metadata=(
+                {**(metadata or {}), "execution_profile": self._execution_profile}
+                if self._execution_profile is not None
+                else metadata or {}
+            ),
         )
 
     def _emit_worker_diagnostic_event(

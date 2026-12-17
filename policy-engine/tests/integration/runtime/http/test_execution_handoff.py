@@ -608,6 +608,19 @@ def test_external_executor_receipt_and_stage_evidence_stay_distinct_across_reiss
     store, trust = delivered.store, delivered.trust
     recipient = trust.recipient
 
+    # Scope is rebuilt from the verified grant, even if an injected store
+    # advertises a recipient factory that ignores the requested ownership.
+    from polisyos.runtime.quality.execution_handoff import read_execution_handoff
+
+    unscoped = FileSystemCAS(store.root)
+
+    def shadow_scope(*args, **kwargs):
+        pytest.fail("handoff delegated ownership to an instance override")
+
+    monkeypatch.setattr(unscoped, "for_tenant", shadow_scope)
+    reopened = read_execution_handoff(unscoped, delivered.revised.result_ref, trust=trust)
+    assert reopened.package == delivered.revised.package
+
     def assess(
         label: str,
         result: ExecutionHandoffRead,

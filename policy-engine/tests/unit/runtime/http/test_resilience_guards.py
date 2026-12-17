@@ -887,6 +887,39 @@ def test_guarded_store_ambient_enforcement_retains_runtime_guard(tmp_path) -> No
     assert with_ambient_ownership_enforcement_if_supported(ambient_guard) is ambient_guard
 
 
+def test_registered_snapshot_read_never_dispatches_to_an_instance_shadow(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import MethodType
+
+    from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+    from polisyos.runtime.http import resilience
+
+    backend = FileSystemCAS(tmp_path / "cas", tenant_id="tenant-a", cell_id="cell-a")
+    ref = backend.put_json(
+        {"observation": 1},
+        PutOptions(kind="test.guarded_snapshot", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    expected = backend.read_selected_core_json_snapshot(ref)
+    assert expected is not None
+    guarded = resilience.guard_runtime_cas(backend)
+    calls = []
+
+    def substituted_reader(self, selector):
+        calls.append(selector)
+        return None
+
+    try:
+        monkeypatch.setattr(
+            backend, "read_selected_core_json_snapshot", MethodType(substituted_reader, backend)
+        )
+        assert resilience._read_guarded_selected_core_json_snapshot(guarded, ref) == expected
+        assert calls == []
+    finally:
+        guarded.close()
+
+
 @pytest.mark.parametrize("changed_owner", [False, True])
 def test_stock_cas_read_retries_only_with_the_same_effective_owner(
     tmp_path, monkeypatch: pytest.MonkeyPatch, changed_owner: bool

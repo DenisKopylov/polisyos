@@ -11,12 +11,15 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    ArtifactStore,
+    ArtifactStoreConfig,
     Ed25519Verifier,
-    FileSystemCAS,
     ProducerInfo,
     PutOptions,
+    RootedArtifactStore,
     SchemaInfo,
     artifact_ref_identity_key,
+    build_artifact_store,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
@@ -251,7 +254,7 @@ def _schema(kind: str) -> SchemaInfo:
 
 
 def _put(
-    store: FileSystemCAS, kind: str, value: _Record, inputs: list[InputRef]
+    store: ArtifactStore, kind: str, value: _Record, inputs: list[InputRef]
 ) -> SelectedArtifactRef:
     result = store.put_json(
         value.model_dump(mode="json"),
@@ -267,7 +270,7 @@ def _put(
     return _selected(result)
 
 
-def _load[T: _Record](store: FileSystemCAS, ref: ArtifactRef, kind: str, model: type[T]) -> T:
+def _load[T: _Record](store: ArtifactStore, ref: ArtifactRef, kind: str, model: type[T]) -> T:
     selected = _selected(ref)
     manifest = store.get_manifest(selected)
     if (
@@ -290,14 +293,14 @@ def _approval_inputs(approval: ExecutionHandoffApproval) -> list[InputRef]:
 
 
 def persist_execution_handoff_approval(
-    store: FileSystemCAS, approval: ExecutionHandoffApproval
+    store: ArtifactStore, approval: ExecutionHandoffApproval
 ) -> SelectedArtifactRef:
     """Persist the exact instruction selection for detached publisher signature."""
     return _put(store, _APPROVAL, approval, _approval_inputs(approval))
 
 
 def _approved(
-    store: FileSystemCAS, ref: SelectedArtifactRef, trust: ExecutionHandoffTrust
+    store: ArtifactStore, ref: SelectedArtifactRef, trust: ExecutionHandoffTrust
 ) -> ExecutionHandoffApproval:
     approval = _load(store, ref, _APPROVAL, ExecutionHandoffApproval)
     verifier = Ed25519Verifier(strict_identity=True)
@@ -340,7 +343,7 @@ def _package_inputs(package: ExecutionHandoffPackage) -> list[InputRef]:
 
 
 def _verify_sources(
-    store: FileSystemCAS,
+    store: ArtifactStore,
     approval: ExecutionHandoffApproval,
     trust: ExecutionHandoffTrust,
     checked: _CheckedSources,
@@ -378,7 +381,7 @@ def _verify_sources(
 
 
 def _project(
-    store: FileSystemCAS,
+    store: ArtifactStore,
     ref: SelectedArtifactRef,
     approval: ExecutionHandoffApproval,
     trust: ExecutionHandoffTrust,
@@ -503,7 +506,7 @@ def _project(
 
 
 def _package(
-    store: FileSystemCAS,
+    store: ArtifactStore,
     ref: SelectedArtifactRef,
     trust: ExecutionHandoffTrust,
     checked: _CheckedSources,
@@ -545,7 +548,7 @@ def _expected_intake_scope(
 
 
 def _execution_rows(
-    store: FileSystemCAS,
+    store: ArtifactStore,
     request: ExecutionHandoffDelivery,
     packet: ExecutionHandoffPackage,
     trust: ExecutionHandoffTrust,
@@ -620,7 +623,7 @@ def _review_inputs(request: ExecutionHandoffDelivery) -> list[InputRef]:
 
 
 def _reconcile(
-    store: FileSystemCAS,
+    store: ArtifactStore,
     request: ExecutionHandoffDelivery,
     packet: ExecutionHandoffPackage,
     trust: ExecutionHandoffTrust,
@@ -655,20 +658,30 @@ def _reconcile(
     )
 
 
-def _owned(store: FileSystemCAS, trust: ExecutionHandoffTrust) -> FileSystemCAS:
+def _owned(store: RootedArtifactStore, trust: ExecutionHandoffTrust) -> ArtifactStore:
     recipient = trust.recipient
-    return FileSystemCAS(store.root, tenant_id=recipient.tenant_id, cell_id=recipient.cell_id)
+    return build_artifact_store(
+        ArtifactStoreConfig(backend="filesystem", root=str(store.root)),
+        tenant_id=recipient.tenant_id,
+        cell_id=recipient.cell_id,
+    )
 
 
 def execute_execution_handoff(
-    store: FileSystemCAS, request: ExecutionHandoffRequest, *, trust: ExecutionHandoffTrust
+    store: RootedArtifactStore,
+    request: ExecutionHandoffRequest,
+    *,
+    trust: ExecutionHandoffTrust,
 ) -> SelectedArtifactRef:
     """Persist a verified package or a separately reconciled recipient observation."""
     return apply_execution_handoff(store, request, trust=trust).result_ref
 
 
 def apply_execution_handoff(
-    store: FileSystemCAS, request: ExecutionHandoffRequest, *, trust: ExecutionHandoffTrust
+    store: RootedArtifactStore,
+    request: ExecutionHandoffRequest,
+    *,
+    trust: ExecutionHandoffTrust,
 ) -> ExecutionHandoffRead:
     """Apply the selected operation and return its persisted verified projection."""
     scoped = _owned(store, trust)
@@ -692,7 +705,7 @@ def apply_execution_handoff(
 
 
 def read_execution_handoff(
-    store: FileSystemCAS, ref: ArtifactRef, *, trust: ExecutionHandoffTrust
+    store: RootedArtifactStore, ref: ArtifactRef, *, trust: ExecutionHandoffTrust
 ) -> ExecutionHandoffRead:
     """Freshly verify the selected package or an exact distinct assessment."""
     scoped = _owned(store, trust)

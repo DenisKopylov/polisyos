@@ -615,17 +615,13 @@ def _run_blocking_snapshot[T](
             except BaseException as error:
                 completed_at = time.monotonic()
                 with attempt.lock:
-                    attempt.completion = _BlockingCompletion(
-                        completed_at=completed_at, error=error
-                    )
+                    attempt.completion = _BlockingCompletion(completed_at=completed_at, error=error)
                 finish_write_observation(failed=True)
                 raise
             else:
                 completed_at = time.monotonic()
                 with attempt.lock:
-                    attempt.completion = _BlockingCompletion(
-                        completed_at=completed_at, value=value
-                    )
+                    attempt.completion = _BlockingCompletion(completed_at=completed_at, value=value)
                 finish_write_observation(failed=False)
                 return value
             finally:
@@ -1142,13 +1138,16 @@ def _read_guarded_selected_core_json_snapshot(
     guarded_store: object, ref: ArtifactRef
 ) -> tuple[CanonicalProfileRead, ArtifactManifest] | None:
     """Read an exact JSON artifact through the registered filesystem CAS guard."""
-    from polisyos.core.artifacts.store import FileSystemCAS
-
     try:
         binding = _require_runtime_filesystem_guard(guarded_store)
     except ValueError:
         return None
-    reader = MethodType(FileSystemCAS.read_selected_core_json_snapshot, binding.backend)
+    # The binding above establishes the exact backend type. Resolve on that
+    # type so an instance override cannot supply the selected snapshot.
+    method = getattr(type(binding.backend), "read_selected_core_json_snapshot", None)
+    if not callable(method):
+        raise ValueError("registered_sql_stock_reader_not_established")
+    reader = MethodType(method, binding.backend)
     return cast(
         "tuple[CanonicalProfileRead, ArtifactManifest] | None",
         GuardedDependencyProxy._run_registered_stock_scoped_read(

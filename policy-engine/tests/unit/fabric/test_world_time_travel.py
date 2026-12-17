@@ -191,6 +191,28 @@ def test_query_world_nodes_supports_bitemporal_as_of_without_rebuild(tmp_path: P
     assert via_runtime_adapter.iloc[0]["label"] == "Late arrival"
 
 
+def test_world_snapshot_partial_copy_is_removed_when_copy_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = SimulationDB(db_path=str(tmp_path / "interrupted.duckdb"))
+    ensure_world_schema(db)
+    snapshot_root = tmp_path / "interrupted_snapshots"
+    snapshot_path = snapshot_root / "snapshots" / "snapshot_interrupted.duckdb"
+    metadata_path = snapshot_root / "metadata" / "snapshot_interrupted.json"
+
+    def interrupted_copy(_source: Path, destination: Path) -> None:
+        Path(destination).write_bytes(b"partial snapshot")
+        raise KeyboardInterrupt("snapshot copy interrupted")
+
+    monkeypatch.setattr(shutil, "copy2", interrupted_copy)
+
+    with pytest.raises(KeyboardInterrupt, match="snapshot copy interrupted"):
+        create_world_snapshot(db, snapshot_root=snapshot_root, snapshot_id="snapshot_interrupted")
+
+    assert not snapshot_path.exists()
+    assert not metadata_path.exists()
+
+
 def test_world_branch_snapshot_queries_do_not_contaminate_base(tmp_path: Path) -> None:
     db = SimulationDB(db_path=str(tmp_path / "base.duckdb"))
     ensure_world_schema(db)

@@ -395,10 +395,9 @@ def create_world_snapshot(
             return _register_world_snapshot_record_locked(
                 root, record, advance_branch=advance_branch
             )
-        except Exception:
+        finally:
             if not _snapshot_meta_file(root, snap_id).exists():
                 snapshot_path.unlink(missing_ok=True)
-            raise
 
 
 def register_world_snapshot_record(

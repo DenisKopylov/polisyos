@@ -315,6 +315,103 @@ async def test_remote_fsspec_reader_refuses_validator_change_during_body_read(
 
 
 @pytest.mark.asyncio
+async def test_remote_fsspec_reader_uses_bounded_read_when_initial_metadata_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(b"id\n1\n", {})
+
+    def metadata_unavailable(path: str) -> NoReturn:
+        adapter.filesystem.info_paths.append(path)
+        raise OSError("remote metadata unavailable")
+
+    monkeypatch.setattr(adapter.filesystem, "info", metadata_unavailable)
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+
+    payload, headers = await _file_common.read_location_bytes(
+        ConnectionConfig(url="s3://bucket/object.csv", headers={"X-File-MaxBytes": "8"})
+    )
+
+    assert payload == b"id\n1\n"
+    assert headers == {}
+    assert adapter.filesystem.info_paths == ["bucket/object.csv"]
+    assert adapter.open_calls == [("s3://bucket/object.csv", "rb")]
+    assert adapter.requested_sizes == [9, 4]
+
+
+@pytest.mark.asyncio
+async def test_remote_fsspec_reader_does_not_hide_initial_metadata_assertion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(b"id\n1\n", {})
+
+    def metadata_bug(path: str) -> NoReturn:
+        adapter.filesystem.info_paths.append(path)
+        raise AssertionError("filesystem metadata adapter bug")
+
+    monkeypatch.setattr(adapter.filesystem, "info", metadata_bug)
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+
+    with pytest.raises(AssertionError, match="filesystem metadata adapter bug"):
+        await _file_common.read_location_bytes(
+            ConnectionConfig(url="s3://bucket/object.csv", headers={})
+        )
+
+    assert adapter.filesystem.info_paths == ["bucket/object.csv"]
+    assert adapter.open_calls == []
+    assert adapter.requested_sizes == []
+
+
+@pytest.mark.asyncio
+async def test_remote_fsspec_reader_refuses_when_version_metadata_fails_after_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(b"id\n1\n", {"size": 5, "etag": "etag-v1"})
+    info_calls: list[str] = []
+
+    def fail_revalidation(path: str) -> dict[str, object]:
+        info_calls.append(path)
+        if len(info_calls) == 2:
+            raise OSError("remote version metadata unavailable")
+        return adapter.filesystem.details
+
+    monkeypatch.setattr(adapter.filesystem, "info", fail_revalidation)
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+
+    with pytest.raises(ValueError, match="fabric_remote_source_version_unavailable_after_read"):
+        await _file_common.read_location_bytes(ConnectionConfig(url="s3://bucket/object.csv"))
+
+    assert info_calls == ["bucket/object.csv", "bucket/object.csv"]
+    assert adapter.open_calls == [("s3://bucket/object.csv", "rb")]
+    assert adapter.requested_sizes == [
+        _file_common._DEFAULT_MAX_LOCATION_BYTES + 1,
+        _file_common._DEFAULT_MAX_LOCATION_BYTES - 4,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_remote_fsspec_reader_does_not_translate_revalidation_assertion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _FakeFsspec(b"id\n1\n", {"size": 5, "etag": "etag-v1"})
+    info_calls: list[str] = []
+
+    def fail_revalidation(path: str) -> dict[str, object]:
+        info_calls.append(path)
+        if len(info_calls) == 2:
+            raise AssertionError("filesystem revalidation bug")
+        return adapter.filesystem.details
+
+    monkeypatch.setattr(adapter.filesystem, "info", fail_revalidation)
+    monkeypatch.setattr(_file_common, "_load_fsspec", lambda: adapter)
+
+    with pytest.raises(AssertionError, match="filesystem revalidation bug"):
+        await _file_common.read_location_bytes(ConnectionConfig(url="s3://bucket/object.csv"))
+
+    assert info_calls == ["bucket/object.csv", "bucket/object.csv"]
+    assert adapter.open_calls == [("s3://bucket/object.csv", "rb")]
+
+
+@pytest.mark.asyncio
 async def test_remote_short_eof_with_stable_validator_is_not_a_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

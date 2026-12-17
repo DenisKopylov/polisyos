@@ -50,6 +50,70 @@ UNCONDITIONAL_WRITE_DELTA = frozenset(
     }
 )
 
+ENTITY_RESOLUTION_EXPORT_DELTA = frozenset({"resolve_simulation_cohorts"})
+_EXPECTED_LEGACY_WORLD_EXPORTS = frozenset(
+    {
+        "SEGMENTS_INDEX_NAME",
+        "WorldFactError",
+        "WorldIDError",
+        "WorldSegmentError",
+        "WorldStoreError",
+        "WorldValidationError",
+        "append_world_segment_index",
+        "emit_attr_fact",
+        "emit_claim_facts",
+        "emit_doc_fragment_facts",
+        "emit_doc_meta_facts",
+        "emit_edge_fact",
+        "emit_world_event_facts",
+        "emit_world_node_facts",
+        "event_world_provenance_v1",
+        "load_world_fact_manifests",
+        "load_world_facts",
+        "persist_claim",
+        "persist_conflict_set",
+        "persist_doc_fragment",
+        "persist_doc_meta",
+        "persist_fact_segment_manifest",
+        "persist_quality_report",
+        "persist_trust_assessment",
+        "persist_world_event",
+        "stable_world_provenance_v1",
+        "validate_claim_id",
+        "validate_conflict_set_id",
+        "validate_doc_fragment_ids",
+        "validate_doc_meta_ids",
+        "validate_fact_is_world_abi",
+        "validate_quality_report_id",
+        "validate_trust_assessment_id",
+        "validate_world_event_id",
+        "validate_world_facts",
+        "write_world_fact_segment",
+    }
+)
+_EXPECTED_MATERIALIZATION_WORLD_EXPORTS = frozenset(
+    {
+        "MergeStrategy",
+        "WorldArtifactReadError",
+        "WorldKuzuCopyError",
+        "WorldKuzuImportError",
+        "WorldKuzuNotAvailable",
+        "WorldMaterializationError",
+        "WorldMaterializationPolicy",
+        "WorldMaterializeSegmentStats",
+        "WorldMaterializeStats",
+        "WorldMergeConflict",
+        "WorldSchemaError",
+        "WorldSegmentHashMismatch",
+        "apply_world_segment",
+        "ensure_world_kuzu_schema",
+        "ensure_world_materialized",
+        "ensure_world_schema",
+        "materialize_world_duckdb_from_fact_log",
+        "materialize_world_kuzu_from_duckdb",
+    }
+)
+
 
 def _artifact_id(value: str) -> str:
     return f"sha256:{value * 64}"
@@ -521,16 +585,25 @@ print(json.dumps(payload, sort_keys=True))
 
 def test_world_facade_executes_source_derived_normal_and_blocked_branches() -> None:
     base, materialization = _world_facade_export_sets()
-    legacy_base = base - UNCONDITIONAL_WRITE_DELTA
+    legacy_base = base - UNCONDITIONAL_WRITE_DELTA - ENTITY_RESOLUTION_EXPORT_DELTA
+    expected_base = (
+        _EXPECTED_LEGACY_WORLD_EXPORTS | UNCONDITIONAL_WRITE_DELTA | ENTITY_RESOLUTION_EXPORT_DELTA
+    )
 
     assert len(legacy_base) == 36
-    assert base >= UNCONDITIONAL_WRITE_DELTA
+    assert legacy_base == _EXPECTED_LEGACY_WORLD_EXPORTS
+    assert base == expected_base
+    assert materialization == _EXPECTED_MATERIALIZATION_WORLD_EXPORTS
     assert "WorldMaterializationPolicy" in materialization
     assert base.isdisjoint(materialization)
 
+    import polisyos.fabric.world as world
+    from polisyos.fabric.entity_resolution.cohorts import resolve_simulation_cohorts
+
+    assert world.resolve_simulation_cohorts is resolve_simulation_cohorts
     assert _SNAPSHOT_NAMES.isdisjoint(base | materialization)
-    normal_expected = base | materialization | _SNAPSHOT_NAMES
-    blocked_expected = base
+    normal_expected = expected_base | _EXPECTED_MATERIALIZATION_WORLD_EXPORTS | _SNAPSHOT_NAMES
+    blocked_expected = expected_base
     normal = _world_facade_subprocess(block_duckdb=False, expected=normal_expected)
     blocked = _world_facade_subprocess(block_duckdb=True, expected=blocked_expected)
 

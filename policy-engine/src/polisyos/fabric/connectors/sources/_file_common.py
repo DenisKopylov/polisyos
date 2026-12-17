@@ -297,7 +297,9 @@ def _read_remote_snapshot(
     try:
         fs, _token, paths = fsspec.get_fs_token_paths(url)
         info_before = fs.info(paths[0])
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, AssertionError):
+            raise
         fs = None
         paths = []
         info_before = None
@@ -326,6 +328,8 @@ def _read_remote_snapshot(
             info_after = fs.info(paths[0])
             snapshot_after = _remote_version_snapshot(info_after)
         except Exception as exc:
+            if isinstance(exc, AssertionError):
+                raise
             if snapshot_before[1] is not None or snapshot_before[2] is not None:
                 raise ValueError("fabric_remote_source_version_unavailable_after_read") from exc
         else:

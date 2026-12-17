@@ -29,6 +29,7 @@ from polisyos.core.artifacts import (
     KeyPair,
     PutOptions,
 )
+from polisyos.core.canon import CanonSpec
 from polisyos.foundry.methods.catalog import dependency_authority as authority_module
 from polisyos.foundry.methods.catalog import dependency_profile as profile_module
 from polisyos.foundry.methods.catalog.dependency_authority import (
@@ -3999,12 +4000,13 @@ def _put_c1_statement(
 ) -> authority_module.FoundryRecordRef[DigestDomain]:
     raw = canonical_json_bytes(statement.model_dump(mode="json"))
     expected = authority_module.build_foundry_statement_ref(domain, statement)
-    stored = store.put_bytes(
-        raw,
+    stored = store.put_json(
+        statement.model_dump(mode="json"),
         PutOptions(
             kind=f"test.gy_n12.{domain.value}",
             media_type="application/json",
         ),
+        CanonSpec(exclude_none=False, ensure_ascii=True),
     )
     assert str(stored.artifact_id) == expected.artifact_id
     return expected

@@ -6,12 +6,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactOwnershipError
 from polisyos.core.artifacts import store as store_module
 from polisyos.core.artifacts.manifest import CanonInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, CanonViolation
 from polisyos.core.observability import get_metrics
 from polisyos.core.security.quota_enforcer import QuotaExceededError
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.core.security.tenant_quota import TenantQuotaLimits
 from polisyos.fabric.connectors.base import FetchRequest, FetchResult
 from polisyos.fabric.connectors.cache import ConnectorCacheStore, TTLPolicy
@@ -53,67 +55,70 @@ class _CacheMetrics:
 def test_tenant_scoped_cas_isolates_artifacts_and_enforces_quota(tmp_path: Path):
     tenant_a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     tenant_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-    store_a = TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_a)
-    store_b = TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_b)
+    root = tmp_path / ".polisyos"
 
-    ref = store_a.put_json(
-        {"rows": [{"value": 1}]},
-        PutOptions(
-            kind="fabric.test_payload",
-            media_type="application/json",
-            schema=SchemaInfo(name="test.payload", version="1.0"),
-        ),
-    )
-
-    assert store_a.has(ref.artifact_id) is True
-    assert store_b.has(ref.artifact_id) is False
-    with pytest.raises(FileNotFoundError):
-        store_b.get_bytes(ref.artifact_id)
-
-    quota_store = TenantScopedCAS(
-        tmp_path / ".quota",
-        tenant_id=tenant_a,
-        quota_limits=TenantQuotaLimits(max_storage_bytes=128),
-    )
-    with pytest.raises(QuotaExceededError):
-        quota_store.put_bytes(
-            b"x" * 1_024,
+    with tenant_scope(None, tenant_id=tenant_a, cell_id="scale-out-test-cell"):
+        store_a = TenantScopedCAS(root, tenant_id=tenant_a)
+        ref = store_a.put_json(
+            {"rows": [{"value": 1}]},
             PutOptions(
-                kind="fabric.large_blob",
-                media_type="application/octet-stream",
-                schema=SchemaInfo(name="test.blob", version="1.0"),
+                kind="fabric.test_payload",
+                media_type="application/json",
+                schema=SchemaInfo(name="test.payload", version="1.0"),
             ),
         )
+        assert store_a.has(ref.artifact_id) is True
 
-    exported = store_a.artifact_store_config()
-    assert exported.backend == "filesystem"
-    assert exported.root == str(store_a.root)
+        quota_store = TenantScopedCAS(
+            tmp_path / ".quota",
+            tenant_id=tenant_a,
+            quota_limits=TenantQuotaLimits(max_storage_bytes=128),
+        )
+        with pytest.raises(QuotaExceededError):
+            quota_store.put_bytes(
+                b"x" * 1_024,
+                PutOptions(
+                    kind="fabric.large_blob",
+                    media_type="application/octet-stream",
+                    schema=SchemaInfo(name="test.blob", version="1.0"),
+                ),
+            )
+
+        exported = store_a.artifact_store_config()
+        assert exported.backend == "filesystem"
+        assert exported.root == str(store_a.root)
+
+    with tenant_scope(None, tenant_id=tenant_b, cell_id="scale-out-test-cell"):
+        store_b = TenantScopedCAS(root, tenant_id=tenant_b)
+        assert store_b.has(ref.artifact_id) is False
+        with pytest.raises(ArtifactOwnershipError):
+            store_b.get_bytes(ref.artifact_id)
 
 
 def test_tenant_scoped_cas_refuses_profile_mismatch_before_serializing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    store = TenantScopedCAS(
-        tmp_path / ".polisyos", tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    )
-    serialization = Mock(wraps=store_module.to_canonical_bytes)
-    writer = Mock(wraps=store._cas.put_json)
-    monkeypatch.setattr(store_module, "to_canonical_bytes", serialization)
-    monkeypatch.setattr(store._cas, "put_json", writer)
-    with pytest.raises(CanonViolation, match="canon metadata must match"):
-        store.put_json(
-            {"present": None},
-            PutOptions(
-                kind="fabric.canon-profile-mismatch",
-                media_type="application/json",
-                canon=CanonInfo(exclude_none=True),
-            ),
-            canon_spec=CanonSpec(exclude_none=False),
-        )
+    tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    with tenant_scope(None, tenant_id=tenant_id, cell_id="scale-out-test-cell"):
+        store = TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_id)
+        serialization = Mock(wraps=store_module.to_canonical_bytes)
+        writer = Mock(wraps=store._cas.put_json)
+        monkeypatch.setattr(store_module, "to_canonical_bytes", serialization)
+        monkeypatch.setattr(store._cas, "put_json", writer)
+        with pytest.raises(CanonViolation, match="canon metadata must match"):
+            store.put_json(
+                {"present": None},
+                PutOptions(
+                    kind="fabric.canon-profile-mismatch",
+                    media_type="application/json",
+                    canon=CanonInfo(exclude_none=True),
+                ),
+                canon_spec=CanonSpec(exclude_none=False),
+            )
 
-    writer.assert_not_called()
-    serialization.assert_not_called()
-    assert store.iter_artifact_ids() == []
+        writer.assert_not_called()
+        serialization.assert_not_called()
+        assert store.iter_artifact_ids() == []
 
 
 def test_tenant_scoped_connector_cache_isolated_and_metrics_labeled(tmp_path: Path):
@@ -121,62 +126,66 @@ def test_tenant_scoped_connector_cache_isolated_and_metrics_labeled(tmp_path: Pa
     tenant_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     namespace = f"connector_cache/{tmp_path.name}"
     metrics = _CacheMetrics()
-    cache_a = ConnectorCacheStore(
-        TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_a),
-        TTLPolicy(ttl=timedelta(hours=1)),
-        namespace=namespace,
-        tenant_id=tenant_a,
-        metrics=metrics,
-    )
-    cache_b = ConnectorCacheStore(
-        TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_b),
-        TTLPolicy(ttl=timedelta(hours=1)),
-        namespace=namespace,
-        tenant_id=tenant_b,
-        metrics=metrics,
-    )
+    with tenant_scope(None, tenant_id=tenant_a, cell_id="scale-out-test-cell"):
+        cache_a = ConnectorCacheStore(
+            TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_a),
+            TTLPolicy(ttl=timedelta(hours=1)),
+            namespace=namespace,
+            tenant_id=tenant_a,
+            metrics=metrics,
+        )
+    with tenant_scope(None, tenant_id=tenant_b, cell_id="scale-out-test-cell"):
+        cache_b = ConnectorCacheStore(
+            TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_b),
+            TTLPolicy(ttl=timedelta(hours=1)),
+            namespace=namespace,
+            tenant_id=tenant_b,
+            metrics=metrics,
+        )
 
     request = FetchRequest(dataset_id="events")
     now = datetime.now(UTC)
-    cache_a.put(
-        request,
-        FetchResult(
-            data={"tenant": "a"},
-            row_count=1,
-            schema_id="test.schema",
-            schema_version="1.0",
-            version=DataVersion(
-                strategy=VersionStrategy.TIMESTAMP,
-                value="a",
-                timestamp=now,
+    with tenant_scope(None, tenant_id=tenant_a, cell_id="scale-out-test-cell"):
+        cache_a.put(
+            request,
+            FetchResult(
+                data={"tenant": "a"},
+                row_count=1,
+                schema_id="test.schema",
+                schema_version="1.0",
+                version=DataVersion(
+                    strategy=VersionStrategy.TIMESTAMP,
+                    value="a",
+                    timestamp=now,
+                ),
+                fetched_at=now,
+                completeness=1.0,
+                quality_tier=QualityTier.SILVER,
             ),
-            fetched_at=now,
-            completeness=1.0,
-            quality_tier=QualityTier.SILVER,
-        ),
-        connector_id="stream.jsonl",
-    )
-    cache_b.put(
-        request,
-        FetchResult(
-            data={"tenant": "b"},
-            row_count=1,
-            schema_id="test.schema",
-            schema_version="1.0",
-            version=DataVersion(
-                strategy=VersionStrategy.TIMESTAMP,
-                value="b",
-                timestamp=now,
-            ),
-            fetched_at=now,
-            completeness=1.0,
-            quality_tier=QualityTier.SILVER,
-        ),
-        connector_id="stream.jsonl",
-    )
+            connector_id="stream.jsonl",
+        )
+        assert cache_a.get(request, connector_id="stream.jsonl").result.data == {"tenant": "a"}
 
-    assert cache_a.get(request, connector_id="stream.jsonl").result.data == {"tenant": "a"}
-    assert cache_b.get(request, connector_id="stream.jsonl").result.data == {"tenant": "b"}
+    with tenant_scope(None, tenant_id=tenant_b, cell_id="scale-out-test-cell"):
+        cache_b.put(
+            request,
+            FetchResult(
+                data={"tenant": "b"},
+                row_count=1,
+                schema_id="test.schema",
+                schema_version="1.0",
+                version=DataVersion(
+                    strategy=VersionStrategy.TIMESTAMP,
+                    value="b",
+                    timestamp=now,
+                ),
+                fetched_at=now,
+                completeness=1.0,
+                quality_tier=QualityTier.SILVER,
+            ),
+            connector_id="stream.jsonl",
+        )
+        assert cache_b.get(request, connector_id="stream.jsonl").result.data == {"tenant": "b"}
 
     gauge_keys = list(metrics.connector_cache_entries_total._values.keys())
     assert any(

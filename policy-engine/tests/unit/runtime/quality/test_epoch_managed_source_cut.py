@@ -72,7 +72,7 @@ from polisyos.fabric.ingestion.source_rights import (
     SourceUseRequest,
     SourceUseRevocation,
 )
-from polisyos.fabric.storage.tenant_cas import tenant_scoped_cas_root
+from polisyos.fabric.storage.tenant_cas import TenantSidecarScope, tenant_scoped_cas_root
 from polisyos.ir.connectors import DataVersion, VersionStrategy
 from polisyos.ir.world.ids import doc_source_id
 from polisyos.runtime.quality import chronology_qualification
@@ -280,7 +280,8 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
     frontier_root = root / "frontier"
     scoped_frontier = tenant_scoped_cas_root(frontier_root, _TENANT)
     frontier = FileSystemCAS(scoped_frontier)
-    cursors = CursorStore(frontier)
+    frontier_scope = TenantSidecarScope.for_base_root(frontier_root, _TENANT, cell_id=_CELL)
+    cursors = CursorStore(frontier, index_root=frontier_scope.cursor_index_root)
     history = FileSemanticEpochHistoryRepository(root=root / "history", artifacts=artifacts)
     custodian = NativeEpochFixtureCustodian.create(artifacts, root / "chronology")
 
@@ -444,7 +445,9 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                     documents=documents,
                     rights=rights,
                     frontier_artifacts=selected_frontier,
-                    cursors=CursorStore(selected_frontier),
+                    cursors=CursorStore(
+                        selected_frontier, index_root=frontier_scope.cursor_index_root
+                    ),
                     bindings={str(ref.artifact_id): ref},
                     source=installed_source,
                     capture_service=capturer,
@@ -459,7 +462,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                 documents=FileSystemCAS(documents.root).for_tenant(_TENANT, _CELL),
                 rights_reader=SQLiteSourceRightsReader(rights_path, holder_public_keys=holder_keys),
                 frontier_artifacts=selected_frontier,
-                cursors=CursorStore(selected_frontier),
+                cursors=CursorStore(selected_frontier, index_root=frontier_scope.cursor_index_root),
                 bindings={str(ref.artifact_id): ref},
             )
 
@@ -1029,7 +1032,9 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
                 expected_history_sha256=successor_source_hash, connection=connection
             ) as cold_frame,
             rights.admit(user, successor_request, ("derive",)) as cold_grant,
-            CursorStore(cold_frontier).hold_committed_partition_frontier(
+            CursorStore(
+                cold_frontier, index_root=frontier_scope.cursor_index_root
+            ).hold_committed_partition_frontier(
                 plan_id=plan.plan_id,
                 partition_id="source",
                 expected_ref=second_commit,

@@ -33,7 +33,10 @@ from polisyos.fabric.ingestion.partition_capture import (
     capture_verified_partition_source,
     resolve_partition_capture_scope,
 )
-from polisyos.fabric.storage.tenant_cas import tenant_scoped_cas_root
+from polisyos.fabric.storage.tenant_cas import (
+    TenantSidecarScope,
+    tenant_scoped_cas_root,
+)
 from tests._helpers.source_progress import finite_source_reader, write_source_history
 
 if TYPE_CHECKING:
@@ -97,7 +100,10 @@ def _publish_held_frontier_successor(
 
     token = set_current_access_scope(scope)
     try:
-        owner = CursorStore(FileSystemCAS(cas_root))
+        sidecar_scope = TenantSidecarScope.for_pre_scoped_store_root(
+            cas_root, scope.tenant_id, cell_id=scope.cell_id
+        )
+        owner = CursorStore(FileSystemCAS(cas_root), index_root=sidecar_scope.cursor_index_root)
         peer.send("ready")
         if not peer.poll(10) or peer.recv() != "publish":
             raise RuntimeError("successor writer did not receive the publish instruction")
@@ -287,8 +293,11 @@ def test_held_committed_frontier_serializes_an_independent_successor(tmp_path: P
     connection = ConnectionConfig(url=source.transport_path.as_uri())
     binding: _SourceBinding = {"source_reader": source, "connection": connection}
     cas_root = tenant_scoped_cas_root(tmp_path / "cas", scope.tenant_id)
+    sidecar_scope = TenantSidecarScope.for_pre_scoped_store_root(
+        cas_root, scope.tenant_id, cell_id=scope.cell_id
+    )
     cas = FileSystemCAS(cas_root)
-    owner = CursorStore(cas)
+    owner = CursorStore(cas, index_root=sidecar_scope.cursor_index_root)
     token = set_current_access_scope(scope)
     try:
         old = _state("3", 1)
@@ -682,7 +691,8 @@ def test_access_scope_alone_controls_capture_fence_and_restart_read(
             expected_prior_ref=None,
         )
         cas = FileSystemCAS(tenant_scoped_cas_root(cas_root, tenant_id))
-        cursors = CursorStore(cas)
+        sidecar_scope = TenantSidecarScope.for_base_root(cas_root, tenant_id, cell_id=cell_id)
+        cursors = CursorStore(cas, index_root=sidecar_scope.cursor_index_root)
         receipt = cursors.load_partition_commit(ref)
         assert (receipt.attempt.tenant_id, receipt.attempt.cell_id) == (tenant_id, cell_id)
         write_source_history(source_reader, _HISTORY)

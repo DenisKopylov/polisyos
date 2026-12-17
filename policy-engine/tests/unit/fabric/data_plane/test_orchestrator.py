@@ -390,6 +390,7 @@ class TestRunOrchestratedIngestion:
 
     def test_ingestion_dependencies_passed_through(self, tmp_path: Path) -> None:
         """Explicit ingestion dependencies should flow unchanged to the ingestion entrypoint."""
+        from polisyos.core.security.tenant_context import tenant_scope
         from polisyos.fabric.ingestion import IngestionDependencies
         from polisyos.fabric.storage.tenant_cas import TenantSidecarScope
 
@@ -397,6 +398,7 @@ class TestRunOrchestratedIngestion:
         scope = TenantSidecarScope.for_base_root(
             cas_root,
             "00000000-0000-0000-0000-00000000000a",
+            cell_id="cell-a",
         )
 
         class _DummySpan:
@@ -427,10 +429,13 @@ class TestRunOrchestratedIngestion:
             metrics=_DummyMetrics(),  # type: ignore[arg-type]
         )
 
-        with patch(
-            "polisyos.fabric.ingestion.run_connectors_ingestion",
-            return_value=None,
-        ) as mock_ingest:
+        with (
+            tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id),
+            patch(
+                "polisyos.fabric.ingestion.run_connectors_ingestion",
+                return_value=None,
+            ) as mock_ingest,
+        ):
             run_orchestrated_ingestion(
                 connector_manifest={"datasets": []},
                 source="test",
@@ -585,6 +590,150 @@ def _partition_handler(partition) -> IngestionResult:
         cursor_ref=f"cursor:{partition.partition_id}",
         warnings=[f"partition:{partition.partition_id}"],
     )
+
+
+def test_partitioned_ingestion_passes_cell_binding_to_nested_ingestion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.fabric.storage.tenant_cas import (
+        TenantSidecarScope,
+        tenant_scoped_cas_root,
+    )
+
+    tenant_id = "00000000-0000-0000-0000-00000000000a"
+    cell_id = "00000000-0000-0000-0000-0000000000ca"
+    cas_root = tmp_path / "cas"
+    selected: list[dict[str, Any]] = []
+
+    def capture_ingestion(**kwargs: Any) -> IngestionResult:
+        selected.append(kwargs)
+        return IngestionResult()
+
+    monkeypatch.setattr(
+        "polisyos.fabric.data_plane.orchestrator.run_orchestrated_ingestion",
+        capture_ingestion,
+    )
+    plan = build_partitioned_ingestion_plan(
+        connector_id="scope.test",
+        dataset_id="cell.partition",
+        partition_key="region",
+        tenant_id=tenant_id,
+        partitions=[{"partition_id": "one", "bounds": {"region": "north"}}],
+    )
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        results = run_partitioned_ingestion(
+            plan=plan,
+            connector_manifest={"datasets": []},
+            source="scope-test",
+            license_name="test",
+            cas_root=cas_root,
+        )
+
+    assert [result.status for result in results] == ["succeeded"]
+    assert len(selected) == 1
+    expected_cas_root = tenant_scoped_cas_root(cas_root, tenant_id)
+    expected_scope = TenantSidecarScope.for_pre_scoped_store_root(
+        expected_cas_root, tenant_id, cell_id=cell_id
+    )
+    assert selected[0]["cas_root"] == expected_cas_root
+    assert selected[0]["sidecar_scope"] == expected_scope
+    assert selected[0]["sidecar_scope"].cursor_index_root == expected_scope.cursor_index_root
+
+
+def test_partitioned_ingestion_binds_one_cell_and_rejects_mixed_tenant_plans(
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.fabric.data_plane.cursor_store import CursorStoreConflict
+    from polisyos.fabric.storage.tenant_cas import TenantSidecarScope
+
+    tenant_a = "00000000-0000-0000-0000-00000000000a"
+    tenant_b = "00000000-0000-0000-0000-00000000000b"
+    cell_a = "00000000-0000-0000-0000-0000000000ca"
+    cell_b = "00000000-0000-0000-0000-0000000000cb"
+    cas_root = tmp_path / "cas"
+    plan = build_partitioned_ingestion_plan(
+        connector_id="scope.test",
+        dataset_id="cell.partition",
+        partition_key="region",
+        tenant_id=tenant_a,
+        partitions=[{"partition_id": "one", "bounds": {"region": "north"}}],
+    )
+
+    with pytest.raises(CursorStoreConflict, match="active tenant/cell scope"):
+        run_partitioned_ingestion(
+            plan=plan,
+            connector_manifest={"datasets": []},
+            source="scope-test",
+            license_name="test",
+            cas_root=cas_root,
+            partition_handler=_partition_handler,
+        )
+    assert not cas_root.exists()
+    with tenant_scope(None, tenant_id=tenant_a, cell_id=cell_a):
+        results = run_partitioned_ingestion(
+            plan=plan,
+            connector_manifest={"datasets": []},
+            source="scope-test",
+            license_name="test",
+            cas_root=cas_root,
+            partition_handler=_partition_handler,
+        )
+    assert [result.status for result in results] == ["succeeded"]
+    selected_root = TenantSidecarScope.for_base_root(
+        cas_root, tenant_a, cell_id=cell_a
+    ).cursor_index_root
+    sibling_root = TenantSidecarScope.for_base_root(
+        cas_root, tenant_a, cell_id=cell_b
+    ).cursor_index_root
+    assert (selected_root / "partition_state_index.json").is_file()
+    assert not (sibling_root / "partition_state_index.json").exists()
+
+    invalid_root = tmp_path / "invalid-cas"
+    mixed_plans = (
+        build_partitioned_ingestion_plan(
+            connector_id="scope.test",
+            dataset_id="cell.partition",
+            partition_key="region",
+            partitions=[
+                {"partition_id": "owned", "tenant_id": tenant_a},
+                {"partition_id": "unbound", "tenant_id": None},
+            ],
+        ),
+        build_partitioned_ingestion_plan(
+            connector_id="scope.test",
+            dataset_id="cell.partition",
+            partition_key="region",
+            partitions=[
+                {"partition_id": "owned-a", "tenant_id": tenant_a},
+                {"partition_id": "owned-b", "tenant_id": tenant_b},
+            ],
+        ),
+    )
+    with tenant_scope(None, tenant_id=tenant_a, cell_id=cell_a):
+        for mixed in mixed_plans:
+            with pytest.raises(CursorStoreConflict, match="mixes tenant scopes"):
+                run_partitioned_ingestion(
+                    plan=mixed,
+                    connector_manifest={"datasets": []},
+                    source="scope-test",
+                    license_name="test",
+                    cas_root=invalid_root,
+                )
+    assert not invalid_root.exists()
+
+    with tenant_scope(None, tenant_id=tenant_b, cell_id=cell_a):
+        with pytest.raises(CursorStoreConflict, match="differs from active"):
+            run_partitioned_ingestion(
+                plan=plan,
+                connector_manifest={"datasets": []},
+                source="scope-test",
+                license_name="test",
+                cas_root=invalid_root,
+            )
+    assert not invalid_root.exists()
 
 
 class TestDistributedExecutionBackends:

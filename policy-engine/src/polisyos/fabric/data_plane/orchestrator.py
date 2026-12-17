@@ -452,7 +452,9 @@ def advance_bounded_source_partition(
     ):
         raise CursorStoreConflict("plan does not name the one registered bounded source partition")
     partition = plan.partitions[0]
-    tenant_id, _ = resolve_partition_capture_access_scope()
+    tenant_id, cell_id = resolve_partition_capture_access_scope()
+    if (cell_id is None) != (tenant_id is None):
+        raise CursorStoreConflict("partition capture requires a complete tenant and cell")
     if (
         not plan.plan_id
         or not partition.partition_id
@@ -462,8 +464,9 @@ def advance_bounded_source_partition(
     ):
         raise CursorStoreConflict("partition differs from the registered source selector or tenant")
     root = tenant_scoped_cas_root(cas_root, tenant_id) if tenant_id else cas_root
+    sidecar_scope = TenantSidecarScope.for_base_root(cas_root, tenant_id, cell_id=cell_id)
     store = _build_filesystem_artifact_store(root)
-    cursor_store = CursorStore(store, index_root=root)
+    cursor_store = CursorStore(store, index_root=sidecar_scope.cursor_index_root)
     if partition.source_cursor is not None:
         prior = cursor_store.find_partition_frontier_state(plan.plan_id, partition.partition_id)
         if prior is None or prior.source_cursor != partition.source_cursor:
@@ -527,16 +530,41 @@ def run_partitioned_ingestion(
     partition_handler: Callable[[IngestionPartition], IngestionResult] | None = None,
 ) -> list[PartitionExecutionResult]:
     """Execute a partition plan and resume only failed or pending partitions."""
-    resolved_root = Path(cas_root)
-    if any(partition.tenant_id for partition in plan.partitions):
-        tenant_id = next(
-            partition.tenant_id for partition in plan.partitions if partition.tenant_id is not None
+    from polisyos.fabric.ingestion.ingestion_providers import (
+        IngestionStoreBindingError,
+        resolve_ingestion_sidecar_scope,
+    )
+
+    partition_tenants = {partition.tenant_id for partition in plan.partitions}
+    declared_tenants = partition_tenants - {None}
+    if len(declared_tenants) > 1 or (declared_tenants and None in partition_tenants):
+        raise CursorStoreConflict("partition plan mixes tenant scopes")
+    plan_tenant = next(iter(declared_tenants), None)
+    try:
+        sidecar_scope = resolve_ingestion_sidecar_scope(
+            Path(cas_root),
+            tenant_id=plan_tenant,
         )
-        resolved_root = tenant_scoped_cas_root(cas_root, tenant_id)
+    except IngestionStoreBindingError as exc:
+        raise CursorStoreConflict("partition plan differs from active tenant/cell scope") from exc
+    resolved_root = (
+        tenant_scoped_cas_root(Path(cas_root), sidecar_scope.tenant_id)
+        if sidecar_scope.tenant_id is not None
+        else Path(cas_root)
+    )
+    if sidecar_scope.tenant_id is None:
+        selected_sidecar_scope = TenantSidecarScope.for_base_root(resolved_root, None)
+    else:
+        selected_sidecar_scope = TenantSidecarScope.for_pre_scoped_store_root(
+            resolved_root,
+            sidecar_scope.tenant_id,
+            cell_id=sidecar_scope.cell_id,
+        )
+    cursor_index_root = selected_sidecar_scope.cursor_index_root
 
     store = _build_filesystem_artifact_store(resolved_root)
     cursor_store = AsyncCursorStoreAdapter(
-        CursorStore(store, index_root=resolved_root),
+        CursorStore(store, index_root=cursor_index_root),
         timeout_seconds=5.0,
     )
     backend_impl = _resolve_execution_backend(backend)
@@ -592,6 +620,7 @@ def run_partitioned_ingestion(
                     cas_root=resolved_root,
                     connection_config=connection_config,
                     produce_snapshot=produce_snapshot,
+                    sidecar_scope=selected_sidecar_scope,
                 )
 
             completed = ingestion_is_complete(ingestion_result)

@@ -1,8 +1,4 @@
-"""Behavioral tests proposed with the tenant CAS quota admission patch.
-
-These tests are packet content only. They have not been imported or executed in
-this task; Root owns native execution after applying and reviewing the patch.
-"""
+"""Verify tenant CAS quota accounting and complete active-owner boundaries."""
 
 from __future__ import annotations
 
@@ -13,20 +9,36 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactOwnershipError, ImportReport
 from polisyos.core.artifacts import store as store_module
+from polisyos.core.artifacts.backends.config import build_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactManifest, ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.security.access_scope import AccessScope
+from polisyos.core.security.cell import CellSpec, CellTier, TenantSpec
 from polisyos.core.security.quota_enforcer import QuotaExceededError
+from polisyos.core.security.quota_registry import TenantQuotaRegistry
+from polisyos.core.security.registry import CellRegistry
+from polisyos.core.security.tenant_context import (
+    clear_tenant_context,
+    reset_current_access_scope,
+    set_current_access_scope,
+    tenant_scope,
+)
 from polisyos.core.security.tenant_quota import TenantQuotaLimits
 from polisyos.fabric.storage import tenant_cas as tenant_cas_module
 from polisyos.fabric.storage.tenant_cas import TenantScopedCAS
 
 TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+TENANT_B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+TENANT_C = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+REGION = "us-gov-west-1"
 
 
 class _ProcessGate(Protocol):
@@ -39,6 +51,13 @@ class _OutcomeQueue(Protocol):
 
 class _WorkerStageQueue(Protocol):
     def put(self, item: tuple[int, int, str]) -> None: ...
+
+
+@pytest.fixture(autouse=True)
+def _tenant_scoped_test_context() -> Iterator[None]:
+    """Run legacy single-tenant controls with an explicit complete synthetic owner."""
+    with tenant_scope(None, tenant_id=TENANT, cell_id="quota-admission-test-cell"):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -154,7 +173,11 @@ def test_profile_only_import_charges_exact_missing_manifest_without_recharging_b
     export = source.export_subgraph([source_ref], tmp_path / "export")
 
     initial = TenantScopedCAS(tmp_path / "tenant-root", tenant_id=TENANT)
-    original = initial.put_bytes(payload, _options("tests.profile.original"))
+    # A local legacy default has bytes but no owner claim. This is the case in
+    # which a first tenant import may publish a different, selected view.
+    with clear_tenant_context():
+        legacy = FileSystemCAS(initial.root)
+        original = legacy.put_bytes(payload, _options("tests.profile.original"))
     assert original.artifact_id == source_ref.artifact_id
     baseline = _materialized_bytes(initial.root)
     source_manifest = source._manifest_path_for_ref(
@@ -180,8 +203,11 @@ def test_profile_only_import_charges_exact_missing_manifest_without_recharging_b
 
     report = limited.import_subgraph(export.output_path, verify_integrity=True)
 
-    assert report.imported_refs == (selected_ref,)
-    assert limited.get_bytes(original) == payload
+    assert report.published_refs == report.integrity_verified_refs == (selected_ref,)
+    assert selected_ref in report.imported_refs
+    assert not limited.has(original)
+    with pytest.raises(ArtifactOwnershipError):
+        limited.get_bytes(original)
     assert limited.get_bytes(selected_ref) == payload
     assert original_default_path.read_bytes() == original_default_bytes
     selected_manifest_path = limited._cas._manifest_path_for_ref(
@@ -190,6 +216,23 @@ def test_profile_only_import_charges_exact_missing_manifest_without_recharging_b
     assert selected_manifest_path.read_bytes() == source_manifest
     assert shared_blob_path.read_bytes() == shared_blob_bytes == payload
     assert _materialized_bytes(limited.root) == baseline + len(source_manifest)
+
+
+def test_profile_only_import_cannot_replace_an_owned_default(tmp_path: Path) -> None:
+    payload = b"same content, distinct manifest profile"
+    source = FileSystemCAS(tmp_path / "source")
+    incoming = source.put_bytes(payload, _options("tests.profile.source"))
+    archive = source.export_subgraph([incoming], tmp_path / "export")
+    store = TenantScopedCAS(tmp_path / "tenant-root", tenant_id=TENANT)
+    original = store.put_bytes(payload, _options("tests.profile.original"))
+    assert incoming.artifact_id == original.artifact_id
+    before = _materialized_bytes(store.root)
+    original_manifest = store.get_raw_manifest_bytes(original)
+    with pytest.raises(ArtifactOwnershipError, match="differs from its exact owned bytes/view"):
+        store.import_subgraph(archive.output_path, verify_integrity=True)
+    assert store.get_raw_manifest_bytes(original) == original_manifest
+    assert store.get_bytes(original) == payload
+    assert _materialized_bytes(store.root) == before
 
 
 def test_independent_tenant_instances_serialize_shared_storage_budget(
@@ -233,15 +276,16 @@ def test_independent_tenant_instances_serialize_shared_storage_budget(
         monkeypatch.setattr(store_module.FileSystemCAS, "_admit_storage_members", overlap_admission)
 
     def write(index: int) -> str:
-        gate.wait(timeout=5)
-        try:
-            stores[index].put_bytes(
-                bytes([index + 1]) * 12_000,
-                _options(f"tests.concurrent.{index}"),
-            )
-        except QuotaExceededError:
-            return "quota"
-        return "written"
+        with tenant_scope(None, tenant_id=TENANT, cell_id="quota-admission-test-cell"):
+            gate.wait(timeout=5)
+            try:
+                stores[index].put_bytes(
+                    bytes([index + 1]) * 12_000,
+                    _options(f"tests.concurrent.{index}"),
+                )
+            except QuotaExceededError:
+                return "quota"
+            return "written"
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(write, range(2)))
@@ -267,21 +311,22 @@ def _cross_process_put_worker(
 
     report("worker_started")
     try:
-        report("store_construction_started")
-        store = TenantScopedCAS(
-            root,
-            tenant_id=TENANT,
-            quota_limits=TenantQuotaLimits(max_storage_bytes=limit),
-        )
-        report("store_constructed")
-        report("barrier_waiting")
-        gate.wait(timeout=20)
-        report("barrier_released")
-        report("write_started")
-        ref = store.put_bytes(
-            bytes([index + 1]) * 12_000,
-            _options(f"tests.cross-process.{index}"),
-        )
+        with tenant_scope(None, tenant_id=TENANT, cell_id="quota-admission-test-cell"):
+            report("store_construction_started")
+            store = TenantScopedCAS(
+                root,
+                tenant_id=TENANT,
+                quota_limits=TenantQuotaLimits(max_storage_bytes=limit),
+            )
+            report("store_constructed")
+            report("barrier_waiting")
+            gate.wait(timeout=20)
+            report("barrier_released")
+            report("write_started")
+            ref = store.put_bytes(
+                bytes([index + 1]) * 12_000,
+                _options(f"tests.cross-process.{index}"),
+            )
     except QuotaExceededError:
         report("quota_refused")
         outcomes.put(("quota", None, None))
@@ -404,17 +449,29 @@ def test_concurrent_import_of_same_archive_is_zero_delta_after_first_publish(
     ]
     gate = threading.Barrier(2)
 
-    def import_same_archive(store: TenantScopedCAS) -> tuple[Any, ...]:
-        gate.wait(timeout=10)
-        report = store.import_subgraph(export.output_path, verify_integrity=True)
-        return report.imported_refs
+    def import_same_archive(store: TenantScopedCAS) -> ImportReport:
+        with tenant_scope(None, tenant_id=TENANT, cell_id="quota-admission-test-cell"):
+            gate.wait(timeout=10)
+            return store.import_subgraph(export.output_path, verify_integrity=True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        imported_refs = list(pool.map(import_same_archive, stores))
+        reports = list(pool.map(import_same_archive, stores))
 
-    assert imported_refs[0]
-    assert imported_refs[1] == imported_refs[0]
-    assert all(imported_ref.artifact_id == ref.artifact_id for imported_ref in imported_refs[0])
+    # A default selector and its selected alias may appear separately on replay.
+    # Both operations must verify the exact same single physical profile.
+    published, reused = sorted(reports, key=lambda r: len(r.published_refs), reverse=True)
+    assert len(published.published_refs) == 1
+    view = published.published_refs[0]
+    assert view.manifest_profile_sha256 == source._manifests.profile_sha256(
+        source.get_manifest(ref)
+    )
+    assert published.reused_refs == reused.published_refs == ()
+    assert reused.reused_refs == published.published_refs
+    assert reused.imported_files == 0
+    for report in reports:
+        assert report.integrity_verified_refs == (view,)
+        assert ref in report.imported_refs
+        assert all(item in (ref, view) for item in report.imported_refs)
     reopened = TenantScopedCAS(
         root,
         tenant_id=TENANT,
@@ -502,3 +559,243 @@ def test_tenant_import_consumes_required_signature_policy_before_storage(
     accepted = target.import_subgraph(export.output_path)
     assert accepted.signature_verification_requested is False
     assert target.get_bytes(ref) == b"tenant-signature-policy"
+
+
+def _cell_registry() -> tuple[CellRegistry, str, str]:
+    """Return synthetic registered tenants in one shared and one separate cell."""
+    registry = CellRegistry()
+    shared = CellSpec(tier=CellTier.SHARED, region=REGION, max_tenants=2)
+    separate = CellSpec(tier=CellTier.SHARED, region=REGION, max_tenants=3)
+    registry.register_cell(shared)
+    registry.register_cell(separate)
+    registry.register_tenant(
+        TenantSpec(tenant_id=TENANT, name="Tenant A", region=REGION), shared.cell_id
+    )
+    registry.register_tenant(
+        TenantSpec(tenant_id=TENANT_B, name="Tenant B", region=REGION), shared.cell_id
+    )
+    registry.register_tenant(
+        TenantSpec(tenant_id=TENANT_C, name="Tenant C", region=REGION), separate.cell_id
+    )
+    return registry, shared.cell_id, separate.cell_id
+
+
+@contextmanager
+def _registered_tenant_scope(registry: CellRegistry, tenant_id: str) -> Iterator[str]:
+    """Use CellRegistry placement as the only source of the active cell in tests."""
+    resolution = registry.resolve(tenant_id)
+    with tenant_scope(None, tenant_id=resolution.tenant_id, cell_id=resolution.cell_id):
+        yield resolution.cell_id
+
+
+def test_tenant_cas_binds_bytes_and_views_to_registered_owner_scope(tmp_path: Path) -> None:
+    registry, shared_cell, separate_cell = _cell_registry()
+    root = tmp_path / "tenant-cas"
+    with _registered_tenant_scope(registry, TENANT):
+        store_a = TenantScopedCAS(root, tenant_id=TENANT)
+    with _registered_tenant_scope(registry, TENANT_B):
+        store_b = TenantScopedCAS(root, tenant_id=TENANT_B)
+    with _registered_tenant_scope(registry, TENANT_C):
+        store_c = TenantScopedCAS(root, tenant_id=TENANT_C)
+
+    assert registry.resolve(TENANT).cell_id == shared_cell
+    assert registry.resolve(TENANT_B).cell_id == shared_cell
+    assert registry.resolve(TENANT_C).cell_id == separate_cell
+    assert len({store_a.root, store_b.root, store_c.root}) == 3
+
+    same_bytes = b"identical content in separate tenant roots"
+    private_a = b"tenant A cell one private bytes"
+    with _registered_tenant_scope(registry, TENANT):
+        ref_a_same = store_a.put_bytes(
+            same_bytes,
+            _options("tests.scope.same-content"),
+            return_selected_profile=True,
+        )
+        ref_a_private = store_a.put_bytes(private_a, _options("tests.scope.private-a"))
+        assert store_a.get_bytes(ref_a_private) == private_a
+        assert store_a.verify(ref_a_private).ok
+        store_config = store_a.artifact_store_config()
+        rebound = build_artifact_store(
+            store_config,
+            tenant_id=TENANT,
+            cell_id=shared_cell,
+        )
+        assert rebound.get_bytes(ref_a_private) == private_a
+        assert set(map(str, store_a.iter_artifact_ids())) == {
+            str(ref_a_same.artifact_id),
+            str(ref_a_private.artifact_id),
+        }
+        export_a = store_a.export_subgraph(
+            [ref_a_private.artifact_id], tmp_path / "cell-one-export"
+        )
+        assert export_a.exported_artifacts == 1
+
+    with _registered_tenant_scope(registry, TENANT_B):
+        ref_b_same = store_b.put_bytes(
+            same_bytes,
+            _options("tests.scope.same-content"),
+            return_selected_profile=True,
+        )
+        assert ref_b_same.artifact_id == ref_a_same.artifact_id
+        assert ref_b_same.manifest_profile_sha256 == ref_a_same.manifest_profile_sha256
+        assert store_a.root != store_b.root
+        assert store_b.get_bytes(ref_b_same) == same_bytes
+        assert store_b.iter_artifact_ids() == [ref_b_same.artifact_id]
+        assert store_b.has(ref_a_private) is False
+        with pytest.raises(ArtifactOwnershipError):
+            store_a.get_bytes(ref_a_private)
+        with pytest.raises(ArtifactOwnershipError):
+            store_a.iter_artifact_ids()
+
+    with pytest.raises(ArtifactOwnershipError):
+        store_a.get_bytes(ref_a_private)
+    assert store_a.has(ref_a_private) is False
+    assert store_a.iter_artifact_ids() == []
+
+    registry.register_tenant(
+        TenantSpec(tenant_id=TENANT, name="Tenant A", region=REGION), separate_cell
+    )
+    with _registered_tenant_scope(registry, TENANT):
+        assert store_a.iter_artifact_ids() == []
+        assert store_a.has(ref_a_private) is False
+        with pytest.raises(ArtifactOwnershipError):
+            store_a.get_bytes(ref_a_private)
+
+        ref_a_same_new_cell = store_a.put_bytes(
+            same_bytes,
+            _options("tests.scope.same-content"),
+            return_selected_profile=True,
+        )
+        ref_a_private_new_cell = store_a.put_bytes(
+            b"tenant A cell two private bytes", _options("tests.scope.private-b")
+        )
+        assert ref_a_same_new_cell.artifact_id == ref_a_same.artifact_id
+        assert ref_a_same_new_cell.manifest_profile_sha256 == ref_a_same.manifest_profile_sha256
+        assert store_a.has(ref_a_same_new_cell) is True
+        assert store_a.has(ref_a_same.artifact_id) is False
+        assert store_a.get_bytes(ref_a_same_new_cell) == same_bytes
+        assert store_a.get_bytes(ref_a_private_new_cell) == b"tenant A cell two private bytes"
+
+        source = FileSystemCAS(tmp_path / "external-source")
+        incoming = source.put_bytes(b"cell two imported bytes", _options("tests.scope.import"))
+        archive = source.export_subgraph([incoming.artifact_id], tmp_path / "incoming-export")
+        imported = store_a.import_subgraph(archive.output_path, verify_integrity=True)
+        assert incoming in imported.imported_refs
+        assert store_a.verify(incoming).ok
+        assert store_a.get_bytes(incoming) == b"cell two imported bytes"
+        exported = store_a.export_subgraph([incoming.artifact_id], tmp_path / "cell-two-export")
+        assert exported.exported_artifacts == 1
+        assert set(map(str, store_a.iter_artifact_ids())) == {
+            str(ref_a_private_new_cell.artifact_id),
+            str(incoming.artifact_id),
+        }
+
+    assert store_a.has(incoming) is False
+    assert store_a.iter_artifact_ids() == []
+    with pytest.raises(ArtifactOwnershipError):
+        store_a.get_bytes(incoming)
+
+    with _registered_tenant_scope(registry, TENANT_C):
+        ref_c = store_c.put_bytes(b"tenant C bytes", _options("tests.scope.tenant-c"))
+        assert store_c.get_bytes(ref_c) == b"tenant C bytes"
+        assert store_c.iter_artifact_ids() == [ref_c.artifact_id]
+
+
+def test_tenant_quota_aggregates_storage_across_registered_cells(tmp_path: Path) -> None:
+    registry, _shared_cell, separate_cell = _cell_registry()
+    quota_registry = TenantQuotaRegistry()
+    limits = TenantQuotaLimits(max_storage_bytes=16_000)
+    root = tmp_path / "tenant-cas"
+    with _registered_tenant_scope(registry, TENANT):
+        store_cell_one = TenantScopedCAS(
+            root,
+            tenant_id=TENANT,
+            quota_registry=quota_registry,
+            quota_limits=limits,
+        )
+        store_cell_two = TenantScopedCAS(
+            root,
+            tenant_id=TENANT,
+            quota_registry=quota_registry,
+            quota_limits=limits,
+        )
+    assert store_cell_one.root == store_cell_two.root
+
+    with _registered_tenant_scope(registry, TENANT):
+        first = store_cell_one.put_bytes(b"x" * 12_000, _options("tests.scope.quota.cell-one"))
+    prior_bytes = _materialized_bytes(store_cell_one.root)
+    assert 0 < prior_bytes <= limits.max_storage_bytes
+
+    registry.register_tenant(
+        TenantSpec(tenant_id=TENANT, name="Tenant A", region=REGION), separate_cell
+    )
+    with _registered_tenant_scope(registry, TENANT):
+        with pytest.raises(QuotaExceededError, match="storage_bytes"):
+            store_cell_two.put_bytes(b"y" * 12_000, _options("tests.scope.quota.cell-two"))
+        assert store_cell_two.iter_artifact_ids() == []
+        assert store_cell_two.has(first) is False
+
+    assert _materialized_bytes(store_cell_two.root) == prior_bytes
+
+
+def test_tenant_scoped_cas_requires_complete_owner_before_storage_access(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "tenant-root"
+    with tenant_scope(None, tenant_id=TENANT, cell_id="quota-access-test-cell"):
+        store = TenantScopedCAS(root, tenant_id=TENANT)
+        ref = store.put_bytes(b"scoped payload", _options("tests.scope.required-owner"))
+
+    with clear_tenant_context():
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_tenant_required"):
+            TenantScopedCAS(root, tenant_id=TENANT)
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_tenant_required"):
+            store.get_bytes(ref)
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_tenant_required"):
+            store.iter_artifact_ids()
+
+    with tenant_scope(None, tenant_id=TENANT, cell_id=None):
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_cell_required"):
+            TenantScopedCAS(root, tenant_id=TENANT)
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_cell_required"):
+            store.get_bytes(ref)
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_cell_required"):
+            store.put_bytes(b"must not be stored", _options("tests.scope.partial-owner"))
+
+    with clear_tenant_context():
+        token = set_current_access_scope(
+            AccessScope.for_service(
+                tenant_id=TENANT,
+                cell_id=None,
+                spiffe_id="spiffe://tests/quota-no-cell",
+            )
+        )
+        try:
+            with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_cell_required"):
+                store.get_bytes(ref)
+        finally:
+            reset_current_access_scope(token)
+
+    with tenant_scope(None, tenant_id=TENANT_B, cell_id="quota-access-test-cell"):
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_tenant_mismatch"):
+            store.get_bytes(ref)
+        with pytest.raises(ArtifactOwnershipError, match="tenant_cas_active_tenant_mismatch"):
+            store.has(ref)
+
+    with tenant_scope(None, tenant_id=TENANT, cell_id="quota-access-test-cell"):
+        assert store.get_bytes(ref) == b"scoped payload"
+        assert store.iter_artifact_ids() == [ref.artifact_id]
+        assert store.has(ref.artifact_id) is True
+
+    with clear_tenant_context():
+        token = set_current_access_scope(
+            AccessScope.for_service(
+                tenant_id=TENANT,
+                cell_id="quota-access-test-cell",
+                spiffe_id="spiffe://tests/quota-valid-cell",
+            )
+        )
+        try:
+            assert store.get_bytes(ref) == b"scoped payload"
+        finally:
+            reset_current_access_scope(token)

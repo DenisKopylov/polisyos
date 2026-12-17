@@ -38,7 +38,7 @@ from polisyos.fabric.ingestion.source_rights import (
     SourceUseGrant,
     SourceUseRequest,
 )
-from polisyos.fabric.storage.tenant_cas import tenant_scoped_cas_root
+from polisyos.fabric.storage.tenant_cas import TenantSidecarScope, tenant_scoped_cas_root
 from polisyos.ir.world.ids import doc_source_id
 from polisyos.runtime.quality import chronology_qualification
 from polisyos.runtime.quality import semantic_epoch as epoch
@@ -127,7 +127,8 @@ def test_prepared_source_cut_reopens_exact_candidate_and_refuses_unrecorded_succ
     frontier_root = root / "frontier"
     scoped_frontier = tenant_scoped_cas_root(frontier_root, _TENANT)
     frontier = FileSystemCAS(scoped_frontier)
-    cursors = CursorStore(frontier)
+    frontier_scope = TenantSidecarScope.for_base_root(frontier_root, _TENANT, cell_id=_CELL)
+    cursors = CursorStore(frontier, index_root=frontier_scope.cursor_index_root)
     holder = SourceHolder(issuer_id="source-holder", tenant_id="holder", cell_id="holder-cell")
     recipient = SourceRecipient(tenant_id=_TENANT, cell_id=_CELL, subject="source-reader")
     signer = Ed25519PrivateKey.generate()
@@ -294,7 +295,7 @@ def test_prepared_source_cut_reopens_exact_candidate_and_refuses_unrecorded_succ
             documents=FileSystemCAS(documents.root).for_tenant(_TENANT, _CELL),
             rights_reader=SQLiteSourceRightsReader(rights_path, holder_public_keys=keys),
             frontier_artifacts=fresh_frontier,
-            cursors=CursorStore(fresh_frontier),
+            cursors=CursorStore(fresh_frontier, index_root=frontier_scope.cursor_index_root),
             bindings={registration.owner_source_ref: binding_ref},
         )
         batch = verifier.resolve_prepared_source_cut(

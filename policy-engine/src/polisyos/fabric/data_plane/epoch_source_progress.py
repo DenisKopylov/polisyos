@@ -23,6 +23,7 @@ from polisyos.fabric.ingestion.partition_capture import (
     resolve_partition_capture_access_scope,
 )
 from polisyos.fabric.ingestion.source_progress import load_source_progress_witness
+from polisyos.fabric.storage.tenant_cas import TenantSidecarScope
 
 if TYPE_CHECKING:
     from polisyos.fabric.data_plane.cursor_store import CursorStore
@@ -192,8 +193,10 @@ def _resolve_jsonl_rows(
     return tuple(row_digests), tuple(representation_digests)
 
 
-def _same_cas_root(cursors: CursorStore, store: CoreJSONArtifactStore) -> bool:
-    """Require the selected artifact reader and partition index share a root."""
+def _same_cas_root(
+    cursors: CursorStore, store: CoreJSONArtifactStore, scope: tuple[str | None, str | None]
+) -> bool:
+    """Bind the artifact reader and the exact active cell's index to one tenant root."""
 
     cursor_store_backend = getattr(cursors, "_store", None)
     cursor_index_root = getattr(cursors, "_index_root", None)
@@ -206,7 +209,19 @@ def _same_cas_root(cursors: CursorStore, store: CoreJSONArtifactStore) -> bool:
             return False
         if Path(backend_root).resolve() != Path(store_root).resolve():
             return False
-    if (
+    tenant_id, cell_id = scope
+    if tenant_id is not None:
+        if store_root is None or cursor_index_root is None:
+            return False
+        try:
+            expected = TenantSidecarScope.for_pre_scoped_store_root(
+                Path(store_root), tenant_id, cell_id=cell_id
+            ).cursor_index_root
+        except ValueError:
+            return False
+        if Path(cursor_index_root).absolute() != expected.absolute():
+            return False
+    elif cell_id is not None or (
         store_root is not None
         and cursor_index_root is not None
         and Path(store_root).resolve() != Path(cursor_index_root).resolve()
@@ -332,13 +347,12 @@ def read_source_cut_frontier(
         raise SourceCutFrontierError("partition frontier identity must be nonempty")
     if not _SHA256.fullmatch(expected_scope_sha256):
         raise SourceCutFrontierError("expected source scope digest is invalid")
-    if not _same_cas_root(cursors, store):
-        raise SourceCutFrontierError(
-            "cursor frontier and source evidence must use the same CAS root"
-        )
-
     try:
         active_scope = resolve_partition_capture_access_scope()
+        if not _same_cas_root(cursors, store, active_scope):
+            raise SourceCutFrontierError(
+                "cursor frontier and source evidence must use the same CAS root and cell"
+            )
         head_ref = cursors.find_partition_frontier(plan_id, partition_id)
         if head_ref is None:
             return ()

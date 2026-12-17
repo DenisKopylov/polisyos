@@ -69,7 +69,7 @@ def _ingestion_bundle(base_root: Path):
         requested_roots.append(Path(root))
         return store
 
-    scope = TenantSidecarScope.for_base_root(base_root, _TENANT_A)
+    scope = TenantSidecarScope.for_base_root(base_root, _TENANT_A, cell_id="custody-cell")
     dependencies = resolve_ingestion_dependencies(
         registry=ConnectorRegistry.get_instance(bootstrap=False),
         store_factory=factory,
@@ -104,6 +104,15 @@ def _inline_blocking_call(monkeypatch: pytest.MonkeyPatch, modes_module: Any) ->
     monkeypatch.setattr(modes_module, "run_blocking_async", inline)
 
 
+@pytest.fixture
+def custody_scope():
+    from polisyos.core.security.tenant_context import tenant_scope
+
+    with tenant_scope(None, tenant_id=_TENANT_A, cell_id="custody-cell"):
+        yield
+
+
+@pytest.mark.usefixtures("custody_scope")
 def test_all_mode_paths_forward_the_supplied_dependencies_and_store(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -319,6 +328,7 @@ def test_record_capture_failure_does_not_retry_ordinary_ingestion(
     assert fallback_calls == []
 
 
+@pytest.mark.usefixtures("custody_scope")
 def test_full_orchestrator_uses_one_supplied_store_for_connectors_and_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -402,7 +412,7 @@ def test_streaming_snapshot_uses_owner_tenant_store_for_the_full_artifact_chain(
     # The path carries a different tenant-like segment. The authenticated scope
     # below is authoritative for sidecars, so no identity is inferred from the path.
     cas_root = tmp_path / "policy" / "tenants" / _PATH_TENANT / "cas"
-    scope = TenantSidecarScope.for_base_root(cas_root, tenant_a)
+    scope = TenantSidecarScope.for_base_root(cas_root, tenant_a, cell_id=cell_a)
     source_path = tmp_path / "events.jsonl"
     source_path.write_text(
         '{"_message_id":"r13-snapshot-row-1","value":7}\n',
@@ -412,7 +422,8 @@ def test_streaming_snapshot_uses_owner_tenant_store_for_the_full_artifact_chain(
     base_store = FileSystemCAS(cas_root)
     tenant_store = base_store.for_tenant(tenant_a, cell_a)
     guarded_store = guard_runtime_cas(tenant_store)
-    other_tenant_store = base_store.for_tenant(tenant_b, cell_b)
+    other_cell_store = base_store.for_tenant(tenant_a, cell_b)
+    other_tenant_store = base_store.for_tenant(tenant_b, cell_a)
     writes: list[tuple[str, str | None, Any]] = []
     original_put_json = tenant_store.put_json
 
@@ -478,8 +489,9 @@ def test_streaming_snapshot_uses_owner_tenant_store_for_the_full_artifact_chain(
             assert result.data_snapshot_ref is not None
             assert requested_roots == [cas_root]
             assert factory_results == [guarded_store]
-            assert scope.cursor_index_root == cas_root / "tenants" / tenant_a
             assert scope.cursor_index_root.is_dir()
+            sibling_scope = TenantSidecarScope.for_base_root(cas_root, tenant_a, cell_id=cell_b)
+            assert not (sibling_scope.cursor_index_root / "cursor_index.json").exists()
 
             snapshot_id = result.data_snapshot_ref.artifact_id
             evidence_id = result.evidence_bundle_ref.artifact_id
@@ -514,7 +526,10 @@ def test_streaming_snapshot_uses_owner_tenant_store_for_the_full_artifact_chain(
             # admitted by tenant A's owner before it returns the bytes.
             for _kind, _write_tenant, ref in writes:
                 assert guarded_store.get_bytes(ref.artifact_id)
-                with tenant_scope(None, tenant_id=tenant_b, cell_id=cell_b):
+                with tenant_scope(None, tenant_id=tenant_a, cell_id=cell_b):
+                    with pytest.raises(ArtifactOwnershipError):
+                        other_cell_store.get_bytes(ref.artifact_id)
+                with tenant_scope(None, tenant_id=tenant_b, cell_id=cell_a):
                     with pytest.raises(ArtifactOwnershipError):
                         other_tenant_store.get_bytes(ref.artifact_id)
     finally:
@@ -523,6 +538,7 @@ def test_streaming_snapshot_uses_owner_tenant_store_for_the_full_artifact_chain(
 
 
 @pytest.mark.parametrize("owner_entrypoint", ["orchestrated", "direct_ingestion"])
+@pytest.mark.usefixtures("custody_scope")
 def test_wrong_root_store_is_refused_by_owner_before_fetch_or_persist(
     owner_entrypoint: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -547,7 +563,7 @@ def test_wrong_root_store_is_refused_by_owner_before_fetch_or_persist(
 
     requested_root = tmp_path / "tenant-a" / "cas"
     foreign_root = tmp_path / "tenant-b" / "cas"
-    scope = TenantSidecarScope.for_base_root(requested_root, _TENANT_A)
+    scope = TenantSidecarScope.for_base_root(requested_root, _TENANT_A, cell_id="custody-cell")
     owner_events: list[str] = []
     factory_roots: list[Path] = []
     registry_lookups: list[str] = []

@@ -28,7 +28,7 @@ from polisyos.fabric.ingestion.partition_capture import (
     resolve_partition_capture_scope,
 )
 from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
-from polisyos.fabric.storage.tenant_cas import tenant_scoped_cas_root
+from polisyos.fabric.storage.tenant_cas import TenantSidecarScope, tenant_scoped_cas_root
 from polisyos.ir.connectors import VersionStrategy
 from tests._helpers.source_progress import finite_source_reader, write_source_history
 
@@ -382,8 +382,21 @@ def test_frontier_keeps_historical_capture_actors_without_matching_current_actor
             expected_prior_ref=first_ref,
         )
         store = FileSystemCAS(tenant_scoped_cas_root(cas_root, tenant_id))
+        sidecar_scope = TenantSidecarScope.for_base_root(cas_root, tenant_id, cell_id=cell_id)
+        foreign = TenantSidecarScope.for_base_root(cas_root, tenant_id, cell_id="other-cell")
+        for wrong_root in (foreign.cursor_index_root, store.root):
+            with pytest.raises(SourceCutFrontierError, match="same CAS root and cell"):
+                read_source_cut_frontier(
+                    CursorStore(store, index_root=wrong_root),
+                    store,
+                    plan_id=plan.plan_id,
+                    partition_id="whole",
+                    expected_scope_sha256=resolve_partition_capture_scope(
+                        reader=reader, connection=connection
+                    ),
+                )
         members = read_source_cut_frontier(
-            CursorStore(store),
+            CursorStore(store, index_root=sidecar_scope.cursor_index_root),
             store,
             plan_id=plan.plan_id,
             partition_id="whole",

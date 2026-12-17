@@ -56,26 +56,46 @@ def resolve_ingestion_sidecar_scope(
     tenant_id: str | None = None,
 ) -> TenantSidecarScope:
     """Resolve and validate per-invocation sidecar scope without changing providers."""
-    from polisyos.core.security import get_current_tenant_id_or_none
-
     requested_root = Path(cas_root)
-    active_tenant_id = get_current_tenant_id_or_none()
+    try:
+        active_scope = TenantSidecarScope.from_current_context(requested_root)
+    except ValueError as exc:
+        raise IngestionStoreBindingError(str(exc)) from exc
+
+    if active_scope.tenant_id is not None and active_scope.cell_id is None:
+        raise IngestionStoreBindingError("ingestion_sidecar_cell_required")
+
     if sidecar_scope is not None:
         if requested_root.resolve() != sidecar_scope.base_root.resolve():
             raise IngestionStoreBindingError("ingestion_sidecar_base_root_mismatch")
         if tenant_id is not None and tenant_id != sidecar_scope.tenant_id:
             raise IngestionStoreBindingError("ingestion_sidecar_tenant_mismatch")
-        if active_tenant_id is not None and active_tenant_id != sidecar_scope.tenant_id:
-            raise IngestionStoreBindingError("ingestion_sidecar_tenant_mismatch")
+        if sidecar_scope.tenant_id is not None and active_scope.tenant_id is None:
+            raise IngestionStoreBindingError("ingestion_sidecar_context_required")
+        if active_scope.tenant_id is not None:
+            if active_scope.tenant_id != sidecar_scope.tenant_id:
+                raise IngestionStoreBindingError("ingestion_sidecar_tenant_mismatch")
+            if active_scope.cell_id != sidecar_scope.cell_id:
+                raise IngestionStoreBindingError("ingestion_sidecar_scope_mismatch")
         return sidecar_scope
 
-    if tenant_id is not None:
-        if active_tenant_id is not None and active_tenant_id != tenant_id:
-            raise IngestionStoreBindingError("ingestion_sidecar_tenant_mismatch")
-        store_root = tenant_scoped_cas_root(requested_root, tenant_id)
-        return TenantSidecarScope.for_pre_scoped_store_root(store_root, tenant_id)
+    if tenant_id is None:
+        return active_scope
 
-    return TenantSidecarScope.from_current_context(requested_root)
+    if active_scope.tenant_id is None:
+        raise IngestionStoreBindingError("ingestion_sidecar_context_required")
+    if active_scope.tenant_id != tenant_id:
+        raise IngestionStoreBindingError("ingestion_sidecar_tenant_mismatch")
+    cell_id = active_scope.cell_id
+    try:
+        store_root = tenant_scoped_cas_root(requested_root, tenant_id)
+        return TenantSidecarScope.for_pre_scoped_store_root(
+            store_root,
+            tenant_id,
+            cell_id=cell_id,
+        )
+    except ValueError as exc:
+        raise IngestionStoreBindingError(str(exc)) from exc
 
 
 def resolve_ingestion_store(

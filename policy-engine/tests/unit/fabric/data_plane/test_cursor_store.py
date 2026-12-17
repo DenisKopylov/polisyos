@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import CoreJSONArtifactStore
+from polisyos.core.artifacts import ArtifactOwnershipError, CoreJSONArtifactStore
 from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.contracts.cursor import (
@@ -20,6 +20,7 @@ from polisyos.core.contracts.cursor import (
     StreamLifecycleState,
     WatermarkType,
 )
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.data_plane.cursor_store import (
     AsyncCursorStoreAdapter,
     CursorStore,
@@ -210,70 +211,74 @@ class TestCursorStore:
         tenant_a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         tenant_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
         root = tmp_path / ".polisyos"
-        store_a = TenantScopedCAS(root, tenant_id=tenant_a)
-        store_b = TenantScopedCAS(root, tenant_id=tenant_b)
-
-        first = store_a.put_json(
-            {"value": 7},
-            PutOptions(
-                kind="fabric.profile.first",
-                media_type="application/json",
-                schema=SchemaInfo(name="profile.first", version="1.0"),
-            ),
-            return_selected_profile=True,
-        )
-        second = store_a.put_json(
-            {"value": 7},
-            PutOptions(
-                kind="fabric.profile.second",
-                media_type="application/json",
-                schema=SchemaInfo(name="profile.second", version="1.0"),
-            ),
-            return_selected_profile=True,
-        )
-
-        assert isinstance(store_a, CoreJSONArtifactStore)
-        assert first.artifact_id == second.artifact_id
-        assert first.manifest_profile_sha256 is not None
-        assert second.manifest_profile_sha256 is not None
-        assert first.manifest_profile_sha256 != second.manifest_profile_sha256
-        assert store_a.verify(first).ok
-        assert store_a.verify(second).ok
-        assert store_a.has(first)
-        assert store_a.has(second)
-        assert store_a.get_bytes(first) == store_a.get_bytes(second)
-        assert store_a.get_manifest(first).kind == first.kind
-        assert store_a.get_manifest(second).kind == second.kind
-
-        first_manifest = store_a.get_raw_manifest_bytes(first)
-        second_manifest = store_a.get_raw_manifest_bytes(second)
-        assert first_manifest != second_manifest
-        assert json.loads(first_manifest)["kind"] == first.kind
-        assert json.loads(second_manifest)["kind"] == second.kind
-        assert (
-            store_a.get_raw_manifest_bytes(
-                first.artifact_id,
-                manifest_profile_sha256=first.manifest_profile_sha256,
+        with tenant_scope(None, tenant_id=tenant_a, cell_id="cursor-store-test-cell"):
+            store_a = TenantScopedCAS(root, tenant_id=tenant_a)
+            first = store_a.put_json(
+                {"value": 7},
+                PutOptions(
+                    kind="fabric.profile.first",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="profile.first", version="1.0"),
+                ),
+                return_selected_profile=True,
             )
-            == first_manifest
-        )
+            second = store_a.put_json(
+                {"value": 7},
+                PutOptions(
+                    kind="fabric.profile.second",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="profile.second", version="1.0"),
+                ),
+                return_selected_profile=True,
+            )
 
-        assert not store_b.has(first.artifact_id)
-        assert not store_b.has(first)
-        with pytest.raises(FileNotFoundError):
-            store_b.get_raw_manifest_bytes(first)
-        assert not store_b.verify(first).ok
+            assert isinstance(store_a, CoreJSONArtifactStore)
+            assert first.artifact_id == second.artifact_id
+            assert first.manifest_profile_sha256 is not None
+            assert second.manifest_profile_sha256 is not None
+            assert first.manifest_profile_sha256 != second.manifest_profile_sha256
+            assert store_a.verify(first).ok
+            assert store_a.verify(second).ok
+            assert store_a.has(first)
+            assert store_a.has(second)
+            assert store_a.get_bytes(first) == store_a.get_bytes(second)
+            assert store_a.get_manifest(first).kind == first.kind
+            assert store_a.get_manifest(second).kind == second.kind
 
-        cursor_store = CursorStore(store_a, index_root=tmp_path / "cursor-index")
-        cursor = _make_cursor()
-        cursor_ref = cursor_store.save_cursor(cursor)
-        assert cursor_store.load_cursor(cursor_ref.artifact_id) == cursor
-        other_tenant_cursor_store = CursorStore(
-            store_b,
-            index_root=tmp_path / "other-cursor-index",
-        )
-        with pytest.raises((FileNotFoundError, ValueError)):
-            other_tenant_cursor_store.load_cursor(cursor_ref.artifact_id)
+            first_manifest = store_a.get_raw_manifest_bytes(first)
+            second_manifest = store_a.get_raw_manifest_bytes(second)
+            assert first_manifest != second_manifest
+            assert json.loads(first_manifest)["kind"] == first.kind
+            assert json.loads(second_manifest)["kind"] == second.kind
+            assert (
+                store_a.get_raw_manifest_bytes(
+                    first.artifact_id,
+                    manifest_profile_sha256=first.manifest_profile_sha256,
+                )
+                == first_manifest
+            )
+
+            cursor_store = CursorStore(store_a, index_root=tmp_path / "cursor-index")
+            cursor = _make_cursor()
+            cursor_ref = cursor_store.save_cursor(cursor)
+            assert cursor_ref is not None
+            assert cursor_store.load_cursor(cursor_ref.artifact_id) == cursor
+
+        with tenant_scope(None, tenant_id=tenant_b, cell_id="cursor-store-test-cell"):
+            store_b = TenantScopedCAS(root, tenant_id=tenant_b)
+            assert not store_b.has(first.artifact_id)
+            assert not store_b.has(first)
+            with pytest.raises(ArtifactOwnershipError):
+                store_b.get_raw_manifest_bytes(first)
+            with pytest.raises(ArtifactOwnershipError):
+                store_b.verify(first)
+
+            other_tenant_cursor_store = CursorStore(
+                store_b,
+                index_root=tmp_path / "other-cursor-index",
+            )
+            with pytest.raises(ArtifactOwnershipError):
+                other_tenant_cursor_store.load_cursor(cursor_ref.artifact_id)
 
     def test_save_and_load_cursor(self, tmp_path: Path):
         store = FileSystemCAS(tmp_path / ".polisyos")

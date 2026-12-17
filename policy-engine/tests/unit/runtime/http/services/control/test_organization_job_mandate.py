@@ -72,8 +72,20 @@ def _admission_for(service: Any, job_id: str) -> ControlJobExecutionAdmission:
     )
 
 
+@pytest.mark.parametrize(
+    ("replacement", "expected_reason"),
+    [
+        ("cancelled", "organization_appointment_not_current"),
+        ("pending_deny", "organization_appointment_review_required"),
+        ("verified_deny", "organization_appointment_denied"),
+    ],
+)
 def test_workflow_worker_rechecks_durable_exact_launch_resource(
-    tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+    replacement: str,
+    expected_reason: str,
 ) -> None:
     """A route-bound workflow stays scoped through its durable worker admission."""
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
@@ -147,6 +159,10 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             resource_kind="runtime.run_collection",
             body=second_bytes,
         )
+        first_deny = first_action.model_copy(update={"effect": "deny"})
+        pending_other = second_action.model_copy(
+            update={"permission": RuntimePermission.RUNS_REISSUE, "effect": "deny"}
+        )
         issuer_key = Ed25519PrivateKey.generate()
         verifier_key = Ed25519PrivateKey.generate()
         trust = mandate_trust(
@@ -156,7 +172,7 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             issuer_key=issuer_key.public_key().public_bytes_raw().hex(),
             independent_verifier="independent-workflow-reviewer",
             verifier_key=verifier_key.public_key().public_bytes_raw().hex(),
-            actions=(first_action, second_action),
+            actions=(first_action, first_deny, second_action, pending_other),
         )
         directory = OrganizationAuthorityLedger(
             tmp_path / "organization.sqlite3",
@@ -183,6 +199,7 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             *,
             revision: int = 1,
             cancelled: bool = False,
+            verified: bool = True,
         ) -> None:
             now = datetime.now(UTC)
             source = (
@@ -206,19 +223,23 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
                 expires_at=now + timedelta(hours=1),
                 cancelled=cancelled,
             )
-            order = with_delegation(directory, trust, issuer_key, verifier_key, order)
+            if verified:
+                order = with_delegation(directory, trust, issuer_key, verifier_key, order)
             signed = SignedOrganizationAppointment(
                 appointment=order,
                 issuer_signature=issuer_key.sign(order.signature_payload()).hex(),
                 verification_signature=verifier_key.sign(
                     order.verification_payload(trust.independent_verifier)
-                ).hex(),
+                ).hex()
+                if verified
+                else None,
             )
             record = directory.appointments.record(signed, source_document=source)
-            assert record.outcome == "verified"
+            assert record.outcome == ("verified" if verified else "review_required")
 
         record_appointment("launch-first", first_action)
         record_appointment("launch-second", second_action)
+        record_appointment("review-unrelated", pending_other, verified=False)
         client, cell, _ = _build_secure_client(
             env,
             opa_client=opa,
@@ -278,7 +299,13 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
 
             def withdraw_then_continue(**kwargs: Any) -> None:
                 assert kwargs["job"].job_id == first_job
-                record_appointment("launch-first", first_action, revision=2, cancelled=True)
+                record_appointment(
+                    "launch-first",
+                    first_action if replacement == "cancelled" else first_deny,
+                    revision=2,
+                    cancelled=replacement == "cancelled",
+                    verified=replacement != "pending_deny",
+                )
                 transitions.append(first_job)
                 admitted(**kwargs)
 
@@ -303,7 +330,7 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             assert stopped is not None and stopped.state == "failed"
             assert stopped.progress["state"] == "failed"
             assert stopped.progress["phase"] == "job_admission"
-            assert stopped.progress["failure_code"] == "organization_appointment_not_current"
+            assert stopped.progress["failure_code"] == expected_reason
             assert stopped.error_message == stopped.progress["failure_code"]
             revoked = directory.appointments.decide(
                 tenant_id,
@@ -321,18 +348,21 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
                 resource_kind=second_action.resource_kind,
                 resource_id=second_action.resource_id,
             )
-            assert revoked is not None and revoked.status == "denied"
+            assert revoked is not None and revoked.status == (
+                "review_required" if replacement == "pending_deny" else "denied"
+            )
+            assert revoked.reason == expected_reason
             assert still_allowed is not None and still_allowed.status == "allowed"
             with pytest.raises(ControlJobExecutionAdmissionError) as denied:
                 service._verify_organization_job_actor(_admission_for(service, first_job))
-            assert denied.value.code == "organization_appointment_not_current"
+            assert denied.value.code == expected_reason
             service._verify_organization_job_actor(_admission_for(service, second_job))
 
             replay_after_revocation = client.post(
                 "/api/v1/control/runs", headers=headers, content=first_bytes
             )
             assert replay_after_revocation.status_code == 403, replay_after_revocation.text
-            assert replay_after_revocation.json()["code"] == "organization_appointment_not_current"
+            assert replay_after_revocation.json()["code"] == expected_reason
 
             with (
                 tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id),

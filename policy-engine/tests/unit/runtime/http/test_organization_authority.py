@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Event, Thread
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -328,8 +328,12 @@ def organization_runtime_env(tmp_path: Path, pytestconfig: pytest.Config):
         close_runtime_api_env(env)
 
 
+@pytest.mark.parametrize("revoke_at_commit", [False, True], ids=["lifecycle", "membership-commit"])
 def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
-    organization_runtime_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    organization_runtime_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    revoke_at_commit: bool,
 ) -> None:
     runtime_api_env = organization_runtime_env
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
@@ -909,6 +913,75 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             assert created_event["execution_scope"]["actor_subject"] == first.effective_subject
             assert service._control_store.get_job(job_id).state == "pending"
             service._verify_organization_job_actor(_control_job_admission_for(service, job_id))
+            if revoke_at_commit:
+                store = service._control_store
+                dispatch_one_control_job(
+                    store=store, handler=service._process_control_job, expected_job_id=first_nl
+                )
+                completed = store.get_job(first_nl)
+                assert completed is not None and completed.state == "completed", completed
+                positive = client.get(f"/api/v1/control/jobs/{first_nl}", headers=headers_a)
+                assert positive.status_code == 200 and positive.json()["run_id"], positive.text
+                published = store.get_job_completed_outbox_event(first_nl)
+                assert published is not None
+                complete = store.complete_job
+                sequence = ["first_completed"]
+                ready, resume = Event(), Event()
+
+                def pause_completion(**kwargs: Any) -> None:
+                    assert kwargs["job_id"] == job_id
+                    sequence.append("second_preflight")
+                    ready.set()
+                    assert resume.wait(15)
+                    sequence.append("second_commit_attempt")
+                    complete(**kwargs)
+                    sequence.append("second_completed")
+
+                with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=1) as pool:
+                    patch.setattr(store, "complete_job", pause_completion)
+                    processing = pool.submit(
+                        dispatch_one_control_job,
+                        store=store,
+                        handler=service._process_control_job,
+                        expected_job_id=job_id,
+                    )
+                    try:
+                        assert ready.wait(35), store.get_job(job_id)
+                        withdrawn_member = directory.apply_membership(
+                            _member(
+                                first, feeds[0], revision=2, state="removed", groups=frozenset()
+                            )
+                        )
+                        assert withdrawn_member.state == "removed"
+                        sequence.append("member_removed")
+                    finally:
+                        resume.set()
+                    assert processing.result(timeout=25) == job_id
+                failed = store.get_job(job_id)
+                assert failed is not None and failed.state == "failed", failed
+                assert "organization_membership_inactive" in str(failed.error_message), failed
+                completion_rows = store._fetchall(
+                    "SELECT job_id FROM control_outbox_events WHERE topic = ? AND job_id IN (?, ?)",
+                    ("control.job.completed", first_nl, job_id),
+                )
+                completed_ids = [row[0] for row in completion_rows]
+                assert completed_ids == [first_nl]
+                assert store.get_job_completed_outbox_event(first_nl) == published
+                transitions = store.list_job_state_transitions(job_id)
+                assert transitions == ["pending", "running", "failed"]
+                blocked_status = client.get(status_url, headers=headers_a)
+                blocked_prior = client.get(f"/api/v1/control/jobs/{first_nl}", headers=headers_a)
+                assert blocked_status.status_code == blocked_prior.status_code == 403
+                assert positive.json()["run_id"] not in blocked_prior.text
+                sequence.append("readback_blocked")
+                assert sequence == [
+                    "first_completed",
+                    "second_preflight",
+                    "member_removed",
+                    "second_commit_attempt",
+                    "readback_blocked",
+                ]
+                return
             cancelled_launch, cancelled_source = appointment(
                 first, "appointment-a-launch", launch_allow, revision=3, cancelled=True
             )

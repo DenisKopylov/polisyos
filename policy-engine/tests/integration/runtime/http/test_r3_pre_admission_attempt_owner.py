@@ -384,6 +384,9 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                     f"/api/v1/control/jobs/{binding.control_job_id}", headers=headers
                 )
                 assert orphan_get.status_code == 404, orphan_get.text
+                expected_attempt_status = (
+                    "cancelled" if preenqueue_failure == "cancelled" else "failed"
+                )
                 retry_response = client.post(
                     "/api/v1/control/runs/nl",
                     headers=idempotency_headers,
@@ -391,11 +394,15 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                 )
                 assert retry_response.status_code == 409, retry_response.text
                 retry_payload = retry_response.json()
-                attempt_id = retry_response.headers.get(
-                    "X-Control-Admission-Attempt-ID"
-                ) or retry_payload.get("pre_admission_attempt_id")
+                assert retry_payload["code"] == "control_pre_admission_attempt_unresolved"
+                extensions = retry_payload["extensions"]
+                attempt_id = (
+                    retry_response.headers.get("X-Control-Admission-Attempt-ID")
+                    or extensions["pre_admission_attempt_id"]
+                )
                 assert attempt_id
-                assert retry_payload.get("pre_admission_attempt_id") == attempt_id
+                assert extensions["pre_admission_attempt_id"] == attempt_id
+                assert extensions["pre_admission_attempt_status"] == expected_attempt_status
                 assert len(preflight_calls) == 1
                 assert len(completions) == 1
                 attempt_history_response = client.get(
@@ -420,9 +427,6 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                     "/api/v1/control/admission-attempts/by-idempotency-key"
                 )
                 assert by_key_response.request.url.query == b""
-                expected_attempt_status = (
-                    "cancelled" if preenqueue_failure == "cancelled" else "failed"
-                )
                 assert attempt_history["status"] == expected_attempt_status
                 assert [event["event_type"] for event in attempt_history["history"]] == [
                     "started",

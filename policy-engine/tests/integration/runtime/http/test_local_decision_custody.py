@@ -84,9 +84,6 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
     _install_bound_test_step_up,
 )
 from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
-from tests.unit.scientist.nodes.builtins.decide.test_phase5_decision_packet_preflight import (
-    _passing_judge_verdict,
-)
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -108,7 +105,7 @@ def _produce(
     assignment: LocalDecisionCustodyAssignment,
     signer: Ed25519Signer,
     *,
-    counter: float,
+    tmp_path: Path,
     execution_profile: str = "dev",
     data_snapshot_ref: ArtifactRef | None = None,
 ) -> tuple[WorkflowExecutionResult, ArtifactRef]:
@@ -178,23 +175,53 @@ def _produce(
                     "required_binds": ["run_id"],
                 }
             )
-            judge = _passing_judge_verdict()
-            judge["per_judge"]["structural"]["metrics"] = {"fixture_counter": counter}
-            state = ExperimentState(
-                run_id=assignment.run_id,
-                inputs={
-                    **inputs,
-                    INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
-                    INPUT_TRINITY_BUNDLE_REF: ArtifactRef.model_validate(
-                        trinity.model_dump(mode="json")
-                    ),
-                },
-                params={
-                    "judge_verdict": judge,
-                    "target_context": {"fixture_revision": assignment.revision},
-                },
+            from polisyos.ir.analytics.causal import (
+                DataReadinessReport,
+                persist_data_readiness_report,
             )
-            return WorkflowExecutor(context, registry).execute(workflow, state), signed_ref
+            from tests.unit.foundry.validation.test_phase2_judge_stack import (
+                _phase5_judge_inputs,
+            )
+
+            phase5_tmp = tmp_path / "phase5-inputs" / assignment.run_id
+            phase5_tmp.mkdir(parents=True, exist_ok=True)
+            with pytest.MonkeyPatch.context() as phase5_patch:
+                judge_inputs = _phase5_judge_inputs(
+                    store,
+                    assignment.run_id,
+                    phase5_tmp,
+                    phase5_patch,
+                )
+                readiness = DataReadinessReport.model_validate(
+                    judge_inputs["data_readiness_report"]
+                )
+                assert readiness.can_run_estimation
+                readiness_ref = persist_data_readiness_report(
+                    ensure_ir_artifact_store(store), readiness
+                )
+                judge_inputs["data_readiness_report_ref"] = readiness_ref.model_dump(mode="json")
+                state = ExperimentState(
+                    run_id=assignment.run_id,
+                    inputs={
+                        **inputs,
+                        INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
+                        INPUT_TRINITY_BUNDLE_REF: ArtifactRef.model_validate(
+                            trinity.model_dump(mode="json")
+                        ),
+                        "policy_candidate_ref": ArtifactRef.model_validate(
+                            judge_inputs["candidate_ref"]
+                        ),
+                        "policy_evaluation_ref": ArtifactRef.model_validate(
+                            judge_inputs["evaluation_ref"]
+                        ),
+                    },
+                    params={
+                        "phase5_judge_input_bundle": judge_inputs,
+                        "target_context": {"fixture_revision": assignment.revision},
+                    },
+                )
+                result = WorkflowExecutor(context, registry).execute(workflow, state)
+            return result, signed_ref
     finally:
         reset_current_access_scope(token)
 
@@ -740,7 +767,7 @@ def test_local_decision_history_reopens_verified_revisions(
             load_world_model_record(world_store, old_world)
         ).data_snapshot_ref
     first, first_assignment = _produce(
-        cas_root, initial, signer, counter=1.0, data_snapshot_ref=old_snapshot
+        cas_root, initial, signer, tmp_path=tmp_path, data_snapshot_ref=old_snapshot
     )
     old_ref = _selected_packet(first)
     with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
@@ -901,7 +928,7 @@ def test_local_decision_history_reopens_verified_revisions(
         during_review = _history_get(client, initial.run_id, headers)
         notices_after = control_store.list_outbox_events(state=None, limit=500)
         second, second_assignment = _produce(
-            cas_root, revised, signer, counter=2.0, data_snapshot_ref=corrected_snapshot
+            cas_root, revised, signer, tmp_path=tmp_path, data_snapshot_ref=corrected_snapshot
         )
         stale_predecessor = publish(corrected_world, attempt="stale-predecessor")
         assert (stale_predecessor.status_code, stale_predecessor.json()["code"]) == (
@@ -953,7 +980,7 @@ def test_local_decision_history_reopens_verified_revisions(
         )
 
     other = initial.model_copy(update={"run_id": "R_local_custody_other", "tenant_id": tenant_b})
-    third, _ = _produce(cas_root, other, signer, counter=3.0)
+    third, _ = _produce(cas_root, other, signer, tmp_path=tmp_path)
     other_ref = _selected_packet(third)
     with tenant_scope(None, tenant_id=tenant_b, cell_id=cell.cell_id):
         owner = DecisionValidityService(
@@ -974,7 +1001,7 @@ def test_local_decision_history_reopens_verified_revisions(
             "predecessor_packet_ref": other_ref,
         }
     )
-    fourth, _ = _produce(cas_root, other_revised, signer, counter=4.0)
+    fourth, _ = _produce(cas_root, other_revised, signer, tmp_path=tmp_path)
     other_new_ref = _selected_packet(fourth)
     with tenant_scope(None, tenant_id=tenant_b, cell_id=cell.cell_id):
         assert (
@@ -984,7 +1011,7 @@ def test_local_decision_history_reopens_verified_revisions(
         forced = owner.ensure_evaluation(str(other_ref.artifact_id), force=True)
         assert forced.status is DecisionValidityStatus.WITHDRAWN and forced.review_required
     wrong = revised.model_copy(update={"run_id": "R_local_custody_wrong", "revision": 3})
-    rejected, _ = _produce(cas_root, wrong, signer, counter=5.0)
+    rejected, _ = _produce(cas_root, wrong, signer, tmp_path=tmp_path)
     last = rejected.report.nodes[-1]
     assert last.status == "fail" and "decision_validity_expected_head_not_current" in str(last)
     assert ARTIFACT_DECISION_PACKET_REF not in rejected.state.artifacts_index

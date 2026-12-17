@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from typing import cast
 
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -14,6 +12,9 @@ from polisyos.core.contracts.decision_validity import (
     DecisionValidityEvaluation,
     DecisionValidityStatus,
 )
+from polisyos.fabric.connectors.bindings.registry import BindingProfileRegistry
+from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+from polisyos.fabric.connectors.registry import ConnectorRegistry
 from polisyos.runtime.http.execution_policy import RuntimeExecutionPolicyResolver
 from polisyos.runtime.http.services.control import ControlPlaneService
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
@@ -27,6 +28,7 @@ from polisyos.scientist.evidence.claims import (
 )
 from polisyos.scientist.evidence.claims.audit import _persist_append_only_claim_ledger
 from polisyos.scientist.methods.search.readiness import DecisionReadiness
+from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
 
 
 class _NoOpRetrievalService:
@@ -66,7 +68,12 @@ def _build_control_service(tmp_path) -> ControlPlaneService:
             sqlite_path=str(tmp_path / "control.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=cast("ControlRegistryProviders", SimpleNamespace()),
+        registry_providers=ControlRegistryProviders(
+            connectors=ConnectorRegistry(),
+            source_profiles=SourceProfileRegistry(),
+            binding_profiles=BindingProfileRegistry(),
+            model_profiles=ModelProfileRegistry(),
+        ),
     )
 
 

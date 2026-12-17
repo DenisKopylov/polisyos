@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import CodeType, FrameType, SimpleNamespace
@@ -386,9 +387,7 @@ def test_candidate_experiment_accepts_only_bounded_source_failure_diagnostics() 
     )
 
 
-@pytest.fixture
-def content_image(tmp_path: Path):
-    """Use a whole tiny production image, including an unimported module."""
+def _build_content_image(tmp_path: Path):
     root = tmp_path / "product"
     package = root / "src" / "polisyos"
     package.mkdir(parents=True)
@@ -399,6 +398,12 @@ def content_image(tmp_path: Path):
         root=root, admitted_profile={"profile": "controlled-unit", "device": "cpu"}
     )
     return root, image
+
+
+@pytest.fixture
+def content_image(tmp_path: Path):
+    """Use a whole tiny production image, including an unimported module."""
+    return _build_content_image(tmp_path)
 
 
 def _content_capture(image, *, effective_inputs=None):
@@ -863,6 +868,53 @@ def _graph_capture(image, *, effective_inputs=None):
     return basis.N5ControlledCallCaptureV3(
         effective_inputs={"numerical_input": 0} if effective_inputs is None else effective_inputs,
         production_image=image,
+    )
+
+
+_POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _run_shape_check_zero_interpreter(helper_name: str, tmp_path: Path) -> None:
+    program = "\n".join(
+        (
+            "import importlib",
+            "import os",
+            "from pathlib import Path",
+            "import sys",
+            "if os.environ.get('FOUNDRY_SHAPE_CHECK') != '0':",
+            "    raise SystemExit('shape-check-zero was not selected before import')",
+            "root = Path(sys.argv[1])",
+            "sys.path[:0] = [str(root), str(root / 'src')]",
+            "module = importlib.import_module(sys.argv[2])",
+            "getattr(module, sys.argv[3])(Path(sys.argv[4]))",
+        )
+    )
+    environment = os.environ.copy()
+    for name in tuple(environment):
+        if name.startswith(("PYTHON", "PYTEST_", "COVERAGE_", "COV_CORE_")):
+            environment.pop(name)
+    environment["FOUNDRY_SHAPE_CHECK"] = "0"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            program,
+            str(_POLICY_ENGINE_ROOT),
+            "tests.unit.runtime.quality.test_n5_execution_basis",
+            helper_name,
+            str(tmp_path),
+        ],
+        cwd=_POLICY_ENGINE_ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, (
+        f"isolated {helper_name} failed ({completed.returncode})\n"
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
     )
 
 
@@ -1455,11 +1507,9 @@ def test_v3_owned_container_adapter_does_not_admit_extra_state_subclasses_or_cal
     assert effects == []
 
 
-@pytest.mark.skipif(
-    os.environ.get("FOUNDRY_SHAPE_CHECK") != "0",
-    reason="actual native codec seam requires the explicitly selected shape-check-zero profile",
-)
-def test_v3_real_scm_repeated_numerical_calls_keep_exact_pre_call_state(content_image, tmp_path):
+def _exercise_v3_real_scm_repeated_numerical_calls_keep_exact_pre_call_state(
+    tmp_path: Path,
+):
     from collections import Counter
     from dataclasses import fields, is_dataclass
     from types import GetSetDescriptorType, MemberDescriptorType
@@ -1471,7 +1521,7 @@ def test_v3_real_scm_repeated_numerical_calls_keep_exact_pre_call_state(content_
     from polisyos.ir import read_canonical_immutable_container
     from tests.unit.foundry.methods.catalog.causal.test_ncm_engine import _chain_ncm
 
-    _root, image = content_image
+    _root, image = _build_content_image(tmp_path)
     retained_ncm = _chain_ncm(noise_std=0.0)
     query = NCMQueryData(
         ncm_spec=retained_ncm,
@@ -1628,6 +1678,15 @@ def test_v3_real_scm_repeated_numerical_calls_keep_exact_pre_call_state(content_
         != witness.observed_calls[1].numerical_content_hash
     )
     assert basis.read_n5_execution_content_witness(witness) == witness
+
+
+def test_v3_real_scm_repeated_numerical_calls_keep_exact_pre_call_state(
+    tmp_path: Path,
+) -> None:
+    _run_shape_check_zero_interpreter(
+        "_exercise_v3_real_scm_repeated_numerical_calls_keep_exact_pre_call_state",
+        tmp_path,
+    )
 
 
 def test_foundry_bound_call_snapshot_uses_complete_receiver_and_array_bytes(

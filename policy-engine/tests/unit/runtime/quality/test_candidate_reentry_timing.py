@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +13,7 @@ import pytest
 from tests._helpers.candidate_reentry_timing import _PROFILES, _TimingObserver
 
 _SYNTHETIC_ERROR = RuntimeError("same exception object")
+_POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[4]
 
 
 def _recursive_descend(depth: int) -> int:
@@ -34,12 +38,65 @@ def _nested_wrapper() -> int:
     return nested_target()
 
 
-def _require_free_tool_id() -> None:
+def _require_free_tool_id():
     monitoring = getattr(sys, "monitoring", None)
-    if monitoring is None:
-        pytest.skip("sys.monitoring is unavailable")
-    if monitoring.get_tool(4) is not None or monitoring.get_events(4):
-        pytest.skip("monitoring tool ID 4 is occupied")
+    assert monitoring is not None, "these tests require the Python 3.14 sys.monitoring API"
+    assert monitoring.get_tool(4) is None, "tool ID 4 must be free in the observer check"
+    assert monitoring.get_events(4) == 0, "tool ID 4 must have no global events"
+    return monitoring
+
+
+def _run_isolated_monitoring_case(helper_name: str, tmp_path: Path) -> None:
+    program = "\n".join(
+        (
+            "import importlib",
+            "from pathlib import Path",
+            "import sys",
+            "root = Path(sys.argv[1])",
+            "sys.path[:0] = [str(root), str(root / 'src')]",
+            "module = importlib.import_module(sys.argv[2])",
+            "getattr(module, sys.argv[3])(Path(sys.argv[4]))",
+        )
+    )
+    environment = os.environ.copy()
+    for name in tuple(environment):
+        if name.startswith(("PYTHON", "PYTEST_", "COVERAGE_", "COV_CORE_")):
+            environment.pop(name)
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            program,
+            str(_POLICY_ENGINE_ROOT),
+            "tests.unit.runtime.quality.test_candidate_reentry_timing",
+            helper_name,
+            str(tmp_path),
+        ],
+        cwd=_POLICY_ENGINE_ROOT,
+        env=environment,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, (
+        f"isolated monitoring case {helper_name} failed ({completed.returncode})\n"
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
+
+
+def _run_with_free_tool_id(helper_name: str, tmp_path: Path) -> None:
+    monitoring = getattr(sys, "monitoring", None)
+    assert monitoring is not None, "these tests require the Python 3.14 sys.monitoring API"
+    owner = monitoring.get_tool(4)
+    events = monitoring.get_events(4)
+    if owner is None and events == 0:
+        globals()[helper_name](tmp_path)
+        return
+
+    _run_isolated_monitoring_case(helper_name, tmp_path)
+    assert monitoring.get_tool(4) == owner, "the outer tool ID owner changed during isolation"
 
 
 def test_recursive_timing_stack_counts_without_changing_result(tmp_path) -> None:
@@ -188,7 +245,7 @@ def test_duplicate_code_identity_for_two_labels_is_rejected(tmp_path) -> None:
         _TimingObserver({"first": code, "second": code}, tmp_path / "timing.json")
 
 
-def test_enable_installs_only_selected_local_events_and_cleans_up(tmp_path) -> None:
+def _exercise_enable_installs_only_selected_local_events_and_cleans_up(tmp_path) -> None:
     _require_free_tool_id()
     codes = {
         "synthetic.return": _recursive_descend.__code__,
@@ -224,6 +281,13 @@ def test_enable_installs_only_selected_local_events_and_cleans_up(tmp_path) -> N
     for code in codes.values():
         assert sys.monitoring.get_local_events(4, code) == 0
     assert observer.cleanup_status == "complete"
+
+
+def test_enable_installs_only_selected_local_events_and_cleans_up(tmp_path) -> None:
+    _run_with_free_tool_id(
+        "_exercise_enable_installs_only_selected_local_events_and_cleans_up",
+        tmp_path,
+    )
 
 
 def test_cleanup_continues_after_owned_cleanup_error_and_reports_partial_result(
@@ -319,12 +383,8 @@ def test_cleanup_does_not_touch_tool_id_after_ownership_changes(tmp_path, monkey
     assert not observer._owned
 
 
-def test_occupied_tool_id_is_left_untouched(tmp_path) -> None:
-    monitoring = getattr(sys, "monitoring", None)
-    if monitoring is None:
-        pytest.skip("sys.monitoring is unavailable")
-    if monitoring.get_tool(4) is not None or monitoring.get_events(4):
-        pytest.skip("monitoring tool ID 4 is occupied")
+def _exercise_occupied_tool_id_is_left_untouched(tmp_path) -> None:
+    monitoring = _require_free_tool_id()
 
     owner = "synthetic-owner"
     calls: list[int] = []
@@ -354,3 +414,10 @@ def test_occupied_tool_id_is_left_untouched(tmp_path) -> None:
         monitoring.set_events(4, 0)
         monitoring.register_callback(4, monitoring.events.PY_UNWIND, None)
         monitoring.free_tool_id(4)
+
+
+def test_occupied_tool_id_is_left_untouched(tmp_path) -> None:
+    _run_with_free_tool_id(
+        "_exercise_occupied_tool_id_is_left_untouched",
+        tmp_path,
+    )

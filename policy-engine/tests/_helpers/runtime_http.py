@@ -30,6 +30,7 @@ from polisyos.core.artifacts import (
     AUTHORITY_ENVELOPE_SCHEMA_VERSION,
     artifact_manifest_profile_sha256,
     artifact_ref_identity_key,
+    input_ref_from_artifact_ref,
     profile_bound_ref,
 )
 from polisyos.core.artifacts.manifest import (
@@ -43,6 +44,7 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.components import ComponentId
 from polisyos.core.contracts.control import PromotionCandidate
+from polisyos.core.contracts.fabric import DataSnapshot, EvidenceBundleRef
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.core.trace.record import TraceRecord
@@ -994,10 +996,11 @@ def build_runtime_api_env(
     nl_preflight_cost_events: object | None = None,
     seed_ledger_cost_events: bool = True,
     raise_server_exceptions: bool = True,
+    cell_id: str = "cell-a",
 ):
     tenant_a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     tenant_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-    cell_a = "cell-a"
+    cell_a = cell_id
 
     cas_root = tmp_path / ".polisyos"
     store = FileSystemCAS(cas_root)
@@ -1318,16 +1321,31 @@ def build_runtime_api_env(
         },
         kind="runtime.capability_manifest",
     )
-    data_snapshot_ref = _put_json(
-        store,
-        {
-            "data_ref": actual_data_ref.model_dump(mode="json"),
-            "evidence_ref": evidence_bundle_ref.model_dump(mode="json"),
-            "quality_report_ref": quality_ref.model_dump(mode="json"),
-            "stats": {"metric_count": 1, "metadata_docs_fetched": 18},
-            "notes": ["fixture data snapshot"],
-        },
-        kind="fabric.data_snapshot",
+    data_snapshot = DataSnapshot(
+        data_ref=actual_data_ref,
+        evidence_ref=EvidenceBundleRef.model_validate(
+            evidence_bundle_ref.model_dump(mode="python")
+        ),
+        quality_report_ref=quality_ref,
+        stats={"metric_count": 1, "metadata_docs_fetched": 18},
+        notes=["fixture data snapshot"],
+    )
+    data_snapshot_ref = store.put_json(
+        data_snapshot,
+        PutOptions(
+            kind=DataSnapshot.ARTIFACT_KIND,
+            media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
+                version=DataSnapshot.ARTIFACT_SCHEMA_VERSION,
+            ),
+            inputs=[
+                input_ref_from_artifact_ref(actual_data_ref, role="data_ref"),
+                input_ref_from_artifact_ref(evidence_bundle_ref, role="evidence_ref"),
+                input_ref_from_artifact_ref(quality_ref, role="quality_report_ref"),
+            ],
+        ),
+        return_selected_profile=True,
     )
     input_bindings_ref = _put_json(
         store,
@@ -2258,6 +2276,7 @@ def build_runtime_api_env_with_fixture_catalog(
     include_run_paper_fixtures: bool = False,
     run_paper_binding_factory: _RunPaperBindingFactory | None = None,
     raise_server_exceptions: bool = True,
+    cell_id: str = "cell-a",
 ) -> dict[str, object]:
     """Build a runtime HTTP fixture with a complete isolated catalog owner by default.
 
@@ -2312,6 +2331,7 @@ def build_runtime_api_env_with_fixture_catalog(
             run_paper_binding_factory=run_paper_binding_factory,
             app_kwargs=selected_app_kwargs,
             raise_server_exceptions=raise_server_exceptions,
+            cell_id=cell_id,
         )
     except BaseException:
         if published_fixture is not None:

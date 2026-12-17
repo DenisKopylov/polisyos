@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -629,6 +630,38 @@ def test_run_workflow_endpoint_preserves_observed_durations_and_critical_path(
         include_workflow_spec=False,
     )
     assert report_declared_graph["summary"]["critical_path_duration_ms"] == 24
+
+
+def test_ordinary_evidence_context_survives_unavailable_control_store(
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unrelated Core result never needs the failed-NL recovery reader."""
+    ctx = runtime_api_env["app"].state.runtime_container.runtime_api_context
+    run_id = runtime_api_env["core_run_id"]
+    run = ctx.run_index.get_run(run_id)
+    assert run.details.status == "fail"
+    assert all(row.get("code") != "n4_generation_unavailable" for row in run.manifest_errors)
+    selected = replace(
+        run, details=run.details.model_copy(update={"control_job_id": "offline-job"})
+    )
+    get_run = ctx.run_index.get_run
+
+    def offline_job(job_id: str) -> None:
+        raise OSError("control store temporarily unavailable")
+
+    monkeypatch.setattr(
+        ctx.run_index, "get_run", lambda key: selected if key == run_id else get_run(key)
+    )
+    monkeypatch.setattr(
+        ctx.debug, "_producer_control_job_store", SimpleNamespace(get_job=offline_job)
+    )
+    response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/evidence-context")
+    assert response.status_code == 200, response.text
+    context = response.json()["context"]
+    assert (
+        context["data_snapshot_ref"]["artifact_id"] == runtime_api_env["data_snapshot_artifact_id"]
+    )
+    assert "retained_input_only_after_n4_generation_unavailable" not in context["warnings"]
 
 
 def test_run_evidence_context_endpoint_returns_run_scoped_evidence(runtime_api_env) -> None:

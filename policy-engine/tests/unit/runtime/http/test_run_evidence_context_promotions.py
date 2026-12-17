@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
 from polisyos.core.artifacts import artifact_manifest_profile_sha256
 from polisyos.core.artifacts.manifest import InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+from polisyos.core.security.cell import CellSpec, CellTier
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.ir.model_layer.queries import DataViewRequest
 from polisyos.runtime.http.services.debug import _data_view_request_ref_from_snapshot
@@ -41,10 +47,35 @@ def _promotion_status(body: dict[str, object], promotion_id: str) -> str:
     raise AssertionError(f"promotion candidate {promotion_id!r} not found")
 
 
-def test_run_evidence_context_reflects_live_promotion_decisions(runtime_api_env) -> None:
+@pytest.fixture
+def registered_promotion_env(
+    tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[dict[str, object], CellSpec]]:
+    """Seed the source run and its artifacts under the actual registered cell."""
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
+
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        cell_id=cell.cell_id,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
+    try:
+        yield env, cell
+    finally:
+        close_runtime_api_env(env)
+
+
+def test_run_evidence_context_reflects_live_promotion_decisions(registered_promotion_env) -> None:
+    runtime_api_env, placement = registered_promotion_env
     bearer = _fixture_bearer("live-promotion-decisions")
     client, cell, provider = _build_secure_client(
         runtime_api_env,
+        cell_spec=placement,
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=False,
@@ -87,7 +118,7 @@ def test_run_evidence_context_reflects_live_promotion_decisions(runtime_api_env)
             retrieval._store_promotion_candidate_locked(candidate)
 
         response = client.get(f"/api/v1/runs/{run_id}/evidence-context", headers=headers)
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         assert _promotion_status(response.json(), promotion_id) == "pending"
 
         approve = client.post(
@@ -102,7 +133,7 @@ def test_run_evidence_context_reflects_live_promotion_decisions(runtime_api_env)
         assert approve.json()["status"] == "approved"
 
         response = client.get(f"/api/v1/runs/{run_id}/evidence-context", headers=headers)
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         assert _promotion_status(response.json(), promotion_id) == "approved"
 
         reject = client.post(
@@ -117,7 +148,7 @@ def test_run_evidence_context_reflects_live_promotion_decisions(runtime_api_env)
         assert reject.json()["status"] == "rejected"
 
         response = client.get(f"/api/v1/runs/{run_id}/evidence-context", headers=headers)
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         assert _promotion_status(response.json(), promotion_id) == "rejected"
 
 

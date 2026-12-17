@@ -196,6 +196,10 @@ from polisyos.runtime.http.services.channel_contracts import (
     RunsStreamTimeout,
     validate_runs_channel_data_event,
 )
+from polisyos.runtime.http.services.debug import (
+    RETAINED_NL_GENERATION_UNAVAILABLE_WARNING,
+    _RetainedEvidenceUnavailableError,
+)
 from polisyos.runtime.http.services.human_decision_contracts import (
     HumanDecisionWriteContext,
 )
@@ -229,7 +233,10 @@ from polisyos.runtime.http.services.run_paper_contracts import (
 from polisyos.runtime.http.services.run_paper_projection import (
     RunPaperProjectionService,
 )
-from polisyos.runtime.http.services.source_retirement import prepare_source_delivery
+from polisyos.runtime.http.services.source_retirement import (
+    SourceRetirementService,
+    prepare_source_delivery,
+)
 from polisyos.runtime.http.step_up import (
     StepUpAssertionVerification,
     StepUpClass,
@@ -10871,14 +10878,82 @@ if router is not None:
             tenant_id=run.details.tenant_id,
             kind="runtime.run_evidence_context",
         )
-        evidence_context = _overlay_live_promotion_decisions(
-            ctx.debug.get_run_evidence_context(run),
-            _control_service_from_request(request),
-        )
+        try:
+            retained_failure = ctx.debug.retained_nl_generation_failure(run)
+        except _RetainedEvidenceUnavailableError as exc:
+            raise not_found(
+                "The retained input cannot be bound to this failed run",
+                code="run_retained_evidence_not_established",
+            ) from exc
+
+        source_ref = None if retained_failure is None else retained_failure.source_ref
+        if retained_failure is not None:
+            scope = require_access_scope(request)
+            if (
+                not retained_failure.actor_subject
+                or scope.user_sub != retained_failure.actor_subject
+            ):
+                raise not_found(
+                    "The retained input is not available to this run recipient",
+                    code="run_retained_evidence_not_established",
+                )
+            if source_ref is None:
+                raise not_found(
+                    "This failed run has no single retained source input",
+                    code="run_retained_input_unavailable",
+                )
+            source_retirement = getattr(request.app.state, "source_retirement", None)
+            if type(
+                source_retirement
+            ) is not SourceRetirementService or not source_retirement.covers(scope):
+                raise forbidden(
+                    "The retained source policy is unavailable for this recipient",
+                    code="artifact_source_delivery_refused",
+                )
+            response.headers["Cache-Control"] = "no-store"
+            prepare_source_delivery(
+                request,
+                source_ref,
+                purpose=source_retirement.use_purpose,
+                recheck_recipient=True,
+            )
+            full_context = ctx.debug.get_run_evidence_context(run)
+            if (
+                full_context.data_snapshot_ref is None
+                or artifact_ref_identity_key(full_context.data_snapshot_ref)
+                != artifact_ref_identity_key(source_ref)
+                or source_ref not in full_context.related_artifacts
+            ):
+                raise not_found(
+                    "The retained input is not selected by this run",
+                    code="run_retained_input_unavailable",
+                )
+            evidence_context = RunEvidenceContextView(
+                run_id=run.run_id,
+                source_kind=run.source_kind,
+                data_snapshot_ref=source_ref,
+                related_artifacts=[source_ref],
+                warnings=[RETAINED_NL_GENERATION_UNAVAILABLE_WARNING],
+            )
+        else:
+            evidence_context = _overlay_live_promotion_decisions(
+                ctx.debug.get_run_evidence_context(run),
+                _control_service_from_request(request),
+            )
         record_data_access_audit(
             request,
             resource_id=run_id,
             tenant_id=run.details.tenant_id,
+            outcome=(
+                "retained_input_only_after_n4_generation_unavailable"
+                if retained_failure is not None
+                else "success"
+            ),
+            metadata=(
+                {"source_artifact_id": str(source_ref.artifact_id)}
+                if retained_failure is not None and source_ref is not None
+                else None
+            ),
         )
         add_run_link_relations(response, run_id=run_id)
         return RunEvidenceContextResponse(

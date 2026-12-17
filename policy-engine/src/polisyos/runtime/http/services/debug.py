@@ -31,7 +31,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
 from polisyos.core.artifacts.protocol import RawManifestBytesReader
-from polisyos.core.contracts import ControlJobResponse, SimulationResult
+from polisyos.core.contracts import ControlJobResponse, DataSourceBinding, SimulationResult
 from polisyos.core.contracts.runtime import (
     AgentPipelineAttempt,
     AgentPipelineCostEvent,
@@ -168,6 +168,21 @@ class _ScorecardOwnerSourceReaderUnavailableError(RuntimeError):
     def __init__(self, reader_name: str) -> None:
         self.reader_name = reader_name
         super().__init__(f"control_job_source_reader_unavailable:{reader_name}")
+
+
+RETAINED_NL_GENERATION_UNAVAILABLE_WARNING = "retained_input_only_after_n4_generation_unavailable"
+
+
+class _RetainedEvidenceUnavailableError(RuntimeError):
+    """Signal that a retained-input fallback cannot be bound to its persisted owner."""
+
+
+@dataclass(frozen=True)
+class _RetainedNLGenerationFailure:
+    """Carry the only source reference admitted by a verified failed N4 run."""
+
+    source_ref: ArtifactRef | None
+    actor_subject: str
 
 
 @dataclass(frozen=True)
@@ -1571,6 +1586,184 @@ class DebugService:
         except TypeError, ValueError:
             return None, None, "llm_producer_control_job_owner_not_established"
         return binding, core_run_attempt, None
+
+    def retained_nl_generation_failure(
+        self, run: IndexedRunRecord
+    ) -> _RetainedNLGenerationFailure | None:
+        """Resolve a failed N4 run to its exact persisted source input, when present."""
+        from polisyos.runtime.http.services.adapters.core_run import (
+            load_terminal_core_run_source,
+        )
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionAdmissionError,
+            _control_job_outbox_identity_envelope,
+            _json_values_equal_strict,
+        )
+
+        control_job_id = run.details.control_job_id
+        manifest_failure = any(
+            isinstance(error, dict) and error.get("code") == "n4_generation_unavailable"
+            for error in run.manifest_errors
+        )
+        # Non-N4 runs keep their ordinary evidence reader, including its
+        # existing degraded behavior when the control store is offline.
+        if not manifest_failure and run.details.status != "error":
+            return None
+        store = self._producer_control_job_store
+        if not isinstance(control_job_id, str) or not control_job_id.strip() or store is None:
+            if manifest_failure:
+                raise _RetainedEvidenceUnavailableError(
+                    "retained_n4_generation_owner_not_established"
+                )
+            return None
+
+        try:
+            job = store.get_job(control_job_id)
+            if job is None:
+                if manifest_failure:
+                    raise _RetainedEvidenceUnavailableError(
+                        "retained_n4_generation_owner_not_established"
+                    )
+                return None
+            progress = job.progress if isinstance(job.progress, dict) else {}
+            progress_failure = progress.get("n4_status") == "generation_unavailable"
+            if not manifest_failure and not progress_failure:
+                return None
+            if not manifest_failure or not progress_failure:
+                raise _RetainedEvidenceUnavailableError("retained_n4_generation_terminal_mismatch")
+
+            binding, attempt, note = self._producer_run_binding_and_attempt_for_indexed_run(run)
+            if (
+                binding is None
+                or note is not None
+                or attempt is None
+                or binding.control_job_id != control_job_id
+                or binding.tenant_id != run.details.tenant_id
+                or binding.cell_id != run.details.cell_id
+                or job.job_id != control_job_id
+                or job.kind != "natural_language_run"
+                or job.state != "completed"
+                or job.finished_at is None
+                or job.lease_owner is not None
+                or job.lease_expires_at is not None
+                or run.source_kind != "core_run"
+                or job.progress.get("limitation_code") != "n4_generation_unavailable"
+                or progress.get("state") != "completed"
+                or progress.get("run_id") != job.run_id
+                or progress.get("core_run_id") != run.run_id
+                or type(progress.get("core_run_attempt")) is not int
+                or progress.get("core_run_attempt") != attempt
+            ):
+                raise _RetainedEvidenceUnavailableError(
+                    "retained_n4_generation_owner_not_established"
+                )
+
+            control = self._source_use_control_service
+            if control is None:
+                raise _RetainedEvidenceUnavailableError(
+                    "retained_n4_generation_request_reader_not_established"
+                )
+            try:
+                request_payload = control._load_control_nl_job_payload(job)
+                raw_data_source = request_payload.get("data_source")
+                requested_snapshot = (
+                    None
+                    if raw_data_source is None
+                    else DataSourceBinding.model_validate(raw_data_source).data_snapshot_ref
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                raise _RetainedEvidenceUnavailableError(
+                    "retained_n4_generation_request_not_established"
+                ) from exc
+
+            terminal_event = store.get_job_terminal_source_event_record(control_job_id)
+            completion_outbox = store.get_job_completed_outbox_event(control_job_id)
+            terminal_payload = terminal_event.payload
+            if (
+                terminal_event.job_id != control_job_id
+                or terminal_event.event_type != "job_completed"
+                or terminal_payload.get("state") != "completed"
+                or type(terminal_payload.get("attempt")) is not int
+                or terminal_payload.get("attempt") != job.attempt
+                or completion_outbox is None
+                or completion_outbox.topic != "control.job.completed"
+                or completion_outbox.event_key != f"{control_job_id}:job_completed"
+                or completion_outbox.job_id != control_job_id
+                or completion_outbox.run_id != job.run_id
+                or not _json_values_equal_strict(
+                    completion_outbox.payload,
+                    {
+                        **_control_job_outbox_identity_envelope(job),
+                        **terminal_payload,
+                        "progress": progress,
+                    },
+                )
+            ):
+                raise _RetainedEvidenceUnavailableError("retained_n4_generation_terminal_mismatch")
+
+            terminal = load_terminal_core_run_source(
+                store=self._store,
+                core_runs_root=run.run_dir.parent,
+                run_id=run.run_id,
+            )
+        except _RetainedEvidenceUnavailableError:
+            raise
+        except (
+            ControlJobExecutionAdmissionError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            raise _RetainedEvidenceUnavailableError(
+                "retained_n4_generation_owner_not_established"
+            ) from exc
+
+        manifest = terminal.manifest
+        if (
+            terminal.run_dir.resolve() != run.run_dir.resolve()
+            or terminal.run_id != run.run_id
+            or terminal.tenant_id != run.details.tenant_id
+            or terminal.cell_id != run.details.cell_id
+            or terminal.manifest_ref != run.details.manifest_ref
+            or manifest.control_job_id != control_job_id
+            or manifest.run_id != run.run_id
+            or manifest.tenant_id != run.details.tenant_id
+            or manifest.cell_id != run.details.cell_id
+            or manifest.status != "error"
+            or manifest.errors != [{"code": "n4_generation_unavailable"}]
+            or manifest.outputs
+        ):
+            raise _RetainedEvidenceUnavailableError("retained_n4_generation_core_result_mismatch")
+
+        snapshots = [ref for ref in manifest.inputs if ref.kind == "fabric.data_snapshot"]
+        if len(snapshots) != 1:
+            return _RetainedNLGenerationFailure(source_ref=None, actor_subject=job.submitted_by)
+        (source_ref,) = snapshots
+        if (
+            source_ref.media_type != "application/json"
+            or source_ref.manifest_profile_sha256 is None
+            or source_ref not in run.details.root_input_artifacts
+        ):
+            raise _RetainedEvidenceUnavailableError(
+                "retained_n4_generation_source_binding_not_established"
+            )
+        request_matches_source = False
+        if isinstance(requested_snapshot, ArtifactRef):
+            request_matches_source = artifact_ref_identity_key(
+                requested_snapshot
+            ) == artifact_ref_identity_key(source_ref)
+        elif isinstance(requested_snapshot, str):
+            try:
+                requested_id = ArtifactID.model_validate(requested_snapshot.removeprefix("cas://"))
+            except ValueError:
+                requested_id = None
+            request_matches_source = requested_id == source_ref.artifact_id
+        if not request_matches_source:
+            raise _RetainedEvidenceUnavailableError(
+                "retained_n4_generation_request_source_mismatch"
+            )
+        return _RetainedNLGenerationFailure(source_ref=source_ref, actor_subject=job.submitted_by)
 
     def _scorecard_owner_source_for_indexed_run(
         self,

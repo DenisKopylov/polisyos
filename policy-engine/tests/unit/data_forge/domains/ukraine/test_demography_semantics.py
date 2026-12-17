@@ -228,3 +228,33 @@ def test_measured_zero_weight_does_not_make_scope_partial_or_create_mass() -> No
     assert zero["invalid_weight_count"] == 0
     assert zero["value_disposition"] == "unavailable"
     assert pd.isna(zero["observed_value"])
+
+
+def test_unverified_numeric_region_is_not_a_cross_source_join_key() -> None:
+    from polisyos.data_forge.domains.ukraine.builders.demography import (
+        _build_labor_validation_artifacts,
+    )
+
+    labor = pd.DataFrame(
+        {
+            "period_id": ["2025-02"] * 2,
+            "region_code": ["05", "99"],
+            "employment_flag": [0.75, 1.0],
+            "weight": [1.0, 1.0],
+        }
+    )
+    employment = pd.DataFrame(
+        {
+            "period_id": ["2025-02"] * 2,
+            "region_code": ["05", "99"],
+            "employment_count": [20, 200],
+            "vacancies": [1, 1],
+        }
+    )
+    panel, corrected, report = _build_labor_validation_artifacts(
+        labor=labor, household=pd.DataFrame(), employment_service=employment, macro=pd.DataFrame()
+    )
+    assert report["overlap_rows"] == 1
+    assert panel["region_code"].tolist() == corrected["region_code"].tolist() == ["05"]
+    assert panel.iloc[0]["admin_employment_rate_proxy"] == pytest.approx(1.0)
+    assert len(labor) == len(employment) == 2

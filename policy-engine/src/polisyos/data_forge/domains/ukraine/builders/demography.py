@@ -145,7 +145,10 @@ def _validation_rows(source: pd.DataFrame) -> pd.DataFrame:
     _, _, status, _ = project_ukraine_observation_periods(
         frame["period_id"], time_grain=TimeFrequency.MONTH
     )
-    return frame.loc[frame["region_code"].notna() & status.eq("valid")].copy()
+    # An explicitly recorded but unverified numeric code is not a shared
+    # geographic key. Exclude it before computing comparison denominators.
+    located = frame["region_code"].map(_geography_status).isin({"national", "regional"})
+    return frame.loc[located & status.eq("valid")].copy()
 
 
 def _measurement(frame: pd.DataFrame, column: str) -> pd.Series:

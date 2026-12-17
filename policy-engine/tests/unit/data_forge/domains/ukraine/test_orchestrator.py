@@ -393,15 +393,12 @@ def test_d3_registry_route_preserves_explicit_period_outputs(tmp_path: Path) -> 
         "household_rows": 2,
         "labor_bias_validated": False,
         "labor_rows": 4,
-        "labor_validation_overlap_rows": 2,
+        "labor_validation_overlap_rows": 1,
     }
     # Unaffected logical-content digests were measured from the same fixture at
     # the pre-split execution base. D3 household surfaces are asserted below.
     expected_semantic_sha256 = {
         "corrected_firm_panels.parquet": "ef2964cd876a0660ca411165f33f5c5c14f174a142a5e2f8f58e67b97d3109a9",
-        "labor_bias_validation.json": "abeabf94970543d130eaa952d69b433dd542f1e09ed8583a252b979390431d11",
-        "labor_market_corrected_panel.parquet": "6132b2c3be315159799cf16d58055a37ca04a55e92a8c2b583fcd1114787fa86",
-        "labor_validation_panel.parquet": "eb4e0bed773648d3ed767e7381600e7d7d60285dc5202ed84d85c39e64d8af11",
         "land_cadastre_skipped_source_manifest.json": "ba7a21b5c5dc8eb86c9131670ffde7708cb008ebb856db185afc12604c0828ff",
         "lesson_registry_seed_v1.json": "abac2bf425cedf8f37409f008985c2d3991e7106bb5e906a45d6fb527611189b",
         "logistics_mobility_displacement_skipped_source_manifest.json": "37b086cd3493c6980db977fd700c8c7a35dad26e35ee1facaf31f32a380bd95c",
@@ -412,6 +409,9 @@ def test_d3_registry_route_preserves_explicit_period_outputs(tmp_path: Path) -> 
         "household_candidate_basis.json",
         "household_candidate_panel.parquet",
         "microsim_survey_contract_v1.json",
+        "labor_bias_validation.json",
+        "labor_market_corrected_panel.parquet",
+        "labor_validation_panel.parquet",
     }
     survey = json.loads(Path(outputs["microsim_survey_contract_v1.json"].path).read_bytes())
     assert survey == {
@@ -461,6 +461,65 @@ def test_d3_registry_route_preserves_explicit_period_outputs(tmp_path: Path) -> 
                 path.name
             )
 
+    # The second source code remains an unverified local observation.
+    # Only the registered first region can contribute to labour comparisons.
+    admin = {
+        "region_code": "01",
+        "period_id": "2025-12",
+        "admin_employment_count": 80.0,
+        "vacancies": 10.0,
+        "admin_employment_rate_proxy": 1.0,
+    }
+    validation = pd.read_parquet(outputs["labor_validation_panel.parquet"].path)
+    pd.testing.assert_frame_equal(
+        validation.reset_index(drop=True),
+        pd.DataFrame(
+            [
+                {
+                    **admin,
+                    "micro_participation_rate": 0.85,
+                    "micro_employment_rate": 0.75,
+                    "micro_informal_employment_rate": 0.1,
+                    "micro_sample_weight": 2.0,
+                    "micro_respondent_count": 2,
+                    "household_income_mean": 1000.0,
+                    "household_weight_sum": 1.0,
+                    "macro_labor_signal": 0.82,
+                }
+            ]
+        ),
+        check_like=True,
+        check_dtype=False,
+    )
+    corrected = pd.read_parquet(outputs["labor_market_corrected_panel.parquet"].path)
+    pd.testing.assert_frame_equal(
+        corrected.reset_index(drop=True),
+        pd.DataFrame(
+            [
+                {
+                    **admin,
+                    "region_correction_factor": 0.75,
+                    "corrected_employment_rate": 0.75,
+                    "measurement_bias_flag": True,
+                    "trust_weight": 0.65,
+                }
+            ]
+        ),
+        check_like=True,
+        check_dtype=False,
+    )
+    assert json.loads(Path(outputs["labor_bias_validation.json"].path).read_bytes()) == {
+        "schema_version": "1.0",
+        "family": "labor_market",
+        "bias_validated": False,
+        "promotion_allowed": False,
+        "overlap_rows": 1,
+        "employment_correlation": 0.0,
+        "employment_wmape": pytest.approx(1.0 / 3.0),
+        "macro_correlation": 0.0,
+        "median_correction_factor": 0.75,
+        "rationale": ["labor_proxy_remains_proxy_until_bias_validation_improves"],
+    }
     # The canonical period repair extended this output after the historical
     # parity capture. Check every original aggregate and every new time field,
     # rather than silently replacing its pre-projection digest with a new one.

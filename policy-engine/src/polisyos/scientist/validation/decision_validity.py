@@ -76,8 +76,8 @@ from polisyos.core.security import (
     get_current_access_scope_or_none,
     get_current_cell_id,
     get_current_tenant_id_or_none,
+    hold_action_commit,
 )
-from polisyos.core.security.tenant_context import hold_action_commit
 from polisyos.scientist.orchestration.engine.operational_monitoring import (
     get_operational_monitor,
 )

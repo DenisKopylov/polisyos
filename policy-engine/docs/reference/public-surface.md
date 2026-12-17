@@ -389,7 +389,7 @@ timestamps
 | `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 33 |
 | `polisyos.core.llm.cache_settlement` | `src/polisyos/core/llm/cache_settlement.py` | `eager_exports` | 8 |
 | `polisyos.core.observability` | `src/polisyos/core/observability/__init__.py` | `eager_exports` | 25 |
-| `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
+| `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 116 |
 | `polisyos.core.trace` | `src/polisyos/core/trace/__init__.py` | `eager_exports` | 6 |
 | `polisyos.core.registry` | `src/polisyos/core/registry/__init__.py` | `lazy_facade` | 12 |
 | `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 10 |
@@ -2218,7 +2218,7 @@ with_trace_context
 - Facade: `lazy_facade`
 - Summary: Lazy facade for tenant routing, quota, audit, identity, authz, TEE, and SBOM APIs.
 
-<details><summary>Entrypoint exports (113)</summary>
+<details><summary>Entrypoint exports (116)</summary>
 
 ```text
 C3_CANONICAL_CODECS
@@ -2306,6 +2306,8 @@ TokenValidationError
 UserIdentityClaims
 VulnerabilityRecord
 VulnerabilitySeverity
+action_commit_bound
+bind_action_commit
 build_default_audit_backends_from_env
 build_full_prefix_bundle
 build_retention_package
@@ -2317,6 +2319,7 @@ get_current_cell_id
 get_current_tenant_id
 get_current_tenant_id_or_none
 get_security_settings
+hold_action_commit
 parse_canonical_statement
 raw_content_hash
 require_tenant_context

@@ -614,7 +614,7 @@ def organization_action_summary(
 @contextmanager
 def bind_organization_action(request: Request) -> Iterator[None]:
     """Carry the sealed action to local commits without locking during computation."""
-    from polisyos.core.security.tenant_context import bind_action_commit
+    from polisyos.core.security import bind_action_commit
     from polisyos.runtime.http.services.organization_authority import (
         OrganizationAuthorityDenied,
         OrganizationAuthorityLedger,

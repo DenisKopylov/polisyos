@@ -15701,7 +15701,7 @@ class ControlPlaneStore:
         commit_admission: Callable[[], None] | None = None,
     ) -> Iterator[None]:
         """Admit bound-source effects and publish all SQL rows atomically."""
-        from polisyos.core.security.tenant_context import hold_action_commit
+        from polisyos.core.security import hold_action_commit
 
         existing_sqlite = getattr(self._human_decision_transaction, "sqlite_connection", None)
         existing_postgres = getattr(self._human_decision_transaction, "postgres_cursor", None)

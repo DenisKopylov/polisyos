@@ -30,6 +30,9 @@ routing, identity/authz, delegation, chained audit, TEE, SBOM, SLSA, and quota e
 ## Public API
 
 - routing/tenant: `CellRegistry`, `resolve_routing`, `tenant_scope`
+- Local write transactions use `bind_action_commit` to propagate the owner's check,
+  `action_commit_bound` to identify participating contexts and `hold_action_commit`
+  to revalidate current evidence through publication. The check grants no role on its own.
 - identity/authz: `AccessScope`, `OPAClient`
 - delegation: delegation token helpers in `delegation.py`
 - audit: audit sink/verifier helpers in `audit_sink.py` and `audit_verifier.py`

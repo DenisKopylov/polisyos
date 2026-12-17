@@ -24,6 +24,9 @@ EXPECTED_EXPORTS = {
     "build_security_assurance_report": "polisyos.core.security.quality_gates",
     "parse_canonical_statement": "polisyos.core.security.chronology_anchor",
     "security_gates_from_report": "polisyos.core.security.quality_gates",
+    "action_commit_bound": "polisyos.core.security.tenant_context",
+    "bind_action_commit": "polisyos.core.security.tenant_context",
+    "hold_action_commit": "polisyos.core.security.tenant_context",
     "tenant_scope": "polisyos.core.security.tenant_context",
     "validate_tenant_id": "polisyos.core.security.db_backend",
 }

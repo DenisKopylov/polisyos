@@ -4796,8 +4796,8 @@
         {
           "module": "polisyos.core.security",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 113,
-          "known_export_count": 113,
+          "export_count": 116,
+          "known_export_count": 116,
           "exports": [
             "C3_CANONICAL_CODECS",
             "SECURITY_ASSURANCE_REPORT_REF_KEY",
@@ -4884,6 +4884,8 @@
             "UserIdentityClaims",
             "VulnerabilityRecord",
             "VulnerabilitySeverity",
+            "action_commit_bound",
+            "bind_action_commit",
             "build_default_audit_backends_from_env",
             "build_full_prefix_bundle",
             "build_retention_package",
@@ -4895,6 +4897,7 @@
             "get_current_tenant_id",
             "get_current_tenant_id_or_none",
             "get_security_settings",
+            "hold_action_commit",
             "parse_canonical_statement",
             "raw_content_hash",
             "require_tenant_context",
@@ -4937,8 +4940,8 @@
                 "path": "src/polisyos/core/security/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 21767,
-                "sha256": "597c073f832a76d88aa1564b23cdbc6d92279fddfaae1ffe27c8737d28a70f0f"
+                "bytes": 22218,
+                "sha256": "f430fb6a58a5376c585bbde8b148e73e5ce244a42882a5c2a748f453be06480d"
               },
               {
                 "path": "src/polisyos/core/security",

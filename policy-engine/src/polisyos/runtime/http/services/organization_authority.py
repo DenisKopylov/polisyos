@@ -16,8 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from polisyos.core.canon import to_canonical_bytes
-from polisyos.core.security import PolicyOSRole
-from polisyos.core.security.tenant_context import action_commit_bound, hold_action_commit
+from polisyos.core.security import PolicyOSRole, action_commit_bound, hold_action_commit
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

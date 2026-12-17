@@ -55,7 +55,7 @@ _HOLDER_KIND = "fabric.holder_compute_receipt"
 _COMPARISON_KIND = "fabric.holder_jurisdiction_comparison"
 _OVERLAP_REFUSAL = "holder_compute_overlap_with_prior_release"
 _SINGLE_UNIT_DISCLOSURE_REFUSAL = "holder_compute_single_participant_disclosure"
-_MEMBERSHIP_RULE = "holder_protected_unit_membership.v1"
+_MEMBERSHIP_RULE = "holder_protected_unit_membership.v2"
 _MEMBERSHIP_POLICY = "protected_unit_membership.v1"
 _SINGLE_SNAPSHOT_POLICY = "single_snapshot_disjoint_inclusive_windows+protected_unit_membership.v1"
 _COMPARISON_EFFECTS: tuple[SourceEffect, ...] = ("compute", "derive", "release")
@@ -88,9 +88,11 @@ def _query_sha256(query: HolderComputeQuery) -> str:
     return f"sha256:{sha256(to_canonical_bytes(query.model_dump(mode='json'))).hexdigest()}"
 
 
-def _unit_set_sha256(query_digest: str, units: set[str]) -> str:
+def _membership_payload(query_digest: str, units: set[str]) -> bytes:
     """Bind one release to its exact holder-local protected unit set."""
-    return sha256(to_canonical_bytes([query_digest, *sorted(units)])).hexdigest()
+    return b"polisyos.fabric.holder-membership.v1\0" + to_canonical_bytes(
+        [query_digest, *sorted(units)]
+    )
 
 
 class HolderMetricDefinition(_HolderContract):
@@ -338,7 +340,7 @@ class HolderComputeService:
             "CREATE TABLE IF NOT EXISTS holder_disclosure_audit ("
             "grant_id TEXT NOT NULL, request_key TEXT NOT NULL, query_sha256 TEXT NOT NULL, "
             "decision TEXT NOT NULL CHECK(decision IN ('admitted', 'suppressed', 'refused')), "
-            "reason TEXT NOT NULL, unit_set_sha256 TEXT, PRIMARY KEY(grant_id, request_key))"
+            "reason TEXT NOT NULL, unit_set_signature TEXT, PRIMARY KEY(grant_id, request_key))"
         )
 
     def _require_profile(self, query: HolderComputeQuery, head: SourceRightsHead) -> None:
@@ -433,14 +435,16 @@ class HolderComputeService:
         def record(decision: str, reason: str, units: set[str] | None = None) -> None:
             db.execute(
                 "INSERT INTO holder_disclosure_audit "
-                "(grant_id, request_key, query_sha256, decision, reason, unit_set_sha256) "
+                "(grant_id, request_key, query_sha256, decision, reason, unit_set_signature) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     *key,
                     query_sha256,
                     decision,
                     reason,
-                    _unit_set_sha256(query_sha256, units) if units is not None else None,
+                    self._key.sign(_membership_payload(query_sha256, units)).hex()
+                    if units is not None
+                    else None,
                 ),
             )
 
@@ -479,7 +483,8 @@ class HolderComputeService:
         # Changing one participant while preserving a row count changes this partition.
         membership: dict[str, set[tuple[str, str]]] = {}
         for grant_id, request_key, receipt, digest, decision, expected in db.execute(
-            "SELECT q.grant_id,q.request_key,q.receipt,a.query_sha256,a.decision,a.unit_set_sha256 "
+            "SELECT q.grant_id,q.request_key,q.receipt,"
+            "a.query_sha256,a.decision,a.unit_set_signature "
             "FROM holder_queries q LEFT JOIN holder_disclosure_audit a "
             "USING(grant_id, request_key) "
             "WHERE q.receipt IS NOT NULL"
@@ -487,11 +492,26 @@ class HolderComputeService:
             signed = SignedHolderComputeReceipt.model_validate_json(receipt)
             selected_key = (grant_id, request_key)
             members = prior_selections.pop(selected_key, set())
+            try:
+                public_key = self._key.public_key()
+                public_key.verify(
+                    bytes.fromhex(signed.signature), signed.receipt.signature_payload()
+                )
+                if members:
+                    public_key.verify(bytes.fromhex(expected), _membership_payload(digest, members))
+            except (InvalidSignature, ValueError, TypeError):
+                reason = "holder_compute_disclosure_history_unknown"
+                record("refused", reason)
+                return reason
+            previous = signed.receipt.query
             if (
-                digest != signed.receipt.disclosure_query_sha256
+                signed.receipt.schema_version != "2.0"
+                or signed.receipt.holder != self._holder
+                or (previous.use.grant_id, previous.idempotency_key) != selected_key
+                or digest != signed.receipt.disclosure_query_sha256
                 or decision != signed.receipt.disclosure_decision
                 or len(members) != (signed.receipt.result.row_count or 0)
-                or expected != (_unit_set_sha256(digest, members) if members else None)
+                or (not members and expected is not None)
             ):
                 reason = "holder_compute_disclosure_history_unknown"
                 record("refused", reason)

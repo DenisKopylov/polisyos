@@ -1461,7 +1461,7 @@ def test_holder_disclosure_membership_refuses_single_person_group_intersection(
         "query_sha256",
         "decision",
         "reason",
-        "unit_set_sha256",
+        "unit_set_signature",
     }
     assert member_digests and all(len(value) == 64 for value in member_digests)
     database_bytes = fixture["state_path"].read_bytes()
@@ -1503,7 +1503,10 @@ def test_holder_disclosure_membership_refuses_singleton_created_by_three_queries
     assert all(row[1].startswith("sha256:") for row in rows)
 
 
-def test_holder_reconciles_the_full_prior_selection_before_another_release(tmp_path: Path) -> None:
+@pytest.mark.parametrize("change", ["member", "member-and-audit", "receipt"])
+def test_holder_reconciles_the_full_prior_selection_before_another_release(
+    tmp_path: Path, change: str
+) -> None:
     """A replacement at fixed cardinality must not silently change the audience history."""
     fixture = _synthetic_membership_fixture(
         tmp_path,
@@ -1515,11 +1518,25 @@ def test_holder_reconciles_the_full_prior_selection_before_another_release(tmp_p
     first = fixture["execute"](fixture["open_service"](), "first")
     assert first.receipt.result.row_count == 3
     with closing(sqlite3.connect(fixture["state_path"])) as db, db:
-        updates = db.execute(
-            "UPDATE holder_disclosed_units SET unit_digest=? WHERE rowid="
-            "(SELECT MIN(rowid) FROM holder_disclosed_units)",
-            ("f" * 64,),
-        )
+        if change == "receipt":
+            changed = first.model_copy(update={"signature": "0" * 128})
+            updates = db.execute(
+                "UPDATE holder_queries SET receipt=?", (changed.model_dump_json().encode(),)
+            )
+        else:
+            updates = db.execute(
+                "UPDATE holder_disclosed_units SET unit_digest=? WHERE rowid="
+                "(SELECT MIN(rowid) FROM holder_disclosed_units)",
+                ("f" * 64,),
+            )
+            if change == "member-and-audit":
+                current = sorted(
+                    row[0] for row in db.execute("SELECT unit_digest FROM holder_disclosed_units")
+                )
+                unverified = sha256(
+                    to_canonical_bytes([first.receipt.disclosure_query_sha256, *current])
+                ).hexdigest()
+                db.execute("UPDATE holder_disclosure_audit SET unit_set_signature=?", (unverified,))
         assert updates.rowcount == 1
         assert db.execute("SELECT COUNT(*) FROM holder_disclosed_units").fetchone() == (3,)
     with pytest.raises(SourceAccessRefusal, match="holder_compute_disclosure_history_unknown"):

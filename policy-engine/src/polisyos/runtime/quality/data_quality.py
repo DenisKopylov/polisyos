@@ -1175,7 +1175,8 @@ def _issue_affects_claim(
     claim: Mapping[str, Any],
     refs: list[str],
 ) -> bool:
-    issue_role = _text(issue.get("bundle_role")).casefold()
+    # Missing scope stays conservative; it is not evidence that an issue is irrelevant.
+    issue_role = (_text(issue.get("bundle_role")) or "").casefold()
     claim_roles = _claim_bundle_roles(claim)
     if issue_role and claim_roles and issue_role not in claim_roles:
         return False

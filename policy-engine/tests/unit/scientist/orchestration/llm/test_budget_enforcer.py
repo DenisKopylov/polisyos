@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,6 +15,59 @@ from polisyos.scientist.orchestration.engine.budget import (
     BudgetState,
 )
 from polisyos.scientist.orchestration.llm.budget_enforcer import LLMBudgetEnforcer
+
+_SYNTHETIC_PROMPT_TOKENS = 32
+_START_TIMEOUT_SECONDS = 5.0
+
+
+@pytest.fixture(autouse=True)
+def _use_synthetic_prompt_token_estimate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep budget tests offline; tokenization is covered by its own suite."""
+
+    def estimate_request_tokens(**_kwargs: object) -> int:
+        return _SYNTHETIC_PROMPT_TOKENS
+
+    monkeypatch.setattr(
+        "polisyos.scientist.orchestration.llm.token_estimator.estimate_request_tokens",
+        estimate_request_tokens,
+    )
+
+
+async def _wait_for_started_or_task_failure(
+    started: asyncio.Event,
+    task: asyncio.Task[Any],
+) -> None:
+    """Wait for client entry or propagate a preflight task failure."""
+    start_waiter = asyncio.create_task(started.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {task, start_waiter},
+            timeout=_START_TIMEOUT_SECONDS,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if task in done:
+            await task
+            if not started.is_set():
+                raise AssertionError("generation completed before the client start signal")
+            return
+        if start_waiter in done:
+            await start_waiter
+            return
+        raise TimeoutError("client start signal was not observed before the deadline")
+    finally:
+        if not start_waiter.done():
+            start_waiter.cancel()
+        await asyncio.gather(start_waiter, return_exceptions=True)
+
+
+async def _cancel_and_wait(*tasks: asyncio.Task[Any] | None) -> None:
+    """Cancel and drain unfinished test tasks during failure cleanup."""
+    active = [task for task in tasks if task is not None]
+    for task in active:
+        if not task.done():
+            task.cancel()
+    if active:
+        await asyncio.gather(*active, return_exceptions=True)
 
 
 def _make_response_mock(prompt_tokens: int = 100, completion_tokens: int = 50):
@@ -367,15 +421,25 @@ class TestLLMBudgetEnforcer:
             return_value=1.0,
         ):
             first_task = asyncio.create_task(enforcer.generate(system="sys", user="one"))
-            await started.wait()
-            second_task = asyncio.create_task(enforcer.generate(system="sys", user="two"))
-            await asyncio.sleep(0)
-            release.set()
-            first_result, second_result = await asyncio.gather(
-                first_task,
-                second_task,
-                return_exceptions=True,
-            )
+            second_task: asyncio.Task[Any] | None = None
+            try:
+                await _wait_for_started_or_task_failure(started, first_task)
+                second_task = asyncio.create_task(enforcer.generate(system="sys", user="two"))
+                done, _ = await asyncio.wait(
+                    {second_task},
+                    timeout=_START_TIMEOUT_SECONDS,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if second_task not in done:
+                    raise TimeoutError("concurrent budget check did not finish before the deadline")
+                release.set()
+                first_result, second_result = await asyncio.gather(
+                    first_task,
+                    second_task,
+                    return_exceptions=True,
+                )
+            finally:
+                await _cancel_and_wait(first_task, second_task)
 
         assert first_result is response
         assert isinstance(second_result, BudgetExhaustedError)
@@ -441,10 +505,13 @@ class TestLLMBudgetEnforcer:
             return_value=0.4,
         ):
             task = asyncio.create_task(enforcer.generate(system="sys", user="hello"))
-            await started.wait()
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            try:
+                await _wait_for_started_or_task_failure(started, task)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            finally:
+                await _cancel_and_wait(task)
 
         assert budget_state.spent.get("run", Decimal(0)) == Decimal(0)
         assert budget_state.reserved.get("run", Decimal(0)) == Decimal(0)

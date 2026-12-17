@@ -227,6 +227,52 @@ def test_build_production_data_quality_report_names_refs_counts_and_diagnostics(
     ]
 
 
+def test_unresolved_need_without_bundle_role_keeps_claim_scope_conservative(
+    tmp_path: Path,
+) -> None:
+    root, evidence_context = _production_root(tmp_path)
+
+    report = build_production_data_quality_report(
+        production_data_root=root,
+        evidence_context=evidence_context,
+        materialization_refs=_materialization_refs(),
+        data_needs=[
+            {
+                "metric": "msme_survival_rate",
+                "geography": "UA",
+                "unit": "rate",
+                "population": "wartime_msme",
+            },
+            {"metric": "unresolved_metric", "geography": "UA"},
+        ],
+        claims=[
+            {"claim_id": "affected", "major": True, "data_refs": ["unresolved_metric"]},
+            {"claim_id": "unrelated", "major": True, "data_refs": ["msme_survival_rate"]},
+            {"claim_id": "unknown_scope", "major": True},
+        ],
+        now=datetime(2026, 5, 13, tzinfo=UTC),
+    )
+
+    unresolved_issue = next(
+        issue
+        for issue in report["issues"]
+        if issue["code"] == "production_data_need_bundle_unresolved"
+    )
+    assert "bundle_role" not in unresolved_issue
+    assert unresolved_issue["metric_ids"] == ["unresolved_metric"]
+    claims = {claim["claim_id"]: claim for claim in report["claim_diagnostics"]}
+    assert claims["affected"]["status"] == "fail"
+    assert claims["unrelated"]["status"] == "pass"
+    assert claims["unknown_scope"]["status"] == "fail"
+    assert all(
+        any(
+            diagnostic["code"] == "production_data_need_bundle_unresolved"
+            for diagnostic in claims[claim_id]["diagnostics"]
+        )
+        for claim_id in ("affected", "unknown_scope")
+    )
+
+
 def test_checksum_mismatch_blocks_only_changed_bundle_bytes(tmp_path: Path) -> None:
     root, evidence_context = _production_root(tmp_path)
     dataset_dir = root / "datasets" / "msme_panel_v1"

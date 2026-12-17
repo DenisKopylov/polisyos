@@ -1,5 +1,5 @@
 """
-Tests for Foundry structured logging (_logging.py).
+Tests for Foundry structured logging (_internal/logging.py).
 
 Verifies:
 - get_foundry_logger() returns a FoundryLogger-compatible object
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 
-from polisyos.foundry.methods._logging import (
+from polisyos.foundry.methods._internal.logging import (
     FoundryLogger,
     _infer_n_obs,
     _StdlibLoggerShim,

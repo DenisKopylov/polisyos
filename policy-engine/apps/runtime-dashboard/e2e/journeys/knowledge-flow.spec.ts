@@ -73,6 +73,7 @@ test.describe("runtime-dashboard knowledge flow", () => {
         },
       ],
       total: 1,
+      search_status: "executed",
       search_mode: "vector",
       vector_refusal_code: null,
       legal_relation_refusal: {

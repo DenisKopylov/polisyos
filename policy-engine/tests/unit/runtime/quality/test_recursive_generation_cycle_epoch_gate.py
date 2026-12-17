@@ -564,6 +564,97 @@ def _module_name(repo_root: Path, source_path: Path) -> str:
     return ".".join(parts)
 
 
+def _recursive_attribute_aliases(
+    assignments: list[tuple[str, ast.expr]],
+) -> tuple[set[tuple[str, int]], tuple[frozenset[str], ...]]:
+    """Find recursive attribute aliases and names whose bindings depend on them."""
+
+    dependencies: dict[str, set[str]] = {}
+    dependents: dict[str, set[str]] = {}
+    attribute_edges: list[tuple[str, str, int]] = []
+    for local_name, expression in assignments:
+        root: ast.expr = expression
+        has_attribute = False
+        while isinstance(root, ast.Attribute):
+            has_attribute = True
+            root = root.value
+        if not isinstance(root, ast.Name):
+            continue
+        source_name = root.id
+        dependencies.setdefault(local_name, set()).add(source_name)
+        dependencies.setdefault(source_name, set())
+        dependents.setdefault(source_name, set()).add(local_name)
+        if has_attribute:
+            attribute_edges.append((local_name, source_name, id(expression)))
+
+    finish_order: list[str] = []
+    visited: set[str] = set()
+    for start in sorted(dependencies):
+        if start in visited:
+            continue
+        visited.add(start)
+        stack: list[tuple[str, tuple[str, ...], int]] = [
+            (start, tuple(sorted(dependencies[start])), 0)
+        ]
+        while stack:
+            name, neighbors, index = stack[-1]
+            if index == len(neighbors):
+                finish_order.append(name)
+                stack.pop()
+                continue
+            neighbor = neighbors[index]
+            stack[-1] = (name, neighbors, index + 1)
+            if neighbor not in visited:
+                visited.add(neighbor)
+                stack.append((neighbor, tuple(sorted(dependencies[neighbor])), 0))
+
+    components: list[frozenset[str]] = []
+    component_for: dict[str, int] = {}
+    visited.clear()
+    for start in reversed(finish_order):
+        if start in visited:
+            continue
+        names: set[str] = set()
+        pending = [start]
+        visited.add(start)
+        while pending:
+            name = pending.pop()
+            names.add(name)
+            for dependent in dependents.get(name, ()):
+                if dependent not in visited:
+                    visited.add(dependent)
+                    pending.append(dependent)
+        component_index = len(components)
+        component = frozenset(names)
+        components.append(component)
+        for name in component:
+            component_for[name] = component_index
+
+    recursive_edges: set[tuple[str, int]] = set()
+    recursive_components: set[int] = set()
+    for local_name, source_name, expression_id in attribute_edges:
+        component_index = component_for[local_name]
+        component = components[component_index]
+        if component_for[source_name] == component_index and (
+            local_name == source_name or len(component) > 1
+        ):
+            recursive_edges.add((local_name, expression_id))
+            recursive_components.add(component_index)
+
+    affected_groups: list[frozenset[str]] = []
+    for component_index in sorted(recursive_components):
+        affected = set(components[component_index])
+        pending = list(affected)
+        while pending:
+            source_name = pending.pop()
+            for dependent in dependents.get(source_name, ()):
+                if dependent not in affected:
+                    affected.add(dependent)
+                    pending.append(dependent)
+        affected_groups.append(frozenset(affected))
+    return recursive_edges, tuple(affected_groups)
+
+
 def _attribute_name(
     node: ast.expr,
     bindings: dict[str, set[str]],
@@ -683,6 +774,8 @@ def _scan_python_tree(
         ):
             mapping_assignments.setdefault(node.target.id, []).append(node.value)
 
+    recursive_attribute_edges, recursive_alias_groups = _recursive_attribute_aliases(assignments)
+
     def _literal_mapping_keys(
         expression: ast.expr,
         *,
@@ -739,15 +832,31 @@ def _scan_python_tree(
             return {f"builtins.{expression.id}"}
         return resolved
 
-    for _ in range(len(assignments) + 1):
+    # A cyclic attribute assignment can grow a dotted path forever. Only
+    # prefixes of a queried target can ever resolve to it by adding attributes.
+    # Keep those prefixes, including the target itself, even on a back edge.
+    queried = _CONSTRUCTOR_TARGETS | {_PROMOTION_PORT_TARGET}
+    prefixes = set(queried) | {f"builtins.{name}" for name in builtin_names}
+    for target in tuple(prefixes):
+        while "." in target:
+            target = target.rsplit(".", 1)[0]
+            prefixes.add(target)
+    while True:
         changed = False
         for local_name, expression in assignments:
             resolved = _resolved_names(expression)
+            if (local_name, id(expression)) in recursive_attribute_edges:
+                resolved.intersection_update(prefixes)
             if resolved and not resolved.issubset(bindings.setdefault(local_name, set())):
                 bindings[local_name].update(resolved)
                 changed = True
         if not changed:
             break
+
+    ambiguous_alias_names: set[str] = set()
+    for aliases in recursive_alias_groups:
+        if any(bindings.get(name, set()) & queried for name in aliases):
+            ambiguous_alias_names.update(aliases)
 
     controller_targets = frozenset(
         target
@@ -991,6 +1100,21 @@ def _scan_python_tree(
                 ),
             )
             resolved = _attribute_name(node.func, bindings, active_shadows)
+            recursive_aliases = sorted(
+                {
+                    item.id
+                    for item in ast.walk(node.func)
+                    if isinstance(item, ast.Name) and item.id in ambiguous_alias_names
+                }
+            )
+            if recursive_aliases:
+                ambiguous.append(
+                    _node_diagnostic(
+                        source_path,
+                        node,
+                        "recursive_attribute_alias_cycle:" + ",".join(recursive_aliases),
+                    )
+                )
             matched = resolved & _CONSTRUCTOR_TARGETS
             if matched:
                 if len(matched) != 1:
@@ -2791,6 +2915,81 @@ def build():
     assert constructors[0].line == 8
     assert constructors[0].column == 12
     assert constructors[0].has_unresolved_keyword_expansion
+
+
+def test_self_recursive_attribute_alias_keeps_concrete_target_and_marks_ambiguity() -> None:
+    source = """from polisyos.runtime.quality.generation_cycle import GenerationCycleController as raw
+raw = raw.__func__
+def build():
+    return raw(repo_root=root)
+"""
+    constructors, promotion_calls, ambiguous = _scan_python_source(
+        source=source,
+        module="synthetic.self_recursive_attribute_alias",
+        source_path="generated/self_recursive_attribute_alias.py",
+    )
+
+    assert promotion_calls == ()
+    assert len(constructors) == 1
+    assert constructors[0].target == (
+        "polisyos.runtime.quality.generation_cycle.GenerationCycleController"
+    )
+    assert len(ambiguous) == 1
+    assert "recursive_attribute_alias_cycle:raw" in ambiguous[0]
+    assert ambiguous[0].startswith("generated/self_recursive_attribute_alias.py:4:")
+
+
+def test_indirect_attribute_alias_cycle_keeps_seed_and_marks_unresolved_use() -> None:
+    source = """from polisyos.runtime.quality.generation_cycle import GenerationCycleController as owner
+from polisyos.runtime.quality.generation_cycle import GenerationCycleController as stable
+raw = owner.__func__
+owner = raw
+def build():
+    return raw(repo_root=root), owner(repo_root=root), stable(repo_root=root)
+"""
+    constructors, promotion_calls, ambiguous = _scan_python_source(
+        source=source,
+        module="synthetic.indirect_attribute_alias_cycle",
+        source_path="generated/indirect_attribute_alias_cycle.py",
+    )
+
+    assert promotion_calls == ()
+    assert len(constructors) == 2
+    assert all(
+        row.target == "polisyos.runtime.quality.generation_cycle.GenerationCycleController"
+        for row in constructors
+    )
+    assert len(ambiguous) == 2
+    assert all("recursive_attribute_alias_cycle:" in row for row in ambiguous)
+    assert any("recursive_attribute_alias_cycle:raw" in row for row in ambiguous)
+    assert any("recursive_attribute_alias_cycle:owner" in row for row in ambiguous)
+
+
+def test_cyclic_module_paths_preserve_constructor_port_and_unresolved_getattr() -> None:
+    source = """import polisyos.runtime.quality.generation_cycle as mod
+alias = mod
+mod = alias.GenerationCycleController
+port = port._promotion_port
+def build():
+    mod(repo_root=root)
+    port()
+    return callable(getattr(mod, "required", None))
+"""
+    probes: list[_StructuralCapabilityProbe] = []
+    constructors, ports, ambiguous = _scan_python_source(
+        source=source,
+        module="synthetic.cyclic_module",
+        source_path="generated/cyclic_module.py",
+        structural_probes=probes,
+    )
+    assert [(row.line, row.target) for row in constructors] == [
+        (6, "polisyos.runtime.quality.generation_cycle.GenerationCycleController")
+    ]
+    assert [(row.line, row.target) for row in ports] == [(7, "self._promotion_port")]
+    assert not probes
+    assert any("recursive_attribute_alias_cycle:mod" in row for row in ambiguous)
+    assert any("recursive_attribute_alias_cycle:port" in row for row in ambiguous)
+    assert any("dynamic_target_resolution:" in row for row in ambiguous)
 
 
 def test_same_size_source_change_updates_structural_probe_and_tree_result() -> None:

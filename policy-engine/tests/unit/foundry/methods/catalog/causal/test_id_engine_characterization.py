@@ -11,14 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from polisyos.foundry.methods._internal import logging as _foundry_logging
-
-# Phase 4.3 can land alongside the Foundry method-package split. During that
-# split, legacy package bootstrap still imports the old logging shim name and
-# the catalog facade may be mid-migration. Keep this characterization file
-# focused on id_engine semantics instead of catalog bootstrap side effects.
-sys.modules.setdefault("polisyos.foundry.methods._logging", _foundry_logging)
-
 _REPO_ROOT = Path(__file__).resolve().parents[6]
 _CATALOG_ROOT = _REPO_ROOT / "src" / "polisyos" / "foundry" / "methods" / "catalog"
 _CAUSAL_ROOT = _CATALOG_ROOT / "causal"

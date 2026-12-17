@@ -15168,6 +15168,36 @@ class ControlPlaneService(
         )
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
+        if reader_scope is not None:
+            from polisyos.core.contracts.runtime import ApiMeta
+
+            try:
+                owner, _, created = self._control_store._read_control_job_creation_envelope(record)
+            except ControlJobExecutionAdmissionError:
+                raise KeyError(job_id) from None
+            try:
+                if "creator_evidence" in created or (owner.actor_subject or "").startswith(
+                    "org-user:"
+                ):
+                    with self._hold_job_creator(owner, created) as current:
+                        if to_canonical_bytes(current) != to_canonical_bytes(
+                            created.get("creator_evidence")
+                        ):
+                            raise ControlJobExecutionAdmissionError(
+                                "organization_job_creator_changed"
+                            )
+                self._require_job_source_binding(
+                    owner, created.get("source_use_binding"), reader_scope=reader_scope
+                )
+            except ControlJobExecutionAdmissionError as exc:
+                return ControlJobResponse(
+                    meta=ApiMeta(request_id=request_id or "control-job"),
+                    job_id=record.job_id,
+                    kind=record.kind,
+                    state=record.state,
+                    effective_execution_profile=record.effective_execution_profile,
+                    error_message=exc.code,
+                )
         candidate_continuation = self._current_candidate_continuation(record)
         record = self._current_candidate_normative_applicability_job_record(record)
         record = self._current_normative_job_record(record)
@@ -18969,7 +18999,7 @@ class ControlPlaneService(
 
     @contextmanager
     def _hold_organization_job_actor(
-        self, admission: ControlJobExecutionAdmission
+        self, admission: ControlJobExecutionAdmission, *, check_source: bool = False
     ) -> Iterator[None]:
         """Reconcile the original creator immediately before protected job effects."""
         scope, _, created = self._control_store._read_control_job_creation_envelope(admission.job)
@@ -18978,6 +19008,8 @@ class ControlPlaneService(
         with self._hold_job_creator(scope, created) as current:
             if to_canonical_bytes(current) != to_canonical_bytes(created.get("creator_evidence")):
                 raise ControlJobExecutionAdmissionError("organization_job_creator_changed")
+            if check_source:
+                self._require_job_source_binding(scope, created.get("source_use_binding"))
             yield
 
     @contextmanager
@@ -19100,7 +19132,7 @@ class ControlPlaneService(
             # A revocation can commit between lease admission and scope installation.
             # Hold only for the input read. Never block a writer for the simulation.
             try:
-                with self._hold_organization_job_actor(admission):
+                with self._hold_organization_job_actor(admission, check_source=True):
                     payload_ref = self._require_control_job_payload_ref(job)
                     payload = (
                         self._load_control_nl_job_payload(job)

@@ -465,6 +465,52 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         "local_organization",
     )
     assert access.dependencies_for(independent, scope=user) == ()
+    assert access.job_source_binding(independent, scope=user) is None
+    paired_sources = tenant_store.put_json(
+        {"fixture": "two exact source inputs for one queued operation"},
+        PutOptions(
+            kind="l03.paired-source-job-input",
+            media_type="application/json",
+            schema=SchemaInfo(name="l03.paired-source-job-input", version="1.0"),
+            inputs=[
+                input_ref_from_artifact_ref(protected, role="primary"),
+                input_ref_from_artifact_ref(second_source, role="comparison"),
+            ],
+            tenant_context=ArtifactTenantContextInfo(
+                tenant_id=user.tenant_id, cell_id=user.cell_id
+            ),
+        ),
+        return_selected_profile=True,
+    )
+    job_binding = access.job_source_binding(paired_sources, scope=user)
+    ordered_grants = tuple(
+        sorted(
+            ((grant, grant_event), (second_grant, second_event)),
+            key=lambda row: row[0].grant_id,
+        )
+    )
+    assert job_binding == {
+        "selected_ref": paired_sources.model_dump(mode="json"),
+        "grants": [
+            {
+                "grant_id": selected_grant.grant_id,
+                "grant_event_sha256": selected_event,
+                "rights_revision": selected_grant.rights_revision,
+                "source_id": selected_grant.source_id,
+                "source_sha256": selected_grant.source_sha256,
+                "holder": selected_grant.holder.model_dump(mode="json"),
+                "purpose": selected_grant.purpose,
+                "audience": selected_grant.audience,
+                "expires_at": selected_grant.model_dump(mode="json")["expires_at"],
+                "recipient": selected_grant.recipient.model_dump(mode="json"),
+                "model_recipients": [],
+            }
+            for selected_grant, selected_event in ordered_grants
+        ],
+    }
+    other_reader = _local_actor(user.tenant_id, user.cell_id, subject="different-source-recipient")
+    with pytest.raises(SourceDeliveryRefusedError, match="source_grant_recipient_mismatch"):
+        access.job_source_binding(paired_sources, scope=other_reader)
     with access.hold_current_delivery(model_refused, scope=user):
         pass
     with (
@@ -490,6 +536,8 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     assert tenant_store.get_bytes(protected)
     with pytest.raises(SourceDeliveryRefusedError, match="expected_binding_missing"):
         missing.dependencies_for(protected, scope=user)
+    with pytest.raises(SourceDeliveryRefusedError, match="expected_binding_missing"):
+        missing.job_source_binding(protected, scope=user)
 
     configured_sandbox = store.root / "runs"
     configured_sandbox.mkdir(exist_ok=True)
@@ -652,6 +700,8 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     assert reordered.current_head(grant.grant_id) == journal.current_head(grant.grant_id)
     assert journal.current_head(grant.grant_id).rights_revision == 2
     assert journal.current_head(grant.grant_id).status == "revoked"
+    with pytest.raises(SourceDeliveryRefusedError, match="source_grant_revoked"):
+        access.job_source_binding(target_profile, scope=user)
     assert tenant_store.get_bytes(target_profile) == previous_index
     with (
         pytest.raises(SourceDeliveryRefusedError, match="source_grant_revoked"),
@@ -716,6 +766,64 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
             )
             assert continued.status_code == 200, continued.text
             assert worker.dispatch_once()
+            second_job_id = continued.json()["job_id"]
+            queue = control._control_store
+            source_event = queue.get_job_created_event_payload(second_job_id)
+            source_receipt = source_event["source_use_binding"]
+            assert source_receipt["selected_ref"] == second_source.model_dump(mode="json")
+            assert source_receipt["grants"] == [
+                journal.current_head(second_grant.grant_id).job_binding()
+            ]
+            assert source_receipt["grants"][0]["grant_event_sha256"] == second_event
+            assert source_receipt["grants"][0]["recipient"]["subject"] == user.user_sub
+            transitions = queue.list_job_state_transitions(second_job_id)
+            assert transitions == ["pending", "running", "completed"]
+            resumed = _runtime(
+                store,
+                replace(access, rights=reopened_journal),
+                provider=provider,
+                registry=registry,
+                source=reopened_source,
+            )
+            with TestClient(resumed, headers=headers) as reopened_reader:
+                job_url = f"/api/v1/control/jobs/{second_job_id}"
+                visible = reopened_reader.get(job_url)
+                assert visible.status_code == 200, visible.text
+                active_job = visible.json()
+                assert active_job["state"] == "completed" and active_job["run_id"]
+                restored_control = resumed.state._control_service
+                for sibling in (
+                    replace(user, tenant_id="other-organization"),
+                    replace(user, cell_id="other-cell"),
+                ):
+                    with pytest.raises(KeyError):
+                        restored_control.get_job_status(second_job_id, reader_scope=sibling)
+                wrong_recipient = restored_control.get_job_status(
+                    second_job_id, reader_scope=other_reader
+                )
+                assert wrong_recipient.run_id is None and not wrong_recipient.progress
+                assert wrong_recipient.error_message == "source_grant_recipient_mismatch"
+
+                # Change one persisted fact while retaining the completed row and its ID.
+                altered = json.loads(json.dumps(source_event))
+                altered["execution_scope"]["cell_id"] = "other-cell"
+
+                def replace_creation(event: dict[str, object]) -> None:
+                    assert (
+                        queue._execute(
+                            "UPDATE control_job_events SET payload_json = ? WHERE job_id = ? AND event_type = ?",
+                            (json.dumps(event), second_job_id, "job_created"),
+                        )
+                        == 1
+                    )
+
+                try:
+                    replace_creation(altered)
+                    with pytest.raises(KeyError):
+                        restored_control.get_job_status(second_job_id, reader_scope=user)
+                finally:
+                    replace_creation(source_event)
+                assert reopened_reader.get(job_url).json()["run_id"] == active_job["run_id"]
             waiting = reader.post(
                 "/api/v1/control/runs/nl",
                 json={
@@ -760,10 +868,13 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         assert status.status_code == 200, status.text
         assert status.json()["state"] == "failed", status.text
         assert "source_grant_revoked" in status.text, status.text
-        second_job_id = continued.json()["job_id"]
         second_result = reader.get(f"/api/v1/control/jobs/{second_job_id}")
         assert second_result.status_code == 200, second_result.text
-        assert second_result.json()["state"] == "completed", second_result.text
+        limited_job = second_result.json()
+        assert limited_job["state"] == "completed", second_result.text
+        assert limited_job["error_message"] == "source_grant_revoked"
+        assert not limited_job.get("run_id") and not limited_job.get("progress")
+        assert active_job["run_id"] not in second_result.text
         late_result = reader.get(f"/api/v1/control/jobs/{late_job_id}")
         assert len(late_revocations) == 1
         assert late_result.status_code == 200, late_result.text

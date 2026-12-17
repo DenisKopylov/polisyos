@@ -224,6 +224,33 @@ class SourceRightsHead(_SourceContract):
     rights_revision: _PolicyRevision
     status: Literal["current", "not_yet_effective", "expired", "revoked"]
 
+    def job_binding(self) -> dict[str, object]:
+        """Project the signed grant terms that must survive job replay."""
+        if self.status != "current" or self.rights_revision != self.grant.rights_revision:
+            raise SourceAccessRefusal("source_grant_not_current")
+        terms = self.grant.model_dump(
+            mode="json",
+            include={
+                "grant_id",
+                "rights_revision",
+                "source_id",
+                "source_sha256",
+                "holder",
+                "purpose",
+                "audience",
+                "expires_at",
+                "recipient",
+            },
+        )
+        terms["grant_event_sha256"] = self.grant_event_sha256
+        terms["model_recipients"] = [
+            route.model_dump(mode="json")
+            for route in sorted(
+                self.grant.model_recipients, key=lambda item: (item.provider, item.model, item.url)
+            )
+        ]
+        return terms
+
 
 class SourceAccessRefusalError(ValueError):
     """Source access failed. A public catalog remains a separate supported path."""

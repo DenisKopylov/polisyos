@@ -7,7 +7,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from sqlite3 import Error as JournalError
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from polisyos.core.artifacts import (
     ArtifactID,
@@ -59,6 +59,15 @@ class _BoundSource(Protocol):
     @property
     def grant_id(self) -> str: ...
 
+    @property
+    def source_id(self) -> str: ...
+
+    @property
+    def source_sha256(self) -> str: ...
+
+    @property
+    def grant_event_sha256(self) -> str: ...
+
 
 class _GrantExpiry(Protocol):
     @property
@@ -68,6 +77,8 @@ class _GrantExpiry(Protocol):
 class _CurrentSourceHead(Protocol):
     @property
     def grant(self) -> _GrantExpiry: ...
+
+    def job_binding(self) -> dict[str, object]: ...
 
 
 class SourceCurrentnessJournal(Protocol):
@@ -172,8 +183,10 @@ class SourceRetirementService:
             return None
         return cast("SourceUseRequest", self.rights.current_head(root.grant_id).grant)
 
-    def dependencies_for(self, selected_ref: ArtifactRef, *, scope: AccessScope) -> tuple[str, ...]:
-        """Recompute the source grants from selected CAS manifest inputs."""
+    def _source_bindings_for(
+        self, selected_ref: ArtifactRef, *, scope: AccessScope
+    ) -> tuple[_BoundSource, ...]:
+        """Resolve exact signed source bindings from the selected CAS lineage."""
         if not self.covers(scope) or scope.cell_id is None:
             raise SourceDeliveryRefusedError("source_retirement_scope_not_established")
         root_profile = selected_ref.manifest_profile_sha256
@@ -207,7 +220,7 @@ class SourceRetirementService:
             )
         pending: deque[_View] = deque([(str(selected_ref.artifact_id), root_profile)])
         visited: set[_View] = set()
-        grants: set[str] = set()
+        bindings: dict[str, _BoundSource] = {}
         while pending:
             view = pending.popleft()
             if view in visited:
@@ -231,12 +244,58 @@ class SourceRetirementService:
             if binding is not None:
                 # The journal enrolled this exact view as the boundary of a governed
                 # materialization. Its upstream copy can belong to the holder's CAS.
-                grants.add(binding.grant_id)
+                prior = bindings.get(binding.grant_id)
+                if prior is not None and (
+                    prior.source_id != binding.source_id
+                    or prior.source_sha256 != binding.source_sha256
+                    or prior.grant_event_sha256 != binding.grant_event_sha256
+                ):
+                    raise SourceDeliveryRefusedError("source_retirement_source_binding_conflict")
+                bindings[binding.grant_id] = binding
                 continue
             if _source_owned(node.manifest):
                 raise SourceDeliveryRefusedError("source_retirement_expected_binding_missing")
             pending.extend(children[view])
-        return tuple(sorted(grants))
+        return tuple(bindings[grant_id] for grant_id in sorted(bindings))
+
+    def dependencies_for(self, selected_ref: ArtifactRef, *, scope: AccessScope) -> tuple[str, ...]:
+        """Recompute the source grants from selected CAS manifest inputs."""
+        return tuple(
+            binding.grant_id for binding in self._source_bindings_for(selected_ref, scope=scope)
+        )
+
+    def job_source_binding(
+        self, selected_ref: ArtifactRef, *, scope: AccessScope
+    ) -> dict[str, Any] | None:
+        """Snapshot current, scoped source grant identities for a queued job."""
+        bindings = self._source_bindings_for(selected_ref, scope=scope)
+        if not bindings:
+            return None
+        try:
+            ids = {binding.grant_id for binding in bindings}
+            with self._hold_grants(ids, scope=scope, effect="derive", purpose=None) as fence:
+                grants = []
+                for binding in bindings:
+                    terms = self.rights.current_head(binding.grant_id).job_binding()
+                    if any(
+                        terms[key] != getattr(binding, key)
+                        for key in ("grant_id", "source_id", "source_sha256", "grant_event_sha256")
+                    ):
+                        raise SourceDeliveryRefusedError(
+                            "source_retirement_job_source_binding_mismatch"
+                        )
+                    grants.append(terms)
+                fence.require_current_time()
+                return {
+                    "selected_ref": selected_ref.model_dump(mode="json"),
+                    "grants": grants,
+                }
+        except SourceDeliveryRefusedError:
+            raise
+        except (JournalError, LookupError, OSError, TypeError, ValueError) as exc:
+            raise SourceDeliveryRefusedError(
+                "source_retirement_job_source_binding_unavailable"
+            ) from exc
 
     def hold_current_delivery(
         self,
@@ -266,6 +325,18 @@ class SourceRetirementService:
             for selected_ref in refs
             for grant in self.dependencies_for(selected_ref, scope=scope)
         }
+        with self._hold_grants(grants, scope=scope, effect=effect, purpose=purpose) as fence:
+            yield fence
+
+    @contextmanager
+    def _hold_grants(
+        self,
+        grants: set[str],
+        *,
+        scope: AccessScope,
+        effect: _RequiredEffect,
+        purpose: str | None,
+    ) -> Iterator[SourceDeliveryFence]:
         with ExitStack() as stack:
             try:
                 deadline = min(

@@ -420,14 +420,13 @@ class ControlNLJobExecutionMixin:
                 ),
             )
 
-    def _nl_source_context(
-        self, context: _ControlNLJobContext
+    def _source_context_for_execution(
+        self, execution: ControlJobExecutionScope
     ) -> tuple[SourceRetirementService, AccessScope] | None:
         """Bind configured source policy to the job's verified creation identity."""
         from polisyos.core.security import AccessScope, PIIAccessLevel
 
         service = getattr(self, "_source_retirement", None)
-        execution = context.execution_scope
         if (
             service is None
             or execution.status != "established"
@@ -448,6 +447,52 @@ class ControlNLJobExecutionMixin:
         )
         return (service, scope) if service.covers(scope) else None
 
+    def _job_source_binding_for(
+        self, execution: ControlJobExecutionScope, raw_source: object
+    ) -> dict[str, object] | None:
+        """Capture only enrolled source dependencies of the exact selected input."""
+        from polisyos.core.contracts import DataSourceBinding
+
+        configured = self._source_context_for_execution(execution)
+        if configured is None or raw_source is None:
+            return None
+        service, scope = configured
+        requested = DataSourceBinding.model_validate(raw_source).data_snapshot_ref
+        if requested is None:
+            return None
+        selected = service.worker_selected_ref(requested, scope=scope)
+        return service.job_source_binding(selected, scope=scope) if selected else None
+
+    def _require_job_source_binding(
+        self,
+        execution: ControlJobExecutionScope,
+        expected: object,
+        *,
+        reader_scope: AccessScope | None = None,
+    ) -> None:
+        """Resolve the recorded selection against the actual reader and current holder."""
+        from polisyos.core.canon import to_canonical_bytes
+        from polisyos.runtime.http.services.control_plane_store import (
+            ControlJobExecutionAdmissionError,
+        )
+        from polisyos.runtime.http.services.source_retirement import SourceDeliveryRefusedError
+
+        if expected is None:
+            return
+        configured = self._source_context_for_execution(execution)
+        if configured is None or not isinstance(expected, dict):
+            raise ControlJobExecutionAdmissionError("control_job_source_binding_unavailable")
+        service, actor = configured
+        try:
+            selected = ArtifactRef.model_validate(expected.get("selected_ref"))
+            current = service.job_source_binding(selected, scope=reader_scope or actor)
+            if not current or to_canonical_bytes(expected) != to_canonical_bytes(current):
+                raise ControlJobExecutionAdmissionError("control_job_source_binding_changed")
+        except SourceDeliveryRefusedError as exc:
+            raise ControlJobExecutionAdmissionError(str(exc)) from exc
+        except (ValueError, TypeError) as exc:
+            raise ControlJobExecutionAdmissionError("control_job_source_binding_invalid") from exc
+
     @contextmanager
     def _guard_nl_source_use(
         self,
@@ -457,13 +502,25 @@ class ControlNLJobExecutionMixin:
         selected_dependency_refs: tuple[ArtifactRef, ...] = (),
     ) -> Iterator[ArtifactRef | None]:
         """Fence one native producer effect using its admitted source selection."""
+        from polisyos.core.canon import to_canonical_bytes
         from polisyos.core.contracts import DataSourceBinding
         from polisyos.runtime.http.services.source_retirement import SourceDeliveryRefusedError
 
         from .nl_pipeline import NaturalLanguagePipelineRefusalError
 
         raw_source = context.payload.get("data_source")
-        configured = self._nl_source_context(context)
+        configured = self._source_context_for_execution(context.execution_scope)
+        owner, _, created = self._control_store._read_control_job_creation_envelope(context.job)
+        if owner != context.execution_scope:
+            raise NaturalLanguagePipelineRefusalError(
+                "nl_source_use_refused", "control_job_source_scope_changed"
+            )
+        try:
+            current = self._job_source_binding_for(owner, raw_source)
+            if to_canonical_bytes(current) != to_canonical_bytes(created.get("source_use_binding")):
+                raise SourceDeliveryRefusedError("control_job_source_binding_changed")
+        except SourceDeliveryRefusedError as exc:
+            raise NaturalLanguagePipelineRefusalError("nl_source_use_refused", str(exc)) from exc
         if configured is None or raw_source is None:
             yield None
             return
@@ -572,7 +629,7 @@ class ControlNLJobExecutionMixin:
 
         from .nl_pipeline import NaturalLanguagePipelineRefusalError
 
-        configured = self._nl_source_context(context)
+        configured = self._source_context_for_execution(context.execution_scope)
         core = context.core_run_context
         job = context.job
         if (
@@ -1655,7 +1712,7 @@ class ControlNLJobExecutionMixin:
         selected_data_snapshot_ref = None
         if data_source is not None and type(data_source.data_snapshot_ref) is DataSnapshotRef:
             snapshot_ref = data_source.data_snapshot_ref
-            configured = self._nl_source_context(context)
+            configured = self._source_context_for_execution(context.execution_scope)
             private_source = getattr(self, "_private_source_service", None)
             snapshot = None
             if configured is not None:

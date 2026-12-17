@@ -2181,6 +2181,12 @@ class ControlJobDiagnosticsMixin:
                     raise ValueError("organization_job_reissue_origin_invalid")
                 creation_event_payload["reissue_origin"] = reissue_origin
             if not initially_refused:
+                if job_kind == "natural_language_run":
+                    source_binding = self._job_source_binding_for(
+                        execution_scope, payload.get("data_source")
+                    )
+                    if source_binding is not None:
+                        creation_event_payload["source_use_binding"] = source_binding
                 with self._hold_job_creator(execution_scope, creation_event_payload) as creator:
                     if creator is not None:
                         creation_event_payload["creator_evidence"] = creator

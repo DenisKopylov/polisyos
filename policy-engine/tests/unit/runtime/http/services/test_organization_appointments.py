@@ -26,6 +26,7 @@ from polisyos.runtime.http.services.organization_appointments import (
 from polisyos.runtime.http.services.organization_authority import (
     OrganizationAuthorityDenied,
     OrganizationAuthorityLedger,
+    OrganizationMembershipSource,
     OrganizationPrincipal,
 )
 
@@ -727,6 +728,86 @@ def test_expiry_is_recomputed_without_sleeping(
 
     monkeypatch.setattr(appointments_module, "datetime", _FrozenDateTime)
     assert context.decide().status == "denied"
+
+
+def test_bounded_offline_orders_require_review_until_resynchronized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unknown or stale evidence cannot substitute for a current signed appointment."""
+    context = _Context(tmp_path / "offline.sqlite3")
+    actor = context.principal
+    source = OrganizationMembershipSource(
+        tenant_id=_TENANT,
+        cell_id=_CELL,
+        issuer=actor.issuer,
+        audience=actor.audience,
+        verification_key=_public_key(Ed25519PrivateKey.generate()),
+        group_bindings=(),
+        max_event_age_seconds=3600,
+    )
+    adjacent = RuntimePermission.ARTIFACTS_BATCH_READ
+    trust = OrganizationMandateTrust.model_validate(
+        {
+            **context.trust.model_dump(),
+            "competent_actions": frozenset({_PERMISSION, adjacent}),
+        }
+    )
+    context.ledger = OrganizationAuthorityLedger(
+        context.path, membership_sources=(source,), mandate_trust=(trust,)
+    )
+
+    def adjacent_order():
+        return context.ledger.appointments.decide(
+            _TENANT,
+            _CELL,
+            actor.effective_subject,
+            adjacent,
+            resource_kind=_RESOURCE_KIND,
+            resource_id=_RESOURCE_ID,
+        )
+
+    unknown = context.decide()
+    assert unknown.status == "review_required"
+    assert not unknown.records
+    unseen = adjacent_order()
+    assert unseen is not None and unseen.status == "review_required"
+    reference = context.record_root_grant()
+    deadline = datetime.now(UTC) + timedelta(minutes=2)
+    context.record_appointment(
+        appointment_id="offline-order", delegation_ref=reference, expires_at=deadline
+    )
+    current = context.decide()
+    assert current.status == "allowed"
+    assert adjacent_order() == unseen
+    wrong = context.decide(resource_id=_RESOURCE_ID + ":elsewhere")
+    assert wrong.status == "denied"
+
+    class AtDeadline(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return deadline if tz is None else deadline.astimezone(tz)
+
+    monkeypatch.setattr(appointments_module, "datetime", AtDeadline)
+    expired = context.decide()
+    assert adjacent_order() == unseen
+    assert (expired.status, expired.reason) == (
+        "review_required",
+        "organization_appointment_not_current",
+    )
+    assert [row.appointment.appointment_id for row in expired.records] == ["offline-order"]
+    for decision in (current, expired):
+        with pytest.raises(
+            OrganizationAuthorityDenied, match="organization_appointment_confirmation"
+        ):
+            context.ledger.appointments.confirmed_action_refs(
+                _TENANT,
+                _CELL,
+                actor.effective_subject,
+                _PERMISSION,
+                resource_kind=_RESOURCE_KIND,
+                resource_id=_RESOURCE_ID,
+                decision=decision,
+            )
 
 
 def test_parent_revocation_after_child_effective_time_blocks_the_old_child_chain(

@@ -1131,8 +1131,8 @@ class OrganizationAppointmentBook:
             )
         )
 
-    @staticmethod
     def _compose_decision(
+        self,
         rows: tuple[OrganizationAppointmentRecord, ...],
         permission: RuntimePermission,
         *,
@@ -1199,6 +1199,21 @@ class OrganizationAppointmentBook:
                 verdict = ("denied", "organization_appointment_denied")
             elif effects == {"allow"}:
                 verdict = ("allowed", "organization_appointment_verified")
+            elif not any(
+                action.permission == permission
+                for row in rows
+                for action in row.appointment.actions
+            ) or any(
+                not row.appointment.cancelled
+                and row.appointment.expires_at <= now
+                and (source := self._ledger.membership_source_policy_for(row.appointment.principal))
+                is not None
+                and source.max_event_age_seconds is not None
+                for row in applicable
+            ):
+                # No evidence or an expired offline order needs a fresh observation.
+                # Preserve the refusal code. Neither condition authorizes this resource.
+                verdict = ("review_required", "organization_appointment_not_current")
             else:
                 verdict = ("denied", "organization_appointment_not_current")
         return OrganizationActionDecision(

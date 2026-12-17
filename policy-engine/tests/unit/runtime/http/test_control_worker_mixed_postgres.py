@@ -198,12 +198,15 @@ def test_mixed_postgres_worker_profile_refuses_cancelled_late_attempt(
             ),
         )
         payload_ref = str(input_ref.artifact_id)
+        execution_scope = _job_execution_scope()
+        actor_subject = execution_scope["actor_subject"]
+        assert isinstance(actor_subject, str) and actor_subject
         creation_event_payload = {
-            **_job_creation_event(execution_scope=_job_execution_scope()),
+            **_job_creation_event(execution_scope=execution_scope),
             "job_id": target_job_id,
             "run_id": target_run_id,
             "payload_ref": payload_ref,
-            "submitted_by": "tool:core_runtime_control_rehearsal",
+            "submitted_by": actor_subject,
             "requested_execution_profile": None,
             "effective_execution_profile": "dev",
             "policy_flags": {},
@@ -241,7 +244,7 @@ def test_mixed_postgres_worker_profile_refuses_cancelled_late_attempt(
             policy_flags={},
             capability_manifest_ref=None,
             payload_ref=payload_ref,
-            submitted_by="tool:core_runtime_control_rehearsal",
+            submitted_by=actor_subject,
             creation_event_payload=creation_event_payload,
         )
         assert created_job.job_id == target_job_id
@@ -291,7 +294,10 @@ def test_mixed_postgres_worker_profile_refuses_cancelled_late_attempt(
                 if (
                     checkpoint_manifest.artifact_id != checkpoint_ref.artifact_id
                     or checkpoint_manifest.kind != "scientist.checkpoint"
-                    or checkpoint_manifest.integrity.sha256 != checkpoint_sha256
+                    or not checkpoint_ref.manifest_profile_sha256
+                    or not cas.verify(checkpoint_ref).ok
+                    or f"sha256:{checkpoint_manifest.integrity.sha256}" != checkpoint_sha256
+                    or str(checkpoint_ref.artifact_id) != checkpoint_sha256
                 ):
                     raise RuntimeError("rehearsal_checkpoint_manifest_mismatch")
                 checkpoint_receipt = {
@@ -395,7 +401,9 @@ def test_mixed_postgres_worker_profile_refuses_cancelled_late_attempt(
         checkpoint_bytes = cas.get_bytes(checkpoint_ref)
         checkpoint_sha256 = "sha256:" + hashlib.sha256(checkpoint_bytes).hexdigest()
         assert checkpoint_manifest.kind == "scientist.checkpoint"
-        assert checkpoint_manifest.integrity.sha256 == checkpoint_sha256
+        assert checkpoint_ref.manifest_profile_sha256 and cas.verify(checkpoint_ref).ok
+        assert checkpoint_manifest.integrity.sha256 == hashlib.sha256(checkpoint_bytes).hexdigest()
+        assert str(checkpoint_ref.artifact_id) == checkpoint_sha256
         assert checkpoint_sha256 == checkpoint_outcome["checkpoint_sha256"]
 
         sql_before_cancel = _job_publication_snapshot(sql_observer, target_job_id)

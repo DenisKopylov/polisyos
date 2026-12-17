@@ -387,6 +387,15 @@
         "additionalProperties": false,
         "description": "Represent the target variable the value gate will estimate.",
         "properties": {
+          "conditioning_variables": {
+            "description": "Explicit candidate query conditioning, not an identified adjustment set.",
+            "items": {
+              "pattern": "^[a-z][a-z0-9_.]*$",
+              "type": "string"
+            },
+            "title": "Conditioning Variables",
+            "type": "array"
+          },
           "direction": {
             "default": "maximize",
             "enum": [
@@ -402,10 +411,38 @@
             "title": "Estimand",
             "type": "string"
           },
+          "measurement_unit": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Declared outcome unit; an atom binds it only to the exact world-slot owner.",
+            "title": "Measurement Unit"
+          },
           "metric_id": {
             "pattern": "^[a-z][a-z0-9_]*$",
             "title": "Metric Id",
             "type": "string"
+          },
+          "query_coordinate_status": {
+            "anyOf": [
+              {
+                "const": "candidate_proposed_unverified",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Proposed query coordinates do not establish agreement with user intent.",
+            "title": "Query Coordinate Status"
           },
           "target_variable": {
             "pattern": "^[a-z][a-z0-9_]*$",
@@ -422,7 +459,7 @@
         "type": "object"
       },
       "TimeFrequency": {
-        "description": "\u0415\u0434\u0438\u043d\u0438\u0446\u044b \u0432\u0440\u0435\u043c\u0435\u043d\u0438 \u0434\u043b\u044f \u0441\u0438\u043c\u0443\u043b\u044f\u0446\u0438\u0438.",
+        "description": "Time frequencies for simulation.",
         "enum": [
           "M",
           "Q",
@@ -481,6 +518,81 @@
         ],
         "title": "TimeSemantics",
         "type": "object"
+      },
+      "_QualifiedOutcomeOfInterestV3": {
+        "additionalProperties": false,
+        "description": "Nested v3 outcome contract for exact qualified canonical identifiers.",
+        "properties": {
+          "conditioning_variables": {
+            "description": "Explicit candidate query conditioning, not an identified adjustment set.",
+            "items": {
+              "pattern": "^[a-z][a-z0-9_.]*$",
+              "type": "string"
+            },
+            "title": "Conditioning Variables",
+            "type": "array"
+          },
+          "direction": {
+            "default": "maximize",
+            "enum": [
+              "maximize",
+              "minimize",
+              "maintain_range"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "estimand": {
+            "minLength": 1,
+            "title": "Estimand",
+            "type": "string"
+          },
+          "measurement_unit": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Declared outcome unit; an atom binds it only to the exact world-slot owner.",
+            "title": "Measurement Unit"
+          },
+          "metric_id": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "Metric Id",
+            "type": "string"
+          },
+          "query_coordinate_status": {
+            "anyOf": [
+              {
+                "const": "candidate_proposed_unverified",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Proposed query coordinates do not establish agreement with user intent.",
+            "title": "Query Coordinate Status"
+          },
+          "target_variable": {
+            "pattern": "^[a-z][a-z0-9_.]*$",
+            "title": "Target Variable",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_variable",
+          "metric_id",
+          "estimand"
+        ],
+        "title": "_QualifiedOutcomeOfInterestV3",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -490,7 +602,10 @@
           "not": {
             "properties": {
               "schema_version": {
-                "const": "policyos.runtime.design_problem.v2"
+                "enum": [
+                  "policyos.runtime.design_problem.v2",
+                  "policyos.runtime.design_problem.v3"
+                ]
               }
             },
             "required": [
@@ -510,6 +625,31 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "not": {
+            "properties": {
+              "schema_version": {
+                "const": "policyos.runtime.design_problem.v3"
+              }
+            },
+            "required": [
+              "schema_version"
+            ]
+          }
+        },
+        "then": {
+          "properties": {
+            "outcome_of_interest": {
+              "properties": {
+                "target_variable": {
+                  "pattern": "^[a-z][a-z0-9_]*$"
                 }
               }
             }
@@ -584,7 +724,15 @@
         "type": "array"
       },
       "outcome_of_interest": {
-        "$ref": "#/$defs/OutcomeOfInterest"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/OutcomeOfInterest"
+          },
+          {
+            "$ref": "#/$defs/_QualifiedOutcomeOfInterestV3"
+          }
+        ],
+        "title": "Outcome Of Interest"
       },
       "policy_request_frame_ref": {
         "anyOf": [

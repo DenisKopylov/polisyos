@@ -40,6 +40,7 @@ AUTHORIZATION_STATE_FIELDS = (
     "organization_principal",
     "organization_membership",
     "organization_appointments",
+    "organization_action_evidence",
     "authz_action_dependency",
     "authz_step_up_dependency",
     "action_permission_verification",

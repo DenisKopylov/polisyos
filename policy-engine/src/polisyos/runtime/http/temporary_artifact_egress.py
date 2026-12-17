@@ -7,7 +7,8 @@ import logging
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, Literal
 
 from anyio import CancelScope, to_thread
 from pydantic import TypeAdapter, ValidationError
@@ -183,6 +184,88 @@ class _PreparedTemporaryDelivery:
             raise _unavailable() from exc
 
 
+@dataclass(slots=True)
+class SourceReadAudit:
+    """Carry a private source selection to the actual response handoff."""
+
+    request: Request
+    tenant_id: str
+    cell_id: str
+    requested_sha256: str
+    source_sha256: str | None = None
+    purpose: str | None = None
+    audience: str | None = None
+    grant_event_sha256: str | None = None
+    rights_revision: int | None = None
+    issuer: str | None = None
+    refusal: Literal[
+        "source_grant_denied", "profile_denied", "source_unavailable", "delivery_withheld"
+    ] = "delivery_withheld"
+    reason: str | None = None
+
+    def refuse(self, reason: str) -> None:
+        """Retain only bounded domain reasons. Connector messages may contain source data."""
+        if reason in {
+            "source_grant_revoked",
+            "source_holder_unknown",
+            "source_authority_signature_invalid",
+            "source_grant_issued_in_future",
+            "source_revocation_does_not_bind_grant",
+            "source_rights_event_conflict",
+            "source_grant_not_yet_effective",
+            "source_grant_expired",
+            "source_grant_unknown",
+            "source_grant_recipient_mismatch",
+            "source_grant_request_mismatch",
+            "source_grant_effect_forbidden",
+            "source_grant_journal_mismatch",
+            "source_grant_not_current",
+        }:
+            self.refusal = "source_grant_denied"
+        elif reason in {
+            "source_organization_profile_excludes_source",
+            "source_use_profile_mismatch",
+        }:
+            self.refusal = "profile_denied"
+        else:
+            self.refusal = "source_unavailable"
+            reason = "source_operation_refused"
+        self.reason = reason
+
+    def reserve(self) -> None:
+        """Record permission to start sending while the current grant is still held."""
+        from polisyos.runtime.http.container import resolve_runtime_access_audit
+
+        if self.grant_event_sha256 is None or not callable(
+            getattr(resolve_runtime_access_audit(self.request), "append", None)
+        ):
+            raise RuntimeError("source_release_not_auditable")
+        self.record(delivered=False, preparing=True)
+
+    def record(self, *, delivered: bool, preparing: bool = False) -> None:
+        """Distinguish a release decision from the later transport result."""
+        record_data_access_audit(
+            self.request,
+            tenant_id=self.tenant_id,
+            resource_id=self.source_sha256 or "unverified",
+            resource_kind="runtime.fabric.source_release"
+            if preparing
+            else "runtime.fabric.source_delivery",
+            outcome="admitted" if preparing else ("success" if delivered else self.refusal),
+            metadata={
+                "cell_id": self.cell_id,
+                "requested_source_sha256": self.requested_sha256,
+                "source_sha256": self.source_sha256,
+                "reason": self.reason,
+                "purpose": self.purpose,
+                "audience": self.audience,
+                "grant_event_sha256": self.grant_event_sha256,
+                "rights_revision": self.rights_revision,
+                "issuer": self.issuer,
+            },
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _PreparedSourceUse:
     admit_egress: Callable[[ExitStack], Callable[[], None]]
@@ -320,6 +403,8 @@ class TemporaryArtifactEgressMiddleware:
         source: SourceDeliveryMarker | _PreparedSourceUse | None = None
         body_parts: list[bytes] = []
         source_gzip = False
+        source_audit: SourceReadAudit | None = None
+        handed_off = False
         finished = False
         fence = ExitStack()
 
@@ -385,10 +470,14 @@ class TemporaryArtifactEgressMiddleware:
 
         async def guarded_send(message: Message) -> None:
             nonlocal start, delivery, source, source_gzip, finished
+            nonlocal source_audit, handed_off
             if finished:
                 return
             if message["type"] == "http.response.start":
                 state = scope.get("state", {})
+                selected = state.get("source_read_audit")
+                if type(selected) is SourceReadAudit:
+                    source_audit = selected
                 prepared = state.get(_EGRESS_STATE)
                 source_marker = state.get(_SOURCE_EGRESS_STATE)
                 status = message["status"]
@@ -446,6 +535,18 @@ class TemporaryArtifactEgressMiddleware:
             except RuntimeHTTPError as exc:
                 await refuse_before_start(exc)
                 return
+            if source_audit is not None:
+                try:
+                    await to_thread.run_sync(source_audit.reserve)
+                except (OSError, RuntimeError):
+                    source_audit.reason = "source_release_audit_unavailable"
+                    await refuse_before_start(
+                        service_unavailable(
+                            "The source release could not be recorded",
+                            code="source_release_audit_unavailable",
+                        )
+                    )
+                    return
             # An expiry during response-header backpressure must allow an empty close.
             start["headers"] = [
                 (key, value)
@@ -489,6 +590,7 @@ class TemporaryArtifactEgressMiddleware:
                     "more_body": False,
                 }
             )
+            handed_off = True
             with CancelScope(shield=True):
                 await to_thread.run_sync(fence.close)
             if delivery is not None:
@@ -504,3 +606,9 @@ class TemporaryArtifactEgressMiddleware:
         finally:
             with CancelScope(shield=True):
                 await to_thread.run_sync(fence.close)
+                if source_audit is not None:
+                    try:
+                        await to_thread.run_sync(partial(source_audit.record, delivered=handed_off))
+                    except (OSError, RuntimeError):
+                        # A send cannot be undone. A release without a result is unresolved.
+                        _LOGGER.exception("Failed to record the source delivery result")

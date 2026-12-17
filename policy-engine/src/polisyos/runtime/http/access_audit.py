@@ -19,10 +19,12 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, TextIO, cast
 
 from anyio import to_thread
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    StrictBool,
     StrictInt,
     StrictStr,
     StringConstraints,
@@ -50,6 +52,9 @@ if TYPE_CHECKING:
     from typing import Protocol
 
     from fastapi import Request
+
+    from polisyos.runtime.http.services.organization_appointments import OrganizationActionDecision
+    from polisyos.runtime.http.services.organization_authority import OrganizationMembership
 
     class _CasRef(Protocol):
         @property
@@ -282,6 +287,105 @@ class RuntimeAuthorizationBindingReceipt(BaseModel):
     query_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
 
 
+class _OrganizationDocumentEvidence(BaseModel):
+    """Project only the provenance of an applicable order, never its source text."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    appointment_id: _OrganizationAppointmentId
+    issuer: _OrganizationAppointmentId
+    revision: _OrganizationAppointmentRevision
+    source_id: _OrganizationAppointmentId | None
+    effect: Literal["allow", "deny"]
+    exact_resource: StrictBool
+    source_document_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    independent_verifier: _OrganizationAppointmentId | None
+    outcome: Literal["verified", "review_required"]
+    reason: str = Field(min_length=1)
+    cancelled: StrictBool
+    recorded_at: AwareDatetime
+    effective_at: AwareDatetime
+    expires_at: AwareDatetime
+
+
+class _OrganizationDecisionAudit(BaseModel):
+    """Bind the decision to its membership and the selected document revisions."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["polisyos.organization.action_audit.v1"] = (
+        "polisyos.organization.action_audit.v1"
+    )
+    tenant_id: StrictStr = Field(min_length=1)
+    cell_id: StrictStr = Field(min_length=1)
+    subject: StrictStr = Field(min_length=1)
+    identity_issuer: StrictStr = Field(min_length=1)
+    membership_revision: _OrganizationAppointmentRevision
+    source_revision: StrictInt = Field(ge=0)
+    status: Literal["allowed", "denied", "review_required", "contested"]
+    reason: StrictStr = Field(min_length=1)
+    records: tuple[_OrganizationDocumentEvidence, ...]
+
+    @property
+    def verified_refs(self) -> frozenset[tuple[str, str, int]]:
+        """Identify the supporting issuer, order and revision for a granted action."""
+        return frozenset(
+            (r.issuer, r.appointment_id, r.revision)
+            for r in self.records
+            if r.outcome == "verified"
+            and r.independent_verifier
+            and not r.cancelled
+            and r.effect == "allow"
+            and r.exact_resource
+        )
+
+
+def organization_decision_evidence(
+    membership: OrganizationMembership,
+    decision: OrganizationActionDecision | None,
+) -> _OrganizationDecisionAudit:
+    """Extract minimal evidence while the authoritative membership and orders are in scope."""
+    who = membership.principal
+    records = tuple(
+        _OrganizationDocumentEvidence(
+            issuer=row.appointment.institutional_issuer,
+            appointment_id=row.appointment.appointment_id,
+            revision=row.appointment.revision,
+            source_id=row.appointment.source_id,
+            effect=action.effect,
+            exact_resource=action.resource_id is not None and action.resource_kind is not None,
+            source_document_sha256=row.appointment.source_document_sha256,
+            independent_verifier=row.independent_verifier,
+            outcome=row.outcome,
+            reason=row.reason,
+            cancelled=row.appointment.cancelled,
+            recorded_at=row.recorded_at,
+            effective_at=row.appointment.effective_at,
+            expires_at=row.appointment.expires_at,
+        )
+        for row in (decision.records if decision is not None else ())
+        for action in row.appointment.actions
+        if decision is not None
+        and action.permission == decision.permission
+        and (
+            action.resource_kind is None
+            or (action.resource_kind, action.resource_id)
+            == (decision.resource_kind, decision.resource_id)
+        )
+    )
+    return _OrganizationDecisionAudit(
+        tenant_id=who.tenant_id,
+        cell_id=who.cell_id,
+        subject=who.effective_subject,
+        identity_issuer=who.issuer,
+        membership_revision=membership.revision,
+        source_revision=membership.source_revision,
+        status=decision.status if decision else "denied",
+        reason=decision.reason if decision else "organization_action_unresolved",
+        records=records,
+    )
+
+
 class RuntimeAuthorizationAuditEvent(BaseModel):
     """Strict terminal event appended to the existing runtime access audit."""
 
@@ -317,10 +421,30 @@ class RuntimeAuthorizationAuditEvent(BaseModel):
     binding_receipt: RuntimeAuthorizationBindingReceipt | None = None
     receipt_sha256: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     organization_appointments: tuple[_OrganizationAppointmentRef, ...] = Field(default=())
+    organization: _OrganizationDecisionAudit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_target_audit_version(self) -> RuntimeAuthorizationAuditEvent:
         appointment_refs = self.organization_appointments
+        if (org := self.organization) is not None:
+            if (org.tenant_id, org.subject) != (self.tenant_id, self.subject):
+                raise ValueError("organization decision belongs to a different actor or tenant")
+            if (org.status == "allowed") != (self.outcome == RuntimeAuthorizationOutcome.ALLOW):
+                raise ValueError("organization decision and enforcement disagree")
+            if (
+                org.status == "allowed"
+                and self.method in {"POST", "PUT", "PATCH", "DELETE"}
+                and (
+                    not self.resource_id
+                    or not appointment_refs
+                    or not set(appointment_refs) <= org.verified_refs
+                )
+            ):
+                raise ValueError("organization mutation lacks verified supporting orders")
+            if org.status != "allowed" and self.denial_reason != org.reason:
+                raise ValueError("organization refusal reason differs from its decision")
         if appointment_refs != tuple(sorted(appointment_refs)):
             raise ValueError("organization appointment audit refs must be sorted")
         if len(set(appointment_refs)) != len(appointment_refs):
@@ -355,6 +479,67 @@ class RuntimeAuthorizationAuditEvent(BaseModel):
         if not self.organization_appointments:
             payload.pop("organization_appointments", None)
         return payload
+
+
+def read_organization_authorization_decisions(
+    trail: RuntimeDataAccessAuditTrail,
+    *,
+    tenant_id: str,
+    cell_id: str,
+    expected: Mapping[str, tuple[str, str, str, str, str, str, str]],
+) -> tuple[RuntimeAuthorizationAuditEvent, ...]:
+    """Reconcile a caller-held request set against the original access trail.
+
+    Args:
+        trail: Existing runtime JSONL audit trail.
+        tenant_id: Organization that issued the requests.
+        cell_id: Expected organization placement.
+        expected: Request IDs mapped to subject, permission, decision status,
+            resource kind, resource ID, HTTP method and route path.
+
+    Returns:
+        One decision per request, in caller order. Unrelated requests may share the log.
+
+    Raises:
+        RuntimeAuthorizationAuditError: A decision is missing, duplicated, malformed or differs.
+    """
+    scan = trail.scan_read_only()
+    if (
+        not expected
+        or not scan.path_exists
+        or scan.audit_read_error_count
+        or scan.malformed_json_line_count
+        or scan.nonobject_line_count
+        or scan.invalid_authorization_event_count
+    ):
+        raise RuntimeAuthorizationAuditError("organization_audit_incomplete")
+    found: dict[str, RuntimeAuthorizationAuditEvent] = {}
+    for event in scan.authorization_decisions:
+        key = event.request_id
+        if key not in expected:
+            continue
+        evidence = event.organization
+        if (
+            key in found
+            or evidence is None
+            or event.tenant_id != tenant_id
+            or evidence.cell_id != cell_id
+            or (
+                event.subject,
+                event.permission,
+                evidence.status,
+                event.resource_kind,
+                event.resource_id,
+                event.method,
+                event.route_path,
+            )
+            != expected[key]
+        ):
+            raise RuntimeAuthorizationAuditError("organization_audit_request_mismatch")
+        found[key] = event
+    if found.keys() != expected.keys():
+        raise RuntimeAuthorizationAuditError("organization_audit_request_missing")
+    return tuple(found[key] for key in expected)
 
 
 def verify_runtime_authorization_audit(
@@ -1430,6 +1615,35 @@ def emit_runtime_authorization_audit(
         "opa_policy": str(getattr(state, "authz_policy", "") or ""),
         "opa_reasons": [str(reason) for reason in getattr(state, "authz_reasons", ())],
     }
+    member = getattr(state, "organization_membership", None)
+    if member is not None:
+        from polisyos.runtime.http.services.organization_authority import OrganizationMembership
+
+        if type(member) is not OrganizationMembership:
+            raise RuntimeAuthorizationAuditError("organization membership evidence is unavailable")
+        evidence = getattr(state, "organization_action_evidence", None)
+        if evidence is None:
+            evidence = organization_decision_evidence(member, None)
+        if type(evidence) is not _OrganizationDecisionAudit or (
+            evidence.tenant_id,
+            evidence.cell_id,
+            evidence.subject,
+            evidence.membership_revision,
+        ) != (
+            member.principal.tenant_id,
+            member.principal.cell_id,
+            member.principal.effective_subject,
+            member.revision,
+        ):
+            raise RuntimeAuthorizationAuditError("organization membership evidence changed")
+        details = evidence.model_dump(mode="json")
+        if outcome is RuntimeAuthorizationOutcome.DENY:
+            if evidence.status == "allowed" or evidence.reason != denial_reason:
+                details["status"] = "denied"
+            details["reason"] = denial_reason
+        elif not evidence.records and not organization_appointments:
+            details.update(status="allowed", reason="organization_membership_current")
+        event_payload["organization"] = details
     if organization_appointments:
         event_payload["organization_appointments"] = organization_appointments
     if targets:

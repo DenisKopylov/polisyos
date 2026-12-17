@@ -25,7 +25,7 @@ from polisyos.fabric.security.access_control import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
 
     from polisyos.core.security import AccessScope
@@ -397,24 +397,78 @@ class SourceRightsJournal:
         *,
         effects: tuple[SourceEffect, ...],
         refusal: str = "",
+        head: SourceRightsHead | None = None,
     ) -> None:
-        """Append an access decision without exposing storage locators or source rows."""
+        """Append a safe access decision and verified holder-head provenance."""
+        metadata: dict[str, object] = {
+            "requested_source_sha256": request.source_sha256,
+            "grant_id": head.grant.grant_id if head is not None else None,
+            "source_sha256": head.grant.source_sha256 if head is not None else None,
+            "audience": head.grant.audience if head is not None else None,
+            "cell_id": scope.cell_id,
+            "purpose": head.grant.purpose if head is not None else None,
+            "issuer": head.grant.holder.issuer_id if head is not None else None,
+            "verifier": "source_holder_ed25519_key" if head is not None else None,
+            "rights_revision": head.rights_revision if head is not None else None,
+            "grant_event_sha256": head.grant_event_sha256 if head is not None else None,
+            "current_event_sha256": head.current_event_sha256 if head is not None else None,
+            "effects": effects,
+            "open_route": "public_catalog" if refusal else None,
+        }
         self._audit.append(
             AccessAuditEvent(
                 actor=scope.user_sub,
                 tenant=scope.tenant_id,
-                table=request.source_id,
+                table=head.grant.source_id if head is not None else "unverified_source",
                 classification=DataClassification.CONFIDENTIAL,
                 decision="denied" if refusal else "admitted",
                 denied_reason=refusal,
-                purpose_of_use=request.purpose,
-                metadata={
-                    "grant_id": request.grant_id,
-                    "source_sha256": request.source_sha256,
-                    "audience": request.audience,
-                    "effects": effects,
-                    "open_route": "public_catalog" if refusal else None,
-                },
+                purpose_of_use=(head.grant.purpose if head is not None else ""),
+                metadata=metadata,
+            )
+        )
+
+    def _audit_model_dispatch(
+        self,
+        scope: AccessScope,
+        *,
+        purpose: str,
+        audience: str,
+        model_recipient: SourceModelRecipient | None,
+        heads: tuple[SourceRightsHead, ...],
+        refusal: str = "",
+    ) -> None:
+        """Record one model dispatch decision using only verified, non-content facts."""
+        metadata: dict[str, object] = {
+            "cell_id": scope.cell_id,
+            "purpose": purpose,
+            "audience": audience,
+            "model_recipient_sha256": (
+                _event_digest(model_recipient) if model_recipient is not None else None
+            ),
+            "grants": [
+                {
+                    "grant_id": head.grant.grant_id,
+                    "source_sha256": head.grant.source_sha256,
+                    "issuer": head.grant.holder.issuer_id,
+                    "verifier": "source_holder_ed25519_key",
+                    "rights_revision": head.rights_revision,
+                    "grant_event_sha256": head.grant_event_sha256,
+                    "current_event_sha256": head.current_event_sha256,
+                }
+                for head in heads
+            ],
+        }
+        self._audit.append(
+            AccessAuditEvent(
+                actor=scope.user_sub,
+                tenant=scope.tenant_id,
+                table="source_model_dispatch",
+                classification=DataClassification.CONFIDENTIAL,
+                decision="denied" if refusal else "admitted",
+                denied_reason=refusal,
+                purpose_of_use=purpose,
+                metadata=metadata,
             )
         )
 
@@ -537,8 +591,9 @@ class SourceRightsJournal:
             db.execute("BEGIN")
             return self._head(db, grant_id)
 
-    def _require_current(self, db: sqlite3.Connection, grant_id: str) -> SourceRightsHead:
-        head = self._head(db, grant_id)
+    def _require_current_head(
+        self, db: sqlite3.Connection, head: SourceRightsHead
+    ) -> SourceRightsHead:
         if head.status != "current":
             raise SourceAccessRefusal(f"source_grant_{head.status}")
         installed = db.execute(
@@ -550,6 +605,46 @@ class SourceRightsJournal:
             if head.grant.source_id not in limits.get((who.tenant_id, who.cell_id), frozenset()):
                 raise SourceAccessRefusal("source_organization_profile_excludes_source")
         return head
+
+    def _require_current(self, db: sqlite3.Connection, grant_id: str) -> SourceRightsHead:
+        return self._require_current_head(db, self._head(db, grant_id))
+
+    def _check_source_currentness(
+        self,
+        db: sqlite3.Connection,
+        grant_ids: tuple[str, ...],
+        *,
+        scope: AccessScope | None,
+        required_effects: tuple[SourceEffect, ...],
+        purpose: str | None,
+        audience: str | None,
+        model_recipient: SourceModelRecipient | None,
+        checked_heads: list[SourceRightsHead],
+        require_model_grant: bool = False,
+    ) -> None:
+        if require_model_grant and not grant_ids:
+            raise SourceAccessRefusal("source_model_grant_required")
+        if model_recipient is not None and not grant_ids:
+            raise SourceAccessRefusal("source_model_grant_required")
+        if model_recipient is not None and "model" not in required_effects:
+            raise SourceAccessRefusal("source_grant_effect_forbidden")
+        for grant_id in dict.fromkeys(grant_ids):
+            head = self._head(db, grant_id)
+            checked_heads.append(head)
+            current = self._require_current_head(db, head)
+            grant = current.grant
+            if scope is not None and not grant.recipient.matches(scope):
+                raise SourceAccessRefusal("source_grant_recipient_mismatch")
+            if not set(required_effects).issubset(grant.effects):
+                raise SourceAccessRefusal("source_grant_effect_forbidden")
+            if (purpose is not None and purpose != grant.purpose) or (
+                audience is not None and audience != grant.audience
+            ):
+                raise SourceAccessRefusal("source_grant_request_mismatch")
+            if model_recipient is not None and model_recipient not in grant.model_recipients:
+                raise SourceAccessRefusal("source_model_recipient_not_admitted")
+        if require_model_grant and model_recipient is None:
+            raise SourceAccessRefusal("source_model_recipient_not_admitted")
 
     @contextmanager
     def hold_source_currentness(
@@ -563,25 +658,87 @@ class SourceRightsJournal:
         model_recipient: SourceModelRecipient | None = None,
     ) -> Iterator[None]:
         """Hold current source and exact model-recipient rights through one effect."""
-        if model_recipient is not None and not grant_ids:
-            raise SourceAccessRefusal("source_model_grant_required")
-        if model_recipient is not None and "model" not in required_effects:
-            raise SourceAccessRefusal("source_grant_effect_forbidden")
+        checked_heads: list[SourceRightsHead] = []
         with self._write() as db:
-            for grant_id in dict.fromkeys(grant_ids):
-                head = self._require_current(db, grant_id)
-                grant = head.grant
-                if scope is not None and not grant.recipient.matches(scope):
-                    raise SourceAccessRefusal("source_grant_recipient_mismatch")
-                if not set(required_effects).issubset(grant.effects):
-                    raise SourceAccessRefusal("source_grant_effect_forbidden")
-                if (purpose is not None and purpose != grant.purpose) or (
-                    audience is not None and audience != grant.audience
-                ):
-                    raise SourceAccessRefusal("source_grant_request_mismatch")
-                if model_recipient is not None and model_recipient not in grant.model_recipients:
-                    raise SourceAccessRefusal("source_model_recipient_not_admitted")
+            self._check_source_currentness(
+                db,
+                grant_ids,
+                scope=scope,
+                required_effects=required_effects,
+                purpose=purpose,
+                audience=audience,
+                model_recipient=model_recipient,
+                checked_heads=checked_heads,
+            )
             yield
+
+    @contextmanager
+    def hold_model_dispatch_currentness(
+        self,
+        grant_ids: tuple[str, ...],
+        *,
+        scope: AccessScope,
+        purpose: str,
+        audience: str,
+        model_recipient: SourceModelRecipient | None,
+        record_admission: bool = True,
+    ) -> Iterator[Callable[[str], None]]:
+        """Hold signed source rights through model dispatch and record one terminal outcome.
+
+        A non-recording preflight returns a refusal reporter bound to the verified
+        heads from that same check. The physical dispatch check records admission
+        immediately before its caller writes the request body.
+        """
+        checked_heads: list[SourceRightsHead] = []
+        with self._write() as db:
+            try:
+                self._check_source_currentness(
+                    db,
+                    grant_ids,
+                    scope=scope,
+                    required_effects=("read", "model", "derive"),
+                    purpose=purpose,
+                    audience=audience,
+                    model_recipient=model_recipient,
+                    checked_heads=checked_heads,
+                    require_model_grant=True,
+                )
+            except SourceAccessRefusal as exc:
+                self._audit_model_dispatch(
+                    scope,
+                    purpose=purpose,
+                    audience=audience,
+                    model_recipient=model_recipient,
+                    heads=tuple(checked_heads),
+                    refusal=exc.reason,
+                )
+                raise
+            terminal_recorded = False
+            if record_admission:
+                self._audit_model_dispatch(
+                    scope,
+                    purpose=purpose,
+                    audience=audience,
+                    model_recipient=model_recipient,
+                    heads=tuple(checked_heads),
+                )
+                terminal_recorded = True
+
+            def report_refusal(reason: str) -> None:
+                nonlocal terminal_recorded
+                if terminal_recorded:
+                    raise RuntimeError("source_model_dispatch_outcome_already_recorded")
+                self._audit_model_dispatch(
+                    scope,
+                    purpose=purpose,
+                    audience=audience,
+                    model_recipient=model_recipient,
+                    heads=tuple(checked_heads),
+                    refusal=reason,
+                )
+                terminal_recorded = True
+
+            yield report_refusal
 
     @contextmanager
     def admit(
@@ -591,9 +748,11 @@ class SourceRightsJournal:
         effects: tuple[SourceEffect, ...],
     ) -> Iterator[SourceRightsHead]:
         """Validate signed source/request/effect identity and hold the currentness lock."""
+        head: SourceRightsHead | None = None
         try:
             with self._write() as db:
-                head = self._require_current(db, request.grant_id)
+                head = self._head(db, request.grant_id)
+                head = self._require_current_head(db, head)
                 grant = head.grant
                 if not grant.recipient.matches(scope):
                     raise SourceAccessRefusal("source_grant_recipient_mismatch")
@@ -606,9 +765,9 @@ class SourceRightsJournal:
                     raise SourceAccessRefusal("source_grant_effect_forbidden")
                 yield head
         except SourceAccessRefusal as exc:
-            self.audit(scope, request, effects=effects, refusal=exc.reason)
+            self.audit(scope, request, effects=effects, refusal=exc.reason, head=head)
             raise
-        self.audit(scope, request, effects=effects)
+        self.audit(scope, request, effects=effects, head=head)
 
     def bind_artifacts(
         self,

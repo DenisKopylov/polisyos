@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import FileSystemCAS
+from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts.scholar import SourceSpec
 from polisyos.core.security import AccessScope
 from polisyos.core.security.tenant_context import tenant_scope
@@ -527,6 +528,23 @@ def test_context_candidate_uses_declared_completion_ceiling(
         assert candidate["reason"] == "model_candidate_response_invalid"
 
 
+def _dispatch_events(root: Path, origin: str) -> list[dict[str, Any]]:
+    events = [
+        event
+        for line in (root / "rights.access.jsonl").read_text().splitlines()
+        if (event := json.loads(line))["table"] == "source_model_dispatch"
+    ]
+    wire = json.dumps(events, ensure_ascii=False)
+    assert origin not in wire
+    assert all(text not in wire for _, text in _DOCUMENTS.values())
+    return events
+
+
+def _route_digest(url: str, model: str) -> str:
+    route = _model_recipient(url, model)
+    return "sha256:" + sha256(to_canonical_bytes(route.model_dump(mode="json"))).hexdigest()
+
+
 def test_unapproved_fallback_model_route_is_denied_before_request_delivery(
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
@@ -575,6 +593,18 @@ def test_unapproved_fallback_model_route_is_denied_before_request_delivery(
     assert result["authoritative_for"] == []
     assert len(received) == 1
     assert received.request_paths == ["/v1/chat/completions"]
+    dispatches = _dispatch_events(tmp_path, origin)
+    assert [
+        (row["decision"], row["denied_reason"], row["metadata"]["model_recipient_sha256"])
+        for row in dispatches
+    ] == [
+        ("admitted", "", _route_digest(origin + "/v1", _FAULTED_MODEL)),
+        (
+            "denied",
+            "source_model_recipient_not_admitted",
+            _route_digest(origin + "/fallback/v1", _FAULTED_MODEL),
+        ),
+    ]
 
 
 def test_signed_revocation_between_dispatch_and_body_write_blocks_only_one_recipient(
@@ -685,6 +715,25 @@ def test_signed_revocation_between_dispatch_and_body_write_blocks_only_one_recip
         },
     ]
 
+    dispatches = _dispatch_events(tmp_path, origin)
+    assert [(row["actor"], row["decision"], row["denied_reason"]) for row in dispatches] == [
+        (_READERS[0], "denied", "source_grant_revoked"),
+        (_READERS[1], "admitted", ""),
+    ]
+    assert {row["metadata"]["model_recipient_sha256"] for row in dispatches} == {
+        _route_digest(model_url, _REVOCATION_MODEL)
+    }
+    refused_heads = dispatches[0]["metadata"]["grants"]
+    assert any(
+        h["grant_event_sha256"] == revoked_head.grant_event_sha256
+        and h["rights_revision"] == revocation.rights_revision
+        and h["current_event_sha256"]
+        == rights.current_head(revocation.grant_id).current_event_sha256
+        for h in refused_heads
+    )
+    assert sibling_head.grant_event_sha256 in {
+        h["grant_event_sha256"] for h in dispatches[1]["metadata"]["grants"]
+    }
     revoked = readings[_READERS[0]]
     assert revoked["status"] == "blocked"
     assert revoked["reason"] == "model_context_source_not_current"

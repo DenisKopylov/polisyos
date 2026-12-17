@@ -565,6 +565,17 @@ def test_two_approved_profiles_install_through_api_and_reopen_idempotently(
                     )
                     assert still_active.principal == employee
 
+                    # Keep the real principal and grant intact, but make the audit sink
+                    # unwritable as a file. No handler may run without admission.
+                    with monkeypatch.context() as unavailable:
+                        trail = client.app.state.runtime_container.runtime_access_audit
+                        unavailable.setattr(trail, "_path", tmp_path)
+                        audit_failure = client.post(
+                            f"{_ORGANIZATION}/onboarding",
+                            headers={**owner_headers, "X-Request-ID": "audit-append-failure"},
+                        )
+                    assert audit_failure.status_code == 503
+                    assert open_calls == []
                     policy_start = len(recording_opa.inputs)
                     activated = client.post(
                         f"{_ORGANIZATION}/onboarding", headers=activation_headers
@@ -598,6 +609,24 @@ def test_two_approved_profiles_install_through_api_and_reopen_idempotently(
             assert len(authorization_events) == 1
             allowed_event = authorization_events[0]
             assert allowed_event["outcome"] == "allow"
+            explanation = allowed_event["organization"]
+            assert explanation["cell_id"] == owner.cell_id
+            assert explanation["status"] == "allowed"
+            assert explanation["subject"] == owner.effective_subject
+            order = package.owner_appointment.appointment
+            assert any(
+                record["issuer"] == order.institutional_issuer
+                and record["revision"] == order.revision
+                and record["source_document_sha256"] == order.source_document_sha256
+                and record["independent_verifier"]
+                and record["outcome"] == "verified"
+                for record in explanation["records"]
+            )
+            assert all(
+                "source_document" not in record and "selected_fragment" not in record
+                for record in explanation["records"]
+            )
+            assert audit.invalid_authorization_event_count == 0
             assert allowed_event["permission"] == RuntimePermission.ORGANIZATION_ONBOARD.value
             assert allowed_event["opa_policy"] == "polisyos/authz/decision"
             assert allowed_event["organization_appointments"] == [

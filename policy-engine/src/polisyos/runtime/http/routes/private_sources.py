@@ -32,7 +32,10 @@ from polisyos.runtime.http.services.source_retirement import (
     hold_source_recipient,
 )
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
-from polisyos.runtime.http.temporary_artifact_egress import mark_source_use_delivery
+from polisyos.runtime.http.temporary_artifact_egress import (
+    SourceReadAudit,
+    mark_source_use_delivery,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -87,10 +90,17 @@ def _private_source_refusal() -> RuntimeHTTPError:
 def require_source_profile(request: Request, selection: SourceUseRequest) -> AccessScope:
     """Admit only deployments that fence this scope, purpose, and audience on readback."""
     scope = require_access_scope(request)
+    # Keep arbitrary request labels out of the log. The installed profile supplies
+    # the expected use and only a verified grant can supply its issuer and revision.
+    if getattr(request.state, "source_read_audit", None) is None:
+        request.state.source_read_audit = SourceReadAudit(
+            request, scope.tenant_id, scope.cell_id or "", selection.source_sha256
+        )
     installed = getattr(request.app.state, "installed_organization_profiles", None)
     if installed is not None:
         package = installed.get((scope.tenant_id, scope.cell_id))
         if package is None or selection.source_id not in package.permitted_source_ids:
+            request.state.source_read_audit.refuse("source_organization_profile_excludes_source")
             raise _private_source_refusal()
     retirement = getattr(request.app.state, "source_retirement", None)
     if (
@@ -99,7 +109,10 @@ def require_source_profile(request: Request, selection: SourceUseRequest) -> Acc
         or (selection.purpose, selection.audience)
         != (retirement.use_purpose, retirement.use_audience)
     ):
+        request.state.source_read_audit.refuse("source_use_profile_mismatch")
         raise _private_source_refusal()
+    request.state.source_read_audit.purpose = retirement.use_purpose
+    request.state.source_read_audit.audience = retirement.use_audience
     return scope
 
 
@@ -113,15 +126,32 @@ def mark_source_grant_response(
     scope = require_source_profile(request, selection)
 
     def admit(stack: ExitStack) -> Callable[[], None]:
-        check_recipient = hold_source_recipient(request, stack, scope)
+        audit: SourceReadAudit = request.state.source_read_audit
+        try:
+            check_recipient = hold_source_recipient(request, stack, scope)
+        except SourceDeliveryRefusedError:
+            audit.reason = "source_recipient_not_current"
+            raise
         try:
             head = stack.enter_context(owner.rights.admit(scope, selection, effects))
+            audit.source_sha256 = head.grant.source_sha256
+            audit.purpose = head.grant.purpose
+            audit.audience = head.grant.audience
+            audit.issuer = head.grant.holder.issuer_id
+            audit.grant_event_sha256 = head.grant_event_sha256
+            audit.rights_revision = head.rights_revision
         except SourceAccessRefusal as exc:
+            request.state.source_read_audit.refuse(exc.reason)
             raise SourceDeliveryRefusedError("private_source_use_denied") from exc
 
         def require_current_time() -> None:
-            check_recipient()
+            try:
+                check_recipient()
+            except SourceDeliveryRefusedError:
+                audit.reason = "source_recipient_not_current"
+                raise
             if datetime.now(UTC) >= head.grant.expires_at:
+                audit.refuse("source_grant_expired")
                 raise SourceDeliveryRefusedError("private_source_use_expired")
 
         return require_current_time
@@ -144,6 +174,7 @@ async def discover_private_fabric_source(
     try:
         result = await service.inspect(scope, body)
     except SourceAccessRefusal as exc:
+        request.state.source_read_audit.refuse(exc.reason)
         raise _private_source_refusal() from exc
     mark_source_grant_response(request, service, body, ("discover",))
     return result
@@ -168,6 +199,7 @@ async def materialize_private_fabric_source(
             scope, body, store=cast("CoreJSONArtifactStore", ctx.store)
         )
     except SourceAccessRefusal as exc:
+        request.state.source_read_audit.refuse(exc.reason)
         raise _private_source_refusal() from exc
     mark_source_grant_response(request, service, body, ("read", "store", "derive", "release"))
     return result

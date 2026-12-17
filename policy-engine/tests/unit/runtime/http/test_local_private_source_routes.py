@@ -428,7 +428,7 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
             finally:
                 transport.close()
 
-        ordinary_headers = headers("recipient", "find")
+        ordinary_headers = {**headers("recipient", "find"), "X-Request-ID": "source-read-success"}
         assert "X-PolicyOS-Context" not in ordinary_headers
         assert "l5d-client-id" not in {name.lower() for name in ordinary_headers}
         found = client.post(f"{prefix}/discover", json=body, headers=ordinary_headers)
@@ -587,9 +587,105 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
         )
         assert alternative.status_code == 200, alternative.text
         wrong_actor = client.post(
-            f"{prefix}/discover", json=body, headers=headers("sibling", "wrong-recipient")
+            f"{prefix}/discover",
+            json=body,
+            headers={
+                **headers("sibling", "wrong-recipient"),
+                "X-Request-ID": "source-read-refused",
+            },
         )
         assert wrong_actor.status_code == 403, wrong_actor.text
+        source_outcomes = [
+            row
+            for row in app.state.runtime_container.runtime_access_audit.scan_read_only().entries
+            if row.get("resource_kind") == "runtime.fabric.source_delivery"
+            and row.get("request_id") in {"source-read-success", "source-read-refused"}
+        ]
+        assert [(row["request_id"], row["outcome"]) for row in source_outcomes] == [
+            ("source-read-success", "success"),
+            ("source-read-refused", "source_grant_denied"),
+        ]
+        assert {row["tenant_id"] for row in source_outcomes} == {tenant}
+        assert {row["metadata"]["cell_id"] for row in source_outcomes} == {cell.cell_id}
+        assert {row["metadata"]["requested_source_sha256"] for row in source_outcomes} == {
+            grant.source_sha256
+        }
+        assert source_outcomes[0]["metadata"]["source_sha256"] == grant.source_sha256
+        assert source_outcomes[1]["metadata"]["source_sha256"] is None
+        assert source_outcomes[1]["resource_id"] == "unverified"
+        assert source_outcomes[1]["metadata"]["reason"] == "source_grant_recipient_mismatch"
+        accepted_use = source_outcomes[0]["metadata"]
+        assert accepted_use["rights_revision"] == grant.rights_revision
+        assert (
+            accepted_use["grant_event_sha256"]
+            == rights.current_head(grant.grant_id).grant_event_sha256
+        )
+        assert (
+            accepted_use["purpose"] == grant.purpose and accepted_use["audience"] == grant.audience
+        )
+        assert accepted_use["issuer"] == grant.holder.issuer_id
+        assert source_outcomes[1]["metadata"]["grant_event_sha256"] is None
+        assert "follow-up-private" not in json.dumps(source_outcomes)
+
+        trail = app.state.runtime_container.runtime_access_audit
+        save = trail.append
+
+        def fail_release(entry: dict[str, Any]) -> None:
+            if entry["resource_kind"] == "runtime.fabric.source_release":
+                raise OSError("release log unavailable")
+            save(entry)
+
+        with monkeypatch.context() as broken:
+            broken.setattr(trail, "append", fail_release)
+            withheld = client.post(
+                f"{prefix}/discover",
+                json=body,
+                headers={
+                    **headers("recipient", "no-release-log"),
+                    "X-Request-ID": "source-audit-down",
+                },
+            )
+        assert withheld.status_code == 503 and digest not in withheld.text
+        mismatched = client.post(
+            f"{prefix}/discover",
+            json={**body, "purpose": "outside-profile"},
+            headers={
+                **headers("recipient", "wrong-profile"),
+                "X-Request-ID": "source-profile-refusal",
+            },
+        )
+        assert mismatched.status_code == 403
+
+        # Only the final time check sees the expiry, after the response headers.
+        class AtEndOfGrant:
+            @staticmethod
+            def now(zone: object) -> datetime:
+                assert zone is UTC
+                return grant.expires_at
+
+        with monkeypatch.context() as delayed:
+            delayed.setattr(private_sources, "datetime", AtEndOfGrant)
+            expired_body = client.post(
+                f"{prefix}/discover",
+                json=body,
+                headers={
+                    **headers("recipient", "late-expiry"),
+                    "X-Request-ID": "source-grant-expired",
+                },
+            )
+        assert expired_body.status_code == 200 and expired_body.content == b""
+        results = [
+            (row["request_id"], row["outcome"], row["metadata"]["reason"])
+            for row in trail.scan_read_only().entries
+            if row.get("resource_kind") == "runtime.fabric.source_delivery"
+            and row.get("request_id")
+            in {"source-audit-down", "source-profile-refusal", "source-grant-expired"}
+        ]
+        assert results == [
+            ("source-audit-down", "delivery_withheld", "source_release_audit_unavailable"),
+            ("source-profile-refusal", "profile_denied", "source_use_profile_mismatch"),
+            ("source-grant-expired", "source_grant_denied", "source_grant_expired"),
+        ]
 
         delegated_denied = materialize(
             {**body, "grant_id": "discovery-only"}, "delegated-denied", delegated=True
@@ -870,6 +966,22 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
             rights.revoke(SignedSourceUseRevocation(revocation=revocation, signature=signature))
 
         monkeypatch.setattr(private_sources, "mark_source_use_delivery", revoke_after_preparing)
-        held = client.post(f"{prefix}/discover", json=body, headers=headers("recipient", "revoked"))
+        held = client.post(
+            f"{prefix}/discover",
+            json=body,
+            headers={**headers("recipient", "revoked"), "X-Request-ID": "withdrawn-before-send"},
+        )
         assert held.status_code == 403, held.text
         assert "files.tabular" not in held.text and digest not in held.text
+        withdrawn_delivery = [
+            row
+            for row in app.state.runtime_container.runtime_access_audit.scan_read_only().entries
+            if row.get("resource_kind") == "runtime.fabric.source_delivery"
+            and row.get("request_id") == "withdrawn-before-send"
+        ]
+        assert len(withdrawn_delivery) == 1
+        assert withdrawn_delivery[0]["outcome"] == "source_grant_denied"
+        assert withdrawn_delivery[0]["metadata"]["grant_event_sha256"] is None
+        assert withdrawn_delivery[0]["metadata"]["reason"] == "source_grant_revoked"
+        assert withdrawn_delivery[0]["metadata"]["purpose"] == grant.purpose
+        assert withdrawn_delivery[0]["metadata"]["audience"] == grant.audience

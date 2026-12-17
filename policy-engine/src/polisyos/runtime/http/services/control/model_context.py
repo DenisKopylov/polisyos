@@ -514,39 +514,56 @@ async def produce_context_candidate(
         calc = None
 
     @contextmanager
-    def current_recipient(dispatch: GatewayDispatch) -> Iterator[None]:
-        if not isinstance(dispatch, GatewayDispatch) or dispatch.provider is None:
-            raise LLMSettlementOwnershipError("model_context_dispatch_identity_not_established")
+    def current_recipient(
+        dispatch: GatewayDispatch,
+        *,
+        record_admission: bool,
+        refusal_sink: list[Callable[[str], None]] | None = None,
+    ) -> Iterator[None]:
+        model_recipient = None
+        refusal = "model_context_dispatch_identity_not_established"
+        if isinstance(dispatch, GatewayDispatch) and dispatch.provider is not None:
+            refusal = "model_context_dispatch_recipient_not_established"
+            try:
+                model_recipient = rights.model_recipient(
+                    provider=dispatch.provider, model=dispatch.model, url=dispatch.url
+                )
+            except (TypeError, ValueError):
+                # Send the unresolved identity through the same source decision journal.
+                pass
+            else:
+                refusal = "model_context_model_use_refused"
         try:
-            model_recipient = rights.model_recipient(
-                provider=dispatch.provider, model=dispatch.model, url=dispatch.url
-            )
-        except (TypeError, ValueError) as exc:
-            raise LLMSettlementOwnershipError(
-                "model_context_dispatch_recipient_not_established"
-            ) from exc
-        try:
-            with rights.hold_source_currentness(
+            with rights.hold_model_dispatch_currentness(
                 grants,
                 scope=scope,
-                required_effects=("read", "model", "derive"),
                 purpose=selection.task_role,
                 audience=selection.audience,
                 model_recipient=model_recipient,
-            ):
+                record_admission=record_admission,
+            ) as report_refusal:
+                if refusal_sink is not None:
+                    refusal_sink.append(report_refusal)
                 yield
         except SourceAccessRefusal as exc:
-            raise LLMSettlementOwnershipError("model_context_model_use_refused") from exc
+            raise LLMSettlementOwnershipError(refusal) from exc
 
     def gate(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
-        # Authorize the route before reserving its cost. Reopen current rights
-        # when the transport is ready to write, after any intervening wait.
-        with current_recipient(dispatch):
+        # Check before route admission without recording success. A refusal reporter
+        # is bound to this check's signed heads and records a later route refusal once.
+        refusal_reporters: list[Callable[[str], None]] = []
+        with current_recipient(dispatch, record_admission=False, refusal_sink=refusal_reporters):
             if admit_route is None and not dispatch.primary:
+                refusal_reporters[0]("model_context_alternate_route_not_admitted")
                 raise LLMSettlementOwnershipError("model_context_alternate_route_not_admitted")
         if admit_route is not None:
-            admit_route(dispatch)
-        return current_recipient(dispatch)
+            try:
+                admit_route(dispatch)
+            except Exception:
+                refusal_reporters[0]("model_context_route_admission_refused")
+                raise
+        # The physical POST reopens and records current rights at the body-write fence.
+        return current_recipient(dispatch, record_admission=True)
 
     if route_budgets is not None:
         route_budgets = dict(route_budgets)

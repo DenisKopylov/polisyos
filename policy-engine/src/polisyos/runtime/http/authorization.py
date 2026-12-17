@@ -19,6 +19,7 @@ from polisyos.runtime.http.access_audit import (
     RuntimeAuthorizationAuditError,
     RuntimeAuthorizationOutcome,
     emit_runtime_authorization_audit,
+    organization_decision_evidence,
 )
 from polisyos.runtime.http.dependencies import RuntimeAccessScope as AccessScope
 from polisyos.runtime.http.errors import (
@@ -730,6 +731,22 @@ def require_organization_action(
         resource.resource_id,
     ):
         raise OrganizationAuthorityDenied("organization_appointment_exact_resource_required")
+    member = getattr(state, "organization_membership", None)
+    if member is not None:
+        if member.principal != who or any(
+            row.appointment.principal != who for row in decision.records
+        ):
+            raise OrganizationAuthorityDenied("organization_membership_changed")
+        evidence = organization_decision_evidence(member, decision)
+        previous_evidence = getattr(state, "organization_action_evidence", None)
+        if previous_evidence is None:
+            state.organization_action_evidence = evidence
+        elif previous_evidence != evidence:
+            raise OrganizationAuthorityDenied(
+                decision.reason
+                if decision.status != "allowed"
+                else "organization_appointment_changed"
+            )
     if decision.status != "allowed":
         raise OrganizationAuthorityDenied(decision.reason)
     refs = book.confirmed_action_refs(
@@ -906,7 +923,11 @@ class ActionPermissionDependency:
                 )
             try:
                 membership = directory.require_active_subject(tenant_id, effective_cell_id, subject)
-                if membership.principal != org_principal or membership.roles != roles:
+                if (
+                    membership.principal != org_principal
+                    or membership.roles != roles
+                    or membership != getattr(state, "organization_membership", membership)
+                ):
                     raise OrganizationAuthorityDenied("organization_membership_changed")
                 permission = self.requirement.permission
                 if getattr(state, "authz_resource_frozen", False):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -402,3 +403,161 @@ def test_concurrent_startups_cannot_assign_two_source_profiles_to_one_journal(
     loser = "a" if winner == "b" else "b"
     with pytest.raises(SourceAccessRefusal, match="organization_profile_excludes_source"):
         _hold(reopened, scope, (loser,), route)
+
+
+def test_model_dispatch_audit_uses_verified_heads_and_records_one_terminal_outcome(
+    tmp_path: Path,
+) -> None:
+    holder, recipient, scope, key, route, other_route = _material()
+    path = tmp_path / "model-rights.sqlite3"
+    journal = _journal(path, holder, key)
+    grant = _grant(
+        grant_id="audited-model-grant",
+        holder=holder,
+        recipient=recipient,
+        model_recipients=(route,),
+    )
+    grant_event = _issue(journal, grant, key)
+    request = SourceUseRequest(
+        grant_id=grant.grant_id,
+        source_id=grant.source_id,
+        source_sha256=grant.source_sha256,
+        purpose=grant.purpose,
+        audience=grant.audience,
+        window=grant.window,
+    )
+
+    with journal.admit(scope, request, ("read",)):
+        pass
+    audit_path = path.with_suffix(".access.jsonl")
+    source_event = json.loads(audit_path.read_text(encoding="utf-8").splitlines()[0])
+    source_metadata = source_event["metadata"]
+    assert source_event["decision"] == "admitted"
+    assert source_metadata["cell_id"] == _CELL
+    assert source_metadata["purpose"] == grant.purpose
+    assert source_metadata["audience"] == grant.audience
+    assert source_metadata["issuer"] == holder.issuer_id
+    assert source_metadata["verifier"] == "source_holder_ed25519_key"
+    assert source_metadata["rights_revision"] == grant.rights_revision
+    assert source_metadata["grant_event_sha256"] == grant_event
+    assert source_metadata["current_event_sha256"] == grant_event
+
+    def hold_model_route(
+        recipient_route: SourceModelRecipient,
+        *,
+        record_admission: bool = True,
+    ) -> None:
+        with journal.hold_model_dispatch_currentness(
+            (grant.grant_id,),
+            scope=scope,
+            purpose=grant.purpose,
+            audience=grant.audience,
+            model_recipient=recipient_route,
+            record_admission=record_admission,
+        ):
+            pass
+
+    hold_model_route(route, record_admission=False)
+    assert (
+        len(
+            [
+                json.loads(line)
+                for line in audit_path.read_text(encoding="utf-8").splitlines()
+                if json.loads(line)["table"] == "source_model_dispatch"
+            ]
+        )
+        == 0
+    )
+
+    hold_model_route(route)
+    with pytest.raises(SourceAccessRefusal, match="source_model_recipient_not_admitted"):
+        hold_model_route(other_route)
+
+    reporters: list[Callable[[str], None]] = []
+    with journal.hold_model_dispatch_currentness(
+        (grant.grant_id,),
+        scope=scope,
+        purpose=grant.purpose,
+        audience=grant.audience,
+        model_recipient=route,
+        record_admission=False,
+    ) as report_refusal:
+        reporters.append(report_refusal)
+    reporters[0]("model_context_alternate_route_not_admitted")
+
+    events = [
+        json.loads(line)
+        for line in audit_path.read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["table"] == "source_model_dispatch"
+    ]
+    assert [event["decision"] for event in events] == ["admitted", "denied", "denied"]
+    assert [event["denied_reason"] for event in events] == [
+        "",
+        "source_model_recipient_not_admitted",
+        "model_context_alternate_route_not_admitted",
+    ]
+    expected_route_digest = (
+        "sha256:" + sha256(to_canonical_bytes(route.model_dump(mode="json"))).hexdigest()
+    )
+    expected_other_digest = (
+        "sha256:" + sha256(to_canonical_bytes(other_route.model_dump(mode="json"))).hexdigest()
+    )
+    assert events[0]["metadata"]["model_recipient_sha256"] == expected_route_digest
+    assert events[1]["metadata"]["model_recipient_sha256"] == expected_other_digest
+    assert events[2]["metadata"]["model_recipient_sha256"] == expected_route_digest
+    for event in events:
+        metadata = event["metadata"]
+        assert metadata["cell_id"] == _CELL
+        assert metadata["purpose"] == grant.purpose
+        assert metadata["audience"] == grant.audience
+        assert metadata["grants"] == [
+            {
+                "grant_id": grant.grant_id,
+                "source_sha256": grant.source_sha256,
+                "issuer": holder.issuer_id,
+                "verifier": "source_holder_ed25519_key",
+                "rights_revision": grant.rights_revision,
+                "grant_event_sha256": grant_event,
+                "current_event_sha256": grant_event,
+            }
+        ]
+    with (
+        pytest.raises(SourceAccessRefusal, match="source_model_recipient_not_admitted"),
+        journal.hold_model_dispatch_currentness(
+            (grant.grant_id,),
+            scope=scope,
+            purpose=grant.purpose,
+            audience=grant.audience,
+            model_recipient=None,
+        ),
+    ):
+        pytest.fail("A missing recipient must never reach dispatch")
+    unresolved = json.loads(audit_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert unresolved["decision"] == "denied"
+    assert unresolved["metadata"]["model_recipient_sha256"] is None
+
+    unknown_request = request.model_copy(
+        update={"grant_id": "unknown-grant", "source_id": "unknown-canary"}
+    )
+    with (
+        pytest.raises(SourceAccessRefusal, match="source_grant_unknown"),
+        journal.admit(scope, unknown_request, ("read",)),
+    ):
+        pytest.fail("An unknown grant must not admit a source")
+    unknown = json.loads(audit_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert unknown["decision"] == "denied" and unknown["table"] == "unverified_source"
+    assert unknown["metadata"]["source_sha256"] is None
+    assert unknown["metadata"]["requested_source_sha256"] == request.source_sha256
+    assert unknown["metadata"]["issuer"] is None
+    assert "unknown-canary" not in json.dumps(unknown)
+    serialized = audit_path.read_text(encoding="utf-8")
+    for private_route_value in (
+        route.provider,
+        route.model,
+        route.url,
+        other_route.provider,
+        other_route.model,
+        other_route.url,
+        key.sign(grant.signature_payload()).hex(),
+    ):
+        assert private_route_value not in serialized

@@ -184,49 +184,55 @@ def _organization_authority_projection(
     )
 
 
+def _project_auth_me_identity(request: Request) -> AuthMeResponse:
+    """Build the current identity projection shared by /auth/me and private readers."""
+    claims = getattr(request.state, "user_claims", None)
+    if not isinstance(claims, UserIdentityClaims):
+        raise unauthorized(
+            "Authenticated user claims are required for /auth/me",
+            code="missing_user_claims",
+        )
+
+    roles = claims.roles
+    permissions = permissions_for_roles(roles)
+    organization_authority = _organization_authority_projection(request, permissions)
+    temporary_permissions = _temporary_read_permissions(request, claims)
+    if temporary_permissions is not None:
+        permissions = sorted(temporary_permissions, key=lambda item: item.value)
+    identity = AuthMeResponse(
+        meta=build_meta(request),
+        user_id=claims.sub,
+        display_name=claims.email or claims.sub,
+        tenant_id=claims.tenant_id,
+        principal_type="user",
+        cell_id=claims.cell_id,
+        roles=_sorted_roles(roles),
+        permissions=permissions,
+        mfa_verified=claims.mfa_verified,
+        organization_authority=organization_authority,
+        feature_overrides={
+            "enableReviewCollaboration": RuntimePermission.RUNS_REVIEW in permissions
+        },
+    )
+    credential = getattr(request.state, "auth_me_verified_credential", None)
+    if isinstance(credential, str) and credential:
+        identity.auth_session_revision = fingerprint(
+            [
+                "polisyos.runtime.auth-me.authority.v1",
+                credential,
+                identity.model_dump(
+                    mode="json", exclude={"meta", "display_name", "auth_session_revision"}
+                ),
+            ],
+            prefix=True,
+        )
+    return identity
+
+
 if router is not None:
 
     @router.get("/me", response_model=AuthMeResponse, operation_id="get_auth_me")
     def get_auth_me(request: Request, response: Response) -> AuthMeResponse:
-        claims = getattr(request.state, "user_claims", None)
-        if not isinstance(claims, UserIdentityClaims):
-            raise unauthorized(
-                "Authenticated user claims are required for /auth/me",
-                code="missing_user_claims",
-            )
-
-        roles = claims.roles
-        permissions = permissions_for_roles(roles)
-        organization_authority = _organization_authority_projection(request, permissions)
-        temporary_permissions = _temporary_read_permissions(request, claims)
-        if temporary_permissions is not None:
-            permissions = sorted(temporary_permissions, key=lambda item: item.value)
-        identity = AuthMeResponse(
-            meta=build_meta(request),
-            user_id=claims.sub,
-            display_name=claims.email or claims.sub,
-            tenant_id=claims.tenant_id,
-            principal_type="user",
-            cell_id=claims.cell_id,
-            roles=_sorted_roles(roles),
-            permissions=permissions,
-            mfa_verified=claims.mfa_verified,
-            organization_authority=organization_authority,
-            feature_overrides={
-                "enableReviewCollaboration": RuntimePermission.RUNS_REVIEW in permissions
-            },
-        )
-        credential = getattr(request.state, "auth_me_verified_credential", None)
-        if credential is not None:
-            identity.auth_session_revision = fingerprint(
-                [
-                    "polisyos.runtime.auth-me.authority.v1",
-                    credential,
-                    identity.model_dump(
-                        mode="json", exclude={"meta", "display_name", "auth_session_revision"}
-                    ),
-                ],
-                prefix=True,
-            )
+        identity = _project_auth_me_identity(request)
         response.headers["Cache-Control"] = "no-store"
         return identity

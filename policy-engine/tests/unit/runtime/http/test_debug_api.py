@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+import jwt
 import pytest
+from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
@@ -22,10 +28,31 @@ from polisyos.core.contracts.lex import LegalReportRef
 from polisyos.core.contracts.runtime import AgentPipelineCostEvent
 from polisyos.core.contracts.skip_blockers import SkippedNodeBlocker
 from polisyos.core.run.context import RunContext
+from polisyos.core.security import (
+    CellRegistry,
+    CellSpec,
+    CellTier,
+    PolicyOSRole,
+    SPIFFEIdentityProvider,
+    TenantSpec,
+)
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.runtime.http.cell_router_middleware import CellRouterMiddleware
+from polisyos.runtime.http.dependencies import get_runtime_api_context
+from polisyos.runtime.http.jwt_auth_middleware import JWTAuthMiddleware
+from polisyos.runtime.http.routes.auth import router as auth_router
+from polisyos.runtime.http.routes.debug import router as debug_router
 from polisyos.runtime.http.services.debug import (
     DebugService,
     SimulationResultProjectionError,
+)
+from polisyos.runtime.http.services.organization_authority import (
+    MembershipGroupBinding,
+    OrganizationAuthorityLedger,
+    OrganizationMembershipEvent,
+    OrganizationMembershipSource,
+    OrganizationPrincipal,
+    SignedOrganizationMembership,
 )
 from polisyos.scientist.orchestration.engine.executor import NodeRunRecord, WorkflowReport
 
@@ -303,6 +330,163 @@ def test_governance_debug_prefers_governance_report(runtime_api_env) -> None:
     assert payload["normative_arbitration_result_ref"] is not None
     assert payload["fallback_from_decision_packet"] is False
     assert payload["report_ref"] is not None
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "X-PolicyOS-Reader-Revision" not in response.headers
+    assert "X-PolicyOS-Reader-Cell" not in response.headers
+
+
+def test_governance_debug_binds_current_verified_reader_and_routed_cell(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the private reader revision current and reject a revoked membership."""
+    signing_key = Ed25519PrivateKey.generate()
+    membership_key = Ed25519PrivateKey.generate()
+    public_jwk = jwt.algorithms.OKPAlgorithm.to_jwk(signing_key.public_key(), as_dict=True)
+    public_jwk["kid"] = "debug-reader-continuity"
+
+    def read_key_set(_client: jwt.PyJWKClient) -> dict:
+        return {"keys": [public_jwk]}
+
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", read_key_set)
+    monkeypatch.delenv("POLISYOS_CELL_ID", raising=False)
+    issuer = "https://identity.debug-reader.test"
+    audience = "polisyos-debug-reader"
+    tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    subject = "current-reader"
+    region = "us-gov-west-1"
+    cell = CellSpec(tier=CellTier.SHARED, region=region)
+    registry = CellRegistry()
+    registry.register_cell(cell)
+    registry.register_tenant(
+        TenantSpec(tenant_id=tenant_id, name="Reader tenant", region=region),
+        cell_id=cell.cell_id,
+    )
+    signer = SPIFFEIdentityProvider(
+        keycloak_issuer_url=issuer,
+        keycloak_jwks_uri=f"{issuer}/jwks",
+        expected_audience=audience,
+    )
+    principal = OrganizationPrincipal(
+        issuer=issuer,
+        audience=audience,
+        subject=subject,
+        tenant_id=tenant_id,
+        cell_id=cell.cell_id,
+    )
+    membership_time = datetime.now(UTC) - timedelta(seconds=5)
+    ledger = OrganizationAuthorityLedger(
+        tmp_path / "organizations.sqlite3",
+        membership_sources=(
+            OrganizationMembershipSource(
+                tenant_id=tenant_id,
+                cell_id=cell.cell_id,
+                issuer=issuer,
+                audience=audience,
+                verification_key=membership_key.public_key().public_bytes_raw().hex(),
+                group_bindings=(
+                    MembershipGroupBinding(group_id="readers", role=PolicyOSRole.VIEWER),
+                ),
+            ),
+        ),
+    )
+
+    def change_membership(revision: int, state: str, groups: frozenset[str]) -> None:
+        event = OrganizationMembershipEvent(
+            principal=principal,
+            revision=revision,
+            state=state,
+            group_ids=groups,
+            event_at=membership_time + timedelta(seconds=revision),
+        )
+        ledger.apply_membership(
+            SignedOrganizationMembership(
+                event=event,
+                signature=membership_key.sign(event.signature_payload()).hex(),
+            )
+        )
+
+    token_time = datetime.now(UTC)
+
+    def issue_bearer() -> str:
+        payload = {
+            "iss": issuer,
+            "aud": audience,
+            "sub": subject,
+            "tenant_id": tenant_id,
+            "cell_id": cell.cell_id,
+            "iat": token_time - timedelta(seconds=2),
+            "exp": token_time + timedelta(minutes=30),
+            "amr": ["mfa"],
+            "jti": "debug-reader-session",
+        }
+        return jwt.encode(
+            payload,
+            signing_key,
+            algorithm="EdDSA",
+            headers={"kid": "debug-reader-continuity"},
+        )
+
+    runtime_env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=False,
+        cell_id=cell.cell_id,
+    )
+    try:
+        runtime_app = runtime_env["app"]
+        runtime_context = runtime_app.state.runtime_container.runtime_api_context
+        app = FastAPI()
+        app.include_router(auth_router)
+        app.include_router(debug_router)
+        app.dependency_overrides[get_runtime_api_context] = lambda: runtime_context
+        app.state.runtime_organization_authority = ledger
+        app.add_middleware(CellRouterMiddleware, registry=registry)
+        app.add_middleware(
+            JWTAuthMiddleware,
+            identity_provider=signer,
+            organization_authority=ledger,
+        )
+        run_id = runtime_env["core_run_id"]
+        bearer = issue_bearer()
+        request_headers = {"Authorization": f"Bearer {bearer}"}
+        change_membership(1, "active", frozenset({"readers"}))
+
+        with TestClient(app) as client:
+            first_identity = client.get("/api/v1/auth/me", headers=request_headers)
+            assert first_identity.status_code == 200
+            first_revision = first_identity.json()["auth_session_revision"]
+            first_debug = client.get(
+                f"/api/v1/debug/runs/{run_id}/governance",
+                headers=request_headers,
+            )
+            assert first_debug.status_code == 200
+            assert first_debug.headers["Cache-Control"] == "no-store"
+            assert first_debug.headers["X-PolicyOS-Reader-Revision"] == first_revision
+            assert first_debug.headers["X-PolicyOS-Reader-Cell"] == cell.cell_id
+            assert first_debug.headers["X-Cell-ID"] == cell.cell_id[:8]
+
+            change_membership(2, "active", frozenset({"readers"}))
+            current_identity = client.get("/api/v1/auth/me", headers=request_headers)
+            assert current_identity.status_code == 200
+            current_revision = current_identity.json()["auth_session_revision"]
+            assert current_revision != first_revision
+            current_debug = client.get(
+                f"/api/v1/debug/runs/{run_id}/governance",
+                headers=request_headers,
+            )
+            assert current_debug.status_code == 200
+            assert current_debug.headers["X-PolicyOS-Reader-Revision"] == current_revision
+            assert current_debug.headers["X-PolicyOS-Reader-Cell"] == cell.cell_id
+
+            change_membership(3, "removed", frozenset())
+            revoked = client.get(
+                f"/api/v1/debug/runs/{run_id}/governance",
+                headers=request_headers,
+            )
+            assert revoked.status_code == 403
+            assert "X-PolicyOS-Reader-Revision" not in revoked.headers
+            assert "X-PolicyOS-Reader-Cell" not in revoked.headers
+    finally:
+        close_runtime_api_env(runtime_env)
 
 
 @pytest.mark.parametrize(

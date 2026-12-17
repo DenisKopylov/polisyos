@@ -65,10 +65,8 @@ _TS_SAMPLE = "2026-02-11T12:00:00Z"
 _CONFIDENCE_LEDGER_RISK_SPEND_OPENAPI_EXAMPLE_SHA256 = (
     "944918b3935fe325ac0b06ec005f71f6efe185bc5b36af808e3314132853232d"
 )
-_CONFIDENCE_LEDGER_RISK_SPEND_WORKER_RECEIPT_ID = (
-    core_artifacts.ArtifactID.from_sha256_hex(
-        "74d4f2214adfcc1405f4ed46ef0d320c84be3f7217e8d9b756e8dee22af1e7ee"
-    )
+_CONFIDENCE_LEDGER_RISK_SPEND_WORKER_RECEIPT_ID = core_artifacts.ArtifactID.from_sha256_hex(
+    "74d4f2214adfcc1405f4ed46ef0d320c84be3f7217e8d9b756e8dee22af1e7ee"
 )
 _SCHEMA_COMPATIBILITY_ALIASES = {
     "ArtifactID": "ArtifactID-Input",
@@ -5217,7 +5215,12 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
             "source_kind": "core_run",
             "verdict": "reject",
             "issues": [{"code": "GOV001", "message": "Policy blocker"}],
-            "issue_summary": {"blocker_count": 0, "warning_count": 0, "info_count": 0},
+            "issue_summary": {
+                "blocker_count": 0,
+                "warning_count": 0,
+                "info_count": 0,
+                "unknown_count": 0,
+            },
             "notes": ["manual review required"],
             "report_ref": {"artifact_id": _ARTIFACT_ID_SAMPLE},
             "report_kind": "scientist.governance_report",

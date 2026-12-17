@@ -27,6 +27,7 @@ from polisyos.runtime.http.errors import (
     forbidden,
     not_found,
 )
+from polisyos.runtime.http.routes.auth import _project_auth_me_identity
 from polisyos.runtime.http.services.debug import SimulationResultProjectionError
 
 if TYPE_CHECKING:
@@ -141,15 +142,51 @@ if router is not None:
         "/{run_id}/governance",
         response_model=GovernanceDebugResponse,
         operation_id="get_governance_debug",
-        responses=CANONICAL_PROFILE_REFUSAL_RESPONSES,
+        responses={
+            **CANONICAL_PROFILE_REFUSAL_RESPONSES,
+            200: {
+                "headers": {
+                    "Cache-Control": {
+                        "description": "Private runtime response is not stored.",
+                        "schema": {"type": "string", "const": "no-store"},
+                    },
+                    "X-PolicyOS-Reader-Revision": {
+                        "description": (
+                            "Current /auth/me authority revision for a verified reader; "
+                            "omitted without a verified owner."
+                        ),
+                        "schema": {
+                            "type": "string",
+                            "pattern": r"^sha256:[0-9a-f]{64}$",
+                        },
+                    },
+                    "X-PolicyOS-Reader-Cell": {
+                        "description": (
+                            "Exact routed cell ID for a verified reader; omitted without "
+                            "a verified owner."
+                        ),
+                        "schema": {"type": "string", "minLength": 1},
+                    },
+                }
+            },
+        },
     )
     def get_governance_debug(
         run_id: str,
         request: Request,
+        response: Response,
         ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     ) -> GovernanceDebugResponse:
+        response.headers["Cache-Control"] = "no-store"
         run = ctx.run_index.get_run(run_id)
         enforce_run_tenant_access(request, ctx=ctx, run=run)
+        credential = getattr(request.state, "auth_me_verified_credential", None)
+        routed_cell_id = getattr(request.state, "cell_id", None)
+        if isinstance(credential, str) and credential and isinstance(routed_cell_id, str):
+            identity = _project_auth_me_identity(request)
+            if identity.auth_session_revision is not None and identity.cell_id == routed_cell_id:
+                response.headers["X-PolicyOS-Reader-Revision"] = identity.auth_session_revision
+                response.headers["X-PolicyOS-Reader-Cell"] = routed_cell_id
         set_authz_resource(
             request,
             tenant_id=run.details.tenant_id,

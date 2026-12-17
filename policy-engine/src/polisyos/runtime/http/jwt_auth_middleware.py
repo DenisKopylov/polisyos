@@ -314,7 +314,14 @@ class JWTAuthMiddleware(_BaseHTTPMiddleware):
                     instance=path,
                 )
         request.state.user_claims = claims
-        if path == "/api/v1/auth/me" and request.method == "GET":
+        path_parts = path.strip("/").split("/")
+        is_private_governance_reader = (
+            len(path_parts) == 6
+            and path_parts[:4] == ["api", "v1", "debug", "runs"]
+            and bool(path_parts[4])
+            and path_parts[5] == "governance"
+        )
+        if request.method == "GET" and (path == "/api/v1/auth/me" or is_private_governance_reader):
             credential_id = (
                 ("jwt_id", claims.jti)
                 if claims.jti

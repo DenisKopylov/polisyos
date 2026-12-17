@@ -80,6 +80,7 @@ from polisyos.runtime.http.services.temporary_artifact_grants import (
     ArtifactDeliveryReceipt,
     ArtifactGrantRecipient,
     LocalArtifactGrantStore,
+    ReviewResourceBinding,
     TemporaryArtifactGrant,
 )
 from tests._helpers.candidate_holdout_resource import (
@@ -866,11 +867,26 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                     expires_at=expires,
                     issued_by="local-research-office",
                     appointment_ref="result-review",
+                    review=ReviewResourceBinding(
+                        run_id="R_selected_status_projection",
+                        review_id="run:R_selected_status_projection:governance",
+                        resource_id="calculation-state",
+                        audience=second_grant.audience,
+                    ),
                     recipient_receipt_key_hex=user_signer.public_key().public_bytes_raw().hex(),
                 )
                 temporary.issue(temp_grant)
 
-                def result_download() -> Response:
+                assert temp_grant.review is not None
+                different_readers = temp_grant.model_copy(
+                    update={
+                        "grant_id": "same-result-different-readers",
+                        "review": temp_grant.review.model_copy(update={"audience": "public"}),
+                    }
+                )
+                temporary.issue(different_readers)
+
+                def result_download(selection: TemporaryArtifactGrant = temp_grant) -> Response:
                     delivery_app.state.runtime_container.runtime_api_context.run_index.refresh(
                         force=True
                     )
@@ -879,11 +895,15 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                         params={"manifest_profile_sha256": output.manifest_profile_sha256},
                         headers={
                             "Accept": "application/octet-stream",
-                            "X-PolicyOS-Artifact-Grant": temp_grant.grant_id,
-                            "X-PolicyOS-Artifact-Purpose": temp_grant.purpose,
+                            "X-PolicyOS-Artifact-Grant": selection.grant_id,
+                            "X-PolicyOS-Artifact-Purpose": selection.purpose,
                         },
                     )
 
+                withheld_audience = result_download(different_readers)
+                assert withheld_audience.status_code == 403
+                assert withheld_audience.json()["code"] == "artifact_source_delivery_refused"
+                assert "X-PolicyOS-Delivery-Id" not in withheld_audience.headers
                 delivered = result_download()
                 assert delivered.status_code == 200, delivered.text[:400]
                 delivered_sha = sha256(delivered.content).hexdigest()

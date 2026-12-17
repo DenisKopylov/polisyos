@@ -92,6 +92,13 @@ provider's audience. If the edition depends on governed source data, the source
 owner must permit this same release audience and purpose. A narrower public
 edition needs its own selected manifest and grant.
 
+A browser with a signed-in session negotiates `policyos.review.v1` and sends
+a private `review.authenticate` login frame. It must wait for the server to
+select this protocol. Only the first frame may supply an access token. Keep it
+out of URLs, subprotocol names and review events. The existing identity
+provider checks the login before the session joins the hub. Native clients
+can keep using their HTTP authorization header without the browser protocol.
+
 Supply the opaque grant ID as `review_grant_id` alongside `resource_id` and
 `audience` on `/api/v1/review/live`. The server resolves the grant for the
 authenticated participant. Presence, cursors and editing leases are shared only

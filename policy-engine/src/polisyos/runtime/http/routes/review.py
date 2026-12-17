@@ -8,10 +8,10 @@ import json
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from anyio import CancelScope, fail_after, to_thread
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from polisyos.core.security import (
     TENANT_HEADER,
@@ -387,7 +387,8 @@ class _OrganizationReviewSocket:
         """Close the underlying connection."""
         if not self._closed:
             self._closed = True
-            await self._websocket.close(code=code, reason=reason)
+            if self._websocket.application_state != WebSocketState.DISCONNECTED:
+                await self._websocket.close(code=code, reason=reason)
 
 
 def _get_review_collaboration_hub(websocket: WebSocket) -> ReviewCollaborationHub:
@@ -418,6 +419,37 @@ def _get_review_opa_guard(websocket: WebSocket) -> Any:
     return resolve_runtime_review_opa_guard(websocket)
 
 
+_BROWSER_REVIEW_PROTOCOL = "policyos.review.v1"
+
+
+class _BrowserReviewLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    type: Literal["review.authenticate"]
+    access_token: SecretStr = Field(min_length=1, max_length=16384)
+
+
+async def _browser_review_token(websocket: WebSocket) -> str | None:
+    """Read one private login frame before a browser can register with the hub."""
+    if "authorization" in websocket.headers:
+        await websocket.close(code=4401, reason="Ambiguous review login")
+        return None
+    await websocket.accept(subprotocol=_BROWSER_REVIEW_PROTOCOL)
+    try:
+        with fail_after(5):
+            frame = await websocket.receive()
+        if frame["type"] == "websocket.disconnect":
+            return None
+        text = frame.get("text")
+        if isinstance(text, str) and len(text) <= 18000:
+            login = _BrowserReviewLogin.model_validate_json(text)
+            return login.access_token.get_secret_value()
+    except (ValidationError, TimeoutError):
+        pass
+    await websocket.close(code=4401, reason="Review login required")
+    return None
+
+
 async def _authenticate_review_socket(websocket: WebSocket) -> _ReviewSocketSecurityContext | None:
     try:
         require_installed_deployment_security(websocket)
@@ -429,8 +461,11 @@ async def _authenticate_review_socket(websocket: WebSocket) -> _ReviewSocketSecu
     auth_header = headers.get("authorization", "")
     claims = None
 
-    if auth_header.startswith("Bearer "):
-        token = auth_header[7:].strip()
+    browser_login = _BROWSER_REVIEW_PROTOCOL in websocket.scope.get("subprotocols", ())
+    if browser_login or auth_header.startswith("Bearer "):
+        token = await _browser_review_token(websocket) if browser_login else auth_header[7:].strip()
+        if token is None:
+            return None
         if not token or config.identity_provider is None:
             await websocket.close(code=4401, reason="Missing or unsupported bearer token")
             return None
@@ -743,6 +778,7 @@ if router is not None:
                     action=action,
                     artifact_id=transport.artifact_id,
                 ):
+                    await transport.refuse(operation)
                     return
             participant_value = (
                 participant_id
@@ -750,7 +786,8 @@ if router is not None:
                 else security_ctx.claims.sub
             )
             async with transport.admitted(operation):
-                await websocket.accept()
+                if websocket.application_state == WebSocketState.CONNECTING:
+                    await websocket.accept()
                 session = hub.build_session(
                     channel=cast("ReviewChannel", channel),
                     display_name=display_name
@@ -784,6 +821,7 @@ if router is not None:
                     action=f"message.{message_type}",
                     artifact_id=transport.artifact_id,
                 ):
+                    await transport.refuse(operation)
                     break
                 async with transport.admitted(operation):
                     outgoing = await hub.handle_message(session, payload, websocket=transport)

@@ -1078,3 +1078,105 @@ def test_observability_truthfulness_consumers_use_the_exact_ir_facade() -> None:
     }
     assert "polisyos.core.observability" in stub_modules
     assert not any(module.startswith(deep_prefix) for module in stub_modules)
+
+
+def test_report_scope_reuses_scans_and_refreshes_them_for_the_next_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools.quality.validation import (
+        architecture_report_only_contracts,
+        decomposition_preflight,
+    )
+    from tools.quality.validation.decomposition_preflight_import_graph_inputs import (
+        _ImportSourceSnapshot,
+    )
+
+    parse_calls: list[int] = []
+    snapshots: list[_ImportSourceSnapshot] = []
+
+    def parse_imports(_config, *, cache_root=None):
+        assert cache_root is None
+        parse_calls.append(len(parse_calls) + 1)
+        imports = []
+        if len(parse_calls) == 2:
+            imports.append(
+                lint_imports.ImportRef(
+                    source_file=REPO_ROOT / "src/polisyos/foundry/report_probe.py",
+                    source_module="polisyos.foundry.report_probe",
+                    target_module="polisyos.calibration.private_report_probe",
+                    imported_names=(),
+                    lineno=1,
+                    in_type_checking=False,
+                )
+            )
+        return imports, {}, {}, {}, lint_imports.ParseCacheStats()
+
+    def source_snapshot(*, repo_root=None):
+        generation = len(snapshots) + 1
+        errors = (
+            ()
+            if generation == 1
+            else (
+                {
+                    "path": "src/polisyos/scientist/report_probe.py",
+                    "outcome": "read_error",
+                    "error_type": "PermissionError",
+                    "error": "synthetic removal control",
+                },
+            )
+        )
+        snapshot = _ImportSourceSnapshot(
+            module_paths={},
+            trees={},
+            input_manifest=(
+                {
+                    "generation": generation,
+                    "path": "src/polisyos/scientist/__init__.py",
+                    "outcome": "parsed",
+                },
+            ),
+            discovery_errors=errors,
+            repo_root=repo_root,
+        )
+        snapshots.append(snapshot)
+        return snapshot
+
+    def import_graph(*, source_snapshot, runtime_only=False, allow_incomplete=False):
+        assert source_snapshot is not None
+        assert allow_incomplete is True
+        return {"cycles": [], "dispatch_resolution": {"unresolved": []}}
+
+    def report_surface(repo_root, *, _services, **_kwargs):
+        hidden = _services.dispatch("_collect_hidden_import_edges", repo_root)
+        forbidden = _services.dispatch("_collect_forbidden_package_edges", repo_root)
+        cycle_gate = _services.dispatch("_validate_import_cycles_gate", repo_root)
+        cycle_summary = _services.dispatch("_import_cycles_summary", repo_root)
+        return {
+            "hidden": hidden,
+            "forbidden": forbidden,
+            "cycle_gate": cycle_gate,
+            "cycle_summary": cycle_summary,
+        }
+
+    monkeypatch.setattr(lint_imports, "parse_imports", parse_imports)
+    monkeypatch.setattr(decomposition_preflight, "_collect_import_source_snapshot", source_snapshot)
+    monkeypatch.setattr(decomposition_preflight, "collect_import_graph", import_graph)
+    monkeypatch.setattr(
+        architecture_report_only_contracts._architecture_report_surface,
+        "build_report",
+        report_surface,
+    )
+
+    first = architecture_report_only_contracts.build_report(REPO_ROOT, report="phase6-1")
+    assert first["hidden"] == {}
+    assert first["cycle_summary"]["incomplete_source_count"] == 0
+    assert parse_calls == [1]
+    assert len(snapshots) == 1
+
+    second = architecture_report_only_contracts.build_report(REPO_ROOT, report="phase6-1")
+    hidden_key = "polisyos.foundry.report_probe->polisyos.calibration.private_report_probe"
+    assert hidden_key in second["hidden"]
+    assert second["cycle_summary"]["incomplete_source_count"] == 1
+    assert any("PermissionError" in item.detail for item in second["cycle_gate"])
+    assert parse_calls == [1, 2]
+    assert len(snapshots) == 2

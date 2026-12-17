@@ -21,7 +21,9 @@ import tempfile
 import time
 import tomllib
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from dataclasses import fields as dataclass_fields
@@ -33,6 +35,21 @@ from typing import Any, Literal
 
 from tools.lib.fs import atomic_write_bytes, atomic_write_json, atomic_write_text
 from tools.lib.imports import repo_root_from
+from tools.quality.validation.decomposition_preflight_import_graph_inputs import (
+    _ImportSourceSnapshot,
+    build_import_graph_input_receipt,
+    collect_import_graph_source_snapshot,
+    import_graph_source_errors,
+)
+from tools.quality.validation.decomposition_preflight_public_surface import (
+    build_public_surface_snapshot,
+)
+from tools.quality.validation.decomposition_preflight_scope_bindings import (
+    _dynamic_scope_cross_writes,
+    _dynamic_scope_read_dependencies,
+    _future_annotations_enabled,
+    _scope_local_bindings,
+)
 
 REPO_ROOT = repo_root_from(__file__)
 SRC_ROOT = REPO_ROOT / "src"
@@ -47,6 +64,10 @@ IMPORT_TIME_BASELINE_PATH = BASELINE_DIR / "import_time_pre_decomp.json"
 PICKLE_INVENTORY_PATH = BASELINE_DIR / "pickle_checkpoint_inventory.json"
 TESTS_BASELINE_PATH = BASELINE_DIR / "tests_baseline.txt"
 CHECKPOINT_FIXTURE_ROOT = REPO_ROOT / "tests" / "_data" / "checkpoint_compat"
+
+_IMPORT_SOURCE_SNAPSHOTS: ContextVar[dict[Path, _ImportSourceSnapshot] | None] = ContextVar(
+    "decomposition_import_source_snapshots", default=None
+)
 
 AUDIT_SCOPES = ("src", "tests", "tools", "apps", "packages")
 TEXT_SUFFIXES = {
@@ -129,17 +150,6 @@ class Finding:
         return f"[{self.gate}] {self.message}{suffix}"
 
 
-@dataclass(frozen=True)
-class _ImportSourceSnapshot:
-    """One immutable observation of the source files used by the cycle gate."""
-
-    module_paths: dict[str, Path]
-    trees: dict[str, ast.Module]
-    input_manifest: tuple[dict[str, Any], ...]
-    discovery_errors: tuple[dict[str, Any], ...]
-    repo_root: Path | None = None
-
-
 class ImportGraphInputError(RuntimeError):
     """Raised when a complete import graph cannot be built from selected source."""
 
@@ -176,221 +186,58 @@ def _read_import_source_bytes(path: Path) -> bytes:
 def _collect_import_source_snapshot(*, repo_root: Path | None = None) -> _ImportSourceSnapshot:
     """Enumerate and parse every source selected by the import-cycle gate."""
     source_root = _selected_source_root(repo_root)
-    roots = [source_root / "polisyos" / "scientist", source_root / "polisyos" / "foundry"]
-    module_paths: dict[str, Path] = {}
-    trees: dict[str, ast.Module] = {}
-    manifest: list[dict[str, Any]] = []
-    discovery_errors: list[dict[str, Any]] = []
-
-    def record_walk_error(error: OSError, *, root: Path) -> None:
-        filename = Path(error.filename) if error.filename else root
-        discovery_errors.append(
-            {
-                "path": _import_source_path(filename, repo_root=repo_root),
-                "outcome": "discovery_error",
-                "error_type": type(error).__name__,
-                "error": error.strerror or str(error),
-            }
-        )
-
-    for root in roots:
-        if not root.is_dir():
-            discovery_errors.append(
-                {
-                    "path": _import_source_path(root, repo_root=repo_root),
-                    "outcome": "root_unavailable",
-                    "error_type": "FileNotFoundError",
-                    "error": "selected import root is absent or is not a directory",
-                }
-            )
-            continue
-
-        def onerror(error: OSError, *, selected_root: Path = root) -> None:
-            record_walk_error(error, root=selected_root)
-
-        for directory, dirnames, filenames in os.walk(root, onerror=onerror):
-            dirnames[:] = sorted(name for name in dirnames if name != "__pycache__")
-            for filename in sorted(filenames):
-                if Path(filename).suffix != ".py":
-                    continue
-                path = Path(directory) / filename
-                label = _import_source_path(path, repo_root=repo_root)
-                try:
-                    if not stat.S_ISREG(path.stat().st_mode):
-                        continue
-                except OSError as error:
-                    discovery_errors.append(
-                        {
-                            "path": label,
-                            "outcome": "stat_error",
-                            "error_type": type(error).__name__,
-                            "error": error.strerror or str(error),
-                        }
-                    )
-                    continue
-                try:
-                    raw = _read_import_source_bytes(path)
-                except OSError as error:
-                    manifest.append(
-                        {
-                            "path": label,
-                            "sha256": None,
-                            "outcome": "read_error",
-                            "error_type": type(error).__name__,
-                            "error": error.strerror or str(error),
-                        }
-                    )
-                    continue
-                digest = hashlib.sha256(raw).hexdigest()
-                try:
-                    module = module_fqn_from_path(path, repo_root=repo_root)
-                except (OSError, ValueError) as error:
-                    manifest.append(
-                        {
-                            "path": label,
-                            "sha256": digest,
-                            "outcome": "identity_error",
-                            "error_type": type(error).__name__,
-                            "error": str(error),
-                        }
-                    )
-                    continue
-                if module in module_paths:
-                    manifest.append(
-                        {
-                            "path": label,
-                            "sha256": digest,
-                            "outcome": "duplicate_module_identity",
-                            "module": module,
-                            "error_type": "ValueError",
-                            "error": f"selected source maps to existing module {module}",
-                        }
-                    )
-                    continue
-                module_paths[module] = path
-                try:
-                    text = raw.decode("utf-8", errors="strict")
-                except UnicodeDecodeError as error:
-                    manifest.append(
-                        {
-                            "path": label,
-                            "sha256": digest,
-                            "outcome": "decode_error",
-                            "encoding": "utf-8",
-                            "start": error.start,
-                            "end": error.end,
-                            "error": error.reason,
-                        }
-                    )
-                    continue
-                try:
-                    tree = ast.parse(text, filename=label)
-                except SyntaxError as error:
-                    manifest.append(
-                        {
-                            "path": label,
-                            "sha256": digest,
-                            "outcome": "parse_error",
-                            "error_type": type(error).__name__,
-                            "line": error.lineno,
-                            "offset": error.offset,
-                            "error": error.msg,
-                        }
-                    )
-                    continue
-                except (ValueError, RecursionError) as error:
-                    manifest.append(
-                        {
-                            "path": label,
-                            "sha256": digest,
-                            "outcome": "parse_error",
-                            "error_type": type(error).__name__,
-                            "error": str(error),
-                        }
-                    )
-                    continue
-                trees[module] = tree
-                manifest.append({"path": label, "sha256": digest, "outcome": "parsed"})
-
-    manifest.sort(key=lambda item: str(item["path"]))
-    discovery_errors.sort(key=lambda item: (str(item["path"]), str(item["outcome"])))
-    return _ImportSourceSnapshot(
-        module_paths=module_paths,
-        trees=trees,
-        input_manifest=tuple(manifest),
-        discovery_errors=tuple(discovery_errors),
+    roots = (
+        source_root / "polisyos" / "scientist",
+        source_root / "polisyos" / "foundry",
+    )
+    return collect_import_graph_source_snapshot(
         repo_root=repo_root,
+        roots=roots,
+        path_labeler=_import_source_path,
+        module_fqn=module_fqn_from_path,
+        read_source_bytes=_read_import_source_bytes,
     )
 
 
+@contextmanager
+def _import_source_snapshot_session() -> Iterator[None]:
+    """Reuse one immutable import-cycle source snapshot inside a report run."""
+    token = _IMPORT_SOURCE_SNAPSHOTS.set({})
+    try:
+        yield
+    finally:
+        _IMPORT_SOURCE_SNAPSHOTS.reset(token)
+
+
+def _shared_import_source_snapshot(*, repo_root: Path | None = None) -> _ImportSourceSnapshot:
+    root = REPO_ROOT if repo_root is None else repo_root.resolve()
+    cache = _IMPORT_SOURCE_SNAPSHOTS.get()
+    if cache is not None and root in cache:
+        return cache[root]
+    snapshot = _collect_import_source_snapshot(repo_root=root)
+    if cache is not None:
+        cache[root] = snapshot
+    return snapshot
+
+
 def _import_source_errors(snapshot: _ImportSourceSnapshot) -> list[dict[str, Any]]:
-    errors = [dict(item) for item in snapshot.discovery_errors]
-    errors.extend(dict(item) for item in snapshot.input_manifest if item["outcome"] != "parsed")
-    return errors
+    return import_graph_source_errors(snapshot)
 
 
 def _import_graph_input_receipt(snapshot: _ImportSourceSnapshot) -> dict[str, Any]:
     """Build the complete, content-bound receipt for a deciding cycle-gate run."""
     source_root = _selected_source_root(snapshot.repo_root)
-    selector = {
-        "roots": [
-            _import_source_path(
-                source_root / "polisyos" / "scientist", repo_root=snapshot.repo_root
-            ),
-            _import_source_path(source_root / "polisyos" / "foundry", repo_root=snapshot.repo_root),
-        ],
-        "recursive": True,
-        "filename_suffix": ".py",
-        "regular_files_only": True,
-        "symlink_file_policy": "follow-target",
-        "follow_symlink_directories": False,
-        "excluded_directory_names": ["__pycache__"],
-        "encoding": "utf-8-strict",
-        "parser": "ast.parse",
-    }
-    inputs = [dict(item) for item in snapshot.input_manifest]
-    discovery_errors = [dict(item) for item in snapshot.discovery_errors]
-    hashed_payload = {
-        "selector": selector,
-        "input_manifest": inputs,
-        "discovery_errors": discovery_errors,
-    }
-    manifest_hash = hashlib.sha256(
-        json.dumps(
-            hashed_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-    ).hexdigest()
-    counts: dict[str, int] = {}
-    for item in inputs:
-        outcome = str(item["outcome"])
-        counts[outcome] = counts.get(outcome, 0) + 1
-    errors = _import_source_errors(snapshot)
-    full_graph = collect_import_graph(source_snapshot=snapshot, allow_incomplete=True)
-    eager_graph = collect_import_graph(
-        runtime_only=True, source_snapshot=snapshot, allow_incomplete=True
+    roots = (
+        source_root / "polisyos" / "scientist",
+        source_root / "polisyos" / "foundry",
     )
-    return {
-        "selector": selector,
-        "selected_count": len(inputs),
-        "outcome_counts": dict(sorted(counts.items())),
-        "discovery_errors": discovery_errors,
-        "input_manifest_sha256": manifest_hash,
-        "input_manifest": inputs,
-        "coverage_status": "complete" if not errors else "partial",
-        "observed_graphs": {
-            "full_ast": {
-                "module_count": full_graph["module_count"],
-                "edge_count": full_graph["edge_count"],
-                "cycles": full_graph["cycles"],
-            },
-            "module_initialization": {
-                "module_count": eager_graph["module_count"],
-                "edge_count": eager_graph["edge_count"],
-                "cycles": eager_graph["cycles"],
-                "dispatch_resolution": eager_graph["dispatch_resolution"],
-            },
-        },
-    }
+    return build_import_graph_input_receipt(
+        snapshot,
+        roots=roots,
+        repo_root=snapshot.repo_root,
+        path_labeler=_import_source_path,
+        graph_builder=collect_import_graph,
+    )
 
 
 def _rel(path: Path, *, repo_root: Path | None = None) -> str:
@@ -708,6 +555,7 @@ class _DynamicImportBinding:
         "reconstructed_function",
         "source_closure",
         "unknown",
+        "unbound",
         "other",
         "ambiguous",
         "sequence",
@@ -966,6 +814,7 @@ class _DynamicImportFunctionSummary:
 
 
 _DYNAMIC_UNKNOWN = _DynamicImportBinding("unknown")
+_DYNAMIC_UNBOUND = _DynamicImportBinding("unbound")
 _DYNAMIC_OTHER = _DynamicImportBinding("other")
 _DYNAMIC_AMBIGUOUS = _DynamicImportBinding("ambiguous", guarded=True)
 _DYNAMIC_DEFERRED = _DynamicImportBinding("ambiguous")
@@ -1693,7 +1542,7 @@ def _dynamic_scope_mapping(
     *,
     scope_name: Literal["globals", "locals"] = "locals",
 ) -> _DynamicImportBinding:
-    values = dict(environment)
+    values = {name: value for name, value in environment.items() if value.kind != "unbound"}
     values.setdefault("__builtins__", _dynamic_builtin_dual_namespace_binding())
     keys = tuple(_dynamic_string_binding(name) for name in sorted(values))
     bindings = tuple(values[name] for name in sorted(values))
@@ -6775,244 +6624,6 @@ class _DynamicImportSourceBindings:
         return _DYNAMIC_AMBIGUOUS
 
 
-class _DynamicImportScopeNames(ast.NodeVisitor):
-    """Collect lexical bindings without crossing function/class/comprehension scopes."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-        self.globals: set[str] = set()
-        self.nonlocals: set[str] = set()
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, (ast.Store, ast.Del)):
-            self.names.add(node.id)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.names.add(alias.asname or alias.name.split(".", 1)[0])
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names:
-            if alias.name != "*":
-                self.names.add(alias.asname or alias.name)
-
-    def visit_Global(self, node: ast.Global) -> None:
-        self.globals.update(node.names)
-
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
-        self.nonlocals.update(node.names)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        if node.name:
-            self.names.add(node.name)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node: ast.MatchStar) -> None:
-        if node.name:
-            self.names.add(node.name)
-
-    def visit_MatchMapping(self, node: ast.MatchMapping) -> None:
-        if node.rest:
-            self.names.add(node.rest)
-        self.generic_visit(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.names.add(node.name)
-        self._visit_definition_expressions(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.names.add(node.name)
-        self._visit_definition_expressions(node)
-
-    def _visit_definition_expressions(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> None:
-        for expression in (*node.decorator_list, *node.args.defaults):
-            self.visit(expression)
-        for expression in node.args.kw_defaults:
-            if expression is not None:
-                self.visit(expression)
-        for argument in (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-        ):
-            if argument.annotation is not None:
-                self.visit(argument.annotation)
-        for argument in (node.args.vararg, node.args.kwarg):
-            if argument is not None and argument.annotation is not None:
-                self.visit(argument.annotation)
-        if node.returns is not None:
-            self.visit(node.returns)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        for expression in (*node.args.defaults, *node.args.kw_defaults):
-            if expression is not None:
-                self.visit(expression)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.names.add(node.name)
-        for expression in (*node.decorator_list, *node.bases):
-            self.visit(expression)
-        for keyword in node.keywords:
-            self.visit(keyword.value)
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._visit_comprehension_outer_bindings(node)
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._visit_comprehension_outer_bindings(node)
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._visit_comprehension_outer_bindings(node)
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._visit_comprehension_outer_bindings(node)
-
-    def _visit_comprehension_outer_bindings(
-        self,
-        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
-    ) -> None:
-        generators = node.generators
-        if generators:
-            self.visit(generators[0].iter)
-        stack = list(ast.iter_child_nodes(node))
-        while stack:
-            child = stack.pop()
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                continue
-            if isinstance(child, ast.NamedExpr):
-                self.names.update(
-                    name.id for name in ast.walk(child.target) if isinstance(name, ast.Name)
-                )
-                stack.extend(ast.iter_child_nodes(child.value))
-                continue
-            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
-                continue
-            stack.extend(ast.iter_child_nodes(child))
-
-
-def _scope_local_bindings(nodes: Sequence[ast.stmt]) -> tuple[set[str], set[str], set[str]]:
-    collector = _DynamicImportScopeNames()
-    for node in nodes:
-        collector.visit(node)
-    locals_ = collector.names - collector.globals - collector.nonlocals
-    return locals_, collector.globals, collector.nonlocals
-
-
-class _DynamicImportScopeReadCollector(ast.NodeVisitor):
-    """Collect direct reads and child scopes without executing them."""
-
-    def __init__(self, *, future_annotations: bool = False) -> None:
-        self.future_annotations = future_annotations
-        self.read_names: set[str] = set()
-        self.calls: list[ast.Call] = []
-        self.child_scopes: list[ast.AST] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, ast.Load):
-            self.read_names.add(node.id)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.calls.append(node)
-        self.generic_visit(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.child_scopes.append(node)
-        self._visit_definition_expressions(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.child_scopes.append(node)
-        self._visit_definition_expressions(node)
-
-    def _visit_definition_expressions(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        for expression in (*node.decorator_list, *node.args.defaults):
-            self.visit(expression)
-        for expression in node.args.kw_defaults:
-            if expression is not None:
-                self.visit(expression)
-        if not self.future_annotations:
-            for argument in (
-                *node.args.posonlyargs,
-                *node.args.args,
-                *node.args.kwonlyargs,
-                *((node.args.vararg,) if node.args.vararg else ()),
-                *((node.args.kwarg,) if node.args.kwarg else ()),
-            ):
-                if argument.annotation is not None:
-                    self.visit(argument.annotation)
-            if node.returns is not None:
-                self.visit(node.returns)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.child_scopes.append(node)
-        for expression in (*node.decorator_list, *node.bases):
-            self.visit(expression)
-        for keyword in node.keywords:
-            self.visit(keyword.value)
-        for statement in node.body:
-            self.visit(statement)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.child_scopes.append(node)
-        for expression in (*node.args.defaults, *node.args.kw_defaults):
-            if expression is not None:
-                self.visit(expression)
-
-
-def _dynamic_scope_read_dependencies(
-    scope: ast.AST,
-    *,
-    future_annotations: bool = False,
-) -> tuple[frozenset[str], tuple[ast.Call, ...], tuple[ast.AST, ...]]:
-    """Return free reads, calls, and deferred children for one source scope."""
-    if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        statements = scope.body
-        local_names, _, _ = _scope_local_bindings(statements)
-        local_names.update(
-            arg.arg
-            for arg in (
-                *scope.args.posonlyargs,
-                *scope.args.args,
-                *scope.args.kwonlyargs,
-                *((scope.args.vararg,) if scope.args.vararg else ()),
-                *((scope.args.kwarg,) if scope.args.kwarg else ()),
-            )
-        )
-    elif isinstance(scope, ast.ClassDef):
-        statements = scope.body
-        local_names, _, _ = _scope_local_bindings(statements)
-    elif isinstance(scope, ast.Lambda):
-        statements = [ast.Expr(value=scope.body)]
-        local_names = {
-            arg.arg
-            for arg in (
-                *scope.args.posonlyargs,
-                *scope.args.args,
-                *scope.args.kwonlyargs,
-                *((scope.args.vararg,) if scope.args.vararg else ()),
-                *((scope.args.kwarg,) if scope.args.kwarg else ()),
-            )
-        }
-    else:
-        return frozenset(), (), ()
-
-    collector = _DynamicImportScopeReadCollector(future_annotations=future_annotations)
-    for statement in statements:
-        collector.visit(statement)
-    return (
-        frozenset(collector.read_names - local_names),
-        tuple(collector.calls),
-        tuple(collector.child_scopes),
-    )
-
-
 def _dynamic_source_paths(*scopes: str, repo_root: Path | None = None) -> list[Path]:
     """Enumerate all selected Python paths, surfacing missing roots and walk errors."""
     ignored_parts = {
@@ -7112,43 +6723,6 @@ def _dynamic_source_label(path: Path, *, repo_root: Path | None = None) -> str:
             f"{type(error).__name__}: {error}"
         ) from error
     return lexical_path.as_posix()
-
-
-def _dynamic_scope_cross_writes(
-    scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-) -> tuple[set[str], set[str]]:
-    """Return possible global/nonlocal writes across one deferred scope tree."""
-    global_writes: set[str] = set()
-    nonlocal_writes: set[str] = set()
-    scope_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-
-    def own_writes(statements: Sequence[ast.stmt]) -> tuple[set[str], set[str]]:
-        collector = _DynamicImportScopeNames()
-        for statement in statements:
-            collector.visit(statement)
-        return collector.names & collector.globals, collector.names & collector.nonlocals
-
-    def nested_scopes(
-        statements: Sequence[ast.stmt],
-    ) -> list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
-        found: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
-        stack: list[ast.AST] = list(reversed(statements))
-        while stack:
-            node = stack.pop()
-            if isinstance(node, scope_types):
-                found.append(node)
-                continue
-            stack.extend(reversed(list(ast.iter_child_nodes(node))))
-        return found
-
-    pending = [scope]
-    while pending:
-        current = pending.pop()
-        own_global, own_nonlocal = own_writes(current.body)
-        global_writes.update(own_global)
-        nonlocal_writes.update(own_nonlocal)
-        pending.extend(nested_scopes(current.body))
-    return global_writes, nonlocal_writes
 
 
 def _dynamic_sys_modules_mapping(
@@ -9230,6 +8804,9 @@ class _DynamicImportSourceScanner:
                 scope_info,
                 comprehension_outer=comprehension_outer,
             )
+            if callee.kind == "unbound":
+                # NameError occurs while resolving the callee, before arguments run.
+                return _DYNAMIC_UNBOUND
             if _is_unresolved_importer_binding(callee):
                 raise DynamicImportCollectionError(
                     f"{self.relative_path}:{node.lineno}: dynamic importer binding is "
@@ -13634,22 +13211,22 @@ class _DynamicImportSourceScanner:
                         scope_info,
                         node.lineno,
                     )
-                    unknown = self._unknown_binding(target.id)
+                    deleted = _DYNAMIC_UNBOUND
                     if scope_info is self._module_scope_info or target.id in scope_info.get(
                         "globals", set()
                     ):
                         self._note_importer_binding_write(
                             target.id,
                             environment.get(target.id, self._unknown_binding(target.id)),
-                            unknown,
+                            deleted,
                         )
-                    environment[target.id] = unknown
+                    environment[target.id] = deleted
                     if (
                         self._active_module_function_stack
                         and self._active_module_environment is not None
                         and target.id in scope_info.get("globals", set())
                     ):
-                        self._active_module_environment[target.id] = environment[target.id]
+                        self._active_module_environment[target.id] = _DYNAMIC_UNBOUND
                 elif isinstance(target, ast.Attribute):
                     receiver = self._expression_binding(
                         target.value, environment, pending, scope_info
@@ -14778,235 +14355,17 @@ def collect_external_importers(
     return importers
 
 
-class _PublicSurfaceBindingVisitor(ast.NodeVisitor):
-    """Find names rebound by one module-scope statement without entering callables."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, (ast.Store, ast.Del)):
-            self.names.add(node.id)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.names.add(alias.asname or alias.name.split(".", 1)[0])
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        for alias in node.names:
-            if alias.name != "*":
-                self.names.add(alias.asname or alias.name)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.names.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.names.add(node.name)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self.names.add(node.name)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name:
-            self.names.add(node.name)
-        for child in node.body:
-            self.visit(child)
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        return
-
-
-def _public_surface_definition_record(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    *,
-    name: str,
-    module: str,
-    line: int,
-) -> dict[str, Any]:
-    if isinstance(node, ast.ClassDef):
-        bases = (
-            sorted(set().union(*(_base_names(base) for base in node.bases))) if node.bases else []
-        )
-        return {
-            "kind": "class",
-            "name": name,
-            "fqn": f"{module}.{name}",
-            "bases": bases,
-            "pydantic": "BaseModel" in bases,
-            "line": line,
-        }
-    return {
-        "kind": "function" if isinstance(node, ast.FunctionDef) else "async_function",
-        "name": name,
-        "fqn": f"{module}.{name}",
-        "signature": _signature(node),
-        "line": line,
-    }
-
-
-def _collect_public_surface_bindings(
-    module: str,
-    tree: ast.Module,
-    bindings: dict[tuple[str, str], tuple[str, object, int]],
-    *,
-    is_package: bool,
-) -> None:
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bindings[(module, node.name)] = ("definition", node, node.lineno)
-        elif isinstance(node, ast.ImportFrom):
-            imported_module = _runtime_relative_import(
-                module, node.module, node.level, is_package=is_package
-            )
-            for alias in node.names:
-                if alias.name != "*":
-                    local_name = alias.asname or alias.name
-                    bindings[(module, local_name)] = (
-                        "import",
-                        (imported_module, alias.name),
-                        node.lineno,
-                    )
-        else:
-            visitor = _PublicSurfaceBindingVisitor()
-            visitor.visit(node)
-            for name in visitor.names:
-                bindings[(module, name)] = ("unknown", None, node.lineno)
-
-
-def _resolve_public_surface_definition(
-    module: str,
-    name: str,
-    bindings: Mapping[tuple[str, str], tuple[str, object, int]],
-    seen: frozenset[tuple[str, str]] = frozenset(),
-) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | None:
-    key = (module, name)
-    if key in seen:
-        return None
-    binding = bindings.get(key)
-    if binding is None:
-        return None
-    kind, value, _ = binding
-    if kind == "definition" and isinstance(
-        value,
-        (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
-    ):
-        return value
-    if kind == "import" and isinstance(value, tuple) and len(value) == 2:
-        target_module, target_name = value
-        if isinstance(target_module, str) and isinstance(target_name, str):
-            return _resolve_public_surface_definition(
-                target_module,
-                target_name,
-                bindings,
-                seen | {key},
-            )
-    return None
-
-
-def _public_surface_module_objects(
-    module: str,
-    tree: ast.Module,
-    bindings: Mapping[tuple[str, str], tuple[str, object, int]],
-) -> tuple[list[str], list[dict[str, Any]]]:
-    exports = _literal_all(tree)
-    objects: list[dict[str, Any]] = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if not node.name.startswith("_"):
-                objects.append(
-                    _public_surface_definition_record(
-                        node,
-                        name=node.name,
-                        module=module,
-                        line=node.lineno,
-                    )
-                )
-    for name in exports:
-        if name.startswith("_"):
-            continue
-        binding = bindings.get((module, name))
-        if binding is None or binding[0] != "import":
-            continue
-        definition = _resolve_public_surface_definition(module, name, bindings)
-        if definition is not None:
-            objects.append(
-                _public_surface_definition_record(
-                    definition,
-                    name=name,
-                    module=module,
-                    line=binding[2],
-                )
-            )
-    objects.sort(key=lambda item: item["line"])
-    return exports, objects
-
-
 def collect_public_surface_snapshot() -> dict[str, Any]:
     """Snapshot public definitions and statically resolved exported aliases."""
-    packages: list[dict[str, Any]] = []
-    root = SRC_ROOT / "polisyos"
-    module_sources: dict[str, tuple[Path, ast.Module]] = {}
-    for path in sorted(root.rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
-        tree = _parse_python(path)
-        if tree is not None:
-            module_sources[module_fqn_from_path(path)] = (path, tree)
-
-    bindings: dict[tuple[str, str], tuple[str, object, int]] = {}
-    for module, (path, tree) in module_sources.items():
-        _collect_public_surface_bindings(
-            module, tree, bindings, is_package=path.name == "__init__.py"
-        )
-
-    for package_dir in sorted(path for path in root.iterdir() if path.is_dir()):
-        if not (package_dir / "__init__.py").exists():
-            continue
-        package = f"polisyos.{package_dir.name}"
-        modules: list[dict[str, Any]] = []
-        for module_fqn, (path, tree) in sorted(module_sources.items()):
-            if not path.is_relative_to(package_dir):
-                continue
-            exports, objects = _public_surface_module_objects(module_fqn, tree, bindings)
-            if exports or objects:
-                modules.append(
-                    {
-                        "module": module_fqn,
-                        "source_file": _rel(path),
-                        "__all__": exports,
-                        "objects": objects,
-                    }
-                )
-        packages.append({"package": package, "modules": modules})
-    return {
-        "version": 1,
-        "generated_at": datetime.now(UTC).isoformat(),
-        "packages": packages,
-    }
-
-
-def _literal_all(tree: ast.Module) -> list[str]:
-    exports: list[str] = []
-    for node in tree.body:
-        if not isinstance(node, ast.Assign):
-            continue
-        if not any(
-            isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets
-        ):
-            continue
-        if isinstance(node.value, (ast.Tuple, ast.List)):
-            for item in node.value.elts:
-                literal = _literal_string(item)
-                if literal is not None:
-                    exports.append(literal)
-    return sorted(exports)
-
-
-def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    try:
-        return f"({ast.unparse(node.args)})"
-    except Exception:
-        return "()"
+    return build_public_surface_snapshot(
+        source_root=SRC_ROOT,
+        parse_python=_parse_python,
+        module_fqn=module_fqn_from_path,
+        relative_path=_rel,
+        base_names=_base_names,
+        relative_import=_runtime_relative_import,
+        literal_string=_literal_string,
+    )
 
 
 def collect_schema_baseline() -> dict[str, Any]:
@@ -15301,15 +14660,6 @@ def _type_checking_runtime_branch(
         branch = _type_checking_runtime_branch(node.operand, bindings=bindings)
         return None if branch is None else not branch
     return None
-
-
-def _future_annotations_enabled(tree: ast.Module) -> bool:
-    return any(
-        isinstance(node, ast.ImportFrom)
-        and node.module == "__future__"
-        and any(alias.name == "annotations" for alias in node.names)
-        for node in tree.body
-    )
 
 
 @dataclass(frozen=True)
@@ -20197,7 +19547,7 @@ def validate_import_cycles(
     else:
         data = tomllib.loads(registry_path.read_text(encoding="utf-8"))
         allowed = {tuple(sorted(entry["modules"])) for entry in data.get("allowed_cycle", [])}
-        snapshot = source_snapshot or _collect_import_source_snapshot(repo_root=repo_root)
+        snapshot = source_snapshot or _shared_import_source_snapshot(repo_root=repo_root)
         full_graph = collect_import_graph(source_snapshot=snapshot, allow_incomplete=True)
         eager_graph = collect_import_graph(
             runtime_only=True, source_snapshot=snapshot, allow_incomplete=True
@@ -20255,6 +19605,7 @@ def validate_public_surface_snapshot() -> list[Finding]:
         collect_public_surface_snapshot(),
         ignore_keys={"generated_at"},
         normalizer=_normalize_public_surface_snapshot,
+        drift_detail=_public_surface_snapshot_drift_detail,
     )
 
 
@@ -20396,16 +19747,22 @@ def _compare_json_snapshot(
     *,
     ignore_keys: set[str],
     normalizer: Callable[[Any], Any] | None = None,
+    drift_detail: Callable[[Any, Any], str] | None = None,
 ) -> list[Finding]:
     if not baseline_path.exists():
         return [Finding(gate, "baseline snapshot is missing", _rel(baseline_path))]
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     baseline_value = baseline if normalizer is None else normalizer(baseline)
     current_value = current if normalizer is None else normalizer(current)
-    if _normalize_snapshot(baseline_value, ignore_keys) != _normalize_snapshot(
-        current_value, ignore_keys
-    ):
-        return [Finding(gate, "snapshot drift detected", _rel(baseline_path))]
+    compared_baseline = _normalize_snapshot(baseline_value, ignore_keys)
+    compared_current = _normalize_snapshot(current_value, ignore_keys)
+    if compared_baseline != compared_current:
+        detail = _rel(baseline_path)
+        if drift_detail is not None:
+            summary = drift_detail(compared_baseline, compared_current)
+            if summary:
+                detail = f"{detail}; {summary}"
+        return [Finding(gate, "snapshot drift detected", detail)]
     return []
 
 
@@ -20464,6 +19821,86 @@ def _normalize_public_surface_snapshot(value: Any) -> Any:
                 if _is_public_surface_object_record(object_record):
                     object_record.pop("line")
     return normalized
+
+
+def _public_surface_snapshot_drift_detail(baseline: Any, current: Any) -> str:
+    """Describe public surface changes without changing the fail-closed comparison."""
+    objects_by_fqn: list[dict[str, Mapping[str, Any]]] = []
+    modules_by_name: list[dict[str, Mapping[str, Any]]] = []
+    for snapshot in (baseline, current):
+        objects: dict[str, Mapping[str, Any]] = {}
+        modules: dict[str, Mapping[str, Any]] = {}
+        packages = snapshot.get("packages", []) if isinstance(snapshot, Mapping) else []
+        if isinstance(packages, list):
+            for package in packages:
+                if not isinstance(package, Mapping):
+                    continue
+                package_name = package.get("package")
+                package_modules = package.get("modules", [])
+                if not isinstance(package_modules, list):
+                    continue
+                for module in package_modules:
+                    if not isinstance(module, Mapping):
+                        continue
+                    module_name = module.get("module")
+                    if isinstance(module_name, str):
+                        modules[module_name] = {
+                            "package": package_name,
+                            "source_file": module.get("source_file"),
+                            "__all__": module.get("__all__"),
+                        }
+                    module_objects = module.get("objects", [])
+                    if not isinstance(module_objects, list):
+                        continue
+                    for record in module_objects:
+                        if isinstance(record, Mapping) and isinstance(record.get("fqn"), str):
+                            objects[str(record["fqn"])] = record
+        objects_by_fqn.append(objects)
+        modules_by_name.append(modules)
+
+    before_objects, after_objects = objects_by_fqn
+    before_modules, after_modules = modules_by_name
+    added_objects = sorted(after_objects.keys() - before_objects.keys())
+    removed_objects = sorted(before_objects.keys() - after_objects.keys())
+    changed_objects = sorted(
+        fqn
+        for fqn in before_objects.keys() & after_objects.keys()
+        if before_objects[fqn] != after_objects[fqn]
+    )
+    changed_fields = {
+        fqn: sorted(
+            key
+            for key in before_objects[fqn].keys() | after_objects[fqn].keys()
+            if before_objects[fqn].get(key) != after_objects[fqn].get(key)
+        )
+        for fqn in changed_objects
+    }
+    added_modules = sorted(after_modules.keys() - before_modules.keys())
+    removed_modules = sorted(before_modules.keys() - after_modules.keys())
+    changed_modules = sorted(
+        name
+        for name in before_modules.keys() & after_modules.keys()
+        if before_modules[name] != after_modules[name]
+    )
+
+    counts = (
+        f"objects added={len(added_objects)}, removed={len(removed_objects)}, "
+        f"changed={len(changed_objects)}; modules added={len(added_modules)}, "
+        f"removed={len(removed_modules)}, changed={len(changed_modules)}"
+    )
+    examples: list[str] = []
+    examples.extend(f"added {fqn}" for fqn in added_objects)
+    examples.extend(f"removed {fqn}" for fqn in removed_objects)
+    examples.extend(f"changed {fqn} ({', '.join(changed_fields[fqn])})" for fqn in changed_objects)
+    examples.extend(f"module added {name}" for name in added_modules)
+    examples.extend(f"module removed {name}" for name in removed_modules)
+    examples.extend(f"module surface changed {name}" for name in changed_modules)
+    if not examples:
+        examples.append("non-object snapshot metadata differs")
+    shown = "; ".join(examples[:12])
+    remaining = len(examples) - 12
+    suffix = f"; and {remaining} more" if remaining > 0 else ""
+    return f"{counts}; {shown}{suffix}"
 
 
 def generate_blueprint(*, import_source_snapshot: _ImportSourceSnapshot | None = None) -> str:

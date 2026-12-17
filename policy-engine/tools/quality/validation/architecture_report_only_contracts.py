@@ -8,6 +8,7 @@ import json
 import sys
 import tomllib
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -108,12 +109,19 @@ def build_report(
     report: str = "all",
     enforce_import_boundary_deltas: bool = False,
 ) -> dict[str, Any]:
-    return _architecture_report_surface.build_report(
-        repo_root=repo_root,
-        report=report,
-        enforce_import_boundary_deltas=enforce_import_boundary_deltas,
-        _services=_report_services(),
-    )
+    with ExitStack() as sessions:
+        if report in {"all", "dependency-graph", "phase6-1"}:
+            sessions.enter_context(_architecture_import_graph._import_parse_session())
+        if report in {"all", "import-cycles", "phase6-1"}:
+            from tools.quality.validation import decomposition_preflight
+
+            sessions.enter_context(decomposition_preflight._import_source_snapshot_session())
+        return _architecture_report_surface.build_report(
+            repo_root=repo_root,
+            report=report,
+            enforce_import_boundary_deltas=enforce_import_boundary_deltas,
+            _services=_report_services(),
+        )
 
 
 def _read_toml(path: Path) -> dict[str, Any]:

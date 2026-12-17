@@ -16,6 +16,39 @@ def test_public_surface_snapshot_gate_matches_phase3a_baseline() -> None:
     assert findings == [], "\n".join(finding.render() for finding in findings)
 
 
+def test_public_surface_snapshot_diagnostic_names_changed_symbol_and_field() -> None:
+    before = {
+        "packages": [
+            {
+                "package": "polisyos.fixture",
+                "modules": [
+                    {
+                        "module": "polisyos.fixture.api",
+                        "source_file": "src/polisyos/fixture/api.py",
+                        "__all__": [],
+                        "objects": [
+                            {
+                                "kind": "function",
+                                "name": "compile",
+                                "fqn": "polisyos.fixture.api.compile",
+                                "signature": "(value: int)",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+    after = copy.deepcopy(before)
+    after["packages"][0]["modules"][0]["objects"][0]["signature"] = "(value: str)"
+
+    detail = decomposition_preflight._public_surface_snapshot_drift_detail(before, after)
+
+    assert "objects added=0, removed=0, changed=1" in detail
+    assert "polisyos.fixture.api.compile" in detail
+    assert "signature" in detail
+
+
 def test_public_surface_snapshot_resolves_exported_class_alias_from_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

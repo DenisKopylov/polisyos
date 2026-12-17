@@ -1955,6 +1955,61 @@ def test_gate_cli_emits_complete_import_input_receipt_and_fails_closed(
     assert all(row["sha256"] in stdout for row in receipt["input_manifest"])
 
 
+def test_import_graph_input_receipt_binds_selected_sources_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_runtime_import_fixture(
+        tmp_path,
+        {
+            "polisyos/scientist/a.py": "VALUE = 1\n",
+            "polisyos/scientist/b.py": "VALUE = 2\n",
+        },
+        monkeypatch,
+    )
+    outside = tmp_path / "src/polisyos/fabric/unselected.py"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("def broken(:\n    pass\n", encoding="utf-8")
+
+    real_reader = preflight._read_import_source_bytes
+    reads: list[Path] = []
+
+    def tracking_reader(path: Path) -> bytes:
+        reads.append(path)
+        return real_reader(path)
+
+    monkeypatch.setattr(preflight, "_read_import_source_bytes", tracking_reader)
+    first_snapshot = preflight._collect_import_source_snapshot()
+    first_receipt = preflight._import_graph_input_receipt(first_snapshot)
+
+    expected_paths = {
+        "src/polisyos/scientist/a.py",
+        "src/polisyos/scientist/b.py",
+    }
+    assert {row["path"] for row in first_snapshot.input_manifest} == expected_paths
+    assert outside not in reads
+    assert first_receipt["coverage_status"] == "complete"
+    assert first_receipt["selected_count"] == 2
+
+    outside.write_text("still outside selected roots\n", encoding="utf-8")
+    reads.clear()
+    second_snapshot = preflight._collect_import_source_snapshot()
+    second_receipt = preflight._import_graph_input_receipt(second_snapshot)
+    assert outside not in reads
+    assert second_receipt["input_manifest_sha256"] == first_receipt["input_manifest_sha256"]
+
+    selected = tmp_path / "src/polisyos/scientist/a.py"
+    selected.write_text("VALUE = 3\n", encoding="utf-8")
+    third_snapshot = preflight._collect_import_source_snapshot()
+    third_receipt = preflight._import_graph_input_receipt(third_snapshot)
+    assert third_receipt["input_manifest_sha256"] != first_receipt["input_manifest_sha256"]
+    changed_row = next(
+        row for row in third_snapshot.input_manifest if row["path"].endswith("/a.py")
+    )
+    first_row = next(row for row in first_snapshot.input_manifest if row["path"].endswith("/a.py"))
+    assert changed_row["sha256"] != first_row["sha256"]
+
+
 def test_phase3a_generator_refuses_incomplete_import_input_before_writes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5209,13 +5264,38 @@ loader = importlib.import_module
 loader = ordinary_function
 loader("overwritten_alias")
 deleted_loader = importlib.import_module
+deleted_loader("before_delete_alias")
 del deleted_loader
-deleted_loader("deleted_alias")
+deleted_loader(importlib.import_module("unreachable_argument"))
 """,
     )
 
     entries = preflight.collect_dynamic_imports()
-    assert [entry["pattern"] for entry in entries] == ["comprehension_alias"]
+    assert [entry["pattern"] for entry in entries] == [
+        "comprehension_alias",
+        "before_delete_alias",
+    ]
+
+
+def test_dynamic_import_collector_fails_closed_when_importer_deletion_is_conditional(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _dynamic_import_fixture(
+        tmp_path,
+        monkeypatch,
+        """
+import importlib
+
+loader = importlib.import_module
+if maybe_delete:
+    del loader
+loader("conditional_alias")
+""",
+    )
+
+    with pytest.raises(RuntimeError, match=r"ambiguous|unresolved|unproven"):
+        preflight.collect_dynamic_imports()
 
 
 def test_dynamic_import_collector_ignores_shadow_inside_comprehension(

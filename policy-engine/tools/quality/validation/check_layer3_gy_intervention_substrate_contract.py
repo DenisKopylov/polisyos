@@ -200,6 +200,42 @@ def _report_is_synthetic(payload: dict[str, Any]) -> bool:
     return payload.get("synthetic") is True
 
 
+def _live_l6_release_limitations(repo_root: Path) -> dict[str, Any]:
+    """Project selected L6 release-byte conflicts onto the live audit result.
+
+    This diagnostic is deliberately outside the pinned behavior artifact. It
+    describes actual selected source members and does not grant admission or
+    alter candidate resolution semantics.
+    """
+
+    from polisyos.runtime.quality.intervention_substrate import (
+        DEFAULT_L6_BUNDLE_ROOT,
+        load_l6_intervention_substrate,
+    )
+
+    bundle = load_l6_intervention_substrate(repo_root)
+    if not bundle.release_limitations:
+        return {}
+    member_limitations: dict[str, Any] = {}
+    for name, limitation in sorted(bundle.release_limitations.items()):
+        source_ref = bundle.source_refs.get(name)
+        if source_ref is None:
+            raise ValueError(f"l6_release_limitation_source_ref_missing:{name}")
+        member_limitations[name] = {
+            "limitation": limitation,
+            "source_ref": source_ref,
+        }
+    return {
+        "l6_intervention_substrate": {
+            "bundle_root": DEFAULT_L6_BUNDLE_ROOT.as_posix(),
+            "member_limitations": member_limitations,
+            "authority_effect": (
+                "diagnostic_only; does not establish admission or change candidate semantics"
+            ),
+        }
+    }
+
+
 def validate(repo_root: Path | None = None) -> dict[str, Any]:
     """Validate committed artifact drift and live behavior."""
 
@@ -260,6 +296,7 @@ def validate(repo_root: Path | None = None) -> dict[str, Any]:
         "outputs": declared_outputs(),
         "issues": issues,
         "behavior_status": live["behavior_report"]["status"],
+        "release_limitations": _live_l6_release_limitations(repo_root),
     }
 
 
@@ -308,6 +345,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{report['status']}: {report['artifact']}")
         for issue in report["issues"]:
             print(f"- {issue['code']}: {issue.get('path', issue.get('case_id', ''))}")
+        for substrate, diagnostic in report.get("release_limitations", {}).items():
+            for member, detail in diagnostic["member_limitations"].items():
+                print(
+                    f"- release limitation: {substrate}.{member}="
+                    f"{detail['limitation']} [{detail['source_ref']}] "
+                    f"({diagnostic['authority_effect']})"
+                )
     if args.check or not args.write:
         return 0 if report["status"] == "pass" else 1
     return 0

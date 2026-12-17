@@ -46,6 +46,7 @@ from polisyos.runtime.http.authorization import (
     OptionalActionPermissionResult,
     ResourceBindingSource,
     RouteAuthorizationRequirement,
+    bind_organization_action,
     get_route_action_permission_dependency,
     get_route_optional_action_permission_dependency,
     route_action_permission_dependencies,
@@ -1168,7 +1169,8 @@ class AuthzMiddleware:
                     failure_send=send,
                 )
             try:
-                await self._app(scope, downstream_receive, downstream_send)
+                with bind_organization_action(downstream_request):
+                    await self._app(scope, downstream_receive, downstream_send)
             except _AuthorizationStateMutationError:
                 if action_guarded and bound_resource is not None:
                     await self._send_failure(

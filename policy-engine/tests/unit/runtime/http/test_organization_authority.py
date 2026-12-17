@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -813,6 +814,39 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             )
             assert wrong_scenario.status_code == 403, wrong_scenario.text
             assert wrong_scenario.json()["code"] == "organization_appointment_not_current"
+            # A different ledger writer withdraws the mandate after the handler
+            # has prepared a valid scenario, immediately before its repository write.
+            scenarios = client.app.state.runtime_container.runtime_api_context.scenarios
+            repository = scenarios._repository
+            save_current = repository.save_if_current
+            cancelled_edit, edit_source = appointment(
+                first, "appointment-a-edit", scenario_allow, revision=2, cancelled=True
+            )
+            reached_repository: list[str] = []
+
+            def withdraw_before_save(manifest: Any, *, expected_revision: int) -> Any:
+                reached_repository.append(manifest.id)
+                with ThreadPoolExecutor(max_workers=1) as writer:
+                    writer.submit(
+                        directory.appointments.record, cancelled_edit, source_document=edit_source
+                    ).result(timeout=15)
+                return save_current(manifest, expected_revision=expected_revision)
+
+            with monkeypatch.context() as change:
+                change.setattr(repository, "save_if_current", withdraw_before_save)
+                withdrawn = client.post(
+                    f"/api/v1/runs/{baseline_run_id}/scenarios",
+                    content=scenario_payload,
+                    headers={**headers_a, "Content-Type": "application/json"},
+                )
+            assert reached_repository == [scenario_body["id"]], withdrawn.text
+            assert withdrawn.status_code == 403, withdrawn.text
+            assert withdrawn.json()["code"] == "organization_appointment_not_current"
+            assert repository.get_head(str(scenario_body["id"])) is None
+            restored_edit, edit_source = appointment(
+                first, "appointment-a-edit", scenario_allow, revision=3
+            )
+            directory.appointments.record(restored_edit, source_document=edit_source)
             edited = client.post(
                 f"/api/v1/runs/{baseline_run_id}/scenarios",
                 content=scenario_payload,

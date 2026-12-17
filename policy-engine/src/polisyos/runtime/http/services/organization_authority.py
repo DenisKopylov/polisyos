@@ -6,7 +6,9 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from threading import Condition
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from cryptography.exceptions import InvalidSignature
@@ -15,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.security import PolicyOSRole
+from polisyos.core.security.tenant_context import action_commit_bound, hold_action_commit
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -188,6 +191,33 @@ class _ExpiredSnapshot(OrganizationAuthorityDenied):
         )
 
 
+class _WriterLifetime:
+    """Keep a local writer held until nested owner operations have returned."""
+
+    def __init__(self) -> None:
+        self._condition = Condition()
+        self._open = True
+        self._borrowers = 0
+
+    @contextmanager
+    def borrow(self) -> Iterator[None]:
+        with self._condition:
+            if not self._open:
+                raise OrganizationAuthorityDenied("organization_transaction_closed")
+            self._borrowers += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._borrowers -= 1
+                self._condition.notify_all()
+
+    def close(self) -> None:
+        with self._condition:
+            self._open = False
+            self._condition.wait_for(lambda: self._borrowers == 0)
+
+
 class OrganizationAuthorityLedger:
     """Own one local directory and serialize membership checks with revocation."""
 
@@ -200,6 +230,9 @@ class OrganizationAuthorityLedger:
         _install_profiles: Callable[[OrganizationAuthorityLedger], None] | None = None,
     ) -> None:
         self._path = path.resolve()
+        self._writer: ContextVar[_WriterLifetime | None] = ContextVar(
+            "organization_writer", default=None
+        )
         self._sources = {
             (source.tenant_id, source.cell_id, source.issuer, source.audience): source
             for source in membership_sources
@@ -258,7 +291,23 @@ class OrganizationAuthorityLedger:
                     with connection:
                         if locked:
                             connection.execute("BEGIN IMMEDIATE")
-                        yield connection
+                        if not locked or not action_commit_bound():
+                            # A socket can enter and release a read fence in
+                            # different task contexts. It has no action commits.
+                            yield connection
+                        else:
+                            lifetime = _WriterLifetime()
+                            token = self._writer.set(lifetime)
+                            try:
+                                yield connection
+                                if connection.total_changes:
+                                    # The owner already holds the membership writer lock
+                                    # through commit. A refusal here rolls back its rows.
+                                    with hold_action_commit():
+                                        pass
+                            finally:
+                                self._writer.reset(token)
+                                lifetime.close()
                 except _ExpiredSnapshot as exc:
                     # The failed operation has rolled back. Commit only the expiry,
                     # so clock corrections cannot reactivate this same signed head.
@@ -471,6 +520,14 @@ class OrganizationAuthorityLedger:
         self, tenant_id: str, cell_id: str, subject: str
     ) -> Iterator[OrganizationMembership]:
         """Fence one release against a concurrent local membership revision."""
+        writer = self._writer.get()
+        if writer is not None:
+            # The guarded artifact store may move a write to a local worker.
+            # Read committed state on a separate connection while its caller
+            # keeps the organization transaction open, without sharing cursors.
+            with writer.borrow():
+                yield self.require_active_subject(tenant_id, cell_id, subject)
+            return
         with self.connection(locked=True) as connection:
             yield self._require_active(connection, tenant_id, cell_id, subject)
 

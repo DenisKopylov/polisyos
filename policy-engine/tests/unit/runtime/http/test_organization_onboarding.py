@@ -39,6 +39,10 @@ from polisyos.fabric.ingestion.source_rights import (
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.resource_binding import (
+    BindingAuthority,
+    authorization_resource_digest_inputs,
+)
 from polisyos.runtime.http.routes import organization_onboarding
 from polisyos.runtime.http.services.organization_appointments import (
     OrganizationAppointment,
@@ -70,6 +74,53 @@ if TYPE_CHECKING:
 
 _ORG = "/api/v1/organization"
 _SOURCE = "/api/v1/fabric/private-sources"
+_SOURCE_SELECTORS = ("grant_id", "source_id", "source_sha256", "purpose", "audience", "window")
+
+
+def _canonical_body(value: object) -> bytes:
+    """Encode route JSON with the deterministic bytes bound by this fixture."""
+    return json.dumps(
+        value, ensure_ascii=True, allow_nan=False, separators=(",", ":"), sort_keys=True
+    ).encode()
+
+
+def _request_composite_action(
+    permission: RuntimePermission,
+    *,
+    resource_kind: str,
+    body: bytes,
+    selector_fields: tuple[str, ...],
+) -> OrganizationMandateAction:
+    """Build exact request-bound identity from the resource-binding owner's inputs."""
+    request_body = json.loads(body)
+    assert isinstance(request_body, dict)
+    selectors = tuple(
+        sorted((field, _canonical_body(request_body[field]).decode()) for field in selector_fields)
+    )
+
+    def digest(value: bytes) -> str:
+        return "sha256:" + hashlib.sha256(value).hexdigest()
+
+    resource_digest = digest(
+        _canonical_body(
+            authorization_resource_digest_inputs(
+                permission=permission.value,
+                resource_kind=resource_kind,
+                authority=BindingAuthority.REQUEST_BOUND.value,
+                tenant_id=None,
+                body_sha256=digest(body),
+                query_sha256=digest(b""),
+                selectors=selectors,
+                resolved_context=None,
+            )
+        )
+    )
+    return OrganizationMandateAction(
+        permission=permission,
+        effect="allow",
+        resource_kind=f"{resource_kind}.{BindingAuthority.REQUEST_BOUND.value}",
+        resource_id=("urn:polisyos:runtime-authorization-resource:v1:" + resource_digest),
+    )
 
 
 @pytest.mark.parametrize("owner_subject", ["first-owner", "alternate-owner"])
@@ -120,6 +171,16 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
     )
     foreign = principal(owner_subject, foreign_tenant)
     now = datetime.now(UTC)
+    source_file_bytes = b"observed_on,indicator,holder_only\n2025-01-10,8,PRIVATE_CONTROL\n"
+    use = SourceUseRequest(
+        grant_id="training-source-grant",
+        source_id="training-closed-indicator",
+        source_sha256=f"sha256:{hashlib.sha256(source_file_bytes).hexdigest()}",
+        purpose="local-onboarding",
+        audience="authorized-research",
+        window=SourceDateWindow(start=date(2025, 1, 1), end=date(2025, 1, 31)),
+    )
+    source_payload = _canonical_body(use.model_dump(mode="json"))
     auth = SPIFFEIdentityProvider(
         keycloak_issuer_url=issuer,
         keycloak_jwks_uri=f"{issuer}/jwks",
@@ -199,6 +260,85 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         )
         for label, permission, *_ in documents
     }
+    handoff = {"expected_revision": 1}
+    stale_handoff = {"expected_revision": 2}
+    initial_revision = 1
+    # Activation records the owner once. The subsequent transfer records
+    # withdrawal of that membership before the explicit revoke request.
+    active_owner_revision = initial_revision + 1
+    support_revision = 1
+    revoke_former_owner = {
+        "target": initial.model_dump(mode="json"),
+        "expected_revision": active_owner_revision + 1,
+    }
+    revoke_support = {
+        "target": support.model_dump(mode="json"),
+        "expected_revision": support_revision,
+    }
+    actions.update(
+        {
+            "onboarding": collection_action(
+                permission=RuntimePermission.ORGANIZATION_ONBOARD,
+                tenant_id=tenant,
+                resource_kind="runtime.organization.onboarding.create",
+                body=b"",
+            ),
+            "successor-onboarding-read": collection_action(
+                permission=RuntimePermission.ORGANIZATION_ONBOARD,
+                tenant_id=tenant,
+                resource_kind="runtime.organization.onboarding.read",
+                body=b"",
+            ),
+            "private-source-discover": _request_composite_action(
+                RuntimePermission.EVIDENCE_DISCOVER,
+                resource_kind="runtime.fabric.private_source.discover",
+                body=source_payload,
+                selector_fields=_SOURCE_SELECTORS,
+            ),
+            "private-source-materialize": _request_composite_action(
+                RuntimePermission.EVIDENCE_ACQUIRE,
+                resource_kind="runtime.fabric.private_source.materialize",
+                body=source_payload,
+                selector_fields=_SOURCE_SELECTORS,
+            ),
+            "successor-transfer": collection_action(
+                permission=RuntimePermission.ORGANIZATION_TRANSFER,
+                tenant_id=tenant,
+                resource_kind="runtime.organization.ownership.transfer",
+                body=_canonical_body(handoff),
+            ),
+            "successor-transfer-stale-revision": collection_action(
+                permission=RuntimePermission.ORGANIZATION_TRANSFER,
+                tenant_id=tenant,
+                resource_kind="runtime.organization.ownership.transfer",
+                body=_canonical_body(stale_handoff),
+            ),
+            "successor-revoke-former-owner": collection_action(
+                permission=RuntimePermission.ORGANIZATION_EMERGENCY_REVOKE,
+                tenant_id=tenant,
+                resource_kind="runtime.organization.members.emergency_revoke",
+                body=_canonical_body(revoke_former_owner),
+            ),
+            "successor-revoke-support": collection_action(
+                permission=RuntimePermission.ORGANIZATION_EMERGENCY_REVOKE,
+                tenant_id=tenant,
+                resource_kind="runtime.organization.members.emergency_revoke",
+                body=_canonical_body(revoke_support),
+            ),
+        }
+    )
+    initial_route_action_labels = (
+        "onboarding",
+        "private-source-discover",
+        "private-source-materialize",
+    )
+    successor_route_action_labels = (
+        "successor-onboarding-read",
+        "successor-transfer",
+        "successor-transfer-stale-revision",
+        "successor-revoke-former-owner",
+        "successor-revoke-support",
+    )
 
     def issue_trust() -> OrganizationMandateTrust:
         return mandate_trust(
@@ -239,6 +379,51 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
     enroll(unrelated, "observer-team")
     enroll(support, "observer-team")
     enroll(foreign, "owner-team")
+    assert (
+        ledger.require_active_subject(tenant, cell.cell_id, initial.effective_subject).revision
+        == initial_revision
+    )
+    assert (
+        ledger.require_active_subject(tenant, cell.cell_id, support.effective_subject).revision
+        == support_revision
+    )
+
+    def record_route_appointment(
+        who: OrganizationPrincipal, label: str, action: OrganizationMandateAction
+    ) -> Any:
+        appointment_id = f"route-{who.subject}-{label}"
+        source_document = (
+            f"Training authorization {appointment_id}\n"
+            f"Exact action {action.permission.value} on {action.resource_kind}:{action.resource_id}"
+        )
+        order = OrganizationAppointment(
+            schema_version="polisyos.organization.appointment.v2",
+            source_id=f"source-{appointment_id}",
+            appointment_id=appointment_id,
+            revision=1,
+            institutional_issuer=trust.institutional_issuer,
+            principal=who,
+            source_document_sha256=hashlib.sha256(source_document.encode()).hexdigest(),
+            first_line=2,
+            last_line=2,
+            selected_fragment=source_document.splitlines()[1],
+            actions=(action,),
+            issued_at=now - timedelta(minutes=5),
+            effective_at=now - timedelta(minutes=1),
+            expires_at=now + timedelta(minutes=40),
+        )
+        delegated = with_delegation(ledger, trust, issuing_key, verification_key, order)
+        signed = SignedOrganizationAppointment(
+            appointment=delegated,
+            issuer_signature=issuing_key.sign(delegated.signature_payload()).hex(),
+            verification_signature=verification_key.sign(
+                delegated.verification_payload(trust.independent_verifier)
+            ).hex(),
+        )
+        record = ledger.appointments.record(signed, source_document=source_document)
+        assert record.outcome == "verified", record.reason
+        return record
+
     mandates = []
     for label, _permission, source_card, first_line, last_line, checked in documents:
         mandate = OrganizationAppointment(
@@ -274,6 +459,13 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         )
         assert row.outcome == ("verified" if checked else "review_required")
         mandates.append(row)
+    base_mandates = tuple(mandates)
+    for label in initial_route_action_labels:
+        mandates.append(record_route_appointment(initial, label, actions[label]))
+    successor_mandates = [
+        record_route_appointment(successor, label, actions[label])
+        for label in successor_route_action_labels
+    ]
 
     holder = SourceHolder(
         issuer_id="training-holder", tenant_id=foreign_tenant, cell_id=cell.cell_id
@@ -281,21 +473,12 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
     holder_folder = tmp_path / "holder"
     holder_folder.mkdir()
     file = holder_folder / "sample.csv"
-    file.write_text(
-        "observed_on,indicator,holder_only\n2025-01-10,8,PRIVATE_CONTROL\n", encoding="utf-8"
-    )
+    file.write_bytes(source_file_bytes)
     journal = SourceRightsJournal(
         tmp_path / "source-rights.sqlite3",
         holder_keys={holder: holder_key.public_key().public_bytes_raw()},
     )
-    use = SourceUseRequest(
-        grant_id="training-source-grant",
-        source_id="training-closed-indicator",
-        source_sha256=f"sha256:{hashlib.sha256(file.read_bytes()).hexdigest()}",
-        purpose="local-onboarding",
-        audience="authorized-research",
-        window=SourceDateWindow(start=date(2025, 1, 1), end=date(2025, 1, 31)),
-    )
+    assert use.source_sha256 == f"sha256:{hashlib.sha256(file.read_bytes()).hexdigest()}"
     grant = SourceUseGrant(
         **use.model_dump(),
         holder=holder,
@@ -428,17 +611,24 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             workspace["owner_subject"] == initial.effective_subject
             and workspace["ownership_revision"] == 1
         )
+        assert (
+            ledger.require_active_subject(tenant, cell.cell_id, initial.effective_subject).revision
+            == active_owner_revision
+        )
         authority = mark(
             "operator reads mandate dispositions", client.get("/api/v1/auth/me", headers=first)
         )
-        projected = {
-            item["appointment_id"]: item
-            for item in authority["organization_authority"]["appointments"]
-        }
-        assert set(projected) == {row.appointment.appointment_id for row in mandates}
-        for row in mandates:
+        # The administrator can inspect both staff members' documents.
+        # Only the current subject's appointments authorize this session.
+        visible = authority["organization_authority"]["appointments"]
+        by_order = {(row["issuer"], row["appointment_id"], row["revision"]): row for row in visible}
+        assert len(visible) == len(by_order) == len(mandates) + len(successor_mandates)
+        projected = {}
+        for row in [*mandates, *successor_mandates]:
             mandate = row.appointment
-            readback = projected[mandate.appointment_id]
+            readback = by_order[
+                mandate.institutional_issuer, mandate.appointment_id, mandate.revision
+            ]
             assert (
                 readback["subject"],
                 readback["document_sha256"],
@@ -446,31 +636,49 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
                 readback["status"],
                 readback["reason"],
             ) == (
-                initial.effective_subject,
+                mandate.principal.effective_subject,
                 mandate.source_document_sha256,
                 mandate.selected_fragment,
                 row.outcome,
                 row.reason,
             )
             (action,) = mandate.actions
-            assert (action.permission.value in authority["permissions"]) == (
-                row.outcome == "verified"
-            )
+            if mandate.principal == initial:
+                projected[mandate.appointment_id] = readback
+                assert (action.permission.value in authority["permissions"]) == (
+                    row.outcome == "verified"
+                )
+            else:
+                assert mandate.principal == successor
+                assert row.outcome == "verified"
+        assert RuntimePermission.ORGANIZATION_TRANSFER.value not in authority["permissions"]
+        assert RuntimePermission.ORGANIZATION_EMERGENCY_REVOKE.value not in authority["permissions"]
         verified_count = sum(row["status"] == "verified" for row in projected.values())
+        expected_base_counts = (2, 3) if owner_subject == "alternate-owner" else (1, 2)
+        assert (
+            sum(row.outcome == "verified" for row in base_mandates),
+            len(base_mandates),
+        ) == expected_base_counts
         assert (verified_count, len(projected)) == (
-            (2, 3) if owner_subject == "alternate-owner" else (1, 2)
+            expected_base_counts[0] + len(initial_route_action_labels),
+            expected_base_counts[1] + len(initial_route_action_labels),
         )
         mark(
             "permitted catalog",
-            client.post(f"{_SOURCE}/discover", headers=first, json=use.model_dump(mode="json")),
+            client.post(
+                f"{_SOURCE}/discover",
+                headers={**first, "Content-Type": "application/json"},
+                content=source_payload,
+            ),
         )
-        source_payload, step_up = _signed_materialization(
+        signed_source_payload, step_up = _signed_materialization(
             use.model_dump(mode="json"),
             subject=initial.effective_subject,
             tenant_id=tenant,
             now=now,
             assertion_id="l03-08-fresh-acquisition-assertion",
         )
+        assert signed_source_payload == source_payload
         snapshot = mark(
             "permitted first result",
             client.post(
@@ -495,32 +703,80 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         )
         mark(
             "acquisition without fresh proof is refused",
-            client.post(f"{_SOURCE}/materialize", headers=first, json=use.model_dump(mode="json")),
+            client.post(
+                f"{_SOURCE}/materialize",
+                headers={**first, "Content-Type": "application/json"},
+                content=source_payload,
+            ),
             403,
         )
         missing_trial = f"{_ORG}/operator-trials/local-operator-trial:unexecuted-registered-command"
         mark("instrument call removed", client.get(missing_trial, headers=first), 404)
-        observations = [
-            {key: value for key, value in row.items() if key != "event_id"} for row in events(spec)
-        ]
-        trial_input = {
-            "source_request": use.model_dump(mode="json"),
-            "snapshot_ref": snapshot,
-            "events": observations,
-        }
-        wrong_profile = {**snapshot, "manifest_profile_sha256": "sha256:" + "f" * 64}
+    observations = [
+        {key: value for key, value in row.items() if key != "event_id"} for row in events(spec)
+    ]
+    trial_input = {
+        "source_request": use.model_dump(mode="json"),
+        "snapshot_ref": snapshot,
+        "events": observations,
+    }
+    wrong_profile = {**snapshot, "manifest_profile_sha256": "sha256:" + "f" * 64}
+    trial_payload = _canonical_body(trial_input)
+    wrong_profile_trial_input = {**trial_input, "snapshot_ref": wrong_profile}
+    wrong_profile_trial_payload = _canonical_body(wrong_profile_trial_input)
+    actions["operator-trial"] = collection_action(
+        permission=RuntimePermission.ORGANIZATION_OPERATOR_TRIAL,
+        tenant_id=tenant,
+        resource_kind="runtime.organization.operator_trial.create",
+        body=trial_payload,
+    )
+    actions["operator-trial-unadmitted-snapshot"] = collection_action(
+        permission=RuntimePermission.ORGANIZATION_OPERATOR_TRIAL,
+        tenant_id=tenant,
+        resource_kind="runtime.organization.operator_trial.create",
+        body=wrong_profile_trial_payload,
+    )
+    actions["successor-operator-trial-read"] = collection_action(
+        permission=RuntimePermission.ORGANIZATION_OPERATOR_TRIAL,
+        tenant_id=tenant,
+        resource_kind="runtime.organization.operator_trial.read",
+        body=b"",
+    )
+    trust = issue_trust()
+    ledger = directory()
+    record_route_appointment(initial, "operator-trial", actions["operator-trial"])
+    record_route_appointment(
+        initial,
+        "operator-trial-unadmitted-snapshot",
+        actions["operator-trial-unadmitted-snapshot"],
+    )
+    record_route_appointment(
+        successor,
+        "successor-operator-trial-read",
+        actions["successor-operator-trial-read"],
+    )
+    record_route_appointment(
+        initial,
+        "operator-trial-read-before-handoff",
+        actions["successor-operator-trial-read"],
+    )
+    with TestClient(open_app()) as client:
         mark(
             "same snapshot bytes but unadmitted manifest",
             client.post(
                 f"{_ORG}/operator-trials",
-                headers=first,
-                json={**trial_input, "snapshot_ref": wrong_profile},
+                headers={**first, "Content-Type": "application/json"},
+                content=wrong_profile_trial_payload,
             ),
             403,
         )
         receipt = mark(
             "operator trial",
-            client.post(f"{_ORG}/operator-trials", headers=first, json=trial_input),
+            client.post(
+                f"{_ORG}/operator-trials",
+                headers={**first, "Content-Type": "application/json"},
+                content=trial_payload,
+            ),
         )
         assert receipt["result"] == "instrument_demonstrated"
         assert (
@@ -593,16 +849,21 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             "support reads pending case", client.get(job_path, headers=headers(support))
         )
         assert pending_before["job_id"] == opened["job_id"] and pending_before["state"] == "pending"
-        handoff = {"expected_revision": 1}
         mark(
             "unrelated viewer cannot take ownership",
-            client.post(f"{_ORG}/ownership/transfer", headers=headers(unrelated), json=handoff),
+            client.post(
+                f"{_ORG}/ownership/transfer",
+                headers={**headers(unrelated), "Content-Type": "application/json"},
+                content=_canonical_body(handoff),
+            ),
             403,
         )
         mark(
             "standby cannot select a different revision",
             client.post(
-                f"{_ORG}/ownership/transfer", headers=next_owner, json={"expected_revision": 2}
+                f"{_ORG}/ownership/transfer",
+                headers={**next_owner, "Content-Type": "application/json"},
+                content=_canonical_body(stale_handoff),
             ),
             409,
         )
@@ -625,9 +886,10 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
             assert release.wait(timeout=10)
             enroll(initial, "owner-team", revision=2)
 
-        former_revision = ledger.require_active_subject(
+        observed_former_revision = ledger.require_active_subject(
             tenant, cell.cell_id, initial.effective_subject
         ).revision
+        assert observed_former_revision == active_owner_revision
         with monkeypatch.context() as boundary, ThreadPoolExecutor(max_workers=2) as pool:
             boundary.setattr(
                 organization_onboarding, "mark_source_use_delivery", pause_prepared_old_read
@@ -638,7 +900,11 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
                 assert read_prepared.wait(timeout=15)
                 transferred = mark(
                     "standby accepts handoff",
-                    client.post(f"{_ORG}/ownership/transfer", headers=next_owner, json=handoff),
+                    client.post(
+                        f"{_ORG}/ownership/transfer",
+                        headers={**next_owner, "Content-Type": "application/json"},
+                        content=_canonical_body(handoff),
+                    ),
                 )
                 assert transferred["ownership_revision"] == 2
                 assert transferred["owner_subject"] == successor.effective_subject
@@ -646,11 +912,8 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
                     "successor uses emergency revocation before the late directory revision",
                     client.post(
                         f"{_ORG}/members/emergency-revoke",
-                        headers=next_owner,
-                        json={
-                            "target": initial.model_dump(mode="json"),
-                            "expected_revision": former_revision + 1,
-                        },
+                        headers={**next_owner, "Content-Type": "application/json"},
+                        content=_canonical_body(revoke_former_owner),
                     ),
                     204,
                 )
@@ -693,15 +956,13 @@ def test_operator_activates_workspace_consumes_real_result_and_hands_off_open_ca
         support_state = ledger.require_active_subject(
             tenant, cell.cell_id, support.effective_subject
         )
+        assert support_state.revision == support_revision
         mark(
             "operator emergency revoke",
             fresh.post(
                 f"{_ORG}/members/emergency-revoke",
-                headers=next_owner,
-                json={
-                    "target": support.model_dump(mode="json"),
-                    "expected_revision": support_state.revision,
-                },
+                headers={**next_owner, "Content-Type": "application/json"},
+                content=_canonical_body(revoke_support),
             ),
             204,
         )

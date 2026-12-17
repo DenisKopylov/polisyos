@@ -28,9 +28,11 @@ from polisyos.core.security import (
 from polisyos.fabric.ingestion import SourceRightsJournal
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.execution_policy import RuntimeBootstrapError
-from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
 from polisyos.runtime.http.services.organization_appointments import (
+    OrganizationActionDecision,
     OrganizationAppointment,
+    OrganizationAppointmentBook,
     OrganizationDelegation,
     OrganizationDelegationRef,
     OrganizationDelegationScope,
@@ -50,7 +52,10 @@ from polisyos.runtime.http.services.organization_installation import (
     OrganizationInstallation,
     OrganizationProfilePackage,
 )
-from polisyos.runtime.http.services.organization_onboarding import OrganizationOnboardingProfile
+from polisyos.runtime.http.services.organization_onboarding import (
+    OrganizationOnboardingProfile,
+    OrganizationOnboardingService,
+)
 from tests._helpers.organization_mandates import collection_action, mandate_trust
 from tests.unit.runtime.http.test_runtime_step_up_authz import _jwt_step_up_verifier
 from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
@@ -60,6 +65,18 @@ _ORGANIZATION = "/api/v1/organization"
 _AUTH_ME = "/api/v1/auth/me"
 _ISSUER = "https://organization-installation.example.test/oidc"
 _AUDIENCE = "polisyos-installation-test"
+
+
+class _RecordingPolicy:
+    """Keep the exact native OPA inputs while preserving the local policy result."""
+
+    def __init__(self) -> None:
+        self.inputs: list[dict[str, Any]] = []
+        self._delegate = _LocalPolicy()
+
+    async def check(self, authz_input: Any) -> Any:
+        self.inputs.append(authz_input.to_opa_input())
+        return await self._delegate.check(authz_input)
 
 
 def _signed_package(
@@ -265,6 +282,7 @@ def _app(
     identity: SPIFFEIdentityProvider,
     registry: CellRegistry,
     now: datetime,
+    opa_client: Any | None = None,
 ) -> Any:
     fixture_config = runtime_api_env["app"].state.runtime_container.config
     cas_root = Path(runtime_api_env["cas_root"])
@@ -274,7 +292,7 @@ def _app(
         enable_security_middlewares=True,
         identity_provider=identity,
         cell_registry=registry,
-        opa_client=_LocalPolicy(),
+        opa_client=opa_client if opa_client is not None else _LocalPolicy(),
         step_up_verifier=_jwt_step_up_verifier(now=int(now.timestamp())),
         organization_installation=installation,
         repo_root=fixture_config.repo_root,
@@ -403,6 +421,7 @@ def test_two_approved_profiles_install_through_api_and_reopen_idempotently(
         for approved in packages
     }
 
+    recording_opa = _RecordingPolicy()
     with TestClient(
         _app(
             runtime_api_env,
@@ -410,9 +429,50 @@ def test_two_approved_profiles_install_through_api_and_reopen_idempotently(
             identity=identity,
             registry=registry,
             now=now,
+            opa_client=recording_opa,
         )
     ) as client:
-        for approved in packages:
+        open_calls: list[str] = []
+        revoke_calls: list[tuple[str, str, int]] = []
+        injected_decisions: list[tuple[RuntimePermission, str | None, str | None]] = []
+        original_open_workspace = OrganizationOnboardingService.open_workspace
+        original_revoke_member = OrganizationOnboardingService.revoke_member
+
+        def observe_open_workspace(service: Any, actor: OrganizationPrincipal) -> Any:
+            open_calls.append(actor.effective_subject)
+            return original_open_workspace(service, actor)
+
+        def observe_revoke_member(
+            service: Any,
+            actor: OrganizationPrincipal,
+            target: OrganizationPrincipal,
+            expected_revision: int,
+        ) -> None:
+            revoke_calls.append((actor.subject, target.subject, expected_revision))
+            original_revoke_member(service, actor, target, expected_revision)
+
+        def allow_without_records(
+            book: OrganizationAppointmentBook,
+            tenant_id: str,
+            cell_id: str,
+            subject: str,
+            permission: RuntimePermission,
+            *,
+            resource_kind: str | None = None,
+            resource_id: str | None = None,
+        ) -> OrganizationActionDecision:
+            del book, tenant_id, cell_id, subject
+            injected_decisions.append((permission, resource_kind, resource_id))
+            return OrganizationActionDecision(
+                permission=permission,
+                resource_kind=resource_kind,
+                resource_id=resource_id,
+                status="allowed",
+                reason="organization_appointment_verified",
+                records=(),
+            )
+
+        for profile_index, approved in enumerate(packages):
             package = approved.read()
             owner = package.profile.initial_owner
             employee = next(
@@ -442,7 +502,111 @@ def test_two_approved_profiles_install_through_api_and_reopen_idempotently(
                 == 403
             )
 
-            activated = client.post(f"{_ORGANIZATION}/onboarding", headers=owner_headers)
+            activation_request_id = f"organization-onboarding-{owner.subject}"
+            activation_headers = {
+                **owner_headers,
+                "X-Request-ID": activation_request_id,
+            }
+            if profile_index == 0:
+                directory = client.app.state.runtime_organization_authority
+                with monkeypatch.context() as probes:
+                    probes.setattr(
+                        OrganizationOnboardingService, "open_workspace", observe_open_workspace
+                    )
+                    probes.setattr(
+                        OrganizationOnboardingService, "revoke_member", observe_revoke_member
+                    )
+                    assert RuntimePermission.ORGANIZATION_EMERGENCY_REVOKE in permissions_for_roles(
+                        frozenset({PolicyOSRole.ADMIN})
+                    )
+                    denied_revoke = client.post(
+                        f"{_ORGANIZATION}/members/emergency-revoke",
+                        headers={
+                            **owner_headers,
+                            "X-Request-ID": f"unmandated-revoke-{owner.subject}",
+                        },
+                        json={
+                            "target": employee.model_dump(mode="json"),
+                            "expected_revision": 1,
+                        },
+                    )
+                    assert denied_revoke.status_code == 403, denied_revoke.text
+                    assert revoke_calls == []
+                    still_active = directory.require_active_subject(
+                        employee.tenant_id, employee.cell_id, employee.effective_subject
+                    )
+                    assert still_active.principal == employee
+
+                    with monkeypatch.context() as no_records:
+                        no_records.setattr(
+                            OrganizationAppointmentBook, "decide", allow_without_records
+                        )
+                        denied_without_records = client.post(
+                            f"{_ORGANIZATION}/onboarding",
+                            headers={
+                                **owner_headers,
+                                "X-Request-ID": f"empty-appointment-records-{owner.subject}",
+                            },
+                        )
+                    assert denied_without_records.status_code == 403, denied_without_records.text
+                    assert open_calls == []
+                    assert injected_decisions
+                    expected_action = package.owner_appointment.appointment.actions[0]
+                    assert expected_action.permission is RuntimePermission.ORGANIZATION_ONBOARD
+                    assert set(injected_decisions) == {
+                        (
+                            expected_action.permission,
+                            expected_action.resource_kind,
+                            expected_action.resource_id,
+                        )
+                    }, injected_decisions
+                    still_active = directory.require_active_subject(
+                        employee.tenant_id, employee.cell_id, employee.effective_subject
+                    )
+                    assert still_active.principal == employee
+
+                    policy_start = len(recording_opa.inputs)
+                    activated = client.post(
+                        f"{_ORGANIZATION}/onboarding", headers=activation_headers
+                    )
+                    assert open_calls == [owner.effective_subject]
+                    assert revoke_calls == []
+            else:
+                policy_start = len(recording_opa.inputs)
+                activated = client.post(f"{_ORGANIZATION}/onboarding", headers=activation_headers)
+            positive_opa_inputs = [
+                item
+                for item in recording_opa.inputs[policy_start:]
+                if item.get("request", {}).get("method") == "POST"
+                and item.get("request", {}).get("path") == f"{_ORGANIZATION}/onboarding"
+                and item.get("action", {}).get("permission")
+                == RuntimePermission.ORGANIZATION_ONBOARD.value
+            ]
+            assert len(positive_opa_inputs) == 1
+            assert (
+                positive_opa_inputs[0]["resource"]["class"]
+                == "runtime.organization.onboarding.create"
+            )
+            audit = client.app.state.runtime_container.runtime_access_audit.scan_read_only()
+            assert audit.audit_read_error_count == 0
+            authorization_events = [
+                entry
+                for entry in audit.entries
+                if entry.get("event_type") == "runtime.authorization.decision"
+                and entry.get("request_id") == activation_request_id
+            ]
+            assert len(authorization_events) == 1
+            allowed_event = authorization_events[0]
+            assert allowed_event["outcome"] == "allow"
+            assert allowed_event["permission"] == RuntimePermission.ORGANIZATION_ONBOARD.value
+            assert allowed_event["opa_policy"] == "polisyos/authz/decision"
+            assert allowed_event["organization_appointments"] == [
+                [
+                    package.owner_appointment.appointment.institutional_issuer,
+                    package.owner_appointment.appointment.appointment_id,
+                    1,
+                ]
+            ]
             assert activated.status_code == 200, activated.text
             state = activated.json()
             assert state["tenant_id"] == owner.tenant_id

@@ -180,7 +180,9 @@ class ScenarioRepository:
         expected_revision: int,
     ) -> ScenarioManifest:
         """Atomically persist only when the authorized revision is still current."""
-        with self._lock:
+        from polisyos.core.security.tenant_context import hold_action_commit
+
+        with hold_action_commit(), self._lock:
             head_store = self._head_store_or_raise_locked()
             current = self.get(manifest.id)
             current_revision = current.revision if current is not None else 0

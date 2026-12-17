@@ -1131,20 +1131,16 @@ class OrganizationAppointmentBook:
             )
         )
 
-    def decide(
-        self,
-        tenant_id: str,
-        cell_id: str,
-        subject: str,
+    @staticmethod
+    def _compose_decision(
+        rows: tuple[OrganizationAppointmentRecord, ...],
         permission: RuntimePermission,
         *,
-        resource_kind: str | None = None,
-        resource_id: str | None = None,
-    ) -> OrganizationActionDecision | None:
-        """Apply current signed evidence to one permission and its exact request resource."""
-        if permission not in self.governed_actions(tenant_id, cell_id):
-            return None
-        rows = self.current_records(tenant_id, cell_id, subject)
+        resource_kind: str | None,
+        resource_id: str | None,
+        evaluated_at: datetime | None = None,
+    ) -> OrganizationActionDecision:
+        """Compose one exact-resource decision from reconciled current records."""
         missing_resource = (
             resource_kind is None
             or resource_id is None
@@ -1167,7 +1163,7 @@ class OrganizationAppointmentBook:
                 for action in row.appointment.actions
             )
         )
-        now = datetime.now(UTC)
+        now = evaluated_at if evaluated_at is not None else datetime.now(UTC)
         live = tuple(
             row
             for row in applicable
@@ -1213,3 +1209,127 @@ class OrganizationAppointmentBook:
             reason=verdict[1],
             records=applicable,
         )
+
+    def decide(
+        self,
+        tenant_id: str,
+        cell_id: str,
+        subject: str,
+        permission: RuntimePermission,
+        *,
+        resource_kind: str | None = None,
+        resource_id: str | None = None,
+    ) -> OrganizationActionDecision | None:
+        """Apply current signed evidence to one permission and its exact request resource."""
+        if permission not in self.governed_actions(tenant_id, cell_id):
+            return None
+        rows = self.current_records(tenant_id, cell_id, subject)
+        return self._compose_decision(
+            rows,
+            permission,
+            resource_kind=resource_kind,
+            resource_id=resource_id,
+        )
+
+    def confirmed_action_refs(
+        self,
+        tenant_id: str,
+        cell_id: str,
+        subject: str,
+        permission: RuntimePermission,
+        *,
+        resource_kind: str,
+        resource_id: str,
+        decision: OrganizationActionDecision,
+    ) -> tuple[tuple[str, str, int], ...]:
+        """Confirm exact current signed grants represented by a prior allowed decision.
+
+        Args:
+            tenant_id: Tenant whose persisted appointment rows are reconciled.
+            cell_id: Cell whose persisted appointment rows are reconciled.
+            subject: Exact effective subject whose grants are reconciled.
+            permission: Runtime-owned action requested by the subject.
+            resource_kind: Exact kind from the consumer's bound resource.
+            resource_id: Exact ID from the consumer's bound resource.
+            decision: Prior result that must exactly match a fresh composition.
+
+        Returns:
+            Sorted issuer, appointment ID and revision triples for current grants.
+
+        Raises:
+            OrganizationAuthorityDenied: If the scope, decision, or current signed
+                appointment rows do not confirm an allowed action.
+        """
+        if (
+            type(tenant_id) is not str
+            or not tenant_id
+            or tenant_id != tenant_id.strip()
+            or type(cell_id) is not str
+            or not cell_id
+            or cell_id != cell_id.strip()
+            or type(subject) is not str
+            or not subject
+            or subject != subject.strip()
+            or type(permission) is not RuntimePermission
+            or type(resource_kind) is not str
+            or not _valid_resource_kind(resource_kind)
+            or type(resource_id) is not str
+            or not _valid_resource_id(resource_id)
+            or type(decision) is not OrganizationActionDecision
+            or type(decision.permission) is not RuntimePermission
+            or type(decision.resource_kind) is not str
+            or type(decision.resource_id) is not str
+        ):
+            raise OrganizationAuthorityDenied("organization_appointment_confirmation_scope_invalid")
+        if permission not in self.governed_actions(tenant_id, cell_id):
+            raise OrganizationAuthorityDenied(
+                "organization_appointment_confirmation_action_not_governed"
+            )
+        if (
+            decision.permission is not permission
+            or decision.resource_kind != resource_kind
+            or decision.resource_id != resource_id
+            or decision.status != "allowed"
+            or decision.reason != "organization_appointment_verified"
+        ):
+            raise OrganizationAuthorityDenied(
+                "organization_appointment_confirmation_decision_mismatch"
+            )
+
+        rows = self.current_records(tenant_id, cell_id, subject)
+        evaluated_at = datetime.now(UTC)
+        current = self._compose_decision(
+            rows,
+            permission,
+            resource_kind=resource_kind,
+            resource_id=resource_id,
+            evaluated_at=evaluated_at,
+        )
+        if current != decision:
+            raise OrganizationAuthorityDenied("organization_appointment_confirmation_not_current")
+        confirmed = tuple(
+            sorted(
+                (
+                    record.appointment.institutional_issuer,
+                    record.appointment.appointment_id,
+                    record.appointment.revision,
+                )
+                for record in current.records
+                if record.outcome == "verified"
+                and record.appointment.principal.tenant_id == tenant_id
+                and record.appointment.principal.cell_id == cell_id
+                and record.appointment.principal.effective_subject == subject
+                and not record.appointment.cancelled
+                and record.appointment.effective_at <= evaluated_at < record.appointment.expires_at
+                and any(
+                    action.permission is permission
+                    and action.effect == "allow"
+                    and action.resource_kind == resource_kind
+                    and action.resource_id == resource_id
+                    for action in record.appointment.actions
+                )
+            )
+        )
+        if not confirmed:
+            raise OrganizationAuthorityDenied("organization_appointment_confirmation_not_current")
+        return confirmed

@@ -7,6 +7,7 @@ handshake consumed by the pre-policy resource binder.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -610,6 +611,81 @@ def organization_action_summary(
     return "organization_appointment_not_current"
 
 
+@contextmanager
+def bind_organization_action(request: Request) -> Iterator[None]:
+    """Carry the sealed action to local commits without locking during computation."""
+    from polisyos.core.security.tenant_context import bind_action_commit
+    from polisyos.runtime.http.services.organization_authority import (
+        OrganizationAuthorityDenied,
+        OrganizationAuthorityLedger,
+        OrganizationAuthorityUnavailable,
+        OrganizationPrincipal,
+    )
+
+    who = getattr(request.state, "organization_principal", None)
+    if who is None or request.method not in _UNSAFE_HTTP_METHODS:
+        yield
+        return
+    directory = getattr(request.app.state, "runtime_organization_authority", None)
+    dependency = getattr(request.state, "authz_action_dependency", None)
+    refs = getattr(request.state, "organization_appointments", None)
+    active = True
+
+    @contextmanager
+    def check() -> Iterator[None]:
+        if (
+            not active
+            or type(who) is not OrganizationPrincipal
+            or type(directory) is not OrganizationAuthorityLedger
+            or type(dependency) is not ActionPermissionDependency
+            or not refs
+        ):
+            raise forbidden(
+                "Current action evidence is required", code="organization_appointment_not_current"
+            )
+        try:
+            with directory.hold_active_subject(who.tenant_id, who.cell_id, who.effective_subject):
+                verification = dependency._authorize(request, before_policy=True)
+                if (
+                    type(verification) is not BoundActionPermissionVerification
+                    or verification.verification.authorization_source
+                    != ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE
+                    or request.state.organization_appointments != refs
+                ):
+                    raise forbidden(
+                        "The exact appointment has changed", code="organization_appointment_changed"
+                    )
+                yield
+        except OrganizationAuthorityDenied as exc:
+            raise forbidden("Current organization membership is required", code=str(exc)) from exc
+        except OrganizationAuthorityUnavailable as exc:
+            raise service_unavailable(
+                "Organization authority is unavailable", code=str(exc)
+            ) from exc
+
+    with bind_action_commit(check):
+        try:
+            yield
+        finally:
+            active = False
+
+
+def _needs_organization_appointment(
+    request: Request,
+    directory: OrganizationAuthorityLedger,
+    who: OrganizationPrincipal,
+    permission: RuntimePermission,
+) -> bool:
+    """Require an exact mandate for every mutation by a managed principal."""
+    from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityDenied
+
+    if permission in directory.appointments.governed_actions(who.tenant_id, who.cell_id):
+        return True
+    if request.method in _UNSAFE_HTTP_METHODS:
+        raise OrganizationAuthorityDenied("organization_appointment_not_current")
+    return False
+
+
 def require_organization_action(
     request: Request,
     directory: OrganizationAuthorityLedger,
@@ -621,7 +697,7 @@ def require_organization_action(
     from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityDenied
 
     book = directory.appointments
-    if permission not in book.governed_actions(who.tenant_id, who.cell_id):
+    if not _needs_organization_appointment(request, directory, who, permission):
         return False
     state = request.state
     resource = getattr(state, "authz_bound_resource", None)
@@ -642,7 +718,13 @@ def require_organization_action(
         resource_kind=resource.resource_kind,
         resource_id=resource.resource_id,
     )
-    if decision is None or (decision.permission, decision.resource_kind, decision.resource_id) != (
+    from polisyos.runtime.http.services.organization_appointments import OrganizationActionDecision
+
+    if type(decision) is not OrganizationActionDecision or (
+        decision.permission,
+        decision.resource_kind,
+        decision.resource_id,
+    ) != (
         permission,
         resource.resource_kind,
         resource.resource_id,
@@ -650,6 +732,20 @@ def require_organization_action(
         raise OrganizationAuthorityDenied("organization_appointment_exact_resource_required")
     if decision.status != "allowed":
         raise OrganizationAuthorityDenied(decision.reason)
+    refs = book.confirmed_action_refs(
+        who.tenant_id,
+        who.cell_id,
+        who.effective_subject,
+        permission,
+        resource_kind=resource.resource_kind,
+        resource_id=resource.resource_id,
+        decision=decision,
+    )
+    previous = getattr(state, "organization_appointments", None)
+    if not refs or (previous is not None and previous != refs):
+        raise OrganizationAuthorityDenied("organization_appointment_changed")
+    if previous is None:
+        state.organization_appointments = refs
     return True
 
 
@@ -817,9 +913,13 @@ class ActionPermissionDependency:
                     governed = require_organization_action(
                         request, directory, org_principal, permission
                     )
+                    if request.method in _UNSAFE_HTTP_METHODS and (
+                        not governed or not getattr(state, "organization_appointments", None)
+                    ):
+                        raise OrganizationAuthorityDenied("organization_appointment_not_current")
                 else:
-                    governed = permission in directory.appointments.governed_actions(
-                        tenant_id, effective_cell_id
+                    governed = _needs_organization_appointment(
+                        request, directory, org_principal, permission
                     )
                     if governed:
                         if (
@@ -1140,6 +1240,15 @@ def get_route_authorization_requirement(route: RuntimeAPIRoute) -> RouteAuthoriz
     return get_route_action_permission_dependency(route).requirement
 
 
+def mutating_route_permissions(app: _Application) -> frozenset[RuntimePermission]:
+    """Resolve write permissions from executable dependencies on mounted routes."""
+    return frozenset(
+        get_route_authorization_requirement(route).permission
+        for route in iter_runtime_api_routes(app.routes)
+        if set(route.methods) & _UNSAFE_HTTP_METHODS
+    )
+
+
 def assert_mutating_route_authorization_contract(app: _Application) -> None:
     """Reject an app containing any unsafe route without one real dependency."""
     violations: list[str] = []
@@ -1291,6 +1400,7 @@ def install_route_authorization_openapi_contract(app: object) -> None:
 __all__ = [
     "CANONICAL_ROLE_AUTHORIZATION_SOURCE",
     "DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE",
+    "ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE",
     "ActionPermissionDependency",
     "ActionPermissionVerification",
     "BoundActionPermissionVerification",
@@ -1302,10 +1412,12 @@ __all__ = [
     "ResourceBindingSpec",
     "RouteAuthorizationRequirement",
     "assert_mutating_route_authorization_contract",
+    "bind_organization_action",
     "get_route_action_permission_dependency",
     "get_route_authorization_requirement",
     "install_route_authorization_openapi_contract",
     "iter_route_dependency_calls",
+    "mutating_route_permissions",
     "principal_from_access_scope",
     "require_action_permission",
     "route_action_permission_dependencies",

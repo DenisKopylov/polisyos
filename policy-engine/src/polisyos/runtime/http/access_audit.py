@@ -15,7 +15,7 @@ from enum import StrEnum
 from functools import partial
 from hashlib import sha256
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, Literal, TextIO, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TextIO, cast
 
 from anyio import to_thread
 from pydantic import (
@@ -23,6 +23,9 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
     model_serializer,
     model_validator,
 )
@@ -144,6 +147,19 @@ _AUDIT_LOCKS_GUARD = threading.Lock()
 _AUDIT_LOCKS: dict[str, threading.RLock] = {}
 _AUTHORIZATION_EVENT_TYPE = "runtime.authorization.decision"
 _AUTHORIZATION_AUDIT_APPEND_SEAL = object()
+_OrganizationAppointmentId = Annotated[
+    StrictStr,
+    StringConstraints(pattern=r"^\S+$", min_length=1, max_length=512),
+]
+_OrganizationAppointmentRevision = Annotated[
+    StrictInt,
+    Field(ge=1, le=2**63 - 1),
+]
+_OrganizationAppointmentRef = tuple[
+    _OrganizationAppointmentId,
+    _OrganizationAppointmentId,
+    _OrganizationAppointmentRevision,
+]
 _EXPOSURE_EVENT_TYPE = "runtime.human_decision.exposure"
 _EXPOSURE_RESERVATION_EVENT_TYPE = "runtime.human_decision.exposure_delivery_reserved"
 
@@ -300,9 +316,15 @@ class RuntimeAuthorizationAuditEvent(BaseModel):
 
     binding_receipt: RuntimeAuthorizationBindingReceipt | None = None
     receipt_sha256: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    organization_appointments: tuple[_OrganizationAppointmentRef, ...] = Field(default=())
 
     @model_validator(mode="after")
     def _validate_target_audit_version(self) -> RuntimeAuthorizationAuditEvent:
+        appointment_refs = self.organization_appointments
+        if appointment_refs != tuple(sorted(appointment_refs)):
+            raise ValueError("organization appointment audit refs must be sorted")
+        if len(set(appointment_refs)) != len(appointment_refs):
+            raise ValueError("organization appointment audit refs must be unique")
         if self.schema_version == "polisyos.runtime.authorization_audit.v1":
             if (
                 self.bound_context is not None
@@ -330,6 +352,8 @@ class RuntimeAuthorizationAuditEvent(BaseModel):
             payload.pop("related_target_decisions", None)
             payload.pop("binding_receipt", None)
             payload.pop("receipt_sha256", None)
+        if not self.organization_appointments:
+            payload.pop("organization_appointments", None)
         return payload
 
 
@@ -1312,6 +1336,11 @@ def emit_runtime_authorization_audit(
     state = request.state
     if getattr(state, "runtime_authorization_audit_terminal", False):
         return bool(getattr(state, "runtime_authorization_audit_emitted", False))
+    organization_appointments = getattr(state, "organization_appointments", ())
+    if type(organization_appointments) is not tuple:
+        raise RuntimeAuthorizationAuditError(
+            "Organization appointment audit refs must be an immutable tuple"
+        )
 
     requirement = getattr(state, "authz_route_requirement", None)
     permission_value = getattr(getattr(requirement, "permission", None), "value", "")
@@ -1401,6 +1430,8 @@ def emit_runtime_authorization_audit(
         "opa_policy": str(getattr(state, "authz_policy", "") or ""),
         "opa_reasons": [str(reason) for reason in getattr(state, "authz_reasons", ())],
     }
+    if organization_appointments:
+        event_payload["organization_appointments"] = organization_appointments
     if targets:
         event_payload["binding_receipt"] = RuntimeAuthorizationBindingReceipt(
             body_sha256=bound_resource.body_sha256,

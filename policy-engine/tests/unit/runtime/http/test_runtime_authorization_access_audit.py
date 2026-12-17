@@ -236,6 +236,352 @@ def _headers(runtime_api_env, bearer: str) -> dict[str, str]:
     }
 
 
+def _emit_v2_audit_with_organization_appointments(
+    path: Path,
+    *,
+    organization_appointments: tuple[tuple[str, str, int], ...],
+):
+    """Exercise the sealed v2 emitter against a cold-readable comparison context."""
+    from polisyos.core import canon
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.core.contracts.runtime import (
+        CompletedExAnteCandidateSource,
+        CompletedExAnteComparisonRequest,
+    )
+    from polisyos.runtime.http.access_audit import (
+        RuntimeAuthorizationAuditError,
+        RuntimeAuthorizationComparisonBasis,
+        RuntimeAuthorizationComparisonContext,
+        RuntimeAuthorizationOutcome,
+        RuntimeAuthorizationRelatedRunContext,
+        RuntimeAuthorizationRunContext,
+        RuntimeAuthorizationTargetDecision,
+        RuntimeDataAccessAuditTrail,
+        emit_runtime_authorization_audit,
+    )
+    from polisyos.runtime.http.resource_binding import (
+        BindingAuthority,
+        _binding_resource_urn,
+        _canonical_json,
+        _digest_payload,
+        _sha256,
+        authorization_resource_digest_inputs,
+    )
+
+    tenant_id = "tenant-a"
+    cell_id = "cell-a"
+    empty_body_sha256 = _sha256(b"")
+    empty_query_sha256 = _sha256(b"")
+    canonical_spec = canon.CanonSpec(forbid_floats=False)
+
+    def artifact_ref(index: int, *, kind: str) -> ArtifactRef:
+        return ArtifactRef(
+            artifact_id=f"sha256:{index:064x}",
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256="sha256:" + "a" * 64,
+        )
+
+    sources: list[CompletedExAnteCandidateSource] = []
+    run_contexts: list[RuntimeAuthorizationRunContext] = []
+    target_digests: list[str] = []
+    for index in (1, 2):
+        source = CompletedExAnteCandidateSource(
+            source_run_id=f"source-run-{index}",
+            candidate_ref=artifact_ref(index, kind="scientist.policy_design.candidate"),
+        )
+        run_context = RuntimeAuthorizationRunContext(
+            context_version="runtime.run.method_metric_context.v1",
+            selection_run_id=source.source_run_id,
+            core_run_id=f"core-run-{index}",
+            control_job_id=f"source-job-{index}",
+            core_manifest_ref=None,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        run_bytes = canon.to_canonical_bytes(run_context.model_dump(mode="json"), canonical_spec)
+        target_digest = _digest_payload(
+            authorization_resource_digest_inputs(
+                permission="runs.review",
+                resource_kind="runtime.run.method_metrics",
+                authority=BindingAuthority.OWNERSHIP_VERIFIED.value,
+                tenant_id=tenant_id,
+                body_sha256=empty_body_sha256,
+                query_sha256=empty_query_sha256,
+                selectors=(("run_id", _canonical_json(run_context.core_run_id)),),
+                resolved_context=run_bytes,
+            )
+        )
+        sources.append(source)
+        run_contexts.append(run_context)
+        target_digests.append(target_digest)
+
+    comparison_request = CompletedExAnteComparisonRequest(sources=tuple(sources))
+    comparison_basis = RuntimeAuthorizationComparisonBasis(
+        job_id="primary-job",
+        attempt=1,
+        state_ref=None,
+        request=comparison_request,
+    )
+    related_contexts = tuple(
+        RuntimeAuthorizationRelatedRunContext(
+            source=source,
+            run_context=run_context,
+            source_state_ref=artifact_ref(index + 10, kind="runtime.source.state"),
+            vector_ref=artifact_ref(index + 20, kind="runtime.source.vector"),
+            selection_job_id=run_context.control_job_id,
+            selection_attempt=1,
+            policy_resource_id=_binding_resource_urn(target_digest),
+        )
+        for index, (source, run_context, target_digest) in enumerate(
+            zip(sources, run_contexts, target_digests, strict=True),
+            start=1,
+        )
+    )
+    context = RuntimeAuthorizationComparisonContext(
+        context_version="runtime.run.method_metric_context.v1",
+        selection_run_id="primary-run",
+        core_run_id="primary-core-run",
+        control_job_id="primary-job",
+        core_manifest_ref=None,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        comparison_basis=comparison_basis,
+        related_run_contexts=related_contexts,
+    )
+    context_bytes = canon.to_canonical_bytes(context.model_dump(mode="json"), canonical_spec)
+    primary_digest = _digest_payload(
+        authorization_resource_digest_inputs(
+            permission="runs.review",
+            resource_kind="runtime.run.method_metrics",
+            authority=BindingAuthority.OWNERSHIP_VERIFIED.value,
+            tenant_id=tenant_id,
+            body_sha256=empty_body_sha256,
+            query_sha256=empty_query_sha256,
+            selectors=(("run_id", _canonical_json(context.core_run_id)),),
+            resolved_context=context_bytes,
+            policy_target_digests=tuple(target_digests),
+        )
+    )
+    decisions = tuple(
+        RuntimeAuthorizationTargetDecision(
+            resource_id=_binding_resource_urn(target_digest),
+            resource_digest=target_digest,
+            permission="runs.review",
+            outcome=RuntimeAuthorizationOutcome.ALLOW,
+            opa_policy="polisyos/authz/decision",
+            opa_reasons=(),
+        )
+        for target_digest in target_digests
+    )
+    bound_resource = SimpleNamespace(
+        resource_id=_binding_resource_urn(primary_digest),
+        resource_digest=primary_digest,
+        resource_kind="runtime.run.method_metrics.ownership_verified",
+        authority=SimpleNamespace(value=BindingAuthority.OWNERSHIP_VERIFIED.value),
+        body_sha256=empty_body_sha256,
+        query_sha256=empty_query_sha256,
+        resolved_context=context_bytes,
+        policy_targets=tuple(
+            SimpleNamespace(
+                resource_id=decision.resource_id,
+                resource_digest=decision.resource_digest,
+            )
+            for decision in decisions
+        ),
+    )
+    trail = RuntimeDataAccessAuditTrail(path=path)
+    app_state = SimpleNamespace(
+        runtime_container=SimpleNamespace(runtime_access_audit=trail),
+        runtime_access_audit=trail,
+    )
+    app = SimpleNamespace(state=app_state)
+    request_path = "/api/v1/runs/primary-run/method-metric-comparison"
+    request = Request(
+        {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": request_path,
+            "raw_path": request_path.encode("ascii"),
+            "query_string": b"",
+            "headers": [],
+            "client": ("testclient", 123),
+            "server": ("testserver", 80),
+            "app": app,
+            "state": {},
+        }
+    )
+    state = request.state
+    state.authz_route_requirement = SimpleNamespace(permission=SimpleNamespace(value="runs.review"))
+    state.authz_matched_route = SimpleNamespace(
+        path_template="/api/v1/runs/{run_id}/method-metric-comparison"
+    )
+    state.authz_bound_resource = bound_resource
+    state.authz_resource_frozen = True
+    state.authz_effective_scope = None
+    state.access_scope = SimpleNamespace(
+        user_sub="user-a",
+        spiffe_id=None,
+        tenant_id=tenant_id,
+        principal_type="user",
+    )
+    state.user_claims = None
+    state.authz_step_up_requirement = None
+    state.step_up_verification = None
+    state.authz_policy_target_decisions = decisions
+    state.request_id = "comparison-audit-request"
+    state.authz_policy = "polisyos/authz/decision"
+    state.authz_reasons = ()
+    state.organization_appointments = organization_appointments
+    if not emit_runtime_authorization_audit(
+        request,
+        outcome=RuntimeAuthorizationOutcome.ALLOW,
+        raise_on_failure=True,
+    ):
+        raise RuntimeAuthorizationAuditError("v2 authorization audit was not emitted")
+    return trail
+
+
+def test_authorization_audit_v1_without_appointments_keeps_historical_json_bytes() -> None:
+    from polisyos.common.serialization import fast_json_dumps
+    from polisyos.runtime.http.access_audit import (
+        RuntimeAuthorizationAuditEvent,
+        verify_runtime_authorization_audit,
+    )
+
+    legacy_payload = {
+        "schema_version": "polisyos.runtime.authorization_audit.v1",
+        "event_type": "runtime.authorization.decision",
+        "timestamp": 1.0,
+        "request_id": "legacy-request",
+        "outcome": "allow",
+        "denial_reason": "",
+        "method": "GET",
+        "route_path": "/api/v1/example",
+        "permission": "runs.launch",
+        "resource_id": "resource-1",
+        "resource_digest": "",
+        "resource_kind": "runtime.example",
+        "binding_authority": "tenant_collection",
+        "step_up_class": "",
+        "step_up_outcome": "not_required",
+        "subject": "user-1",
+        "tenant_id": "tenant-1",
+        "principal_type": "user",
+        "opa_policy": "polisyos/authz/decision",
+        "opa_reasons": [],
+    }
+    event = RuntimeAuthorizationAuditEvent.model_validate(legacy_payload)
+    serialized = event.model_dump(mode="json")
+    assert "organization_appointments" not in serialized
+    assert fast_json_dumps(serialized, sort_keys=False) == fast_json_dumps(
+        legacy_payload, sort_keys=False
+    )
+    assert verify_runtime_authorization_audit(serialized) == event
+
+
+@pytest.mark.parametrize(
+    "organization_appointments",
+    [
+        (("issuer-b", "appointment-a", 1), ("issuer-a", "appointment-a", 1)),
+        (("issuer-a", "appointment-a", 1), ("issuer-a", "appointment-a", 1)),
+        (("", "appointment-a", 1),),
+        (("issuer-a", "", 1),),
+        (("issuer-a", " appointment-a", 1),),
+        (("issuer-a", "appointment-a", 0),),
+        (("issuer-a", "appointment-a", True),),
+        (("appointment-a", 1),),
+    ],
+)
+def test_authorization_audit_rejects_malformed_organization_appointment_refs(
+    organization_appointments: tuple[tuple[object, ...], ...],
+) -> None:
+    from polisyos.runtime.http.access_audit import RuntimeAuthorizationAuditEvent
+
+    payload = {
+        "schema_version": "polisyos.runtime.authorization_audit.v1",
+        "timestamp": 1.0,
+        "request_id": "malformed-appointment-request",
+        "outcome": "deny",
+        "denial_reason": "action_permission_denied",
+        "method": "POST",
+        "route_path": "/api/v1/example",
+        "permission": "runs.launch",
+        "resource_id": "resource-1",
+        "resource_digest": "",
+        "resource_kind": "runtime.example",
+        "binding_authority": "tenant_collection",
+        "step_up_class": "",
+        "step_up_outcome": "not_required",
+        "subject": "user-1",
+        "tenant_id": "tenant-1",
+        "principal_type": "user",
+        "opa_policy": "polisyos/authz/decision",
+        "opa_reasons": [],
+        "organization_appointments": organization_appointments,
+    }
+    with pytest.raises(ValueError):
+        RuntimeAuthorizationAuditEvent.model_validate(payload)
+
+
+def test_v2_authorization_audit_emits_and_verifies_organization_appointments(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.http.access_audit import (
+        _authorization_receipt_sha256,
+        verify_runtime_authorization_audit,
+    )
+
+    references = (
+        ("https://issuer-a.example.test", "shared-appointment", 1),
+        ("https://issuer-b.example.test", "shared-appointment", 1),
+    )
+    trail = _emit_v2_audit_with_organization_appointments(
+        tmp_path / "appointment-audit.jsonl",
+        organization_appointments=references,
+    )
+    scan = trail.scan_read_only()
+    assert scan.invalid_authorization_event_count == 0
+    assert len(scan.authorization_decisions) == 1
+    entry = scan.entries[0]
+    assert entry["organization_appointments"] == [list(row) for row in references]
+    verified = verify_runtime_authorization_audit(
+        entry,
+        expected_request_id="comparison-audit-request",
+        expected_selection_run_id="primary-run",
+    )
+    assert verified.organization_appointments == references
+    assert verified.receipt_sha256 == _authorization_receipt_sha256(
+        verified.model_dump(mode="json")
+    )
+
+
+def test_v2_authorization_audit_without_appointments_keeps_receipt_wire_shape(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.http.access_audit import (
+        _authorization_receipt_sha256,
+        verify_runtime_authorization_audit,
+    )
+
+    path = tmp_path / "legacy-v2-audit.jsonl"
+    trail = _emit_v2_audit_with_organization_appointments(path, organization_appointments=())
+    scan = trail.scan_read_only()
+    assert scan.invalid_authorization_event_count == 0
+    assert len(scan.authorization_decisions) == 1
+    entry = scan.entries[0]
+    assert "organization_appointments" not in entry
+    assert b"organization_appointments" not in path.read_bytes()
+    verified = verify_runtime_authorization_audit(entry)
+    assert verified.organization_appointments == ()
+    assert verified.receipt_sha256 == _authorization_receipt_sha256(
+        verified.model_dump(mode="json")
+    )
+
+
 def test_authorization_allow_is_appended_to_existing_access_audit_trail(
     runtime_api_env,
 ) -> None:

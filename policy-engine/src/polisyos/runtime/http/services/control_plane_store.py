@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -15701,6 +15701,8 @@ class ControlPlaneStore:
         commit_admission: Callable[[], None] | None = None,
     ) -> Iterator[None]:
         """Admit bound-source effects and publish all SQL rows atomically."""
+        from polisyos.core.security.tenant_context import hold_action_commit
+
         existing_sqlite = getattr(self._human_decision_transaction, "sqlite_connection", None)
         existing_postgres = getattr(self._human_decision_transaction, "postgres_cursor", None)
         resource = existing_sqlite if existing_sqlite is not None else existing_postgres
@@ -15713,22 +15715,24 @@ class ControlPlaneStore:
                 yield
             return
         if self.backend == "sqlite":
-            with self._lock, self._sqlite_connection() as conn:
+            with ExitStack() as committing, self._lock, self._sqlite_connection() as conn:
                 try:
                     with _control_sqlite_write(conn, commit_admission=commit_admission):
                         self._human_decision_transaction.sqlite_connection = conn
                         with self._bound_transaction_admission(conn, purpose=purpose):
                             yield
+                        committing.enter_context(hold_action_commit())
                 finally:
                     self._human_decision_transaction.sqlite_connection = None
             return
-        with self._postgres_cursor() as cur:
+        with ExitStack() as committing, self._postgres_cursor() as cur:
             self._human_decision_transaction.postgres_cursor = cur
             try:
                 with self._bound_transaction_admission(cur, purpose=purpose):
                     yield
                 if commit_admission is not None:
                     commit_admission()
+                committing.enter_context(hold_action_commit())
             finally:
                 self._human_decision_transaction.postgres_cursor = None
 

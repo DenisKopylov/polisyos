@@ -295,9 +295,15 @@ def runtime_api_env(
     )
 
     project_root = Path(pytestconfig.rootpath).resolve(strict=True)
+    test_registered_cell = CellSpec(
+        tier=CellTier.SHARED,
+        region="us-gov-west-1",
+        max_tenants=50,
+    )
     env = build_runtime_api_env_with_fixture_catalog(
         tmp_path,
         include_test_client=True,
+        cell_id=test_registered_cell.cell_id,
         app_kwargs={
             "repo_root": project_root,
             "catalog_source_selection": _runtime_api_authz_catalog_selection,
@@ -305,6 +311,9 @@ def runtime_api_env(
         monkeypatch=monkeypatch,
     )
     try:
+        env["test_registered_cell"] = test_registered_cell
+        if env["cell_a"] != test_registered_cell.cell_id:
+            raise AssertionError("runtime_api_authz_fixture_cell_binding_mismatch")
         if "_runtime_http_catalog_fixture" in env:
             raise AssertionError("runtime_api_authz_case_rebuilt_published_catalog")
         container = env["app"].state.runtime_container
@@ -396,6 +405,10 @@ _EXPECTED_MUTATING_OPERATIONS = (
     ("POST", "/api/v1/lineage/batch"),
     ("POST", "/api/v1/mobility/bounds"),
     ("POST", "/api/v1/mobility/estimate"),
+    ("POST", "/api/v1/organization/members/emergency-revoke"),
+    ("POST", "/api/v1/organization/onboarding"),
+    ("POST", "/api/v1/organization/operator-trials"),
+    ("POST", "/api/v1/organization/ownership/transfer"),
     ("POST", "/api/v1/runs/batch"),
     ("POST", "/api/v1/runs/{run_id}/acquisition-routes/{route_id}/decision-request"),
     ("POST", "/api/v1/runs/{run_id}/acquisition-routes/{route_id}/execute"),
@@ -480,6 +493,14 @@ _EXPECTED_MUTATING_PERMISSIONS = {
     ("POST", "/api/v1/lineage/batch"): RuntimePermission.LINEAGE_BATCH_READ,
     ("POST", "/api/v1/mobility/bounds"): RuntimePermission.MOBILITY_ANALYZE,
     ("POST", "/api/v1/mobility/estimate"): RuntimePermission.MOBILITY_ANALYZE,
+    ("POST", "/api/v1/organization/members/emergency-revoke"): (
+        RuntimePermission.ORGANIZATION_EMERGENCY_REVOKE
+    ),
+    ("POST", "/api/v1/organization/onboarding"): RuntimePermission.ORGANIZATION_ONBOARD,
+    ("POST", "/api/v1/organization/operator-trials"): (
+        RuntimePermission.ORGANIZATION_OPERATOR_TRIAL
+    ),
+    ("POST", "/api/v1/organization/ownership/transfer"): RuntimePermission.ORGANIZATION_TRANSFER,
     ("POST", "/api/v1/runs/batch"): RuntimePermission.RUNS_BATCH_READ,
     (
         "POST",
@@ -558,6 +579,12 @@ _MUTATING_OPERATION_CASE_IDS = {
     ("POST", "/api/v1/lineage/batch"): "get-lineage-batch",
     ("POST", "/api/v1/mobility/bounds"): "compute-mobility-bounds",
     ("POST", "/api/v1/mobility/estimate"): "estimate-mobility",
+    ("POST", "/api/v1/organization/members/emergency-revoke"): (
+        "local-organization-emergency-revoke"
+    ),
+    ("POST", "/api/v1/organization/onboarding"): "local-organization-open-workspace",
+    ("POST", "/api/v1/organization/operator-trials"): ("local-organization-operator-trial"),
+    ("POST", "/api/v1/organization/ownership/transfer"): ("local-organization-ownership-transfer"),
     ("POST", "/api/v1/runs/batch"): "get-runs-batch",
     (
         "POST",
@@ -608,6 +635,43 @@ _HIGH_STAKES_MUTATING_OPERATIONS = (
 )
 
 
+# These operations exercise their positive effects in the corresponding owner suites.
+# Keep the common route, denial and schema checks exhaustive even without a matrix body.
+_OWNER_MUTATING_PERMISSIONS = {
+    ("POST", "/api/v1/control/jobs/{job_id}/pause"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/control/jobs/{job_id}/resume"): RuntimePermission.RUNS_LAUNCH,
+    (
+        "POST",
+        "/api/v1/control/observation-lifecycle/{plan_id}/advance",
+    ): RuntimePermission.RUNS_LAUNCH,
+    (
+        "POST",
+        "/api/v1/control/observation-lifecycle/{plan_id}/rechecks",
+    ): RuntimePermission.RUNS_LAUNCH,
+    (
+        "POST",
+        "/api/v1/control/observation-lifecycle/{plan_id}/revisions",
+    ): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/control/policy-revisions/{run_id}/branches"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/control/policy-revisions/{run_id}/confirm"): RuntimePermission.RUNS_LAUNCH,
+    (
+        "POST",
+        "/api/v1/control/policy-revisions/{run_id}/offline-grants",
+    ): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/control/policy-revisions/{run_id}/preview"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/evidence/context-candidates/{case_id}"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/evidence/source-search"): RuntimePermission.EVIDENCE_DISCOVER,
+    ("POST", "/api/v1/fabric/private-sources/discover"): RuntimePermission.EVIDENCE_DISCOVER,
+    ("POST", "/api/v1/fabric/holder-compute/compare-to-target"): RuntimePermission.EVIDENCE_RESOLVE,
+    ("POST", "/api/v1/fabric/holder-compute/receive"): RuntimePermission.EVIDENCE_RESOLVE,
+    ("POST", "/api/v1/fabric/private-sources/materialize"): RuntimePermission.EVIDENCE_ACQUIRE,
+}
+_ALL_MUTATING_PERMISSIONS = {**_EXPECTED_MUTATING_PERMISSIONS, **_OWNER_MUTATING_PERMISSIONS}
+_ALL_MUTATING_OPERATIONS = tuple(
+    sorted((*_EXPECTED_MUTATING_OPERATIONS, *_OWNER_MUTATING_PERMISSIONS))
+)
+
+
 def _expected_mutating_step_up_class(operation: tuple[str, str]) -> str | None:
     """Assert the two candidate action classes independently of the live gate."""
     from polisyos.runtime.http.step_up import HIGH_STAKES_PERMISSION_CLASSES
@@ -619,7 +683,7 @@ def _expected_mutating_step_up_class(operation: tuple[str, str]) -> str | None:
         or operation == _NATIVE_MODEL_INPUT_USE_TERMINAL_CUSTODY
     ):
         return "acquisition_approval"
-    permission = _EXPECTED_MUTATING_PERMISSIONS[operation]
+    permission = _ALL_MUTATING_PERMISSIONS[operation]
     if permission is RuntimePermission.RUNS_LAUNCH:
         return None
     selected = HIGH_STAKES_PERMISSION_CLASSES.get(permission)
@@ -909,6 +973,63 @@ def _human_decision_recovery_request_body() -> dict[str, Any]:
     }
 
 
+def _local_organization_mutation_request(
+    operation: tuple[str, str],
+    runtime_api_env,
+    *,
+    cell_id: str,
+) -> tuple[str, dict[str, Any] | None]:
+    """Build schema-valid local organization requests without installing its optional profile."""
+    from polisyos.runtime.http.services.organization_authority import OrganizationPrincipal
+
+    case_id = _MUTATING_OPERATION_CASE_IDS[operation]
+    default_path = _operation_path(operation[1], runtime_api_env)
+    if case_id == "local-organization-open-workspace":
+        return default_path, None
+    if case_id == "local-organization-ownership-transfer":
+        return default_path, {"expected_revision": 1}
+    if case_id == "local-organization-emergency-revoke":
+        target = OrganizationPrincipal.from_claims(
+            _claims(
+                tenant_id=str(runtime_api_env["tenant_a"]),
+                cell_id=cell_id,
+                jti="authorization-matrix-revoke-target",
+                roles=frozenset({PolicyOSRole.ADMIN}),
+            )
+        )
+        return default_path, {
+            "target": target.model_dump(mode="json"),
+            "expected_revision": 1,
+        }
+    if case_id == "local-organization-operator-trial":
+        return default_path, {
+            "source_request": {
+                "grant_id": "authorization-matrix",
+                "source_id": "authorization-matrix-source",
+                "source_sha256": "sha256:" + "a" * 64,
+                "purpose": "local-onboarding",
+                "audience": "authorized-research",
+                "window": {"start": "2025-01-01", "end": "2025-01-31"},
+            },
+            "snapshot_ref": {
+                "artifact_id": "sha256:" + "b" * 64,
+                "kind": "fabric.data_snapshot",
+                "media_type": "application/json",
+                "manifest_profile_sha256": "sha256:" + "c" * 64,
+            },
+            "events": [
+                {
+                    "item_id": "authorization-matrix",
+                    "sequence": 0,
+                    "kind": "action_attempt",
+                    "value": "Verify the executable organization action dependency.",
+                    "elapsed_seconds": 0.5,
+                }
+            ],
+        }
+    raise AssertionError(f"Not a local organization mutation: {operation!r}")
+
+
 def _authorized_mutation_request(
     operation: tuple[str, str],
     runtime_api_env,
@@ -922,6 +1043,12 @@ def _authorized_mutation_request(
     packet_id = runtime_api_env["decision_packet_artifact_id"]
     default_path = _operation_path(operation[1], runtime_api_env)
 
+    if case_id.startswith("local-organization-"):
+        return _local_organization_mutation_request(
+            operation,
+            runtime_api_env,
+            cell_id=cell_id,
+        )
     if case_id == "analyze-attractors":
         return default_path, {
             "variable_ids": ["x"],
@@ -1746,9 +1873,15 @@ def _build_secure_client(
         else getattr(runtime_config, "catalog_source_selection", None)
     )
     registry = CellRegistry()
-    if cell_spec is not None and type(cell_spec) is not CellSpec:
+    registered_cell = runtime_api_env.get("test_registered_cell")
+    selected_cell_spec = cell_spec if cell_spec is not None else registered_cell
+    if selected_cell_spec is not None and type(selected_cell_spec) is not CellSpec:
         raise TypeError("test cell must be an actual CellSpec")
-    cell = cell_spec or CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50)
+    cell = selected_cell_spec or CellSpec(
+        tier=CellTier.SHARED,
+        region="us-gov-west-1",
+        max_tenants=50,
+    )
     registry.register_cell(cell)
 
     for tenant_id in (runtime_api_env["tenant_a"], runtime_api_env["tenant_b"]):
@@ -1934,13 +2067,22 @@ def test_mutating_operation_without_permission_is_denied_403(
         claims_by_token={},
         raise_server_exceptions=False,
     )
+    ungranted_roles = (
+        frozenset({PolicyOSRole.ANALYST})
+        if case_id.startswith("local-organization-")
+        else frozenset()
+    )
+    if case_id.startswith("local-organization-"):
+        from polisyos.runtime.http.permissions import permissions_for_roles
+
+        assert permission not in permissions_for_roles(ungranted_roles)
     provider.put_claim(
         bearer,
         _claims(
             tenant_id=runtime_api_env["tenant_a"],
             cell_id=cell.cell_id,
             jti=f"jwt-no-permission-{_MUTATING_OPERATION_CASE_IDS[operation]}",
-            roles=frozenset(),
+            roles=ungranted_roles,
         ),
     )
     audit = _install_authorization_audit_capture(client)
@@ -1950,17 +2092,27 @@ def test_mutating_operation_without_permission_is_denied_403(
         "X-Tenant-ID": runtime_api_env["tenant_a"],
     }
     request_body: dict[str, Any] = {}
-    if case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
+    request_path = _operation_path(route_path, runtime_api_env)
+    request_options: dict[str, object] = {"json": request_body}
+    if case_id.startswith("local-organization-"):
+        request_path, organization_body = _local_organization_mutation_request(
+            operation,
+            runtime_api_env,
+            cell_id=str(runtime_api_env["cell_a"]),
+        )
+        request_options = {} if organization_body is None else {"json": organization_body}
+    elif case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
         request_headers["X-PolicyOS-Human-Decision-Exposure"] = (
             _HUMAN_DECISION_RECOVERY_EXPOSURE_REF
         )
         request_body = _human_decision_recovery_request_body()
+        request_options = {"json": request_body}
 
     response = client.request(
         method,
-        _operation_path(route_path, runtime_api_env),
+        request_path,
         headers=request_headers,
-        json=request_body,
+        **request_options,
     )
 
     assert response.status_code == 403, response.json()
@@ -1990,17 +2142,27 @@ def test_mutating_operation_without_identity_is_denied_401(
 
     request_headers = {"X-Tenant-ID": runtime_api_env["tenant_a"]}
     request_body: dict[str, Any] = {}
-    if case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
+    request_path = _operation_path(route_path, runtime_api_env)
+    request_options: dict[str, object] = {"json": request_body}
+    if case_id.startswith("local-organization-"):
+        request_path, organization_body = _local_organization_mutation_request(
+            operation,
+            runtime_api_env,
+            cell_id=str(runtime_api_env["cell_a"]),
+        )
+        request_options = {} if organization_body is None else {"json": organization_body}
+    elif case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
         request_headers["X-PolicyOS-Human-Decision-Exposure"] = (
             _HUMAN_DECISION_RECOVERY_EXPOSURE_REF
         )
         request_body = _human_decision_recovery_request_body()
+        request_options = {"json": request_body}
 
     response = client.request(
         method,
-        _operation_path(route_path, runtime_api_env),
+        request_path,
         headers=request_headers,
-        json=request_body,
+        **request_options,
     )
 
     assert response.status_code == 401, response.json()
@@ -2037,6 +2199,10 @@ def test_mutating_operation_authorized_request_reaches_handler(
         roles=frozenset({PolicyOSRole.ADMIN}),
     )
     provider.put_claim(bearer, claims)
+    if case_id.startswith("local-organization-"):
+        from polisyos.runtime.http.permissions import permissions_for_roles
+
+        assert permission in permissions_for_roles(claims.roles)
     if permission in _DEPLOYMENT_ONLY_MUTATING_PERMISSIONS:
         from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
 
@@ -2067,6 +2233,10 @@ def test_mutating_operation_authorized_request_reaches_handler(
             "create-run-predictive-calibration",
             _HUMAN_DECISION_RECOVERY_CASE_ID,
             "settle-run-native-model-input-use-terminal",
+            "local-organization-emergency-revoke",
+            "local-organization-open-workspace",
+            "local-organization-operator-trial",
+            "local-organization-ownership-transfer",
         }:
             observed_calls, observed_operation_id = _observe_actual_route_handler(
                 client,
@@ -2117,6 +2287,10 @@ def test_mutating_operation_authorized_request_reaches_handler(
         ),
         "create-run-production-approval": (503, "DS9-DECISION-PRODUCER-MISSING"),
         "issue-public-verification-record": (503, "http_error"),
+        "local-organization-emergency-revoke": (404, "organization_onboarding_unavailable"),
+        "local-organization-open-workspace": (404, "organization_onboarding_unavailable"),
+        "local-organization-operator-trial": (404, "organization_onboarding_unavailable"),
+        "local-organization-ownership-transfer": (404, "organization_onboarding_unavailable"),
     }.get(case_id, (200, None))
     assert response.status_code == expected_status, response.text
     if expected_code is not None:
@@ -2193,6 +2367,8 @@ def test_mutating_operation_authorized_request_reaches_handler(
     event = authorization_events[0]
     assert event["outcome"] == "allow"
     assert event["permission"] == permission.value
+    assert event["method"] == method
+    assert event["route_path"] == _route_path
     assert event["resource_id"] == opa.inputs[0].resource_artifact_id
     assert event["resource_digest"].startswith("sha256:")
     if expected_step_up is None:
@@ -2337,14 +2513,17 @@ def test_mutating_routes_have_exactly_one_action_permission_dependency(
     operations = _live_mutating_operations(client.app)
     mutating_routes = _live_mutating_routes(client.app)
 
-    assert operations == _EXPECTED_MUTATING_OPERATIONS, (
+    assert operations == _ALL_MUTATING_OPERATIONS, (
         "live mutating-operation denominator drifted:\n" + "\n".join(map(str, operations))
     )
+    assert set(_ALL_MUTATING_PERMISSIONS) == set(operations)
     assert tuple(route.path for route in mutating_routes) == tuple(
-        path for _, path in _EXPECTED_MUTATING_OPERATIONS
+        path for _, path in _ALL_MUTATING_OPERATIONS
     )
     structurally_uncovered: list[str] = []
     structurally_duplicated: list[str] = []
+    permission_mismatches: list[str] = []
+    observed_permissions: dict[tuple[str, str], RuntimePermission] = {}
     for route in mutating_routes:
         dependencies = _action_permission_dependencies(route)
         methods = ",".join(sorted(route.methods & _UNSAFE_METHODS))
@@ -2354,30 +2533,60 @@ def test_mutating_routes_have_exactly_one_action_permission_dependency(
             structurally_duplicated.append(
                 f"{methods} {route.path} -> {len(dependencies)} dependencies"
             )
+        else:
+            marker = getattr(dependencies[0], _ACTION_PERMISSION_MARKER, None)
+            actual_permission = getattr(marker, "permission", None)
+            for method in route.methods & _UNSAFE_METHODS:
+                operation = (method, route.path)
+                if not isinstance(actual_permission, RuntimePermission):
+                    permission_mismatches.append(f"{operation} -> missing executable permission")
+                    continue
+                observed_permissions[operation] = actual_permission
+                expected_permission = _ALL_MUTATING_PERMISSIONS.get(operation)
+                if expected_permission is not actual_permission:
+                    permission_mismatches.append(
+                        f"{operation} -> {actual_permission.value}, expected {expected_permission}"
+                    )
 
     behaviorally_uncovered: list[str] = []
     for method, route_path in operations:
+        operation = (method, route_path)
+        case_id = _MUTATING_OPERATION_CASE_IDS.get(operation, route_path)
         request_headers = {
             "Authorization": f"Bearer {claims_bearer}",
             "X-Tenant-ID": runtime_api_env["tenant_a"],
         }
         request_body: dict[str, Any] = {}
-        if route_path == "/api/v1/runs/{run_id}/human-decisions/recovery":
+        request_path = _operation_path(route_path, runtime_api_env)
+        request_options: dict[str, object] = {"json": request_body}
+        if case_id.startswith("local-organization-"):
+            request_path, organization_body = _local_organization_mutation_request(
+                operation,
+                runtime_api_env,
+                cell_id=str(runtime_api_env["cell_a"]),
+            )
+            request_options = {} if organization_body is None else {"json": organization_body}
+        elif route_path == "/api/v1/runs/{run_id}/human-decisions/recovery":
             request_headers["X-PolicyOS-Human-Decision-Exposure"] = (
                 _HUMAN_DECISION_RECOVERY_EXPOSURE_REF
             )
             request_body = _human_decision_recovery_request_body()
+            request_options = {"json": request_body}
         response = client.request(
             method,
-            _operation_path(route_path, runtime_api_env),
+            request_path,
             headers=request_headers,
-            json=request_body,
+            **request_options,
         )
         if not _is_action_permission_denial(response):
             behaviorally_uncovered.append(
                 f"{method} {route_path} -> {response.status_code} {_response_code(response)}"
             )
 
+    assert not permission_mismatches, (
+        "live mutating operations differ from the expected executable permission catalog:\n"
+        + "\n".join(permission_mismatches)
+    )
     assert not (structurally_uncovered or structurally_duplicated or behaviorally_uncovered), (
         f"{len(structurally_uncovered)} live mutating operations lack exactly one "
         "executable action-permission dependency:\n"
@@ -2394,6 +2603,19 @@ def test_mutating_routes_have_exactly_one_action_permission_dependency(
         fromlist=["assert_mutating_route_authorization_contract"],
     )
     authorization.assert_mutating_route_authorization_contract(client.app)
+    verified_operations = tuple(
+        sorted(
+            (method, path, permission.value)
+            for (method, path), permission in observed_permissions.items()
+        )
+    )
+    expected_verified_operations = tuple(
+        sorted(
+            (method, path, permission.value)
+            for (method, path), permission in _ALL_MUTATING_PERMISSIONS.items()
+        )
+    )
+    assert verified_operations == expected_verified_operations, verified_operations
 
 
 def test_openapi_mutating_denominator_matches_live_router(runtime_api_env) -> None:
@@ -2408,7 +2630,7 @@ def test_openapi_mutating_denominator_matches_live_router(runtime_api_env) -> No
         )
     )
 
-    assert openapi_operations == _EXPECTED_MUTATING_OPERATIONS
+    assert openapi_operations == _ALL_MUTATING_OPERATIONS
     assert openapi_operations == _live_mutating_operations(client.app)
 
 
@@ -2418,7 +2640,7 @@ def test_each_mutating_operation_projects_action_permission_extension(
     client, _ = _build_permissionless_client(runtime_api_env)
     schema = client.app.openapi()
 
-    for operation, expected_permission in _EXPECTED_MUTATING_PERMISSIONS.items():
+    for operation, expected_permission in _ALL_MUTATING_PERMISSIONS.items():
         method, path = operation
         openapi_operation = schema["paths"][path][method.lower()]
         assert openapi_operation["x-polisyos-action-permission"] == (expected_permission.value), (

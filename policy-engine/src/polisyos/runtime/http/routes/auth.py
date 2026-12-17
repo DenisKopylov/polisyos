@@ -12,6 +12,7 @@ from polisyos.core.contracts.runtime import ApiMeta  # Pydantic resolves at runt
 from polisyos.core.security import PolicyOSRole, UserIdentityClaims
 from polisyos.runtime.http.authorization import (
     DeploymentPrincipalGrantResolver,
+    mutating_route_permissions,
     organization_action_summary,
 )
 from polisyos.runtime.http.dependencies import build_meta
@@ -142,7 +143,7 @@ def _organization_authority_projection(
     who = membership.principal
     scope = (who.tenant_id, who.cell_id)
     actions = directory.appointments.governed_actions(*scope)
-    roles_allow = set(permissions) - actions
+    roles_allow = set(permissions) - actions - mutating_route_permissions(request.app)
     decisions = {}
     try:
         for permission in actions:

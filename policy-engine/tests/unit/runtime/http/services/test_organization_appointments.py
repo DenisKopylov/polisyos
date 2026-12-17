@@ -47,14 +47,21 @@ def _public_key(key: Ed25519PrivateKey) -> str:
 
 
 class _Context:
-    def __init__(self, path: Path, effects: frozenset[str] = frozenset({"allow", "deny"})) -> None:
+    def __init__(
+        self,
+        path: Path,
+        effects: frozenset[str] = frozenset({"allow", "deny"}),
+        *,
+        issuer: str = _ISSUER,
+    ) -> None:
         self.path = path
+        self.issuer = issuer
         self.issuer_key = Ed25519PrivateKey.generate()
         self.verifier_key = Ed25519PrivateKey.generate()
         self.root = OrganizationPrincipal(
             issuer="https://institution.example.test",
             audience="appointment-authority",
-            subject=_ISSUER,
+            subject=self.issuer,
             tenant_id=_TENANT,
             cell_id=_CELL,
         )
@@ -75,7 +82,7 @@ class _Context:
         self.trust = OrganizationMandateTrust(
             tenant_id=_TENANT,
             cell_id=_CELL,
-            institutional_issuer=_ISSUER,
+            institutional_issuer=self.issuer,
             issuer_key=_public_key(self.issuer_key),
             independent_verifier=_VERIFIER,
             verifier_key=_public_key(self.verifier_key),
@@ -109,7 +116,7 @@ class _Context:
         order = OrganizationDelegation(
             delegation_id=delegation_id,
             revision=revision,
-            institutional_issuer=_ISSUER,
+            institutional_issuer=self.issuer,
             delegator=self.root,
             delegate=recipient,
             parent_ref=None,
@@ -155,7 +162,7 @@ class _Context:
             schema_version="polisyos.organization.appointment.v2",
             appointment_id=appointment_id,
             revision=revision,
-            institutional_issuer=_ISSUER,
+            institutional_issuer=self.issuer,
             principal=actor,
             source_id=f"source:{appointment_id}:{revision}",
             source_document_sha256=hashlib.sha256(document.encode()).hexdigest(),
@@ -273,6 +280,190 @@ def test_exact_delegation_authorizes_only_bound_resource_after_reopen(tmp_path: 
     assert projection[0].resource_id == record.appointment.actions[0].resource_id
     assert projection[0].authority_purpose == "projection_only"
     assert not hasattr(projection[0], "allowed")
+
+
+def test_confirmed_action_refs_reconcile_current_signed_exact_grants(tmp_path: Path) -> None:
+    context = _Context(tmp_path / "appointments.sqlite3")
+    owner_grant = context.record_root_grant(delegation_id="owner-root-grant")
+    context.record_appointment(appointment_id="z-grant", delegation_ref=owner_grant)
+    context.record_appointment(appointment_id="a-grant", delegation_ref=owner_grant)
+    peer = OrganizationPrincipal(
+        issuer="https://identity.example.test",
+        audience="policy-runtime",
+        subject="analyst-18",
+        tenant_id=_TENANT,
+        cell_id=_CELL,
+    )
+    peer_grant = context.record_root_grant(delegate=peer, delegation_id="peer-root-grant")
+    context.record_appointment(
+        appointment_id="peer-grant", delegation_ref=peer_grant, principal=peer
+    )
+
+    reopened = OrganizationAuthorityLedger(context.path, mandate_trust=(context.trust,))
+    book = reopened.appointments
+    owner_decision = book.decide(
+        _TENANT,
+        _CELL,
+        context.principal.effective_subject,
+        _PERMISSION,
+        resource_kind=_RESOURCE_KIND,
+        resource_id=_RESOURCE_ID,
+    )
+    peer_decision = book.decide(
+        _TENANT,
+        _CELL,
+        peer.effective_subject,
+        _PERMISSION,
+        resource_kind=_RESOURCE_KIND,
+        resource_id=_RESOURCE_ID,
+    )
+    assert owner_decision is not None and owner_decision.status == "allowed"
+    assert peer_decision is not None and peer_decision.status == "allowed"
+    assert book.confirmed_action_refs(
+        _TENANT,
+        _CELL,
+        context.principal.effective_subject,
+        _PERMISSION,
+        resource_kind=_RESOURCE_KIND,
+        resource_id=_RESOURCE_ID,
+        decision=owner_decision,
+    ) == ((_ISSUER, "a-grant", 1), (_ISSUER, "z-grant", 1))
+
+    with pytest.raises(
+        OrganizationAuthorityDenied,
+        match="organization_appointment_confirmation_not_current",
+    ):
+        book.confirmed_action_refs(
+            _TENANT,
+            _CELL,
+            context.principal.effective_subject,
+            _PERMISSION,
+            resource_kind=_RESOURCE_KIND,
+            resource_id=_RESOURCE_ID,
+            decision=peer_decision,
+        )
+
+    denied = book.decide(
+        _TENANT,
+        _CELL,
+        context.principal.effective_subject,
+        _PERMISSION,
+        resource_kind=_RESOURCE_KIND,
+        resource_id=_RESOURCE_ID + ":other",
+    )
+    assert denied is not None and denied.status == "denied"
+    forged = denied.model_copy(update={"status": "allowed"})
+    with pytest.raises(
+        OrganizationAuthorityDenied,
+        match="organization_appointment_confirmation_decision_mismatch",
+    ):
+        book.confirmed_action_refs(
+            _TENANT,
+            _CELL,
+            context.principal.effective_subject,
+            _PERMISSION,
+            resource_kind=_RESOURCE_KIND,
+            resource_id=_RESOURCE_ID + ":other",
+            decision=forged,
+        )
+
+    for appointment_id in ("a-grant", "z-grant"):
+        context.record_appointment(
+            appointment_id=appointment_id,
+            revision=2,
+            delegation_ref=owner_grant,
+            cancelled=True,
+        )
+    revoked = book.decide(
+        _TENANT,
+        _CELL,
+        context.principal.effective_subject,
+        _PERMISSION,
+        resource_kind=_RESOURCE_KIND,
+        resource_id=_RESOURCE_ID,
+    )
+    assert revoked is not None and revoked.status == "denied"
+    with pytest.raises(
+        OrganizationAuthorityDenied,
+        match="organization_appointment_confirmation_not_current",
+    ):
+        book.confirmed_action_refs(
+            _TENANT,
+            _CELL,
+            context.principal.effective_subject,
+            _PERMISSION,
+            resource_kind=_RESOURCE_KIND,
+            resource_id=_RESOURCE_ID,
+            decision=owner_decision,
+        )
+
+
+def test_confirmed_action_refs_disambiguate_same_local_ref_from_two_issuers(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "appointments.sqlite3"
+    second_issuer = "https://second-authority.example.test"
+    first = _Context(path, issuer=_ISSUER)
+    second = _Context(path, issuer=second_issuer)
+    first_delegation = first.record_root_grant(delegation_id="shared-local-root-first")
+    second_delegation = second.record_root_grant(delegation_id="shared-local-root-second")
+    first.record_appointment(
+        appointment_id="shared-local-appointment",
+        revision=1,
+        delegation_ref=first_delegation,
+    )
+    second.record_appointment(
+        appointment_id="shared-local-appointment",
+        revision=1,
+        delegation_ref=second_delegation,
+    )
+
+    reopened = OrganizationAuthorityLedger(
+        path,
+        mandate_trust=(first.trust, second.trust),
+    )
+    book = reopened.appointments
+    current = book.current_records(_TENANT, _CELL, first.principal.effective_subject)
+    verified_refs = {
+        (
+            record.appointment.institutional_issuer,
+            record.appointment.appointment_id,
+            record.appointment.revision,
+        )
+        for record in current
+        if record.outcome == "verified"
+    }
+    expected_refs = tuple(
+        sorted(
+            (
+                (_ISSUER, "shared-local-appointment", 1),
+                (second_issuer, "shared-local-appointment", 1),
+            )
+        )
+    )
+    assert verified_refs == set(expected_refs)
+
+    decision = book.decide(
+        _TENANT,
+        _CELL,
+        first.principal.effective_subject,
+        _PERMISSION,
+        resource_kind=_RESOURCE_KIND,
+        resource_id=_RESOURCE_ID,
+    )
+    assert decision is not None and decision.status == "allowed"
+    assert (
+        book.confirmed_action_refs(
+            _TENANT,
+            _CELL,
+            first.principal.effective_subject,
+            _PERMISSION,
+            resource_kind=_RESOURCE_KIND,
+            resource_id=_RESOURCE_ID,
+            decision=decision,
+        )
+        == expected_refs
+    )
 
 
 def test_pending_same_id_revision_suppresses_old_grant_and_newer_verified_restores(

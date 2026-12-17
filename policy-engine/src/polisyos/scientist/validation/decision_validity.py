@@ -77,6 +77,7 @@ from polisyos.core.security import (
     get_current_cell_id,
     get_current_tenant_id_or_none,
 )
+from polisyos.core.security.tenant_context import hold_action_commit
 from polisyos.scientist.orchestration.engine.operational_monitoring import (
     get_operational_monitor,
 )
@@ -904,7 +905,7 @@ def _owner_transactional[**P, R](
 
     @wraps(method)
     def wrapped(self: Any, *args: P.args, **kwargs: P.kwargs) -> R:
-        with self._state.owner_transaction():
+        with hold_action_commit(), self._state.owner_transaction():
             return method(self, *args, **kwargs)
 
     return wrapped
@@ -1204,7 +1205,7 @@ class DecisionValidityService:
             transition_artifact_ref=transition_artifact_ref,
             requested_query_context_ref=requested_query_context_ref,
         )
-        with self._state.epoch_batch_transaction():
+        with hold_action_commit(), self._state.epoch_batch_transaction():
             completed = self._load_completed_epoch_receipt(batch_id)
             pending = self._state.load_epoch_pending(batch_id)
             reconciliation_reader = self._epoch_denominator_reconciliation_reader

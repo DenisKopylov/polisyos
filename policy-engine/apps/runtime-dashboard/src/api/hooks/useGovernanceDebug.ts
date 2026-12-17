@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   queryOptions,
+  type QueryFunctionContext,
   useQuery,
   useQueryClient,
   useSuspenseQuery,
@@ -21,7 +22,6 @@ import { governanceDebugSchema } from "../validators";
 import { readAuthMeCredentialGeneration, useAuthMe } from "./useAuthMe";
 import {
   readInArtifactScope,
-  scopedArtifactReadKey,
   useArtifactReadScope,
 } from "./useArtifactReadScope";
 
@@ -42,6 +42,7 @@ export class GovernanceDebugReaderUnavailableError extends Error {
 type GovernanceDebugReaderScope = NonNullable<
   ReturnType<typeof useArtifactReadScope>
 > & {
+  cellId: string;
   authSessionRevision: string;
   credentialGeneration: number;
 };
@@ -178,11 +179,7 @@ function useWithdrawPreviousGovernanceScope(
 ) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(
-    () =>
-      scopedArtifactReadKey(
-        queryKeys.runGovernanceDebug(runId ?? "unknown"),
-        owner,
-      ),
+    () => queryKeys.runGovernanceDebug(runId ?? "unknown", { owner }),
     [owner, runId],
   );
   const keyIdentity = JSON.stringify(queryKey);
@@ -221,17 +218,17 @@ export function governanceDebugQueryOptions(
   runId: string,
   owner: GovernanceDebugReaderScope | null,
 ) {
-  const queryKey = scopedArtifactReadKey(
-    queryKeys.runGovernanceDebug(runId),
-    owner,
-  );
   return queryOptions({
-    queryKey,
+    queryKey: queryKeys.runGovernanceDebug(runId, { owner }),
     staleTime: 0,
     gcTime: 0,
     retry: false,
     refetchOnMount: "always",
-    queryFn: async ({ client, queryKey: activeQueryKey, signal }) => {
+    queryFn: async ({
+      client,
+      queryKey: activeQueryKey,
+      signal,
+    }: QueryFunctionContext) => {
       if (!owner) throw new GovernanceDebugReaderUnavailableError();
       try {
         return await readInGovernanceScope(owner, () =>

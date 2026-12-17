@@ -42,7 +42,7 @@
     {
       "name": "authMe",
       "path": "apps/runtime-dashboard/src/api/queryKeys.ts",
-      "line": 12
+      "line": 18
     },
     {
       "name": "bureaucraticRender",
@@ -167,7 +167,7 @@
     {
       "name": "runGovernanceDebug",
       "path": "apps/runtime-dashboard/src/api/queryKeys.ts",
-      "line": 139
+      "line": 191
     },
     {
       "name": "runLineage",
@@ -286,17 +286,17 @@
     },
     {
       "path": "apps/runtime-dashboard/src/api/hooks/useAuthMe.ts",
-      "line": 69,
+      "line": 158,
       "resolved_callee": "queryOptions",
-      "source_sha256": "sha256:c7dae86e862b430a949c38e811e652fb3502cfadd9e566c5dbb3282c9b5ac175",
+      "source_sha256": "sha256:5d1c659d54c30fdf7d98ba25d129c8072be1513c49b689b02a6c8f21a038e95b",
       "options_resolution": "inline",
       "classification": "legacy_direct_debt"
     },
     {
       "path": "apps/runtime-dashboard/src/api/hooks/useAuthMe.ts",
-      "line": 79,
+      "line": 250,
       "resolved_callee": "useQuery",
-      "source_sha256": "sha256:b3464e0e8052b8c3dfdfde1b10cb83784138deae5bedf0aa3ef281eb4463a117",
+      "source_sha256": "sha256:b3642e6fe89bbd54943ed5e64746bdc2ecb69778bfcc7a4a96bfadc0a482dec0",
       "options_resolution": "referenced",
       "classification": "legacy_direct_debt"
     },
@@ -430,17 +430,17 @@
     },
     {
       "path": "apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.ts",
-      "line": 46,
+      "line": 221,
       "resolved_callee": "queryOptions",
-      "source_sha256": "sha256:793e5a9a9a9c974d85285fafcb96a06c7ae8c5770b016f21db33c7fd0c226c45",
+      "source_sha256": "sha256:b22f786eeaea006af69393b516120328c0514f856f49d8335eab85a593461c15",
       "options_resolution": "inline",
       "classification": "legacy_direct_debt"
     },
     {
       "path": "apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.ts",
-      "line": 53,
+      "line": 259,
       "resolved_callee": "useQuery",
-      "source_sha256": "sha256:2e3bdcafaeaee96f724321a14333d0ecef39bd5a3c5d3456a4fa41b4fc60d5f5",
+      "source_sha256": "sha256:e783e8b7aa37cdfb1b555760657bae7f3e00c002cd2c1a110157e66605517f1d",
       "options_resolution": "referenced",
       "classification": "legacy_direct_debt"
     },
@@ -816,10 +816,10 @@
     },
     {
       "path": "apps/runtime-dashboard/src/api/hooks/useAuthMe.ts",
-      "line": 71,
+      "line": 160,
       "source_sha256": "sha256:40f0ae61ae07a090882a060e5a136f143359681ebd97704bc75fd9e5ef3e7f1a",
       "query_key_owner": "authMe",
-      "dto_contract": "() => Promise<AuthMePayload>",
+      "dto_contract": "({ client, }: QueryFunctionContext) => Promise<AuthMePayload>",
       "required_owner_field": "as_of",
       "owner_slice": "DS5",
       "capability_state": "source_bound_debt",
@@ -960,10 +960,10 @@
     },
     {
       "path": "apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.ts",
-      "line": 48,
-      "source_sha256": "sha256:46f4a72ce3626c2125986d42cc5606210bdeb380100e9f3fb2d7cdb9e2969d05",
+      "line": 227,
+      "source_sha256": "sha256:1106dbb9e492cac682b7812f51bf1d24375d45852aad26431981ecb60b7d5c92",
       "query_key_owner": "runGovernanceDebug",
-      "dto_contract": "() => Promise<{ debug: { issues: (Record<string, unknown> & { code?: string | undefined; severity?: string | undefined; message?: string | undefined; pass_id?: string | undefined; })[]; notes: string[]; fallback_from_decision_packet: boolean; run_id: string; source_kind: \"core_run\"; verdict?: string | null | undefined; issue_summary?: Record<string, number> | null | undefined; report_ref?: { artifact_id: string; kind?: string | undefined; media_type?: string | undefined; } | null | undefined; report_kind?: string | null | undefined; report_schema_version?: string | null | undefined; links?: Record<string, { artifact_id: string; kind?: string | undefined; media_type?: string | undefined; } | null> | null | undefined; legal_executed?: boolean | null | undefined; transport_summary?: Record<string, unknown> | null | undefined; validation_trace?: Record<string, unknown> | null | undefined; contract_warnings?: string[] | undefined; decision_validity?: Record<string, unknown> | null | undefined; normative_summary?: Record<string, unknown> | null | undefined; normative_arbitration_result_ref?: { artifact_id: string; kind?: string | undefined; media_type?: string | undefined; } | null | undefined; }; meta: { request_id: string; generated_at: string; source_kinds: \"core_run\"[]; }; }>",
+      "dto_contract": "({ client, queryKey: activeQueryKey, signal, }: QueryFunctionContext) => Promise<{ debug: { issues: (Record<string, unknown> & { code?: string | undefined; severity?: string | undefined; message?: string | undefined; pass_id?: string | undefined; })[]; notes: string[]; fallback_from_decision_packet: boolean; run_id: string; source_kind: \"core_run\"; verdict?: string | null | undefined; issue_summary?: Record<string, number> | null | undefined; report_ref?: { artifact_id: string; kind?: string | undefined; media_type?: string | undefined; manifest_profile_sha256?: string | null | undefined; } | null | undefined; report_kind?: string | null | undefined; report_schema_version?: string | null | undefined; links?: Record<string, { artifact_id: string; kind?: string | undefined; media_type?: string | undefined; manifest_profile_sha256?: string | null | undefined; } | null> | null | undefined; legal_executed?: boolean | null | undefined; transport_summary?: Record<string, unknown> | null | undefined; validation_trace?: Record<string, unknown> | null | undefined; contract_warnings?: string[] | undefined; decision_validity?: Record<string, unknown> | null | undefined; normative_summary?: Record<string, unknown> | null | undefined; normative_arbitration_result_ref?: { artifact_id: string; kind?: string | undefined; media_type?: string | undefined; manifest_profile_sha256?: string | null | undefined; } | null | undefined; }; meta: { request_id: string; generated_at: string; source_kinds: \"core_run\"[]; }; }>",
       "required_owner_field": "as_of",
       "owner_slice": "DS5",
       "capability_state": "source_bound_debt",

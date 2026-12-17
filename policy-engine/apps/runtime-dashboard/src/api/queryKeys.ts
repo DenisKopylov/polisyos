@@ -188,8 +188,8 @@ export const queryKeys = {
   runAgents: (runId: string) => ["runtime", "run", runId, "agents"] as const,
   runWorkflow: (runId: string) =>
     ["runtime", "run", runId, "workflow"] as const,
-  runGovernanceDebug: (runId: string) =>
-    ["runtime", "run", runId, "debug", "governance"] as const,
+  runGovernanceDebug: (runId: string, ...reader: [] | [GovernanceReader]) =>
+    ["runtime", "run", runId, "debug", "governance", ...reader] as const,
   runNodeDebug: (runId: string, alias: string) =>
     ["runtime", "run", runId, "debug", "node", alias] as const,
   runErrors: (runId: string) =>
@@ -366,6 +366,17 @@ export type AuthMeAuthorityScope = Readonly<{
   userId: string;
   revision: string;
 }>;
+
+/** The empty suffix is reserved for invalidation across all readers. */
+type GovernanceReader = {
+  readonly owner: {
+    readonly tenantId: string;
+    readonly userId: string;
+    readonly cellId: string;
+    readonly authSessionRevision: string;
+    readonly credentialGeneration: number;
+  } | null;
+};
 
 /** Partition settled identity while the bootstrap query discovers its scope. */
 export function authMeAuthorityKey(scope?: AuthMeAuthorityScope) {

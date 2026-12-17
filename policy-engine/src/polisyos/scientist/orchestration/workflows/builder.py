@@ -932,6 +932,7 @@ def run_policy_design_workflow(
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
+            initial_selected_input_refs=state.inputs,
         )
         executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
         workflow = _policy_design_execution_workflow(stress_intent_owner)
@@ -1010,6 +1011,7 @@ def run_discovery_workflow(
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
+            initial_selected_input_refs=state.inputs,
         )
         executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
         workflow = discovery_workflow_spec()
@@ -1119,6 +1121,7 @@ def run_default_workflow(
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
+            initial_selected_input_refs=state.inputs,
         )
         _maybe_create_provenance_dag(state.run_id)
 
@@ -1279,6 +1282,7 @@ def run_policy_verified_workflow(
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
+            initial_selected_input_refs=state.inputs,
         )
         executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
         workflow = policy_verified_workflow_spec()
@@ -1365,6 +1369,7 @@ def run_causal_full_workflow(
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
+            initial_selected_input_refs=state.inputs,
         )
         executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
         workflow = causal_full_workflow_spec()

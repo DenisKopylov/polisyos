@@ -14,6 +14,7 @@ from polisyos.core.artifacts.async_store import AsyncArtifactStoreAdapter
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig
 from polisyos.core.artifacts.manifest import CanonInfo, SchemaInfo, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.scientist.orchestration.engine.checkpoint import (
@@ -686,16 +687,27 @@ def test_checkpoint_hook_runtime_metadata_roundtrip_preserves_sequence(
     store = FileSystemCAS(tmp_path)
     run_id = "R_checkpoint_roundtrip"
     run_dir = tmp_path / "runs" / run_id
+    selected_ref = store.put_json(
+        {"basis": "original"},
+        PutOptions(kind="test.checkpoint_input", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    initial_inputs = {"source_result_ref": selected_ref}
     with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
         hook = CASCheckpointHook(
             store=store,
             run_dir=run_dir,
             checkpoint_policy="strict",
+            initial_selected_input_refs=initial_inputs,
         )
 
     with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
         first = hook.on_node_complete(
-            state=ExperimentState(run_id=run_id, params={"phase": "PLAN", "step": 1}),
+            state=ExperimentState(
+                run_id=run_id,
+                inputs=initial_inputs,
+                params={"phase": "PLAN", "step": 1},
+            ),
             alias="step1",
             node_id="scientist.node_step_one@1.0.0",
             completed_nodes=["step1"],
@@ -708,6 +720,9 @@ def test_checkpoint_hook_runtime_metadata_roundtrip_preserves_sequence(
     assert metadata is not None
     assert metadata["tenant_id"] == "tenant-a"
     assert metadata["cell_id"] == "cell-a"
+    assert metadata["selected_input_refs"] == {
+        key: ref.model_dump(mode="json") for key, ref in initial_inputs.items()
+    }
     with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
         restored = restore_checkpoint_hook_from_runtime_metadata(metadata)
     assert restored is not None
@@ -718,7 +733,11 @@ def test_checkpoint_hook_runtime_metadata_roundtrip_preserves_sequence(
 
     with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
         second = restored.on_node_complete(
-            state=ExperimentState(run_id=run_id, params={"phase": "EXECUTE", "step": 2}),
+            state=ExperimentState(
+                run_id=run_id,
+                inputs=initial_inputs,
+                params={"phase": "EXECUTE", "step": 2},
+            ),
             alias="step2",
             node_id="scientist.node_step_two@1.0.0",
             completed_nodes=["step1", "step2"],
@@ -739,6 +758,8 @@ def test_checkpoint_hook_runtime_metadata_roundtrip_preserves_sequence(
     assert resolved[1].metadata.cell_id == "cell-a"
     assert resolved[1].metadata.snapshot_mode == "incremental"
     assert resolved[1].base_checkpoint_ref == first.checkpoint_ref
+    assert resolved[1].metadata.selected_input_refs == initial_inputs
+    assert resolved[1].metadata.state_input_refs == initial_inputs
     recovered = materialize_checkpoint_state(fresh_store, resolved[0].checkpoint_ref)
     assert recovered["params"] == {"phase": "EXECUTE", "step": 2}
 
@@ -1174,6 +1195,182 @@ def test_checkpoint_writer_and_resume_preserve_selected_profile(
     assert resumed.report.nodes == []
 
 
+def test_checkpoint_binds_selected_input_profiles_and_rejects_substitution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.scientist.orchestration.workflows import builder as workflow_builder
+
+    store = FileSystemCAS(tmp_path)
+    basis_a = store.put_json(
+        {"revision": "a"},
+        PutOptions(kind="test.source_revision", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    basis_b = store.put_json(
+        {"revision": "b"},
+        PutOptions(kind="test.source_revision", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    common_schema = SchemaInfo(name="test.EventStreamResult", version="1.0")
+    selected_a = store.put_json(
+        {"rows": [{"id": "a"}]},
+        ArtifactWriteOptions(
+            kind="test.event_stream_result",
+            media_type="application/json",
+            schema=common_schema,
+            inputs=[input_ref_from_artifact_ref(basis_a, role="source_revision")],
+        ),
+        return_selected_profile=True,
+    )
+    selected_b = store.put_json(
+        {"rows": [{"id": "a"}]},
+        ArtifactWriteOptions(
+            kind="test.event_stream_result",
+            media_type="application/json",
+            schema=common_schema,
+            inputs=[input_ref_from_artifact_ref(basis_b, role="source_revision")],
+        ),
+        return_selected_profile=True,
+    )
+    assert selected_a.artifact_id == selected_b.artifact_id
+    assert selected_a.manifest_profile_sha256 != selected_b.manifest_profile_sha256
+
+    run_id = "R_checkpoint_selected_input_profile"
+    workflow = _workflow("scientist.node_cached_counter@1.0.0")
+    state = ExperimentState(run_id=run_id, inputs={"registry_bundle_ref": selected_a})
+    created = create_checkpoint(
+        store,
+        run_id=run_id,
+        state=state.model_dump(mode="python", by_alias=True, exclude_none=False),
+        sequence_number=0,
+        completed_node_alias="start",
+        completed_node_id="scientist.node_cached_counter@1.0.0",
+        completed_nodes=["start"],
+        completed_node_status_contract=COMPLETED_NODE_STATUS_CONTRACT,
+        workflow_id=workflow.workflow_id,
+        workflow_fingerprint=compute_workflow_fingerprint(workflow),
+        fsm_phase="EXECUTE",
+        cache_entry_refs=[],
+    )
+    checkpoint = load_checkpoint(store, created.checkpoint_ref)
+    assert checkpoint.metadata.selected_input_refs == state.inputs
+    manifest = store.get_manifest(created.checkpoint_ref)
+    assert manifest.inputs == [
+        input_ref_from_artifact_ref(
+            selected_a,
+            role="checkpoint_selected_input:registry_bundle_ref",
+        ),
+        input_ref_from_artifact_ref(
+            selected_a,
+            role="checkpoint_state_input:registry_bundle_ref",
+        ),
+    ]
+
+    tampered = checkpoint.model_copy(
+        update={
+            "state": {
+                **checkpoint.state,
+                "inputs": {"registry_bundle_ref": selected_b},
+            }
+        }
+    )
+    tampered_ref = store.put_json(
+        tampered.model_dump(mode="python", by_alias=True, exclude_none=False),
+        checkpoint_module._checkpoint_write_options(tampered),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(CheckpointCorruptedError, match="state input refs mismatch"):
+        load_checkpoint(store, tampered_ref)
+
+    run_dir = tmp_path / "runs" / run_id
+    update_checkpoint_head(
+        run_dir,
+        run_id=run_id,
+        checkpoint_ref=created.checkpoint_ref,
+        sequence_number=0,
+        node_alias="start",
+        writer_pid=123,
+        writer_hostname="localhost",
+    )
+    execution_context_calls: list[object] = []
+
+    def _unexpected_execution_context(*args: Any, **kwargs: Any) -> Any:
+        execution_context_calls.append((args, kwargs))
+        raise AssertionError("resume dispatched after selected profile substitution")
+
+    monkeypatch.setattr(
+        workflow_builder,
+        "build_execution_context",
+        _unexpected_execution_context,
+    )
+    with pytest.raises(CheckpointError, match="registry bundle ref mismatch"):
+        resume_from_checkpoint(
+            FileSystemCAS(tmp_path),
+            run_id,
+            workflow=workflow,
+            registry_bundle_ref=selected_b,
+        )
+    assert execution_context_calls == []
+
+
+def test_checkpoint_hook_preserves_initial_inputs_and_tracks_produced_refs(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    selected_a = store.put_json(
+        {"source": "a"},
+        PutOptions(kind="test.selected_input", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    selected_b = store.put_json(
+        {"source": "b"},
+        PutOptions(kind="test.selected_input", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    run_id = "R_checkpoint_input_change"
+    run_dir = tmp_path / "runs" / run_id
+    hook = CASCheckpointHook(
+        store=store,
+        run_dir=run_dir,
+        initial_selected_input_refs={"source_result_ref": selected_a},
+    )
+    first = hook.on_node_complete(
+        state=ExperimentState(run_id=run_id, inputs={"source_result_ref": selected_a}),
+        alias="first",
+        node_id="scientist.node_noop@1.0.0",
+        completed_nodes=["first"],
+        workflow_id="wf_checkpoint",
+        workflow_fingerprint="c" * 64,
+        cache_entry_ref=None,
+    )
+    second = hook.on_node_complete(
+        state=ExperimentState(
+            run_id=run_id,
+            inputs={
+                "source_result_ref": selected_a,
+                "derived_result_ref": selected_b,
+            },
+        ),
+        alias="second",
+        node_id="scientist.node_noop@1.0.0",
+        completed_nodes=["first", "second"],
+        workflow_id="wf_checkpoint",
+        workflow_fingerprint="c" * 64,
+        cache_entry_ref=None,
+    )
+    assert first is not None and second is not None
+    resolved = resolve_latest_checkpoint(store, run_id)
+    assert resolved is not None
+    assert resolved[0].sequence_number == 1
+    assert resolved[1].metadata.selected_input_refs == {"source_result_ref": selected_a}
+    assert resolved[1].metadata.state_input_refs == {
+        "source_result_ref": selected_a,
+        "derived_result_ref": selected_b,
+    }
+
+
 def test_resume_accepts_legacy_nested_checkpoint_schema_under_current_manifest(
     tmp_path: Path,
 ) -> None:
@@ -1198,7 +1395,13 @@ def test_resume_accepts_legacy_nested_checkpoint_schema_under_current_manifest(
     current = load_checkpoint(store, created.checkpoint_ref)
     legacy_payload = current.model_copy(
         update={
-            "metadata": current.metadata.model_copy(update={"schema_version": "1.0"}),
+            "metadata": current.metadata.model_copy(
+                update={
+                    "schema_version": "1.0",
+                    "selected_input_refs": None,
+                    "state_input_refs": None,
+                }
+            ),
         }
     )
     legacy_ref = store.put_json(
@@ -1455,6 +1658,192 @@ def test_incremental_checkpoint_materializes_full_state(
     assert fresh_store.get_manifest(fallback.checkpoint_ref).inputs == []
     assert (
         materialize_checkpoint_state(fresh_store, fallback.checkpoint_ref)["params"]["step2"] == 2
+    )
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+def test_incremental_and_rolled_over_checkpoints_keep_selected_input_basis(
+    tmp_path: Path, use_async: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FileSystemCAS(tmp_path)
+
+    def write(args: dict[str, Any]) -> Any:
+        if use_async:
+            return run_coro_sync(create_checkpoint_async(AsyncArtifactStoreAdapter(store), **args))
+        return create_checkpoint(store, **args)
+
+    def state_dump(state: ExperimentState) -> dict[str, Any]:
+        return state.model_dump(mode="python", by_alias=True, exclude_none=False)
+
+    selected_a = store.put_json(
+        {"source": "queue-time"},
+        PutOptions(kind="test.checkpoint_input", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    selected_b = store.put_json(
+        {"source": "replacement"},
+        PutOptions(kind="test.checkpoint_input", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    produced_b = store.put_json(
+        {"derived": "first"},
+        PutOptions(kind="test.checkpoint_input", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    produced_c = store.put_json(
+        {"derived": "second"},
+        PutOptions(kind="test.checkpoint_input", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    run_id = "R_incremental_selected_input_basis"
+    workflow_fingerprint = "e" * 64
+
+    def write_at(
+        state: ExperimentState,
+        *,
+        sequence: int,
+        alias: str,
+        previous_state: dict[str, Any] | None = None,
+        previous_ref: ArtifactRef | None = None,
+        previous_depth: int = 0,
+        selected: dict[str, ArtifactRef] | None = None,
+    ) -> Any:
+        args: dict[str, Any] = {
+            "run_id": run_id,
+            "state": state_dump(state),
+            "sequence_number": sequence,
+            "completed_node_alias": alias,
+            "completed_node_id": f"scientist.node_{alias}@1.0.0",
+            "completed_nodes": [
+                "start",
+                *(["derived"] if sequence >= 1 else []),
+                *(["later"] if sequence >= 2 else []),
+            ],
+            "workflow_id": "wf_checkpoint",
+            "workflow_fingerprint": workflow_fingerprint,
+            "fsm_phase": "EXECUTE",
+            "cache_entry_refs": [],
+            "max_incremental_chain": 1,
+        }
+        if previous_state is not None:
+            args["previous_state"] = previous_state
+        if previous_ref is not None:
+            args["previous_checkpoint_ref"] = previous_ref
+            args["previous_chain_depth"] = previous_depth
+        if selected is not None:
+            args["selected_input_refs"] = selected
+        return write(args)
+
+    first_state = ExperimentState(run_id=run_id, inputs={"source_result_ref": selected_a})
+    first = write_at(first_state, sequence=0, alias="start")
+    with monkeypatch.context() as legacy_store:
+        legacy_store.setattr(store, "get_raw_manifest_bytes", None)
+        before = sorted(map(str, store.iter_artifact_ids()))
+        for inputs in ({"source_result_ref": selected_b}, {}):
+            with pytest.raises(CheckpointError, match="input basis requires"):
+                write_at(
+                    ExperimentState(run_id=run_id, inputs=inputs),
+                    sequence=1,
+                    alias="derived",
+                    previous_state=state_dump(first_state),
+                    previous_ref=first.checkpoint_ref,
+                )
+        assert sorted(map(str, store.iter_artifact_ids())) == before
+    second_state = first_state.model_copy(deep=True)
+    second_state.inputs["derived_result_ref"] = produced_b
+    second = write_at(
+        second_state,
+        sequence=1,
+        alias="derived",
+        previous_state=state_dump(first_state),
+        previous_ref=first.checkpoint_ref,
+        previous_depth=first.chain_depth,
+    )
+    second_artifact = load_checkpoint(store, second.checkpoint_ref)
+    assert second.snapshot_mode == "incremental"
+    assert second_artifact.metadata.selected_input_refs == {"source_result_ref": selected_a}
+    assert second_artifact.metadata.state_input_refs == {
+        "source_result_ref": selected_a,
+        "derived_result_ref": produced_b,
+    }
+
+    tampered_intermediate = second_artifact.model_copy(
+        update={
+            "metadata": second_artifact.metadata.model_copy(
+                update={
+                    "state_input_refs": {
+                        "source_result_ref": selected_a,
+                        "derived_result_ref": produced_c,
+                    }
+                }
+            )
+        }
+    )
+    tampered_intermediate_ref = store.put_json(
+        tampered_intermediate.model_dump(mode="python", by_alias=True, exclude_none=False),
+        checkpoint_module._checkpoint_write_options(tampered_intermediate),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(CheckpointCorruptedError, match="state input refs mismatch"):
+        materialize_checkpoint_state(store, tampered_intermediate_ref)
+
+    rebound_state = second_state.model_copy(deep=True)
+    rebound_state.inputs["source_result_ref"] = selected_b
+    with pytest.raises(CheckpointError, match="selected input refs conflict"):
+        write_at(
+            rebound_state,
+            sequence=2,
+            alias="rebound",
+            previous_state=state_dump(second_state),
+            previous_ref=second.checkpoint_ref,
+            previous_depth=second.chain_depth,
+        )
+
+    deleted_state = second_state.model_copy(deep=True)
+    del deleted_state.inputs["source_result_ref"]
+    with pytest.raises(CheckpointError, match="selected input refs conflict"):
+        write_at(
+            deleted_state,
+            sequence=2,
+            alias="deleted",
+            previous_state=state_dump(second_state),
+            previous_ref=second.checkpoint_ref,
+            previous_depth=second.chain_depth,
+        )
+
+    third_state = second_state.model_copy(deep=True)
+    third_state.inputs["later_result_ref"] = produced_c
+    with pytest.raises(CheckpointError, match="selected input refs conflict"):
+        write_at(
+            third_state,
+            sequence=2,
+            alias="later",
+            previous_state=state_dump(second_state),
+            previous_ref=second.checkpoint_ref,
+            previous_depth=second.chain_depth,
+            selected={"source_result_ref": selected_b},
+        )
+
+    rolled_over = write_at(
+        third_state,
+        sequence=2,
+        alias="later",
+        previous_state=state_dump(second_state),
+        previous_ref=second.checkpoint_ref,
+        previous_depth=second.chain_depth,
+    )
+    full_artifact = load_checkpoint(store, rolled_over.checkpoint_ref)
+    assert rolled_over.snapshot_mode == "full"
+    assert rolled_over.chain_depth == 0
+    assert full_artifact.metadata.selected_input_refs == {"source_result_ref": selected_a}
+    assert full_artifact.metadata.state_input_refs == {
+        "source_result_ref": selected_a,
+        "derived_result_ref": produced_b,
+        "later_result_ref": produced_c,
+    }
+    assert materialize_checkpoint_state(store, rolled_over.checkpoint_ref) == state_dump(
+        third_state
     )
 
 

@@ -122,6 +122,7 @@ from polisyos.scientist.orchestration.engine.protocol import (
 from polisyos.scientist.orchestration.engine.retry import (
     RetryPolicy,
     _node_facing_context,
+    _require_node_outcome,
     _run_pinned_callable,
     execute_with_retry_async,
 )
@@ -2842,7 +2843,7 @@ class AsyncWorkflowExecutor:
                         else {}
                     ),
                 )
-                outcome = NodeOutcome.model_validate(raw_outcome)
+                outcome = NodeOutcome.model_validate(_require_node_outcome(raw_outcome))
                 self._guard_workflow_admission(operation=f"node.{alias}", execution_state="unknown")
             except BudgetLedgerSettlementOutcomeUnknownError as exc:
                 outcome = NodeOutcome(

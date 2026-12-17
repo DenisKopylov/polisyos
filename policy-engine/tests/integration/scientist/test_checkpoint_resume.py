@@ -42,6 +42,13 @@ from polisyos.core.security.tenant_context import (
     set_current_access_scope,
     tenant_scope,
 )
+from polisyos.fabric.connectors._event_stream_rows import EventStreamRows
+from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest, FetchResult
+from polisyos.fabric.connectors.cache.store import ResultSerializer
+from polisyos.fabric.connectors.registry import ConnectorRegistry
+from polisyos.fabric.connectors.sources.event_stream import EventStreamConnector
+from polisyos.fabric.data_plane.orchestrator import run_orchestrated_ingestion
+from polisyos.fabric.ingestion.ingestion_providers import resolve_ingestion_dependencies
 from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
 from polisyos.scientist.orchestration.engine.checkpoint import (
     CASCheckpointHook,
@@ -551,6 +558,338 @@ def _context(
     )
     ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger("checkpoint_resume_test"))
     return ctx, bundle.bundle_ref
+
+
+_EVENT_STREAM_RESUME_DATASET = "checkpoint-events"
+_EVENT_STREAM_INITIAL_PAYLOAD = b' {"value": 1, "id": "a"}\r\n\n{"id":"b", "value":2}\n'
+_EVENT_STREAM_REPLACEMENT_PAYLOAD = b'{"event_id":"changed","value":9}\n'
+_EVENT_STREAM_INPUT_KEY = "event_stream_fetch_result_ref"
+
+
+class _EventStreamCheckpointSeedNode:
+    """Record a completed workflow node before a fresh-process resume."""
+
+    _spec = NodeSpec(
+        metadata=_meta("scientist.node_event_stream_checkpoint_seed@1.0.0", "EventStreamSeed"),
+        state_writes=["params.event_stream_seeded"],
+    )
+
+    def __init__(self, invocation_log: Path) -> None:
+        self._invocation_log = invocation_log
+
+    @property
+    def spec(self) -> NodeSpec:
+        return self._spec
+
+    def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+        del ctx
+        _record_event_stream_invocation(self._invocation_log, "seed")
+        new_state = state.model_copy(deep=True)
+        new_state.params["event_stream_seeded"] = True
+        return NodeOutcome(status="ok", state=new_state)
+
+
+class _ReadPinnedEventStreamNode:
+    """Reopen one exact persisted source result and verify its original bytes."""
+
+    _spec = NodeSpec(
+        metadata=_meta("scientist.node_read_pinned_event_stream@1.0.0", "ReadPinnedEventStream"),
+        state_reads=[f"inputs.{_EVENT_STREAM_INPUT_KEY}"],
+        state_writes=[
+            "params.event_stream_payload_sha256",
+            "params.event_stream_version_content_hash",
+            "params.event_stream_row_count",
+        ],
+    )
+
+    def __init__(self, invocation_log: Path) -> None:
+        self._invocation_log = invocation_log
+
+    @property
+    def spec(self) -> NodeSpec:
+        return self._spec
+
+    def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+        ref = state.inputs[_EVENT_STREAM_INPUT_KEY]
+        if ref.manifest_profile_sha256 is None or not ctx.store.verify(ref).ok:
+            raise ValueError("event_stream_checkpoint_ref_not_verified")
+        wire = ctx.store.get_bytes(ref)
+        restored = ResultSerializer.deserialize(wire)
+        if not isinstance(restored.data, EventStreamRows):
+            raise TypeError("event_stream_checkpoint_payload_not_source_rows")
+        payload = restored.data.verified_payload(restored.version)
+        payload_digest = hashlib.sha256(payload).hexdigest()
+        version_content_hash = f"sha256:{payload_digest}"
+        if restored.version.content_hash != version_content_hash:
+            raise ValueError("event_stream_checkpoint_payload_version_mismatch")
+        if restored.row_count != len(restored.data):
+            raise ValueError("event_stream_checkpoint_row_count_mismatch")
+
+        _record_event_stream_invocation(self._invocation_log, "read")
+        new_state = state.model_copy(deep=True)
+        new_state.params["event_stream_payload_sha256"] = payload_digest
+        new_state.params["event_stream_version_content_hash"] = restored.version.content_hash
+        new_state.params["event_stream_row_count"] = restored.row_count
+        return NodeOutcome(status="ok", state=new_state)
+
+
+def _record_event_stream_invocation(path: Path, alias: str) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(f"{alias}:{os.getpid()}\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _event_stream_resume_workflow() -> WorkflowSpec:
+    return WorkflowSpec(
+        workflow_id="wf_event_stream_pinned_source_resume",
+        required_binds=["run_id"],
+        error_policy="fail_fast",
+        nodes=[
+            NodeInvocation(
+                alias="seed",
+                node_id=ComponentId.parse("scientist.node_event_stream_checkpoint_seed@1.0.0"),
+            ),
+            NodeInvocation(
+                alias="read_source",
+                node_id=ComponentId.parse("scientist.node_read_pinned_event_stream@1.0.0"),
+                depends_on=["seed"],
+            ),
+        ],
+    )
+
+
+def _event_stream_resume_registry(invocation_log: Path) -> NodeRegistry:
+    registry = NodeRegistry()
+    registry.register(_EventStreamCheckpointSeedNode(invocation_log))
+    registry.register(_ReadPinnedEventStreamNode(invocation_log))
+    return registry
+
+
+def _event_stream_resume_process(
+    cas_root: str,
+    stage: Literal["checkpoint", "resume"],
+    selected_ref_payload: dict[str, Any] | None,
+    result_queue: Any,
+) -> None:
+    """Publish one checkpoint or resume only from its persisted state in a new process."""
+    os.environ["POLISYOS_RUNNER_BACKEND"] = "local"
+    root = Path(cas_root)
+    store = FileSystemCAS(root)
+    run_id = "R_event_stream_source_resume"
+    workflow = _event_stream_resume_workflow()
+    registry = _event_stream_resume_registry(root / "event_stream_invocations.txt")
+    if stage == "checkpoint":
+        if selected_ref_payload is None:
+            raise ValueError("event_stream_checkpoint_input_ref_required")
+        selected_ref = ArtifactRef.model_validate(selected_ref_payload)
+        if selected_ref.manifest_profile_sha256 is None:
+            raise ValueError("event_stream_checkpoint_profile_required")
+        ctx, bundle_ref = _context(store, run_id)
+
+        class StopAfterSeed(CASCheckpointHook):
+            def on_node_complete(self, **kwargs: Any) -> Any:
+                result = super().on_node_complete(**kwargs)
+                if kwargs["alias"] == "seed":
+                    os._exit(71)
+                return result
+
+        lock = acquire_run_lock(root / "runs" / run_id, run_id=run_id, mode="execute")
+        try:
+            WorkflowExecutor(
+                ctx,
+                registry,
+                checkpoint_hook=StopAfterSeed(store=store, run_dir=root / "runs" / run_id),
+            ).execute(
+                workflow,
+                ExperimentState(
+                    run_id=run_id,
+                    inputs={
+                        "registry_bundle_ref": bundle_ref,
+                        _EVENT_STREAM_INPUT_KEY: selected_ref,
+                    },
+                ),
+            )
+        finally:
+            lock.release()
+        return
+
+    if selected_ref_payload is not None:
+        raise ValueError("event_stream_resume_must_use_checkpoint_inputs")
+    resumed = resume_from_checkpoint(
+        store,
+        run_id,
+        workflow=workflow,
+        registry=registry,
+        checkpoint_policy="strict",
+    )
+    result_queue.put(
+        {
+            "pid": os.getpid(),
+            "status": resumed.report.status,
+            "params": resumed.state.params,
+            "source_ref": resumed.state.inputs[_EVENT_STREAM_INPUT_KEY].model_dump(mode="json"),
+        }
+    )
+
+
+def _assert_manifest_binds_ref(manifest: Any, ref: ArtifactRef) -> None:
+    assert ref.manifest_profile_sha256 is not None
+    assert any(
+        item.artifact_id == ref.artifact_id
+        and item.manifest_profile_sha256 == ref.manifest_profile_sha256
+        for item in manifest.inputs
+    )
+
+
+def test_resume_uses_pinned_event_stream_payload_after_source_changes_in_fresh_process(
+    tmp_path: Path,
+) -> None:
+    """Resume reads the selected source-version CAS bytes, never the changed URL."""
+    source = tmp_path / "events.jsonl"
+    source.write_bytes(_EVENT_STREAM_INITIAL_PAYLOAD)
+    source_url = source.as_uri()
+    cas_root = tmp_path / "cas"
+    connector_registry = ConnectorRegistry()
+    connector_registry.register(EventStreamConnector, config=ConnectionConfig(url=source_url))
+    captured: list[tuple[FetchResult[Any], FetchResult[Any], ArtifactRef]] = []
+
+    def capture_persisted_result(
+        connector_id: str,
+        dataset_id: str,
+        request: FetchRequest,
+        original: FetchResult[Any],
+        persisted: FetchResult[Any],
+        ref: ArtifactRef,
+        evidence: object,
+    ) -> None:
+        assert connector_id == EventStreamConnector.connector_id
+        assert dataset_id == request.dataset_id == _EVENT_STREAM_RESUME_DATASET
+        assert persisted.data == original.data
+        assert evidence is not None
+        captured.append((original, persisted, ref))
+
+    ingestion = run_orchestrated_ingestion(
+        connector_manifest={
+            "datasets": [
+                {
+                    "connector_id": EventStreamConnector.connector_id,
+                    "dataset_id": _EVENT_STREAM_RESUME_DATASET,
+                }
+            ]
+        },
+        source="synthetic-checkpoint-event-stream",
+        license_name="synthetic",
+        cas_root=cas_root,
+        connection_config=ConnectionConfig(url=source_url),
+        ingestion_dependencies=resolve_ingestion_dependencies(registry=connector_registry),
+        persisted_result_sink=capture_persisted_result,
+    )
+    assert ingestion.status == "completed" and ingestion.datasets_fetched == 1
+    [(original, persisted, selected_ref)] = captured
+    assert selected_ref.manifest_profile_sha256 is not None
+    assert isinstance(persisted.data, EventStreamRows)
+    original_payload = persisted.data.verified_payload(persisted.version)
+    expected_payload_digest = hashlib.sha256(original_payload).hexdigest()
+    assert isinstance(original.data, EventStreamRows)
+    assert original.version == persisted.version
+    assert original.data.verified_payload(original.version) == original_payload
+    assert original_payload == _EVENT_STREAM_INITIAL_PAYLOAD
+
+    initial_store = FileSystemCAS(cas_root)
+    assert initial_store.verify(selected_ref).ok
+    original_wire = initial_store.get_bytes(selected_ref)
+    restored_before = ResultSerializer.deserialize(original_wire)
+    assert isinstance(restored_before.data, EventStreamRows)
+    assert restored_before.version.content_hash == f"sha256:{expected_payload_digest}"
+    assert restored_before.data.verified_payload(restored_before.version) == original_payload
+
+    process_context = multiprocessing.get_context("spawn")
+    checkpoint_process = process_context.Process(
+        target=_event_stream_resume_process,
+        args=(
+            str(cas_root),
+            "checkpoint",
+            selected_ref.model_dump(mode="json"),
+            None,
+        ),
+    )
+    checkpoint_process.start()
+    checkpoint_process.join(timeout=60)
+    if checkpoint_process.is_alive():
+        checkpoint_process.terminate()
+        checkpoint_process.join(timeout=5)
+    assert checkpoint_process.exitcode == 71
+    checkpoint_pid = checkpoint_process.pid
+
+    resolved = resolve_latest_checkpoint(initial_store, "R_event_stream_source_resume")
+    assert resolved is not None
+    checkpoint_head, checkpoint = resolved
+    assert checkpoint.metadata.completed_nodes == ["seed"]
+    checkpoint_state = ExperimentState.model_validate(
+        materialize_checkpoint_state(initial_store, checkpoint_head.checkpoint_ref)
+    )
+    assert checkpoint_state.inputs[_EVENT_STREAM_INPUT_KEY] == selected_ref
+    _assert_manifest_binds_ref(
+        initial_store.get_manifest(checkpoint_head.checkpoint_ref), selected_ref
+    )
+
+    source.write_bytes(_EVENT_STREAM_REPLACEMENT_PAYLOAD)
+    assert source.as_uri() == source_url
+    assert source.read_bytes() == _EVENT_STREAM_REPLACEMENT_PAYLOAD
+
+    resume_queue = process_context.Queue()
+    resume_process = process_context.Process(
+        target=_event_stream_resume_process,
+        args=(str(cas_root), "resume", None, resume_queue),
+    )
+    try:
+        resume_process.start()
+        resume_process.join(timeout=60)
+        if resume_process.is_alive():
+            resume_process.terminate()
+            resume_process.join(timeout=5)
+        assert resume_process.exitcode == 0
+        observed = resume_queue.get(timeout=5)
+    finally:
+        resume_queue.close()
+        resume_queue.join_thread()
+
+    assert observed["status"] == "ok"
+    assert observed["pid"] == resume_process.pid and observed["pid"] != checkpoint_pid
+    assert ArtifactRef.model_validate(observed["source_ref"]) == selected_ref
+    assert observed["params"]["event_stream_payload_sha256"] == expected_payload_digest
+    assert observed["params"]["event_stream_version_content_hash"] == persisted.version.content_hash
+    assert observed["params"]["event_stream_row_count"] == len(persisted.data) == 2
+
+    invocation_lines = (
+        (cas_root / "event_stream_invocations.txt").read_text(encoding="utf-8").splitlines()
+    )
+    assert invocation_lines == [f"seed:{checkpoint_pid}", f"read:{resume_process.pid}"]
+
+    final_store = FileSystemCAS(cas_root)
+    assert final_store.verify(selected_ref).ok
+    assert final_store.get_bytes(selected_ref) == original_wire
+    restored_after = ResultSerializer.deserialize(final_store.get_bytes(selected_ref))
+    assert isinstance(restored_after.data, EventStreamRows)
+    final_payload = restored_after.data.verified_payload(restored_after.version)
+    assert final_payload == original_payload == _EVENT_STREAM_INITIAL_PAYLOAD
+    assert restored_after.version.content_hash == (
+        f"sha256:{hashlib.sha256(final_payload).hexdigest()}"
+    )
+    assert restored_after.data == [
+        {"value": 1, "id": "a"},
+        {"id": "b", "value": 2},
+    ]
+    final_resolved = resolve_latest_checkpoint(final_store, "R_event_stream_source_resume")
+    assert final_resolved is not None
+    final_head, final_checkpoint = final_resolved
+    assert final_checkpoint.metadata.completed_nodes == ["seed", "read_source"]
+    final_state = ExperimentState.model_validate(
+        materialize_checkpoint_state(final_store, final_head.checkpoint_ref)
+    )
+    assert final_state.inputs[_EVENT_STREAM_INPUT_KEY] == selected_ref
+    _assert_manifest_binds_ref(final_store.get_manifest(final_head.checkpoint_ref), selected_ref)
 
 
 def _truncate_trace_without_cache_stores(trace_path: Path) -> None:

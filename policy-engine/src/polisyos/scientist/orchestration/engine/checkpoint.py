@@ -41,6 +41,7 @@ from polisyos.core.artifacts.backends.config import (
 from polisyos.core.artifacts.manifest import (
     ArtifactManifest,
     ArtifactRef,
+    InputRef,
     SchemaInfo,
     input_ref_from_artifact_ref,
 )
@@ -67,8 +68,8 @@ logger = get_logger(__name__)
 
 
 CHECKPOINT_KIND = "scientist.checkpoint"
-CHECKPOINT_SCHEMA_VERSION = "1.4"
-_CHECKPOINT_BASE_MANIFEST_VERSION = "1.5"
+CHECKPOINT_SCHEMA_VERSION = "1.5"
+_CHECKPOINT_BASE_MANIFEST_VERSION = "1.6"
 _CHECKPOINT_BASE_ROLE = "checkpoint_base"
 _MAX_CHECKPOINT_CHAIN_DEPTH = 100
 _CHECKPOINT_CANON = CanonSpec(forbid_floats=False)
@@ -79,6 +80,7 @@ _CHECKPOINT_OWNER_PROFILE = CoreArtifactOwnerProfile(
     media_type=_CHECKPOINT_MEDIA_TYPE,
     schema_variants=(
         SchemaInfo(name=_CHECKPOINT_SCHEMA_NAME, version="1.3"),
+        SchemaInfo(name=_CHECKPOINT_SCHEMA_NAME, version="1.4"),
         SchemaInfo(name=_CHECKPOINT_SCHEMA_NAME, version=CHECKPOINT_SCHEMA_VERSION),
         SchemaInfo(name=_CHECKPOINT_SCHEMA_NAME, version=_CHECKPOINT_BASE_MANIFEST_VERSION),
     ),
@@ -387,6 +389,8 @@ class CheckpointMetadata(BaseModel):
     )
     fsm_phase: str
     cache_entry_refs: list[ArtifactRef] = Field(default_factory=list)
+    selected_input_refs: dict[str, ArtifactRef] | None = None
+    state_input_refs: dict[str, ArtifactRef] | None = None
     snapshot_mode: CheckpointSnapshotMode = "full"
     changed_paths: list[str] = Field(default_factory=list)
     chain_depth: int = Field(default=0, ge=0)
@@ -411,11 +415,13 @@ class CheckpointMetadata(BaseModel):
                 raise ValueError("checkpoint execution deadline must be timezone-aware")
             if self.execution_deadline_at.utcoffset() != timedelta(0):
                 raise ValueError("checkpoint execution deadline must be UTC")
-        if (
-            tuple(int(part) for part in self.schema_version.split(".")) < (1, 4)
-            and self.execution_budget_contract is not None
-        ):
+        version = tuple(int(part) for part in self.schema_version.split("."))
+        if version < (1, 4) and self.execution_budget_contract is not None:
             raise ValueError("legacy checkpoint cannot establish execution budget")
+        if version >= (1, 5) and (
+            self.selected_input_refs is None or self.state_input_refs is None
+        ):
+            raise ValueError("current checkpoint requires selected and state input refs")
         return self
 
 
@@ -887,6 +893,7 @@ class CASCheckpointHook:
         tenant_id: str | None = None,
         cell_id: str | None = None,
         initial_cache_entry_refs: list[ArtifactRef] | None = None,
+        initial_selected_input_refs: dict[str, ArtifactRef] | None = None,
         initial_completed_nodes: list[str] | None = None,
         initial_completed_node_status_contract: Literal["native_node_outcome_v1"] | None = None,
         initial_status_contract_established: bool = True,
@@ -912,6 +919,9 @@ class CASCheckpointHook:
             operation="checkpoint hook",
         )
         self._cache_entry_refs: list[ArtifactRef] = list(initial_cache_entry_refs or [])
+        self._selected_input_refs = (
+            None if initial_selected_input_refs is None else deepcopy(initial_selected_input_refs)
+        )
         self._completed_nodes: list[str] = _dedupe_aliases(initial_completed_nodes or [])
         self._completed_node_status_contract: Literal["native_node_outcome_v1"] | None = None
         if initial_status_contract_established:
@@ -935,6 +945,12 @@ class CASCheckpointHook:
             self._execution_budget_contract = budget.execution_budget_contract
             self._execution_deadline_at = budget.execution_deadline_at
 
+    def _pin_selected_input_refs(self, state: ExperimentState) -> None:
+        """Capture the workflow input basis once, before its first checkpoint."""
+        if self._selected_input_refs is None:
+            current_state = state.model_dump(mode="python", by_alias=True, exclude_none=False)
+            self._selected_input_refs = deepcopy(_selected_input_refs_from_state(current_state))
+
     def _append_cache_entry_refs(self, refs: list[ArtifactRef | None]) -> None:
         """Retain every cache entry reference represented by one commit."""
         self._cache_entry_refs.extend(
@@ -955,6 +971,7 @@ class CASCheckpointHook:
         publication_budget: CheckpointPublicationBudget | None = None,
     ) -> CheckpointWriteResult:
         """Create one durable checkpoint for a node or an atomically merged tier."""
+        self._pin_selected_input_refs(state)
         self._append_cache_entry_refs(cache_entry_refs)
         sequence_number = self._sequence + max(0, sequence_advance - 1)
         current_state = state.model_dump(mode="python", by_alias=True, exclude_none=False)
@@ -978,6 +995,7 @@ class CASCheckpointHook:
             origin_workflow_fingerprint=origin_workflow_fingerprint,
             fsm_phase=str(state.params.get("phase", "UNKNOWN")),
             cache_entry_refs=list(self._cache_entry_refs),
+            selected_input_refs=self._selected_input_refs,
             tenant_id=self._tenant_id,
             cell_id=self._cell_id,
             previous_state=self._previous_state,
@@ -1031,6 +1049,7 @@ class CASCheckpointHook:
         publication_budget: CheckpointPublicationBudget | None = None,
     ) -> CheckpointWriteResult:
         """Async counterpart of :meth:`_write_checkpoint`."""
+        self._pin_selected_input_refs(state)
         self._append_cache_entry_refs(cache_entry_refs)
         sequence_number = self._sequence + max(0, sequence_advance - 1)
         current_state = state.model_dump(mode="python", by_alias=True, exclude_none=False)
@@ -1052,6 +1071,7 @@ class CASCheckpointHook:
             origin_workflow_fingerprint=origin_workflow_fingerprint,
             fsm_phase=str(state.params.get("phase", "UNKNOWN")),
             cache_entry_refs=list(self._cache_entry_refs),
+            selected_input_refs=self._selected_input_refs,
             tenant_id=self._tenant_id,
             cell_id=self._cell_id,
             previous_state=self._previous_state,
@@ -1426,6 +1446,14 @@ class CASCheckpointHook:
                 self._execution_deadline_at.isoformat() if self._execution_deadline_at else None
             ),
             "cache_entry_refs": [ref.model_dump(mode="json") for ref in self._cache_entry_refs],
+            "selected_input_refs": (
+                {
+                    key: ref.model_dump(mode="json")
+                    for key, ref in sorted(self._selected_input_refs.items())
+                }
+                if self._selected_input_refs is not None
+                else None
+            ),
             "completed_nodes": list(self._completed_nodes),
             "completed_node_status_contract": self._completed_node_status_contract,
             "gc_policy": self._gc_policy.model_dump(mode="json"),
@@ -1518,6 +1546,28 @@ def restore_checkpoint_hook_from_runtime_metadata(
         else None
     )
 
+    selected_input_refs_raw = metadata.get("selected_input_refs")
+    if selected_input_refs_raw is not None and not isinstance(selected_input_refs_raw, dict):
+        raise CheckpointCorruptedError("checkpoint runtime selected input refs are invalid")
+    try:
+        selected_input_refs = (
+            {
+                key: ArtifactRef.model_validate(ref)
+                for key, ref in selected_input_refs_raw.items()
+                if isinstance(key, str) and isinstance(ref, dict)
+            }
+            if selected_input_refs_raw is not None
+            else None
+        )
+    except (ValidationError, TypeError, ValueError) as exc:
+        raise CheckpointCorruptedError(
+            "checkpoint runtime selected input refs are invalid"
+        ) from exc
+    if selected_input_refs_raw is not None and len(selected_input_refs) != len(
+        selected_input_refs_raw
+    ):
+        raise CheckpointCorruptedError("checkpoint runtime selected input refs are invalid")
+
     origin_workflow_fingerprint = metadata.get("origin_workflow_fingerprint")
     if origin_workflow_fingerprint is not None and (
         not isinstance(origin_workflow_fingerprint, str) or len(origin_workflow_fingerprint) != 64
@@ -1553,6 +1603,7 @@ def restore_checkpoint_hook_from_runtime_metadata(
         tenant_id=tenant_id,
         cell_id=cell_id,
         initial_cache_entry_refs=cache_entry_refs,
+        initial_selected_input_refs=selected_input_refs,
         initial_completed_nodes=list(metadata.get("completed_nodes", [])),
         initial_completed_node_status_contract=metadata.get("completed_node_status_contract"),
         initial_status_contract_established=(
@@ -2019,6 +2070,106 @@ def compute_workflow_fingerprint(workflow: WorkflowSpec) -> str:
     return content_hash(canonical)
 
 
+def _selected_input_refs_from_state(state: dict[str, Any]) -> dict[str, ArtifactRef]:
+    """Return the typed external input refs carried by one checkpoint state."""
+    raw_inputs = state.get("inputs", {})
+    if raw_inputs is None:
+        raw_inputs = {}
+    if not isinstance(raw_inputs, dict):
+        raise CheckpointCorruptedError("checkpoint selected input refs are invalid")
+    selected: dict[str, ArtifactRef] = {}
+    for key, value in raw_inputs.items():
+        if not isinstance(key, str):
+            raise CheckpointCorruptedError("checkpoint selected input refs are invalid")
+        try:
+            selected[key] = (
+                value if isinstance(value, ArtifactRef) else ArtifactRef.model_validate(value)
+            )
+        except (ValidationError, TypeError, ValueError) as exc:
+            raise CheckpointCorruptedError("checkpoint selected input refs are invalid") from exc
+    return dict(sorted(selected.items()))
+
+
+def _validate_materialized_checkpoint_input_refs(
+    checkpoint: CheckpointArtifact,
+    state: dict[str, Any],
+) -> None:
+    """Reconcile one reconstructed checkpoint state with its declared input maps."""
+    selected_input_refs = checkpoint.metadata.selected_input_refs
+    state_input_refs = checkpoint.metadata.state_input_refs
+    if selected_input_refs is None and state_input_refs is None:
+        return
+    if selected_input_refs is None or state_input_refs is None:
+        raise CheckpointCorruptedError("checkpoint selected input refs are incomplete")
+    actual_state_input_refs = _selected_input_refs_from_state(state)
+    if actual_state_input_refs != state_input_refs:
+        raise CheckpointCorruptedError("checkpoint state input refs mismatch")
+    if any(actual_state_input_refs.get(key) != ref for key, ref in selected_input_refs.items()):
+        raise CheckpointCorruptedError("checkpoint selected input refs mismatch")
+
+
+def _require_input_free_fallback(
+    ref: ArtifactRef,
+    manifest: ArtifactManifest,
+    current_refs: dict[str, ArtifactRef],
+    selected_refs: dict[str, ArtifactRef] | None,
+) -> None:
+    """Allow legacy full snapshots only when no prior input selection can be lost."""
+    if (
+        artifact_ref_for_manifest(manifest) != ref
+        or manifest.inputs
+        or current_refs
+        or selected_refs
+    ):
+        raise CheckpointError("checkpoint input basis requires a selected-manifest reader")
+
+
+def _checkpoint_selected_input_refs_for_write(
+    state: dict[str, Any],
+    *,
+    selected_input_refs: dict[str, ArtifactRef] | None,
+    previous_metadata: CheckpointMetadata | None,
+) -> dict[str, ArtifactRef]:
+    """Keep the first persisted input basis across checkpoint writes."""
+    requested = None if selected_input_refs is None else dict(sorted(selected_input_refs.items()))
+    established = previous_metadata.selected_input_refs if previous_metadata is not None else None
+    if established is not None:
+        if requested is not None and requested != established:
+            raise CheckpointError("checkpoint selected input refs conflict with established basis")
+        selected = dict(sorted(established.items()))
+    elif requested is not None:
+        selected = requested
+    else:
+        # A legacy predecessor did not preserve the original input basis. The
+        # current snapshot establishes the first basis that can be enforced.
+        selected = _selected_input_refs_from_state(state)
+
+    current = _selected_input_refs_from_state(state)
+    if any(current.get(key) != ref for key, ref in selected.items()):
+        raise CheckpointError("checkpoint selected input refs conflict with current state")
+    return selected
+
+
+def _selected_input_manifest_edges(
+    selected_input_refs: dict[str, ArtifactRef],
+) -> list[InputRef]:
+    """Return deterministic manifest edges for the immutable workflow inputs."""
+    return [
+        input_ref_from_artifact_ref(ref, role=f"checkpoint_selected_input:{key}")
+        for key, ref in sorted(selected_input_refs.items())
+    ]
+
+
+def _state_input_manifest_edges(
+    state_input_refs: dict[str, ArtifactRef],
+) -> list[InputRef]:
+    """Return deterministic manifest edges for the current workflow state inputs."""
+    return [
+        input_ref_from_artifact_ref(ref, role=f"checkpoint_state_input:{key}")
+        for key, ref in sorted(state_input_refs.items())
+    ]
+
+
 def _checkpoint_payload(
     run_id: str,
     state: dict[str, Any] | None,
@@ -2037,6 +2188,8 @@ def _checkpoint_payload(
     origin_workflow_fingerprint: str | None,
     fsm_phase: str,
     cache_entry_refs: list[ArtifactRef],
+    selected_input_refs: dict[str, ArtifactRef],
+    state_input_refs: dict[str, ArtifactRef],
     snapshot_mode: CheckpointSnapshotMode,
     changed_paths: tuple[str, ...],
     chain_depth: int,
@@ -2061,6 +2214,8 @@ def _checkpoint_payload(
             origin_workflow_fingerprint=origin_workflow_fingerprint or workflow_fingerprint,
             fsm_phase=fsm_phase,
             cache_entry_refs=cache_entry_refs,
+            selected_input_refs=selected_input_refs,
+            state_input_refs=state_input_refs,
             snapshot_mode=snapshot_mode,
             changed_paths=list(changed_paths),
             chain_depth=chain_depth,
@@ -2096,6 +2251,7 @@ def _build_checkpoint_increment(
     sequence_number: int,
     scope: tuple[str | None, str | None],
     previous_chain_depth: int,
+    selected_input_refs: dict[str, ArtifactRef],
 ) -> tuple[dict[str, Any] | None, tuple[str, ...]]:
     _validate_checkpoint_base(
         base.value.metadata,
@@ -2105,6 +2261,7 @@ def _build_checkpoint_increment(
         sequence_number=sequence_number,
         scope=scope,
         expected_base_depth=previous_chain_depth,
+        expected_selected_input_refs=selected_input_refs,
     )
     if to_canonical_bytes(base_state, _CHECKPOINT_CANON) != to_canonical_bytes(
         previous_state, _CHECKPOINT_CANON
@@ -2123,6 +2280,15 @@ def _build_checkpoint_increment(
 
 def _checkpoint_write_options(checkpoint: CheckpointArtifact) -> ArtifactWriteOptions:
     base = checkpoint.base_checkpoint_ref
+    selected_input_refs = checkpoint.metadata.selected_input_refs
+    inputs = (
+        [input_ref_from_artifact_ref(base, role=_CHECKPOINT_BASE_ROLE)] if base is not None else []
+    )
+    state_input_refs = checkpoint.metadata.state_input_refs
+    if selected_input_refs is not None:
+        inputs.extend(_selected_input_manifest_edges(selected_input_refs))
+    if state_input_refs is not None:
+        inputs.extend(_state_input_manifest_edges(state_input_refs))
     return ArtifactWriteOptions(
         kind=CHECKPOINT_KIND,
         media_type=_CHECKPOINT_MEDIA_TYPE,
@@ -2132,11 +2298,7 @@ def _checkpoint_write_options(checkpoint: CheckpointArtifact) -> ArtifactWriteOp
                 _CHECKPOINT_BASE_MANIFEST_VERSION if base is not None else CHECKPOINT_SCHEMA_VERSION
             ),
         ),
-        inputs=(
-            [input_ref_from_artifact_ref(base, role=_CHECKPOINT_BASE_ROLE)]
-            if base is not None
-            else []
-        ),
+        inputs=inputs,
     )
 
 
@@ -2154,6 +2316,7 @@ def create_checkpoint(
     workflow_fingerprint: str,
     fsm_phase: str,
     cache_entry_refs: list[ArtifactRef],
+    selected_input_refs: dict[str, ArtifactRef] | None = None,
     tenant_id: str | None = None,
     cell_id: str | None = None,
     previous_state: dict[str, Any] | None = None,
@@ -2171,6 +2334,7 @@ def create_checkpoint(
         capture_active_when_unset=True,
         operation="checkpoint write",
     )
+    state_input_refs = _selected_input_refs_from_state(state)
     t0 = time.perf_counter()
     snapshot_mode: CheckpointSnapshotMode = "full"
     base_checkpoint_ref: ArtifactRef | None = None
@@ -2178,16 +2342,59 @@ def create_checkpoint(
     state_delta: dict[str, Any] | None = None
     changed_paths: tuple[str, ...] = ()
     chain_depth = 0
+    scope = (tenant_id, cell_id)
+    base: CoreOwnedModelRead[CheckpointArtifact] | None = None
+    base_state: dict[str, Any] | None = None
+    has_raw_reader = callable(getattr(store, "get_raw_manifest_bytes", None))
 
-    if _can_write_incremental_checkpoint(
-        previous_state, previous_checkpoint_ref, previous_chain_depth, max_incremental_chain
-    ) and callable(getattr(store, "get_raw_manifest_bytes", None)):
-        assert previous_checkpoint_ref is not None
-        assert previous_state is not None
-        scope = (tenant_id, cell_id)
+    if previous_checkpoint_ref is not None and not has_raw_reader:
+        _require_input_free_fallback(
+            previous_checkpoint_ref,
+            store.get_manifest(previous_checkpoint_ref),
+            state_input_refs,
+            selected_input_refs,
+        )
+    if previous_checkpoint_ref is not None and has_raw_reader:
         base, base_state = _resolve_checkpoint_chain(
             store, previous_checkpoint_ref, expected_scope=scope
         )
+        selected_input_refs = _checkpoint_selected_input_refs_for_write(
+            state,
+            selected_input_refs=selected_input_refs,
+            previous_metadata=base.value.metadata,
+        )
+        _validate_checkpoint_base(
+            base.value.metadata,
+            run_id=run_id,
+            workflow_id=workflow_id,
+            origin=origin_workflow_fingerprint or workflow_fingerprint,
+            sequence_number=sequence_number,
+            scope=scope,
+            expected_base_depth=previous_chain_depth,
+            expected_selected_input_refs=selected_input_refs,
+        )
+        if previous_state is not None and to_canonical_bytes(
+            base_state, _CHECKPOINT_CANON
+        ) != to_canonical_bytes(previous_state, _CHECKPOINT_CANON):
+            raise CheckpointCorruptedError(
+                "checkpoint previous state differs from the selected base"
+            )
+    else:
+        selected_input_refs = _checkpoint_selected_input_refs_for_write(
+            state,
+            selected_input_refs=selected_input_refs,
+            previous_metadata=None,
+        )
+
+    if (
+        _can_write_incremental_checkpoint(
+            previous_state, previous_checkpoint_ref, previous_chain_depth, max_incremental_chain
+        )
+        and has_raw_reader
+    ):
+        assert base is not None
+        assert base_state is not None
+        assert previous_state is not None
         state_delta, changed_paths = _build_checkpoint_increment(
             base,
             base_state,
@@ -2199,6 +2406,7 @@ def create_checkpoint(
             sequence_number=sequence_number,
             scope=scope,
             previous_chain_depth=previous_chain_depth,
+            selected_input_refs=selected_input_refs,
         )
         if state_delta is not None:
             snapshot_mode = "incremental"
@@ -2225,6 +2433,8 @@ def create_checkpoint(
         origin_workflow_fingerprint=origin_workflow_fingerprint,
         fsm_phase=fsm_phase,
         cache_entry_refs=cache_entry_refs,
+        selected_input_refs=selected_input_refs,
+        state_input_refs=state_input_refs,
         snapshot_mode=snapshot_mode,
         changed_paths=changed_paths,
         chain_depth=chain_depth,
@@ -2262,6 +2472,7 @@ async def create_checkpoint_async(
     workflow_fingerprint: str,
     fsm_phase: str,
     cache_entry_refs: list[ArtifactRef],
+    selected_input_refs: dict[str, ArtifactRef] | None = None,
     tenant_id: str | None = None,
     cell_id: str | None = None,
     previous_state: dict[str, Any] | None = None,
@@ -2285,6 +2496,7 @@ async def create_checkpoint_async(
         capture_active_when_unset=True,
         operation="checkpoint write",
     )
+    state_input_refs = _selected_input_refs_from_state(state)
     t0 = time.perf_counter()
     snapshot_mode: CheckpointSnapshotMode = "full"
     base_checkpoint_ref: ArtifactRef | None = None
@@ -2292,47 +2504,93 @@ async def create_checkpoint_async(
     state_delta: dict[str, Any] | None = None
     changed_paths: tuple[str, ...] = ()
     chain_depth = 0
+    scope = (tenant_id, cell_id)
+    base: CoreOwnedModelRead[CheckpointArtifact] | None = None
+    base_state: dict[str, Any] | None = None
+    raw_reader = getattr(store, "get_raw_manifest_bytes", None)
+    if isinstance(store, (AsyncArtifactStoreAdapter, AsyncFileSystemArtifactStore)) and (
+        not callable(getattr(store.store, "get_raw_manifest_bytes", None))
+    ):
+        raw_reader = None
+
+    if previous_checkpoint_ref is not None and not callable(raw_reader):
+        timeout = (
+            publication_budget.remaining_seconds("checkpoint_base_read")
+            if publication_budget is not None
+            else None
+        )
+        async with asyncio.timeout(timeout):
+            _require_input_free_fallback(
+                previous_checkpoint_ref,
+                await store.get_manifest(previous_checkpoint_ref),
+                state_input_refs,
+                selected_input_refs,
+            )
+    if previous_checkpoint_ref is not None and callable(raw_reader):
+        timeout = (
+            publication_budget.remaining_seconds("checkpoint_base_read")
+            if publication_budget is not None
+            else None
+        )
+        async with asyncio.timeout(timeout):
+            base, base_state = await _resolve_checkpoint_chain_async(
+                store, previous_checkpoint_ref, raw_reader=raw_reader, expected_scope=scope
+            )
+        selected_input_refs = _checkpoint_selected_input_refs_for_write(
+            state,
+            selected_input_refs=selected_input_refs,
+            previous_metadata=base.value.metadata,
+        )
+        _validate_checkpoint_base(
+            base.value.metadata,
+            run_id=run_id,
+            workflow_id=workflow_id,
+            origin=origin_workflow_fingerprint or workflow_fingerprint,
+            sequence_number=sequence_number,
+            scope=scope,
+            expected_base_depth=previous_chain_depth,
+            expected_selected_input_refs=selected_input_refs,
+        )
+        if previous_state is not None and to_canonical_bytes(
+            base_state, _CHECKPOINT_CANON
+        ) != to_canonical_bytes(previous_state, _CHECKPOINT_CANON):
+            raise CheckpointCorruptedError(
+                "checkpoint previous state differs from the selected base"
+            )
+    else:
+        selected_input_refs = _checkpoint_selected_input_refs_for_write(
+            state,
+            selected_input_refs=selected_input_refs,
+            previous_metadata=None,
+        )
 
     if _can_write_incremental_checkpoint(
         previous_state, previous_checkpoint_ref, previous_chain_depth, max_incremental_chain
-    ):
+    ) and callable(raw_reader):
         assert previous_checkpoint_ref is not None
         assert previous_state is not None
-        raw_reader = getattr(store, "get_raw_manifest_bytes", None)
-        if isinstance(store, (AsyncArtifactStoreAdapter, AsyncFileSystemArtifactStore)) and (
-            not callable(getattr(store.store, "get_raw_manifest_bytes", None))
-        ):
-            raw_reader = None
-        if callable(raw_reader):
-            scope = (tenant_id, cell_id)
-            timeout = (
-                publication_budget.remaining_seconds("checkpoint_base_read")
-                if publication_budget is not None
-                else None
-            )
-            async with asyncio.timeout(timeout):
-                base, base_state = await _resolve_checkpoint_chain_async(
-                    store, previous_checkpoint_ref, raw_reader=raw_reader, expected_scope=scope
-                )
-            state_delta, changed_paths = _build_checkpoint_increment(
-                base,
-                base_state,
-                previous_state,
-                state,
-                run_id=run_id,
-                workflow_id=workflow_id,
-                origin=origin_workflow_fingerprint or workflow_fingerprint,
-                sequence_number=sequence_number,
-                scope=scope,
-                previous_chain_depth=previous_chain_depth,
-            )
-            if state_delta is not None:
-                snapshot_mode = "incremental"
-                base_checkpoint_ref = base.artifact_ref
-                state_payload = None
-                chain_depth = previous_chain_depth + 1
-            else:
-                changed_paths = ()
+        assert base is not None
+        assert base_state is not None
+        state_delta, changed_paths = _build_checkpoint_increment(
+            base,
+            base_state,
+            previous_state,
+            state,
+            run_id=run_id,
+            workflow_id=workflow_id,
+            origin=origin_workflow_fingerprint or workflow_fingerprint,
+            sequence_number=sequence_number,
+            scope=scope,
+            previous_chain_depth=previous_chain_depth,
+            selected_input_refs=selected_input_refs,
+        )
+        if state_delta is not None:
+            snapshot_mode = "incremental"
+            base_checkpoint_ref = base.artifact_ref
+            state_payload = None
+            chain_depth = previous_chain_depth + 1
+        else:
+            changed_paths = ()
 
     checkpoint = _checkpoint_payload(
         run_id,
@@ -2351,6 +2609,8 @@ async def create_checkpoint_async(
         origin_workflow_fingerprint=origin_workflow_fingerprint,
         fsm_phase=fsm_phase,
         cache_entry_refs=cache_entry_refs,
+        selected_input_refs=selected_input_refs,
+        state_input_refs=state_input_refs,
         snapshot_mode=snapshot_mode,
         changed_paths=changed_paths,
         chain_depth=chain_depth,
@@ -2732,20 +2992,42 @@ def _validate_checkpoint_base_manifest(
     checkpoint: CheckpointArtifact, manifest: ArtifactManifest
 ) -> None:
     base = checkpoint.base_checkpoint_ref
-    required = (
-        manifest.artifact_schema is not None
-        and manifest.artifact_schema.version == _CHECKPOINT_BASE_MANIFEST_VERSION
+    selected_input_refs = checkpoint.metadata.selected_input_refs
+    metadata_version = tuple(int(part) for part in checkpoint.metadata.schema_version.split("."))
+    current_metadata = metadata_version >= (1, 5)
+    manifest_version = (
+        manifest.artifact_schema.version if manifest.artifact_schema is not None else None
     )
-    declared = [edge for edge in manifest.inputs if edge.role == _CHECKPOINT_BASE_ROLE]
-    if not required and not declared:
-        return
-    if (
-        checkpoint.metadata.snapshot_mode != "incremental"
-        or base is None
-        or base.manifest_profile_sha256 is None
-        or declared != [input_ref_from_artifact_ref(base, role=_CHECKPOINT_BASE_ROLE)]
-    ):
+    state_input_refs = checkpoint.metadata.state_input_refs
+    if current_metadata and (selected_input_refs is None or state_input_refs is None):
+        raise CheckpointCorruptedError("checkpoint selected input refs are not established")
+    if (selected_input_refs is None) != (state_input_refs is None):
+        raise CheckpointCorruptedError("checkpoint selected input refs are incomplete")
+
+    expected_inputs = []
+    if base is not None:
+        if (
+            checkpoint.metadata.snapshot_mode != "incremental"
+            or base.manifest_profile_sha256 is None
+        ):
+            raise CheckpointCorruptedError("checkpoint base manifest edge mismatch")
+        expected_inputs.append(input_ref_from_artifact_ref(base, role=_CHECKPOINT_BASE_ROLE))
+    elif checkpoint.metadata.snapshot_mode == "incremental":
         raise CheckpointCorruptedError("checkpoint base manifest edge mismatch")
+
+    if selected_input_refs is not None and state_input_refs is not None:
+        expected_manifest_version = "1.6" if base is not None else CHECKPOINT_SCHEMA_VERSION
+        if manifest_version != expected_manifest_version:
+            raise CheckpointCorruptedError("checkpoint selected input manifest schema mismatch")
+        expected_inputs.extend(_selected_input_manifest_edges(selected_input_refs))
+        expected_inputs.extend(_state_input_manifest_edges(state_input_refs))
+        if checkpoint.state is not None:
+            _validate_materialized_checkpoint_input_refs(checkpoint, checkpoint.state)
+    elif base is not None:
+        if manifest_version != "1.5":
+            raise CheckpointCorruptedError("checkpoint base manifest edge mismatch")
+    if manifest.inputs != expected_inputs:
+        raise CheckpointCorruptedError("checkpoint manifest input edges mismatch")
 
 
 def _checkpoint_origin(metadata: CheckpointMetadata) -> str:
@@ -2761,8 +3043,14 @@ def _validate_checkpoint_base(
     sequence_number: int,
     scope: tuple[str | None, str | None],
     expected_base_depth: int,
+    expected_selected_input_refs: dict[str, ArtifactRef] | None = None,
 ) -> None:
     _validate_checkpoint_scope(base, expected_scope=scope, chain_member=True)
+    if (
+        base.selected_input_refs is not None
+        and base.selected_input_refs != expected_selected_input_refs
+    ):
+        raise CheckpointCorruptedError("checkpoint selected input refs differ across chain")
     if (
         base.run_id != run_id
         or base.workflow_id != workflow_id
@@ -2795,6 +3083,7 @@ def _next_checkpoint_base(
             sequence_number=child.sequence_number,
             scope=(child.tenant_id, child.cell_id),
             expected_base_depth=child.chain_depth - 1,
+            expected_selected_input_refs=child.selected_input_refs,
         )
     if metadata.chain_depth > _MAX_CHECKPOINT_CHAIN_DEPTH:
         raise CheckpointCorruptedError("checkpoint chain depth exceeds supported bound")
@@ -2924,10 +3213,12 @@ def _fold_checkpoint_chain(
     base_state = chain[-1].value.state
     assert base_state is not None
     state = deepcopy(base_state)
+    _validate_materialized_checkpoint_input_refs(chain[-1].value, state)
     for read in reversed(chain[:-1]):
         delta = read.value.state_delta
         assert delta is not None
         state = _apply_state_delta(state, delta)
+        _validate_materialized_checkpoint_input_refs(read.value, state)
     return state
 
 
@@ -2990,8 +3281,53 @@ def resolve_latest_checkpoint(
         head.checkpoint_ref,
         _expected_scope=(checkpoint.metadata.tenant_id, checkpoint.metadata.cell_id),
     )
+    _validate_selected_input_refs(checkpoint, materialized_state, store)
     _reconcile_checkpoint_history(run_dir, head=head)
     return head, checkpoint.model_copy(update={"state": materialized_state})
+
+
+def _require_checkpoint_input_ref(
+    key: str,
+    ref: ArtifactRef,
+    *,
+    store: ArtifactStore,
+    label: str,
+) -> None:
+    try:
+        available = store.verify(ref).ok
+        if available:
+            store.get_bytes(ref)
+    except (OSError, PolicyOSError, TypeError, ValueError):
+        available = False
+    if available:
+        return
+    if key == "registry_bundle_ref":
+        raise ValueError("run_resume_registry_cas_invalid")
+    raise CheckpointCorruptedError(f"checkpoint {label} ref unavailable: {key}")
+
+
+def _validate_selected_input_refs(
+    checkpoint: CheckpointArtifact,
+    state: dict[str, Any],
+    store: ArtifactStore,
+) -> None:
+    """Reconcile checkpoint inputs with the materialized state before resume effects."""
+    selected_input_refs = checkpoint.metadata.selected_input_refs
+    state_input_refs = checkpoint.metadata.state_input_refs
+    if selected_input_refs is None and state_input_refs is None:
+        return
+    if selected_input_refs is None or state_input_refs is None:
+        raise CheckpointCorruptedError("checkpoint selected input refs are incomplete")
+    if _selected_input_refs_from_state(state) != state_input_refs:
+        raise CheckpointCorruptedError("checkpoint state input refs mismatch")
+    if any(state_input_refs.get(key) != ref for key, ref in selected_input_refs.items()):
+        raise CheckpointCorruptedError("checkpoint selected input refs mismatch")
+    for key, ref in selected_input_refs.items():
+        _require_checkpoint_input_ref(key, ref, store=store, label="selected input")
+    for key, ref in state_input_refs.items():
+        if selected_input_refs.get(key) == ref:
+            continue
+        _require_checkpoint_input_ref(key, ref, store=store, label="state input")
 
 
 def _pid_exists(pid: int) -> bool:
@@ -3196,6 +3532,18 @@ def resume_from_checkpoint(
                 "checkpoint_completed_node_status_not_established"
             )
         restored_state = ExperimentState.model_validate(checkpoint.state)
+        selected_input_refs = checkpoint.metadata.selected_input_refs
+        if selected_input_refs is not None and registry_bundle_ref is not None:
+            if registry_bundle_ref.manifest_profile_sha256 is None:
+                raise ValueError("run_resume_owner_inputs_mismatch")
+            try:
+                registry_available = store.verify(registry_bundle_ref).ok
+            except (OSError, PolicyOSError, TypeError, ValueError):
+                registry_available = False
+            if not registry_available:
+                raise ValueError("run_resume_registry_cas_invalid")
+            if registry_bundle_ref != restored_state.inputs.get(INPUT_REGISTRY_BUNDLE_REF):
+                raise CheckpointError("checkpoint resume registry bundle ref mismatch")
 
         if workflow is not None and workflow_ref is not None:
             raise CheckpointError("checkpoint_resume_conflicting_workflow_inputs")
@@ -3508,6 +3856,11 @@ def resume_from_checkpoint(
             tenant_id=checkpoint.metadata.tenant_id,
             cell_id=checkpoint.metadata.cell_id,
             initial_cache_entry_refs=checkpoint.metadata.cache_entry_refs,
+            initial_selected_input_refs=(
+                checkpoint.metadata.selected_input_refs
+                if checkpoint.metadata.selected_input_refs is not None
+                else restored_state.inputs
+            ),
             initial_completed_nodes=(
                 [] if replaying_completed else checkpoint.metadata.completed_nodes
             ),

@@ -354,6 +354,45 @@ def _artifact_ids_of_kind(store: FileSystemCAS, kind: str) -> set[str]:
 
 class TestAsyncWorkflowExecutor:
     @pytest.mark.asyncio
+    async def test_async_executor_rejects_mapping_returned_by_retry_boundary(self, monkeypatch):
+        """Reject a shape-compatible mapping instead of coercing it into NodeOutcome."""
+        import polisyos.scientist.orchestration.engine.async_executor as async_executor_module
+
+        state = ExperimentState(run_id="async-untyped-node-outcome", params={"seed": 7})
+        node = _make_mock_node()
+        registry = MagicMock(spec=NodeRegistry)
+        registry.get.return_value = node
+        workflow = WorkflowSpec(
+            workflow_id="async_untyped_node_outcome",
+            nodes=[NodeInvocation(alias="producer", node_id="test.node@1.0.0")],
+        )
+        dispatches = []
+
+        async def return_mapping(_node, _ctx, node_state, **_kwargs):
+            returned_state = ExperimentState(
+                run_id=node_state.run_id, params={"seed": 7, "must_not_commit": True}
+            )
+            dispatches.append("called")
+            return {
+                "status": "ok",
+                "state": returned_state,
+                "events": [],
+                "artifacts": [],
+            }
+
+        monkeypatch.setattr(async_executor_module, "execute_with_retry_async", return_mapping)
+        result = await AsyncWorkflowExecutor(_make_ctx(), registry).execute(workflow, state)
+
+        [record] = result.report.nodes
+        assert dispatches == ["called"]
+        assert result.report.status == "fail"
+        assert record.status == "fail"
+        assert record.error is not None and record.error.code == "node.exception"
+        assert record.error.details["type"] == "TypeError"
+        assert result.state.params == {"seed": 7}
+        node.execute.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_simple_linear_dag(self):
         """A→B→C — same result as sync."""
         state = ExperimentState(run_id="async-test-001")

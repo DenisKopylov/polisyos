@@ -265,6 +265,45 @@ def _load_trace_events(store: FileSystemCAS, ctx: ExecutionContext) -> list[dict
     return [json.loads(line) for line in payload.splitlines() if line.strip()]
 
 
+def test_executor_rejects_mapping_returned_by_retry_boundary(tmp_path, monkeypatch) -> None:
+    """Reject a shape-compatible mapping instead of coercing it into NodeOutcome."""
+    import polisyos.scientist.orchestration.engine.executor as executor_module
+
+    run_id = "R_untyped_node_outcome"
+    store = FileSystemCAS(tmp_path)
+    ctx, registry = _build_context(store, run_id)
+    dispatches = []
+
+    def return_mapping(_node, _ctx, node_state, **_kwargs):
+        returned_state = ExperimentState(
+            run_id=node_state.run_id, params={"seed": 7, "must_not_commit": True}
+        )
+        dispatches.append("called")
+        return {
+            "status": "ok",
+            "state": returned_state,
+            "events": [],
+            "artifacts": [],
+        }
+
+    monkeypatch.setattr(executor_module, "execute_with_retry_sync", return_mapping)
+    workflow = WorkflowSpec(
+        workflow_id="untyped_node_outcome",
+        nodes=[NodeInvocation(alias="producer", node_id=_FAIL_SPEC.metadata.component_id)],
+    )
+    initial_state = ExperimentState(run_id=run_id, params={"seed": 7})
+
+    result = WorkflowExecutor(ctx, registry).execute(workflow, initial_state)
+
+    [record] = result.report.nodes
+    assert dispatches == ["called"]
+    assert result.report.status == "fail"
+    assert record.status == "fail"
+    assert record.error is not None and record.error.code == "node.exception"
+    assert record.error.details["type"] == "TypeError"
+    assert result.state.params == {"seed": 7}
+
+
 def test_executor_cache_hit_with_distinct_original_dag_aliases(tmp_path) -> None:
     CachedCounterNode.calls = 0
     store = FileSystemCAS(tmp_path)

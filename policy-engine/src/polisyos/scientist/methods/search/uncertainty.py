@@ -7393,7 +7393,18 @@ def _build_hte_assessment_candidate(
             or inference_basis.native_result_disposition != "legacy_hte_result_admitted"
             or getattr(inference_basis, "point_result_ref", None) is not None
             or hte_result.schema_version != "1.0"
-            or inference_basis.inference_profile_id != "econml_native_mean_over_selected_x@1.0"
+            or not (
+                (
+                    inference_basis.schema_version == "1.0"
+                    and inference_basis.inference_profile_id
+                    == "econml_native_mean_over_selected_x@1.0"
+                )
+                or (
+                    inference_basis.schema_version == "1.1"
+                    and inference_basis.inference_profile_id
+                    == "econml_native_mean_over_selected_x@1.1"
+                )
+            )
             or inference_basis.inference_route != "ate_inference.conf_int_mean"
             or hte_result.n_samples != outcome.n_selected_rows
             or len(hte_result.cate_values) != outcome.n_selected_rows

@@ -12,7 +12,10 @@ from polisyos.foundry.methods.catalog.causal.hte_v2 import (
     _NativeInferenceCaptureV1,
     _sha256,
 )
-from polisyos.ir.analytics.hte import _native_inference_profile_v1
+from polisyos.ir.analytics.hte import (
+    _NATIVE_ECONML_PLATFORM_PROFILES_V1,
+    _native_inference_profile_v1,
+)
 from polisyos.scientist.compute.hte_outcome_bridge import _validate_native_writer_identity
 
 _NATIVE_PROFILES = [
@@ -34,13 +37,26 @@ def _native_capture(
     method_abi: str,
     method_profile_id: str,
     digest: str,
+    distribution_identity: tuple[str, str, str, str, str],
 ) -> _NativeInferenceCaptureV1:
-    """Create one complete, validated capture using the producer schema."""
-    profile = _native_inference_profile_v1(method_fqn, method_abi, method_profile_id)
+    """Create one complete, validated capture using an exact platform profile."""
+    platform_tag, wheel_filename, wheel_sha256, payload_inventory_sha256, profile_sha256 = (
+        distribution_identity
+    )
+    profile = _native_inference_profile_v1(
+        method_fqn,
+        method_abi,
+        method_profile_id,
+        econml_source_profile_sha256=profile_sha256,
+        econml_platform_tag=platform_tag,
+        econml_wheel_filename=wheel_filename,
+        econml_wheel_sha256=wheel_sha256,
+        econml_payload_inventory_sha256=payload_inventory_sha256,
+    )
     stderr_values = (0.1,)
     return _NativeInferenceCaptureV1.model_validate(
         {
-            "inference_profile_id": "econml_native_mean_over_selected_x@1.0",
+            "inference_profile_id": "econml_native_mean_over_selected_x@1.1",
             "method_fqn": method_fqn,
             "method_abi": method_abi,
             "method_abi_digest": digest,
@@ -48,6 +64,10 @@ def _native_capture(
             "estimator_class": profile.estimator_class,
             "inference_class": profile.inference_class,
             "econml_version": profile.econml_version,
+            "econml_platform_tag": profile.econml_platform_tag,
+            "econml_wheel_filename": profile.econml_wheel_filename,
+            "econml_wheel_sha256": profile.econml_wheel_sha256,
+            "econml_payload_inventory_sha256": profile.econml_payload_inventory_sha256,
             "econml_source_profile_sha256": profile.econml_source_profile_sha256,
             "ate_inference_method": profile.ate_inference_method,
             "conf_int_mean_method": profile.conf_int_mean_method,
@@ -98,16 +118,24 @@ def _writer(disposition: str, native: _NativeInferenceCaptureV1) -> HTEWriterRea
 
 
 @pytest.mark.parametrize(("method_fqn", "method_abi", "profile_id"), _NATIVE_PROFILES)
+@pytest.mark.parametrize("distribution_identity", _NATIVE_ECONML_PLATFORM_PROFILES_V1)
 @pytest.mark.parametrize("disposition", ["interval", "rejected_point"])
 def test_native_capture_must_match_full_owner_identity_before_persistence(
     method_fqn: str,
     method_abi: str,
     profile_id: str,
+    distribution_identity: tuple[str, str, str, str, str],
     disposition: str,
 ) -> None:
-    """Both native outcomes and both profiles bind the nested digest as identity."""
+    """Both native outcomes bind method identity to the exact platform wheel profile."""
     owner_digest = "a" * 64
-    valid_capture = _native_capture(method_fqn, method_abi, profile_id, owner_digest)
+    valid_capture = _native_capture(
+        method_fqn,
+        method_abi,
+        profile_id,
+        owner_digest,
+        distribution_identity,
+    )
     valid_writer = _writer(disposition, valid_capture)
 
     _validate_native_writer_identity(
@@ -143,6 +171,7 @@ def test_native_capture_contract_rejects_malformed_abi_digest() -> None:
         "2.0.0",
         "econml.causal_forest_dml.native_mean@2.0",
         "a" * 64,
+        _NATIVE_ECONML_PLATFORM_PROFILES_V1[0],
     ).model_dump(mode="python")
     payload["method_abi_digest"] = "not-a-sha256"
     with pytest.raises(ValidationError) as exc_info:
@@ -162,3 +191,51 @@ def test_point_only_writer_without_native_inference_skips_identity_gate() -> Non
         method_abi_digest="a" * 64,
         method_profile_id="econml.dml.point_only@2.0",
     )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "econml_platform_tag",
+        "econml_wheel_filename",
+        "econml_wheel_sha256",
+        "econml_payload_inventory_sha256",
+        "econml_source_profile_sha256",
+    ],
+)
+def test_native_capture_rejects_swapped_platform_identity_component(field: str) -> None:
+    """A valid Mac digest cannot be mixed with Linux wheel identity fields."""
+    capture = _native_capture(
+        "causal.hte.causal_forest@2.0.0",
+        "2.0.0",
+        "econml.causal_forest_dml.native_mean@2.0",
+        "a" * 64,
+        _NATIVE_ECONML_PLATFORM_PROFILES_V1[1],
+    )
+    payload = capture.model_dump(mode="python")
+    linux_identity = _NATIVE_ECONML_PLATFORM_PROFILES_V1[0]
+    identity_field = {
+        "econml_platform_tag": 0,
+        "econml_wheel_filename": 1,
+        "econml_wheel_sha256": 2,
+        "econml_payload_inventory_sha256": 3,
+        "econml_source_profile_sha256": 4,
+    }[field]
+    payload[field] = linux_identity[identity_field]
+    with pytest.raises(ValidationError, match="native_inference_profile_identity_mismatch"):
+        _NativeInferenceCaptureV1.model_validate(payload, strict=True)
+
+
+def test_native_capture_rejects_missing_platform_identity() -> None:
+    """A source digest without the selected platform profile is not sufficient."""
+    capture = _native_capture(
+        "causal.hte.causal_forest@2.0.0",
+        "2.0.0",
+        "econml.causal_forest_dml.native_mean@2.0",
+        "a" * 64,
+        _NATIVE_ECONML_PLATFORM_PROFILES_V1[1],
+    )
+    payload = capture.model_dump(mode="python")
+    payload.pop("econml_platform_tag")
+    with pytest.raises(ValidationError):
+        _NativeInferenceCaptureV1.model_validate(payload, strict=True)

@@ -631,10 +631,9 @@ def test_dtr_temporal_path_uses_optimal_regime_against_baseline() -> None:
     assert dtr_result.value_estimate > 0.0
     assert trajectory.integral_effect > 0.0
     assert trajectory.effect_path[-1] > 0.0
-    assert trajectory.diagnostics["optimal_regime_rule"] in {
-        RegimeRule.ALWAYS_TREAT.value,
-        RegimeRule.THRESHOLD.value,
-    }
+    assert dtr_result.optimal_regime.rule is RegimeRule.LINEAR_BLIP
+    assert dtr_result.optimal_regime.decision_rule_profile == "linear_q_current_interactions.v1"
+    assert trajectory.diagnostics["optimal_regime_rule"] == RegimeRule.LINEAR_BLIP.value
 
 
 def test_dtr_temporal_path_accepts_neural_cde_backend() -> None:

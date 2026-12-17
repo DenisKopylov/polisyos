@@ -1446,6 +1446,10 @@ def persist_runtime_hte_outcome(
             estimator_class=native.estimator_class,
             inference_class=native.inference_class,
             econml_version=native.econml_version,
+            econml_platform_tag=native.econml_platform_tag,
+            econml_wheel_filename=native.econml_wheel_filename,
+            econml_wheel_sha256=native.econml_wheel_sha256,
+            econml_payload_inventory_sha256=native.econml_payload_inventory_sha256,
             econml_source_profile_sha256=native.econml_source_profile_sha256,
             ate_inference_method=native.ate_inference_method,
             conf_int_mean_method=native.conf_int_mean_method,
@@ -1569,6 +1573,10 @@ def persist_runtime_hte_outcome(
                         if task_binding_ir_ref is None
                         else task_binding_ir_ref.model_dump(mode="json")
                     ),
+                    "econml_platform_tag": native.econml_platform_tag,
+                    "econml_wheel_filename": native.econml_wheel_filename,
+                    "econml_wheel_sha256": native.econml_wheel_sha256,
+                    "econml_payload_inventory_sha256": native.econml_payload_inventory_sha256,
                     "econml_source_profile_sha256": native.econml_source_profile_sha256,
                     "ate_inference_method": native.ate_inference_method,
                     "conf_int_mean_method": native.conf_int_mean_method,
@@ -1614,7 +1622,7 @@ def persist_runtime_hte_outcome(
             artifact_ref_type=CoreArtifactRef,
             limits=limits,
             schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
-            schema_version=ATEInferenceBasisRef.ARTIFACT_SCHEMA_VERSION,
+            schema_version=basis.schema_version,
             validator=ATEInferenceBasis,
         )
         basis_ref = persisted_inference_basis_ref
@@ -1720,7 +1728,7 @@ def persist_runtime_hte_outcome(
                 artifact_ref_type=CoreArtifactRef,
                 limits=limits,
                 schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
-                schema_version=ATEInferenceBasisRef.ARTIFACT_SCHEMA_VERSION,
+                schema_version=basis.schema_version,
                 validator=ATEInferenceBasis,
             )
         outcome = HTEPointOutcome(

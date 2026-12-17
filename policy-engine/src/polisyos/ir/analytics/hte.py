@@ -270,12 +270,26 @@ _HTE_V2_METHOD_PROFILES: dict[str, str] = {
 
 
 @dataclass(frozen=True, slots=True)
+class _LegacyNativeInferenceProfileV1:
+    """Exact reader-only identity for a native v1.0 basis without platform fields."""
+
+    method_fqn: str
+    method_profile_id: str
+    estimator_class: str
+    inference_class: str
+
+
+@dataclass(frozen=True, slots=True)
 class _NativeInferenceProfileV1:
     """One admitted source-bound EconML estimator and mean-inference route."""
 
     method_fqn: str
     method_profile_id: str
     econml_version: str
+    econml_platform_tag: str
+    econml_wheel_filename: str
+    econml_wheel_sha256: str
+    econml_payload_inventory_sha256: str
     econml_source_profile_sha256: str
     estimator_class: str
     inference_class: str
@@ -285,37 +299,66 @@ class _NativeInferenceProfileV1:
     inference_route: str
 
 
-_NATIVE_INFERENCE_PROFILES_V1 = (
+_NATIVE_INFERENCE_METHOD_ROUTES_V1 = (
+    (
+        "causal.hte.causal_forest@2.0.0",
+        "econml.causal_forest_dml.native_mean@2.0",
+        "econml.dml.causal_forest.CausalForestDML",
+        "econml.dml.causal_forest._GenericSingleOutcomeModelFinalWithCovInference",
+    ),
+    (
+        "causal.hte.forest_dr@2.0.0",
+        "econml.forest_dr.native_mean@2.0",
+        "econml.dr._drlearner.ForestDRLearner",
+        "econml.inference._inference.GenericModelFinalInferenceDiscrete",
+    ),
+)
+_NATIVE_ECONML_PLATFORM_PROFILES_V1 = (
+    (
+        "cp314-manylinux2014_x86_64",
+        "econml-0.17.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+        "4c135f2f58b089acb2c44bc51432956dfcdf5a0d642ec6f364ef009dcb97ef51",
+        "f8095a472f5bebb6f6bab91ea67d9c2d24576738a40b78e49c4bb9854da71322",
+        "43f282cd6e0030c45f06bf5659be19dda9beae72e3f7663e44ee5483d9815f07",
+    ),
+    (
+        "cp314-macosx_11_0_arm64",
+        "econml-0.17.0-cp314-cp314-macosx_11_0_arm64.whl",
+        "8582c059b735867de0ee39359f8f7ac54d8451ffde3bf5ae9cfaf26b86d64894",
+        "af8be5d97168195a702e24e2346aab6b1de6219844b2fa5a3ff8f90abe5e7099",
+        "5472da54941febe4fa093ac4612750f1137cf0c8c62f7c5ede0f248995f5222c",
+    ),
+)
+_NATIVE_INFERENCE_PROFILES_V1 = tuple(
     _NativeInferenceProfileV1(
-        method_fqn="causal.hte.causal_forest@2.0.0",
-        method_profile_id="econml.causal_forest_dml.native_mean@2.0",
+        method_fqn=method_fqn,
+        method_profile_id=method_profile_id,
         econml_version="0.17.0",
-        econml_source_profile_sha256=(
-            "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56"
-        ),
-        estimator_class="econml.dml.causal_forest.CausalForestDML",
-        inference_class=(
-            "econml.dml.causal_forest._GenericSingleOutcomeModelFinalWithCovInference"
-        ),
+        econml_platform_tag=platform_tag,
+        econml_wheel_filename=wheel_filename,
+        econml_wheel_sha256=wheel_sha256,
+        econml_payload_inventory_sha256=payload_inventory_sha256,
+        econml_source_profile_sha256=source_profile_sha256,
+        estimator_class=estimator_class,
+        inference_class=inference_class,
         ate_inference_method="econml._cate_estimator.TreatmentExpansionMixin.ate_inference",
         conf_int_mean_method="econml.inference._inference.PopulationSummaryResults.conf_int_mean",
         native_result_class="econml.inference._inference.PopulationSummaryResults",
         inference_route="ate_inference.conf_int_mean",
-    ),
-    _NativeInferenceProfileV1(
-        method_fqn="causal.hte.forest_dr@2.0.0",
-        method_profile_id="econml.forest_dr.native_mean@2.0",
-        econml_version="0.17.0",
-        econml_source_profile_sha256=(
-            "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56"
-        ),
-        estimator_class="econml.dr._drlearner.ForestDRLearner",
-        inference_class="econml.inference._inference.GenericModelFinalInferenceDiscrete",
-        ate_inference_method="econml._cate_estimator.TreatmentExpansionMixin.ate_inference",
-        conf_int_mean_method="econml.inference._inference.PopulationSummaryResults.conf_int_mean",
-        native_result_class="econml.inference._inference.PopulationSummaryResults",
-        inference_route="ate_inference.conf_int_mean",
-    ),
+    )
+    for (
+        method_fqn,
+        method_profile_id,
+        estimator_class,
+        inference_class,
+    ) in _NATIVE_INFERENCE_METHOD_ROUTES_V1
+    for (
+        platform_tag,
+        wheel_filename,
+        wheel_sha256,
+        payload_inventory_sha256,
+        source_profile_sha256,
+    ) in _NATIVE_ECONML_PLATFORM_PROFILES_V1
 )
 
 
@@ -323,30 +366,45 @@ def _native_inference_profile_v1(
     method_fqn: str,
     method_abi: str,
     method_profile_id: str,
+    *,
+    econml_source_profile_sha256: str,
+    econml_platform_tag: str,
+    econml_wheel_filename: str,
+    econml_wheel_sha256: str,
+    econml_payload_inventory_sha256: str,
 ) -> _NativeInferenceProfileV1:
-    """Resolve the complete identity tuple for an admitted native mean route.
+    """Resolve one complete source, platform, wheel, and method identity.
 
-    This shared IR-owned mapping is used by the Foundry producer and by strict
-    persisted-basis validation. Installed-package byte verification remains a
-    producer responsibility; this function checks the identity carried across
-    the artifact boundary.
+    Producer captures and persisted consumers use the same static mapping.
+    A digest cannot select a profile while its platform, wheel, or full payload
+    inventory is absent or belongs to a different pinned wheel.
     """
     if method_abi != "2.0.0":
         raise ValueError("native_inference_profile_identity_mismatch")
     for profile in _NATIVE_INFERENCE_PROFILES_V1:
-        if profile.method_fqn == method_fqn and profile.method_profile_id == method_profile_id:
+        if (
+            profile.method_fqn == method_fqn
+            and profile.method_profile_id == method_profile_id
+            and profile.econml_source_profile_sha256 == econml_source_profile_sha256
+            and profile.econml_platform_tag == econml_platform_tag
+            and profile.econml_wheel_filename == econml_wheel_filename
+            and profile.econml_wheel_sha256 == econml_wheel_sha256
+            and profile.econml_payload_inventory_sha256 == econml_payload_inventory_sha256
+        ):
             return profile
     raise ValueError("native_inference_profile_identity_mismatch")
 
 
-def _native_inference_profile_for_method_profile_v1(
-    method_profile_id: str,
-) -> _NativeInferenceProfileV1:
-    """Resolve a unique native profile by its owner-selected method profile."""
-    for profile in _NATIVE_INFERENCE_PROFILES_V1:
-        if profile.method_profile_id == method_profile_id:
-            return profile
-    raise ValueError("native_inference_profile_identity_mismatch")
+def _native_inference_estimator_class_for_method_profile_v1(method_profile_id: str) -> str:
+    """Resolve the platform-independent estimator class for resource checks."""
+    classes = {
+        profile.estimator_class
+        for profile in _NATIVE_INFERENCE_PROFILES_V1
+        if profile.method_profile_id == method_profile_id
+    }
+    if len(classes) != 1:
+        raise ValueError("native_inference_profile_identity_mismatch")
+    return next(iter(classes))
 
 
 def _validate_native_inference_profile_identity_v1(
@@ -357,6 +415,10 @@ def _validate_native_inference_profile_identity_v1(
     econml_version: str,
     estimator_class: str,
     inference_class: str,
+    econml_platform_tag: str,
+    econml_wheel_filename: str,
+    econml_wheel_sha256: str,
+    econml_payload_inventory_sha256: str,
     econml_source_profile_sha256: str,
     ate_inference_method: str,
     conf_int_mean_method: str,
@@ -364,12 +426,25 @@ def _validate_native_inference_profile_identity_v1(
     inference_route: str,
 ) -> _NativeInferenceProfileV1:
     """Reject any artifact or producer capture that mixes profile identities."""
-    profile = _native_inference_profile_v1(method_fqn, method_abi, method_profile_id)
+    profile = _native_inference_profile_v1(
+        method_fqn,
+        method_abi,
+        method_profile_id,
+        econml_source_profile_sha256=econml_source_profile_sha256,
+        econml_platform_tag=econml_platform_tag,
+        econml_wheel_filename=econml_wheel_filename,
+        econml_wheel_sha256=econml_wheel_sha256,
+        econml_payload_inventory_sha256=econml_payload_inventory_sha256,
+    )
     observed = (
         econml_version,
+        econml_platform_tag,
+        econml_wheel_filename,
+        econml_wheel_sha256,
+        econml_payload_inventory_sha256,
+        econml_source_profile_sha256,
         estimator_class,
         inference_class,
-        econml_source_profile_sha256,
         ate_inference_method,
         conf_int_mean_method,
         native_result_class,
@@ -377,9 +452,13 @@ def _validate_native_inference_profile_identity_v1(
     )
     expected = (
         profile.econml_version,
+        profile.econml_platform_tag,
+        profile.econml_wheel_filename,
+        profile.econml_wheel_sha256,
+        profile.econml_payload_inventory_sha256,
+        profile.econml_source_profile_sha256,
         profile.estimator_class,
         profile.inference_class,
-        profile.econml_source_profile_sha256,
         profile.ate_inference_method,
         profile.conf_int_mean_method,
         profile.native_result_class,
@@ -388,6 +467,69 @@ def _validate_native_inference_profile_identity_v1(
     if observed != expected:
         raise ValueError("native_inference_profile_identity_mismatch")
     return profile
+
+
+def _validate_legacy_native_inference_profile_identity_v1(
+    *,
+    method_fqn: str,
+    method_abi: str,
+    method_profile_id: str,
+    econml_version: str,
+    econml_source_profile_sha256: str,
+    estimator_class: str,
+    inference_class: str,
+    ate_inference_method: str,
+    conf_int_mean_method: str,
+    native_result_class: str,
+    inference_route: str,
+) -> _LegacyNativeInferenceProfileV1:
+    """Read only the exact pre-platform Linux identity; it cannot claim v1.1."""
+    if method_abi != "2.0.0":
+        raise ValueError("native_inference_profile_identity_mismatch")
+    expected_routes = {
+        (
+            "causal.hte.causal_forest@2.0.0",
+            "econml.causal_forest_dml.native_mean@2.0",
+        ): (
+            "econml.dml.causal_forest.CausalForestDML",
+            "econml.dml.causal_forest._GenericSingleOutcomeModelFinalWithCovInference",
+        ),
+        (
+            "causal.hte.forest_dr@2.0.0",
+            "econml.forest_dr.native_mean@2.0",
+        ): (
+            "econml.dr._drlearner.ForestDRLearner",
+            "econml.inference._inference.GenericModelFinalInferenceDiscrete",
+        ),
+    }
+    expected_route = expected_routes.get((method_fqn, method_profile_id))
+    observed = (
+        econml_version,
+        econml_source_profile_sha256,
+        estimator_class,
+        inference_class,
+        ate_inference_method,
+        conf_int_mean_method,
+        native_result_class,
+        inference_route,
+    )
+    expected = (
+        "0.17.0",
+        "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56",
+        *(expected_route or (None, None)),
+        "econml._cate_estimator.TreatmentExpansionMixin.ate_inference",
+        "econml.inference._inference.PopulationSummaryResults.conf_int_mean",
+        "econml.inference._inference.PopulationSummaryResults",
+        "ate_inference.conf_int_mean",
+    )
+    if expected_route is None or observed != expected:
+        raise ValueError("native_inference_profile_identity_mismatch")
+    return _LegacyNativeInferenceProfileV1(
+        method_fqn=method_fqn,
+        method_profile_id=method_profile_id,
+        estimator_class=estimator_class,
+        inference_class=inference_class,
+    )
 
 
 def _validate_hte_v2_method_profile(
@@ -727,14 +869,12 @@ def _require_numeric_hte_resource_evidence(
     if evidence.owner_policy_method_profile_id in {
         profile.method_profile_id for profile in _NATIVE_INFERENCE_PROFILES_V1
     }:
-        profile = _native_inference_profile_v1(
-            evidence.owner_policy_method_fqn,
-            "2.0.0",
-            evidence.owner_policy_method_profile_id,
+        estimator_class = _native_inference_estimator_class_for_method_profile_v1(
+            evidence.owner_policy_method_profile_id
         )
         if (
-            evidence.estimator_before_class_fqn != profile.estimator_class
-            or evidence.estimator_after_class_fqn != profile.estimator_class
+            evidence.estimator_before_class_fqn != estimator_class
+            or evidence.estimator_after_class_fqn != estimator_class
         ):
             raise ValueError("native_hte_resource_estimator_profile_mismatch")
 
@@ -805,8 +945,11 @@ class ATEInferenceBasis(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1.0"] = "1.0"
-    inference_profile_id: Literal["econml_native_mean_over_selected_x@1.0"]
+    schema_version: Literal["1.0", "1.1"] = "1.1"
+    inference_profile_id: Literal[
+        "econml_native_mean_over_selected_x@1.0",
+        "econml_native_mean_over_selected_x@1.1",
+    ]
     method_fqn: Literal[
         "causal.hte.causal_forest@2.0.0",
         "causal.hte.forest_dr@2.0.0",
@@ -820,6 +963,11 @@ class ATEInferenceBasis(BaseModel):
     estimator_class: str = Field(min_length=1)
     inference_class: str = Field(min_length=1)
     econml_version: str = Field(min_length=1)
+    econml_platform_tag: str | None = Field(default=None, min_length=1)
+    econml_wheel_filename: str | None = Field(default=None, min_length=1)
+    econml_wheel_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    econml_record_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    econml_payload_inventory_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     econml_source_profile_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     ate_inference_method: Literal["econml._cate_estimator.TreatmentExpansionMixin.ate_inference"]
     conf_int_mean_method: Literal[
@@ -913,19 +1061,58 @@ class ATEInferenceBasis(BaseModel):
     @model_validator(mode="after")
     def _validate_basis(self) -> ATEInferenceBasis:
         _validate_hte_v2_method_profile(self.method_fqn, self.method_abi, self.method_profile_id)
-        native_profile = _validate_native_inference_profile_identity_v1(
-            method_fqn=self.method_fqn,
-            method_abi=self.method_abi,
-            method_profile_id=self.method_profile_id,
-            econml_version=self.econml_version,
-            estimator_class=self.estimator_class,
-            inference_class=self.inference_class,
-            econml_source_profile_sha256=self.econml_source_profile_sha256,
-            ate_inference_method=self.ate_inference_method,
-            conf_int_mean_method=self.conf_int_mean_method,
-            native_result_class=self.native_result_class,
-            inference_route=self.inference_route,
-        )
+        if self.schema_version == "1.0":
+            if self.inference_profile_id != "econml_native_mean_over_selected_x@1.0" or any(
+                value is not None
+                for value in (
+                    self.econml_platform_tag,
+                    self.econml_wheel_filename,
+                    self.econml_wheel_sha256,
+                    self.econml_record_sha256,
+                    self.econml_payload_inventory_sha256,
+                )
+            ):
+                raise ValueError("legacy_native_inference_profile_identity_mismatch")
+            native_profile = _validate_legacy_native_inference_profile_identity_v1(
+                method_fqn=self.method_fqn,
+                method_abi=self.method_abi,
+                method_profile_id=self.method_profile_id,
+                econml_version=self.econml_version,
+                econml_source_profile_sha256=self.econml_source_profile_sha256,
+                estimator_class=self.estimator_class,
+                inference_class=self.inference_class,
+                ate_inference_method=self.ate_inference_method,
+                conf_int_mean_method=self.conf_int_mean_method,
+                native_result_class=self.native_result_class,
+                inference_route=self.inference_route,
+            )
+        else:
+            if (
+                self.inference_profile_id != "econml_native_mean_over_selected_x@1.1"
+                or self.econml_platform_tag is None
+                or self.econml_wheel_filename is None
+                or self.econml_wheel_sha256 is None
+                or self.econml_record_sha256 is not None
+                or self.econml_payload_inventory_sha256 is None
+            ):
+                raise ValueError("native_inference_profile_identity_mismatch")
+            native_profile = _validate_native_inference_profile_identity_v1(
+                method_fqn=self.method_fqn,
+                method_abi=self.method_abi,
+                method_profile_id=self.method_profile_id,
+                econml_version=self.econml_version,
+                econml_platform_tag=self.econml_platform_tag,
+                econml_wheel_filename=self.econml_wheel_filename,
+                econml_wheel_sha256=self.econml_wheel_sha256,
+                econml_payload_inventory_sha256=self.econml_payload_inventory_sha256,
+                estimator_class=self.estimator_class,
+                inference_class=self.inference_class,
+                econml_source_profile_sha256=self.econml_source_profile_sha256,
+                ate_inference_method=self.ate_inference_method,
+                conf_int_mean_method=self.conf_int_mean_method,
+                native_result_class=self.native_result_class,
+                inference_route=self.inference_route,
+            )
         resolved_params_bytes = json.dumps(
             {"params": self.resolved_params, "seed": self.seed},
             ensure_ascii=False,
@@ -1689,26 +1876,31 @@ def _declare_hte_json_owner(
     family: str,
     kind: str,
     schema_name: str,
+    schema_versions: tuple[str, ...] = ("1.0",),
 ) -> object:
-    """Register one exact HTE DTO/schema tuple with JSON-mode model semantics."""
+    """Register exact HTE DTO/schema tuples with versioned JSON semantics."""
+    if not schema_versions or len(set(schema_versions)) != len(schema_versions):
+        raise ValueError("HTE owner schema versions must be a non-empty unique tuple")
     contract_id = f"ir.analytics.{kind}.owner.v1"
     wire_policy_ref = f"ir.analytics.{family}.wire-law"
-    representations = (
+    current_version = schema_versions[-1]
+    representations = tuple(
         _OwnedJSONRepresentation(
             schema_name=schema_name,
-            schema_version="1.0",
-            payload_version="1.0",
+            schema_version=version,
+            payload_version=version,
             wire_policy_ref=wire_policy_ref,
             wire_policy_revision="1",
             profile_ref=None,
             compatibility=_CompatibilityMode.NONE,
             notes=("Exact owner-bound analytics tuple; unknown history remains opaque.",),
             readable=True,
-            writable=True,
-            current=True,
-            default_write=True,
+            writable=version == current_version,
+            current=version == current_version,
+            default_write=version == current_version,
             readable_from=(),
-        ),
+        )
+        for version in schema_versions
     )
     owner: object | None = None
 
@@ -1775,6 +1967,7 @@ _ATE_INFERENCE_BASIS_OWNER = _declare_hte_json_owner(
     family="ate_inference_basis",
     kind="ir.ate_inference_basis",
     schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
+    schema_versions=("1.0", "1.1"),
 )
 _HTE_POINT_RESULT_OWNER = _declare_hte_json_owner(
     HTEPointResult,
@@ -1801,9 +1994,9 @@ def _assert_hte_artifact_manifest(
     ref: _ProfiledArtifactRef,
     *,
     schema_name: str,
-    schema_version: str,
-) -> None:
-    """Retain HTE's prior selected-manifest identity check before owner intake."""
+    schema_version: str | tuple[str, ...],
+) -> str:
+    """Retain selected schema identity before owner intake."""
     manifest = store.get_manifest(ref.artifact_id)
     dump = getattr(manifest, "model_dump", None)
     if callable(dump):
@@ -1822,10 +2015,15 @@ def _assert_hte_artifact_manifest(
         or payload.get("media_type") != ref.media_type
         or not isinstance(schema, Mapping)
         or schema.get("name") != schema_name
-        or str(schema.get("version")) != schema_version
+        or (
+            str(schema.get("version")) not in schema_version
+            if isinstance(schema_version, tuple)
+            else str(schema.get("version")) != schema_version
+        )
         or ref.manifest_profile_sha256 is None
     ):
         raise ValueError("hte_selected_manifest_identity_mismatch")
+    return str(schema["version"])
 
 
 def persist_hte_outcome(
@@ -1888,7 +2086,7 @@ def persist_ate_inference_basis(
         basis.model_dump(mode="json"),
         owner=_ATE_INFERENCE_BASIS_OWNER,
         schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
-        schema_version=ATEInferenceBasisRef.ARTIFACT_SCHEMA_VERSION,
+        schema_version=basis.schema_version,
         inputs=inputs,
         canon_spec=CanonSpec(forbid_floats=False),
     )
@@ -1901,13 +2099,16 @@ def load_ate_inference_basis(
 ) -> ATEInferenceBasis:
     """Load one profile-bound inference basis through its typed owner."""
     normalized = ATEInferenceBasisRef.model_validate(ref)
-    _assert_hte_artifact_manifest(
+    schema_version = _assert_hte_artifact_manifest(
         store,
         normalized,
         schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
-        schema_version=ATEInferenceBasisRef.ARTIFACT_SCHEMA_VERSION,
+        schema_version=("1.0", "1.1"),
     )
-    return _get_hte_owned_json_artifact(store, normalized, owner=_ATE_INFERENCE_BASIS_OWNER)
+    basis = _get_hte_owned_json_artifact(store, normalized, owner=_ATE_INFERENCE_BASIS_OWNER)
+    if basis.schema_version != schema_version:
+        raise ValueError("ate_inference_basis_payload_schema_mismatch")
+    return basis
 
 
 def persist_hte_point_result(

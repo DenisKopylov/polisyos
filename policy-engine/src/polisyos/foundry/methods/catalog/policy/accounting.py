@@ -28,7 +28,7 @@ from polisyos.foundry.methods.types.units import Units
 @foundry_method(
     namespace="policy.accounting",
     version="1.0.0",
-    tags={"policy", "accounting", "simulation", "period-flow"},
+    tags={"policy", "accounting", "simulation", "period-flow", "time-series"},
 )
 class PeriodFlowToStock:
     """Emit one period-total flow as an additive model-declared stock patch.

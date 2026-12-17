@@ -11,13 +11,14 @@ import base64
 import csv
 import hashlib
 import inspect
+import io
 import json
 import math
 import re
 import sys
+import sysconfig
 from collections.abc import Callable, Mapping
 from importlib.metadata import PackageNotFoundError, distribution, version
-from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol, TypeGuard, runtime_checkable
 
 import numpy as np
@@ -28,6 +29,7 @@ from polisyos.core.contracts.owned_attempt_anchor import (
     OwnedHTERequestContextV1,
 )
 from polisyos.core.observability import DeterminismTier
+from polisyos.foundry.methods.artifacts import _path_io
 from polisyos.foundry.methods.base import (
     ComplexityClass,
     ComputeBackend,
@@ -45,23 +47,30 @@ from polisyos.foundry.methods.catalog.causal._econml_adapter import (
     build_hte_data,
 )
 from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
+from polisyos.foundry.methods.causal._source_identity import (
+    SourceIdentityError,
+    canonical_source_path,
+    canonical_source_root,
+    read_loaded_callable_source,
+    read_source_file,
+    source_identity_helper_sha256,
+)
 from polisyos.ir.analytics import CausalMethod
 from polisyos.ir.analytics.hte import (
     HTEInputSourceRef,
     HTEPhysicalSourceMaterializationBindingRef,
     OwnedAttemptAnchorRef,
     SearchUncertaintyTaskBindingRef,
-    _native_inference_profile_for_method_profile_v1,
+    _native_inference_estimator_class_for_method_profile_v1,
     _native_inference_profile_v1,
     _validate_native_inference_profile_identity_v1,
 )
 
 _INPUT_PROFILE_ID = "all_source_rows_in_input_order@1.0"
-_INTERVAL_PROFILE_ID = "econml_native_mean_over_selected_x@1.0"
+_INTERVAL_PROFILE_ID = "econml_native_mean_over_selected_x@1.1"
 _CF_INFERENCE_CLASS = "_GenericSingleOutcomeModelFinalWithCovInference"
 _FOREST_DR_INFERENCE_CLASS = "GenericModelFinalInferenceDiscrete"
 _ECONML_METADATA_SHA256 = "fbc529a8ebe9a8daa40b4d3ab294586cde4c542bd3a69bc2020e5888b296a490"
-_ECONML_RECORD_SHA256 = "6bd84a244d1c35438f058496edb854ab9352249ae5c05105a398b7ca22bd2097"
 _ECONML_SOURCE_FILES_SHA256 = {
     "econml/inference/_inference.py": "71ecad2fbccc75c7d1ace0ba15f2e3ab956c0dee70ccdb93426f76cc8061ead9",
     "econml/_cate_estimator.py": "ccaa73084ece98d28931cfce984e745bf66f31c541c8a15d51172e0ae4900add",
@@ -70,7 +79,25 @@ _ECONML_SOURCE_FILES_SHA256 = {
     "econml/dml/dml.py": "2e2dcf9dc74be09130f3951ae4cf9398ec21fd443dc028af1b9b86c2ef3526a1",
     "econml/metalearners/_metalearners.py": "78708e5766eea5d7505616430e4ddca732b59b45be21206d8e2741f9a4f29908",
 }
-_ECONML_SOURCE_PROFILE_SHA256 = "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56"
+_ECONML_PLATFORM_PROFILE_PINS: dict[str, dict[str, str]] = {
+    "cp314-manylinux2014_x86_64": {
+        "platform_tag": "cp314-manylinux2014_x86_64",
+        "wheel_filename": (
+            "econml-0.17.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64."
+            "manylinux_2_28_x86_64.whl"
+        ),
+        "wheel_sha256": "4c135f2f58b089acb2c44bc51432956dfcdf5a0d642ec6f364ef009dcb97ef51",
+        "payload_inventory_sha256": "f8095a472f5bebb6f6bab91ea67d9c2d24576738a40b78e49c4bb9854da71322",
+        "source_profile_sha256": "43f282cd6e0030c45f06bf5659be19dda9beae72e3f7663e44ee5483d9815f07",
+    },
+    "cp314-macosx_11_0_arm64": {
+        "platform_tag": "cp314-macosx_11_0_arm64",
+        "wheel_filename": "econml-0.17.0-cp314-cp314-macosx_11_0_arm64.whl",
+        "wheel_sha256": "8582c059b735867de0ee39359f8f7ac54d8451ffde3bf5ae9cfaf26b86d64894",
+        "payload_inventory_sha256": "af8be5d97168195a702e24e2346aab6b1de6219844b2fa5a3ff8f90abe5e7099",
+        "source_profile_sha256": "5472da54941febe4fa093ac4612750f1137cf0c8c62f7c5ede0f248995f5222c",
+    },
+}
 _ECONML_NATIVE_RESULT_CLASS = "econml.inference._inference.PopulationSummaryResults"
 _CONF_INT_MEAN_METHOD = "econml.inference._inference.PopulationSummaryResults.conf_int_mean"
 _CONDITIONAL_ASSUMPTIONS = (
@@ -882,14 +909,16 @@ def _validate_numeric_resource_receipt(
         "econml.causal_forest_dml.native_mean@2.0",
         "econml.forest_dr.native_mean@2.0",
     }:
-        native_profile = _native_inference_profile_for_method_profile_v1(method_profile_id)
+        native_estimator_class = _native_inference_estimator_class_for_method_profile_v1(
+            method_profile_id
+        )
         if (
             receipt.estimator_before_class_fqn is None
             or receipt.estimator_after_class_fqn is None
             or receipt.estimator_before_n_jobs != 1
             or receipt.estimator_after_n_jobs != 1
-            or receipt.estimator_before_class_fqn != native_profile.estimator_class
-            or receipt.estimator_after_class_fqn != native_profile.estimator_class
+            or receipt.estimator_before_class_fqn != native_estimator_class
+            or receipt.estimator_after_class_fqn != native_estimator_class
             or receipt.estimator_before_params_sha256 != receipt.estimator_after_params_sha256
         ):
             raise ValueError("native_hte_candidate_requires_recomputed_estimator_config")
@@ -919,7 +948,7 @@ class _NativeInferenceCaptureV1(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    inference_profile_id: Literal["econml_native_mean_over_selected_x@1.0"]
+    inference_profile_id: Literal["econml_native_mean_over_selected_x@1.1"]
     method_fqn: str = Field(min_length=1)
     method_abi: str = Field(min_length=1)
     method_abi_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -930,9 +959,11 @@ class _NativeInferenceCaptureV1(BaseModel):
     estimator_class: str = Field(min_length=1)
     inference_class: str = Field(min_length=1)
     econml_version: Literal["0.17.0"]
-    econml_source_profile_sha256: Literal[
-        "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56"
-    ]
+    econml_platform_tag: str = Field(min_length=1)
+    econml_wheel_filename: str = Field(min_length=1)
+    econml_wheel_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    econml_payload_inventory_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    econml_source_profile_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     ate_inference_method: Literal["econml._cate_estimator.TreatmentExpansionMixin.ate_inference"]
     conf_int_mean_method: Literal[
         "econml.inference._inference.PopulationSummaryResults.conf_int_mean"
@@ -984,6 +1015,10 @@ class _NativeInferenceCaptureV1(BaseModel):
             econml_version=self.econml_version,
             estimator_class=self.estimator_class,
             inference_class=self.inference_class,
+            econml_platform_tag=self.econml_platform_tag,
+            econml_wheel_filename=self.econml_wheel_filename,
+            econml_wheel_sha256=self.econml_wheel_sha256,
+            econml_payload_inventory_sha256=self.econml_payload_inventory_sha256,
             econml_source_profile_sha256=self.econml_source_profile_sha256,
             ate_inference_method=self.ate_inference_method,
             conf_int_mean_method=self.conf_int_mean_method,
@@ -1049,6 +1084,11 @@ def _validate_native_capture_resource_identity(
         capture.method_fqn,
         capture.method_abi,
         capture.method_profile_id,
+        econml_source_profile_sha256=capture.econml_source_profile_sha256,
+        econml_platform_tag=capture.econml_platform_tag,
+        econml_wheel_filename=capture.econml_wheel_filename,
+        econml_wheel_sha256=capture.econml_wheel_sha256,
+        econml_payload_inventory_sha256=capture.econml_payload_inventory_sha256,
     )
     if (
         receipt.method_profile_id != profile.method_profile_id
@@ -2034,69 +2074,207 @@ def _method_result(
     )
 
 
-def _econml_source_profile_digest(distribution_root: Path) -> str | None:
-    """Recompute the installed EconML 0.17 source identity from pinned bytes.
+def _active_econml_platform_tag() -> str | None:
+    """Return a platform tag only for a wheel explicitly pinned in uv.lock."""
+    if sys.implementation.name != "cpython" or sys.implementation.cache_tag != "cpython-314":
+        return None
+    runtime_platform = sysconfig.get_platform()
+    if sys.platform == "linux" and runtime_platform == "linux-x86_64":
+        return "cp314-manylinux2014_x86_64"
+    if sys.platform == "darwin":
+        match = re.fullmatch(r"macosx-(\d+)\.(\d+)-arm64", runtime_platform)
+        if match is not None and tuple(map(int, match.groups())) >= (11, 0):
+            return "cp314-macosx_11_0_arm64"
+    return None
 
-    The digest includes the exact distribution METADATA and RECORD bytes plus
-    every source module used by the supported estimator, inference, and
-    extraction path. RECORD entries are independently checked for digest and
-    size; matching only a version string or class name never qualifies.
+
+def _active_econml_distribution_profile() -> Mapping[str, str] | None:
+    """Select only the exact platform wheel profile admitted by the lock."""
+    platform_tag = _active_econml_platform_tag()
+    if platform_tag is None:
+        return None
+    return _ECONML_PLATFORM_PROFILE_PINS.get(platform_tag)
+
+
+def _econml_payload_inventory_digest(
+    distribution_root: object,
+    record_bytes: bytes,
+) -> str | None:
+    """Verify every wheel payload file and return its canonical installed inventory.
+
+    The canonical inventory ignores only RECORD row order and line endings plus
+    RECORD's self-hash row. Any added, removed, symlinked, or modified payload
+    path fails closed. Installer-added payload rows are not admitted.
     """
-    metadata_path = distribution_root / "econml-0.17.0.dist-info" / "METADATA"
-    record_path = distribution_root / "econml-0.17.0.dist-info" / "RECORD"
     try:
-        metadata_bytes = metadata_path.read_bytes()
-        record_bytes = record_path.read_bytes()
-    except OSError:
+        root = canonical_source_root(distribution_root)
+        record_path = "econml-0.17.0.dist-info/RECORD"
+        text = record_bytes.decode("utf-8")
+        parsed_rows = list(csv.reader(io.StringIO(text, newline="")))
+    except (OSError, SourceIdentityError, UnicodeDecodeError, csv.Error, TypeError, ValueError):
         return None
-    metadata_sha256 = hashlib.sha256(metadata_bytes).hexdigest()
-    record_sha256 = hashlib.sha256(record_bytes).hexdigest()
-    if metadata_sha256 != _ECONML_METADATA_SHA256 or record_sha256 != _ECONML_RECORD_SHA256:
+    if not parsed_rows:
         return None
-    try:
-        rows = {row[0]: row for row in csv.reader(record_bytes.decode("utf-8").splitlines())}
-    except (UnicodeDecodeError, csv.Error, IndexError):
-        return None
-    for relative_path, expected_sha256 in _ECONML_SOURCE_FILES_SHA256.items():
-        source_path = distribution_root / relative_path
+
+    payload_entries: list[dict[str, object]] = []
+    expected_files: set[str] = set()
+    seen_paths: set[str] = set()
+    self_record_seen = False
+    for row in parsed_rows:
+        if len(row) != 3:
+            return None
+        relative_path, encoded_digest, size_text = row
+        if (
+            not relative_path
+            or relative_path in seen_paths
+            or relative_path.startswith("/")
+            or "\\" in relative_path
+            or any(ord(character) < 32 for character in relative_path)
+            or not relative_path.startswith(("econml/", "econml-0.17.0.dist-info/"))
+        ):
+            return None
+        seen_paths.add(relative_path)
         try:
-            source_bytes = source_path.read_bytes()
-        except OSError:
+            canonical_path = canonical_source_path(root, relative_path)
+            payload_bytes = _path_io.read_path_bytes(canonical_path)
+        except (OSError, SourceIdentityError, TypeError, ValueError):
             return None
-        actual_sha256 = hashlib.sha256(source_bytes).hexdigest()
-        if actual_sha256 != expected_sha256:
+        expected_files.add(relative_path)
+        if relative_path == record_path:
+            if self_record_seen or encoded_digest or size_text or payload_bytes != record_bytes:
+                return None
+            self_record_seen = True
+            payload_entries.append({"path": relative_path, "sha256": None, "size": None})
+            continue
+        if not encoded_digest.startswith("sha256="):
             return None
-        entry = rows.get(relative_path)
-        if entry is None or len(entry) != 3:
+        encoded_value = encoded_digest.removeprefix("sha256=")
+        if not encoded_value or not size_text.isascii() or not size_text.isdecimal():
             return None
         try:
-            recorded_digest = base64.urlsafe_b64decode(
-                entry[1].removeprefix("sha256=") + "==="
-            ).hex()
-            recorded_size = int(entry[2])
+            padded_digest = encoded_value + "=" * (-len(encoded_value) % 4)
+            expected_digest_bytes = base64.b64decode(
+                padded_digest,
+                altchars=b"-_",
+                validate=True,
+            )
+            expected_digest = expected_digest_bytes.hex()
+            expected_size = int(size_text)
         except (ValueError, TypeError):
             return None
-        if recorded_digest != actual_sha256 or recorded_size != len(source_bytes):
+        if (
+            len(expected_digest_bytes) != hashlib.sha256().digest_size
+            or expected_size < 0
+            or hashlib.sha256(payload_bytes).hexdigest() != expected_digest
+            or len(payload_bytes) != expected_size
+        ):
             return None
+        payload_entries.append(
+            {
+                "path": relative_path,
+                "sha256": expected_digest,
+                "size": expected_size,
+            }
+        )
+    if not self_record_seen:
+        return None
+
+    observed_files: set[str] = set()
+    observed_directories: set[str] = set()
+    for root_relative in ("econml", "econml-0.17.0.dist-info"):
+        base = _path_io.path_join(root, root_relative)
+        if _path_io.path_is_symlink(base) or not _path_io.path_is_dir(base):
+            return None
+        observed_directories.add(root_relative)
+        try:
+            descendants = _path_io.path_rglob(base, "*")
+            for candidate in descendants:
+                if _path_io.path_is_symlink(candidate):
+                    return None
+                relative_path = _path_io.path_relative_to(candidate, root)
+                if _path_io.path_is_dir(candidate):
+                    observed_directories.add(relative_path)
+                elif _path_io.path_is_file(candidate):
+                    observed_files.add(relative_path)
+                else:
+                    return None
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+    if observed_files != expected_files:
+        return None
+
+    inventory = {
+        "files": sorted(payload_entries, key=lambda entry: str(entry["path"])),
+        "directories": sorted(observed_directories),
+    }
+    return _sha256(inventory)
+
+
+def _econml_source_profile_digest(distribution_root: object) -> str | None:
+    """Recompute the pinned wheel identity from its full installed payload.
+
+    The lock-pinned platform wheel and all RECORD-listed bytes are verified.
+    Unsupported platforms and mixed identities fail closed.
+    """
+    platform_profile = _active_econml_distribution_profile()
+    if platform_profile is None:
+        return None
+    metadata_relative_path = "econml-0.17.0.dist-info/METADATA"
+    record_relative_path = "econml-0.17.0.dist-info/RECORD"
+    try:
+        metadata_bytes = read_source_file(
+            canonical_source_path(distribution_root, metadata_relative_path)
+        )
+        record_bytes = read_source_file(
+            canonical_source_path(distribution_root, record_relative_path)
+        )
+        payload_inventory_sha256 = _econml_payload_inventory_digest(
+            distribution_root,
+            record_bytes,
+        )
+    except (OSError, SourceIdentityError, TypeError, ValueError):
+        return None
+    metadata_sha256 = hashlib.sha256(metadata_bytes).hexdigest()
+    if (
+        metadata_sha256 != _ECONML_METADATA_SHA256
+        or payload_inventory_sha256 is None
+        or payload_inventory_sha256 != platform_profile["payload_inventory_sha256"]
+    ):
+        return None
+    for relative_path, expected_sha256 in _ECONML_SOURCE_FILES_SHA256.items():
+        try:
+            source_bytes = read_source_file(canonical_source_path(distribution_root, relative_path))
+        except (OSError, SourceIdentityError, TypeError, ValueError):
+            return None
+        if hashlib.sha256(source_bytes).hexdigest() != expected_sha256:
+            return None
+    try:
+        helper_source_sha256 = source_identity_helper_sha256()
+    except SourceIdentityError:
+        return None
     identity = {
         "distribution": "econml",
         "version": "0.17.0",
         "metadata_sha256": metadata_sha256,
-        "record_sha256": record_sha256,
+        "payload_inventory_sha256": payload_inventory_sha256,
         "source_files": _ECONML_SOURCE_FILES_SHA256,
+        "source_identity_helper_sha256": helper_source_sha256,
+        "platform_tag": platform_profile["platform_tag"],
+        "wheel_filename": platform_profile["wheel_filename"],
+        "wheel_sha256": platform_profile["wheel_sha256"],
     }
     digest = _sha256(identity)
-    return digest if digest == _ECONML_SOURCE_PROFILE_SHA256 else None
+    return digest if digest == platform_profile["source_profile_sha256"] else None
 
 
-def _installed_econml_distribution_root() -> Path | None:
+def _installed_econml_distribution_root() -> str | None:
     """Return the active EconML root only when its pinned source bytes match."""
     try:
         installed = distribution("econml")
         if installed.version != "0.17.0":
             return None
-        root = Path(str(installed.locate_file(""))).resolve()
-    except (PackageNotFoundError, OSError, TypeError):
+        root = canonical_source_root(installed.locate_file(""))
+    except (PackageNotFoundError, OSError, SourceIdentityError, TypeError, ValueError):
         return None
     return root if _econml_source_profile_digest(root) is not None else None
 
@@ -2107,23 +2285,14 @@ def _installed_econml_source_profile_digest() -> str | None:
     return None if root is None else _econml_source_profile_digest(root)
 
 
-def _source_module_matches(value: Any, root: Path, relative_path: str) -> bool:
-    """Require the loaded class/function module to be the exact pinned file."""
-    module = sys.modules.get(getattr(value, "__module__", ""))
-    module_path = getattr(module, "__file__", None)
-    if not isinstance(module_path, str):
-        return False
+def _source_module_matches(value: Any, root: str, relative_path: str) -> bool:
+    """Require the loaded callable's module/code to match the exact pinned source."""
     try:
-        expected = (root / relative_path).resolve()
-        loaded = Path(module_path).resolve()
-        if loaded != expected:
-            return False
-        code = getattr(value, "__code__", None)
-        if code is not None and Path(code.co_filename).resolve() != expected:
-            return False
-    except (OSError, RuntimeError, TypeError):
+        identity = read_loaded_callable_source(value)
+        expected = canonical_source_path(root, relative_path)
+    except (OSError, RuntimeError, SourceIdentityError, TypeError, ValueError):
         return False
-    return True
+    return identity.canonical_path == expected
 
 
 def _native_extraction_entry(
@@ -2132,7 +2301,8 @@ def _native_extraction_entry(
     inference_result: Any | None,
     *,
     profile_kind: _HTENativeIntervalProfileKind,
-    distribution_root: Path,
+    distribution_root: str,
+    distribution_profile: Mapping[str, str],
 ) -> tuple[str, str, str] | None:
     """Require exact installed classes and methods for one native extraction route."""
     selected_method_fqn, selected_profile_id = (
@@ -2150,6 +2320,11 @@ def _native_extraction_entry(
         selected_method_fqn,
         "2.0.0",
         selected_profile_id,
+        econml_source_profile_sha256=distribution_profile["source_profile_sha256"],
+        econml_platform_tag=distribution_profile["platform_tag"],
+        econml_wheel_filename=distribution_profile["wheel_filename"],
+        econml_wheel_sha256=distribution_profile["wheel_sha256"],
+        econml_payload_inventory_sha256=distribution_profile["payload_inventory_sha256"],
     )
     try:
         from econml.dml.causal_forest import (
@@ -2247,24 +2422,22 @@ def _native_interval_candidate(
     if facts.request_alpha_status != "declared" or facts.requested_alpha is None:
         return None, "request_alpha_not_established"
     try:
-        selected_profile = _native_inference_profile_v1(
-            method_fqn,
-            method_abi,
-            facts.method_profile_id,
+        expected_estimator_class = _native_inference_estimator_class_for_method_profile_v1(
+            facts.method_profile_id
         )
     except ValueError:
         return None, "method_profile_not_qualified"
     actual_estimator_class = f"{type(model).__module__}.{type(model).__qualname__}"
-    if actual_estimator_class != selected_profile.estimator_class:
+    if actual_estimator_class != expected_estimator_class:
         return None, "method_profile_not_qualified"
     if profile_kind == "causal_forest":
         if (
-            selected_profile.method_profile_id != "econml.causal_forest_dml.native_mean@2.0"
+            facts.method_profile_id != "econml.causal_forest_dml.native_mean@2.0"
             or not _causal_forest_profile_matches(estimator_params)
         ):
             return None, "method_profile_not_qualified"
     elif (
-        selected_profile.method_profile_id != "econml.forest_dr.native_mean@2.0"
+        facts.method_profile_id != "econml.forest_dr.native_mean@2.0"
         or not _forest_dr_profile_matches(estimator_params)
     ):
         return None, "method_profile_not_qualified"
@@ -2291,7 +2464,26 @@ def _native_interval_candidate(
     except PackageNotFoundError:
         return None, "method_profile_not_qualified"
     source_profile_digest = _econml_source_profile_digest(distribution_root)
-    if econml_version != "0.17.0" or source_profile_digest is None:
+    distribution_profile = _active_econml_distribution_profile()
+    if (
+        econml_version != "0.17.0"
+        or source_profile_digest is None
+        or distribution_profile is None
+        or source_profile_digest != distribution_profile["source_profile_sha256"]
+    ):
+        return None, "method_profile_not_qualified"
+    try:
+        selected_profile = _native_inference_profile_v1(
+            method_fqn,
+            method_abi,
+            facts.method_profile_id,
+            econml_source_profile_sha256=source_profile_digest,
+            econml_platform_tag=distribution_profile["platform_tag"],
+            econml_wheel_filename=distribution_profile["wheel_filename"],
+            econml_wheel_sha256=distribution_profile["wheel_sha256"],
+            econml_payload_inventory_sha256=distribution_profile["payload_inventory_sha256"],
+        )
+    except ValueError:
         return None, "method_profile_not_qualified"
     inference_owner = getattr(model, "_inference", None)
     if inference_owner is None:
@@ -2303,6 +2495,7 @@ def _native_interval_candidate(
         None,
         profile_kind=profile_kind,
         distribution_root=distribution_root,
+        distribution_profile=distribution_profile,
     )
     if extraction is None:
         return None, "method_profile_not_qualified"
@@ -2321,6 +2514,7 @@ def _native_interval_candidate(
             inference_value,
             profile_kind=profile_kind,
             distribution_root=distribution_root,
+            distribution_profile=distribution_profile,
         )
         if extraction is None:
             return None, "method_profile_not_qualified"
@@ -2380,6 +2574,10 @@ def _native_interval_candidate(
         "estimator_class": actual_estimator_class,
         "inference_class": inference_class,
         "econml_version": econml_version,
+        "econml_platform_tag": selected_profile.platform_tag,
+        "econml_wheel_filename": selected_profile.wheel_filename,
+        "econml_wheel_sha256": selected_profile.wheel_sha256,
+        "econml_payload_inventory_sha256": selected_profile.payload_inventory_sha256,
         "econml_source_profile_sha256": source_profile_digest,
         "native_result_class": extraction[2],
         "ate_inference_method": extraction[0],

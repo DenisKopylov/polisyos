@@ -30,13 +30,14 @@ from polisyos.ir.analytics.hte import (
     MethodExecutionEvidenceRef,
     MethodResultEvidenceRef,
     OwnedAttemptAnchorRef,
+    _native_inference_profile_v1,
     load_ate_inference_basis,
     load_hte_result_v2,
     persist_ate_inference_basis,
     persist_hte_result_v2,
 )
 from polisyos.ir.artifacts import ArtifactID, put_json_artifact
-from polisyos.ir.model_layer.canon import CanonSpec
+from polisyos.ir.model_layer.canon import CanonSpec, CanonViolation
 
 
 def _profiled_ref(ref_type: type, value: int, *, kind: str | None = None):
@@ -213,16 +214,25 @@ def _valid_native_basis(*, method: str = "causal.hte.causal_forest@2.0.0") -> AT
         if is_forest_dr
         else "econml.causal_forest_dml.native_mean@2.0"
     )
-    estimator_class = (
-        "econml.dr._drlearner.ForestDRLearner"
-        if is_forest_dr
-        else "econml.dml.causal_forest.CausalForestDML"
+    native_profile = _native_inference_profile_v1(
+        method,
+        "2.0.0",
+        method_profile_id,
+        econml_source_profile_sha256=(
+            "43f282cd6e0030c45f06bf5659be19dda9beae72e3f7663e44ee5483d9815f07"
+        ),
+        econml_platform_tag="cp314-manylinux2014_x86_64",
+        econml_wheel_filename=(
+            "econml-0.17.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64."
+            "manylinux_2_28_x86_64.whl"
+        ),
+        econml_wheel_sha256=("4c135f2f58b089acb2c44bc51432956dfcdf5a0d642ec6f364ef009dcb97ef51"),
+        econml_payload_inventory_sha256=(
+            "f8095a472f5bebb6f6bab91ea67d9c2d24576738a40b78e49c4bb9854da71322"
+        ),
     )
-    inference_class = (
-        "econml.inference._inference.GenericModelFinalInferenceDiscrete"
-        if is_forest_dr
-        else "econml.dml.causal_forest._GenericSingleOutcomeModelFinalWithCovInference"
-    )
+    estimator_class = native_profile.estimator_class
+    inference_class = native_profile.inference_class
     resource = _returned_forest_dr_resource() if is_forest_dr else _returned_forest_resource()
     target_relation = HTETargetRelationV1(
         requested_scope_status="declared",
@@ -257,17 +267,19 @@ def _valid_native_basis(*, method: str = "causal.hte.causal_forest@2.0.0") -> AT
         return hashlib.sha256(encoded).hexdigest()
 
     return ATEInferenceBasis(
-        inference_profile_id="econml_native_mean_over_selected_x@1.0",
+        inference_profile_id="econml_native_mean_over_selected_x@1.1",
         method_fqn=method,
         method_abi="2.0.0",
         method_abi_digest="c" * 64,
         method_profile_id=method_profile_id,
         estimator_class=estimator_class,
         inference_class=inference_class,
-        econml_version="0.17.0",
-        econml_source_profile_sha256=(
-            "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56"
-        ),
+        econml_version=native_profile.econml_version,
+        econml_platform_tag=native_profile.econml_platform_tag,
+        econml_wheel_filename=native_profile.econml_wheel_filename,
+        econml_wheel_sha256=native_profile.econml_wheel_sha256,
+        econml_payload_inventory_sha256=native_profile.econml_payload_inventory_sha256,
+        econml_source_profile_sha256=native_profile.econml_source_profile_sha256,
         ate_inference_method="econml._cate_estimator.TreatmentExpansionMixin.ate_inference",
         conf_int_mean_method="econml.inference._inference.PopulationSummaryResults.conf_int_mean",
         native_result_class="econml.inference._inference.PopulationSummaryResults",
@@ -392,13 +404,65 @@ def test_native_basis_profiled_cas_round_trip_for_each_supported_tuple(
     assert load_ate_inference_basis(store, ref) == basis
 
 
+def test_legacy_native_basis_v1_remains_readable_without_new_platform_claims(tmp_path) -> None:
+    """An old exact v1.0 basis round-trips as v1.0 and gains no new profile fields."""
+    payload = _valid_native_basis().model_dump(mode="python")
+    payload.update(
+        schema_version="1.0",
+        inference_profile_id="econml_native_mean_over_selected_x@1.0",
+        econml_source_profile_sha256=(
+            "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56"
+        ),
+    )
+    for field in (
+        "econml_platform_tag",
+        "econml_wheel_filename",
+        "econml_wheel_sha256",
+        "econml_record_sha256",
+        "econml_payload_inventory_sha256",
+    ):
+        payload.pop(field)
+    legacy = ATEInferenceBasis.model_validate(payload, strict=True)
+    assert legacy.schema_version == "1.0"
+    assert legacy.inference_profile_id == "econml_native_mean_over_selected_x@1.0"
+    assert legacy.econml_platform_tag is None
+    store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
+    legacy_payload = legacy.model_dump(mode="json")
+    for field in (
+        "econml_platform_tag",
+        "econml_wheel_filename",
+        "econml_wheel_sha256",
+        "econml_record_sha256",
+        "econml_payload_inventory_sha256",
+    ):
+        legacy_payload.pop(field)
+    raw_ref = put_json_artifact(
+        store,
+        legacy_payload,
+        kind="ir.ate_inference_basis",
+        schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
+        schema_version="1.0",
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    ref = ATEInferenceBasisRef.model_validate(raw_ref)
+
+    assert load_ate_inference_basis(store, ref) == legacy
+
+
 @pytest.mark.parametrize(
     ("field", "forged_value"),
     [
         ("method_fqn", "causal.hte.forest_dr@2.0.0"),
         ("method_abi", "2.1.0"),
+        ("inference_profile_id", "econml_native_mean_over_selected_x@1.0"),
         ("method_profile_id", "econml.forest_dr.native_mean@2.0"),
         ("econml_version", "0.17.999-attacker"),
+        ("econml_platform_tag", "cp314-macosx_11_0_arm64"),
+        ("econml_wheel_filename", "swapped-platform.whl"),
+        ("econml_wheel_sha256", "0" * 64),
+        ("econml_record_sha256", "0" * 64),
+        ("econml_payload_inventory_sha256", "0" * 64),
         ("econml_source_profile_sha256", "0" * 64),
         ("estimator_class", "attacker.ForgedEstimator"),
         ("inference_class", "attacker.ForgedInference"),
@@ -435,6 +499,26 @@ def test_native_basis_rejects_each_forged_persisted_profile_identity(
     )
     ref = ATEInferenceBasisRef.model_validate(raw_ref, strict=True)
     with pytest.raises(ValidationError):
+        load_ate_inference_basis(store, ref)
+
+
+def test_native_basis_rejects_mixed_outer_and_payload_schema_versions(tmp_path) -> None:
+    """An outer v1.1 envelope cannot reinterpret a payload declaring v1.0."""
+    store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
+    payload = _valid_native_basis().model_dump(mode="json")
+    payload["schema_version"] = "1.0"
+    raw_ref = put_json_artifact(
+        store,
+        payload,
+        kind="ir.ate_inference_basis",
+        schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
+        schema_version="1.1",
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    ref = ATEInferenceBasisRef.model_validate(raw_ref, strict=True)
+
+    with pytest.raises(CanonViolation, match="ir_owned_artifact_representation_unreadable"):
         load_ate_inference_basis(store, ref)
 
 
@@ -999,3 +1083,12 @@ def test_point_only_output_records_known_interval_guarantee_mismatch() -> None:
 
     assert relation.guarantee_disposition == "requested_claim_not_satisfied"
     assert relation.overall_disposition == "requested_claim_not_satisfied"
+
+
+def test_native_basis_requires_explicit_platform_and_wheel_identity() -> None:
+    """A source digest alone cannot qualify the persisted native profile."""
+    basis = _valid_native_basis()
+    payload = basis.model_dump(mode="python")
+    payload.pop("econml_wheel_sha256")
+    with pytest.raises(ValidationError):
+        ATEInferenceBasis.model_validate(payload, strict=True)

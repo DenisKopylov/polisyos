@@ -96,6 +96,15 @@ def register_default_schema_rules() -> None:
             ),
         )
     register_schema_version(
+        "ate_inference_basis",
+        "1.1",
+        compatibility=CompatibilityMode.NONE,
+        notes=(
+            "ATE inference basis 1.1 adds exact platform-wheel and RECORD identity; "
+            "it preserves 1.0 as a separately validated legacy profile.",
+        ),
+    )
+    register_schema_version(
         "policy_recommendation",
         "1.0",
         compatibility=CompatibilityMode.FULL,

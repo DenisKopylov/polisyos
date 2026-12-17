@@ -620,46 +620,185 @@ def test_numeric_native_payloads_reject_boolean_scalars_and_vectors(
         _finite_effect(payload, n_rows=2)
 
 
-def test_econml_profile_recomputes_recorded_source_bytes(tmp_path, monkeypatch) -> None:
-    """A pinned profile fails when an implementation source file changes."""
+def test_econml_profile_recomputes_full_payload_inventory(tmp_path, monkeypatch) -> None:
+    """Bind every recorded file, including native payloads and package inventory."""
+    import csv
+    import io
+
     from polisyos.foundry.methods.catalog.causal import hte_v2
 
     metadata = b"Name: econml\nVersion: 0.17.0\n"
     source_path = "econml/dml/causal_forest.py"
     source = b"class PinnedImplementation: pass\n"
-    source_digest = hashlib.sha256(source).hexdigest()
-    record = (
-        f"{source_path},sha256="
-        f"{base64.urlsafe_b64encode(bytes.fromhex(source_digest)).decode().rstrip('=')},"
-        f"{len(source)}\n"
-    ).encode()
-    dist_info = tmp_path / "econml-0.17.0.dist-info"
-    package_file = tmp_path / source_path
-    dist_info.mkdir()
-    package_file.parent.mkdir(parents=True)
-    (dist_info / "METADATA").write_bytes(metadata)
-    (dist_info / "RECORD").write_bytes(record)
-    package_file.write_bytes(source)
+    native_path = "econml/native/_forest_backend.so"
+    native_payload = b"native wheel payload bytes"
+    payloads = {
+        source_path: source,
+        native_path: native_payload,
+        "econml-0.17.0.dist-info/METADATA": metadata,
+    }
+    for relative_path, payload in payloads.items():
+        target = tmp_path / relative_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payload)
+    record_path = "econml-0.17.0.dist-info/RECORD"
 
-    source_files = {source_path: source_digest}
+    def write_record(rows: list[list[str]], *, line_terminator: str = "\n") -> bytes:
+        buffer = io.StringIO(newline="")
+        writer = csv.writer(buffer, lineterminator=line_terminator)
+        writer.writerows([*rows, [record_path, "", ""]])
+        record_bytes = buffer.getvalue().encode("utf-8")
+        (tmp_path / record_path).write_bytes(record_bytes)
+        return record_bytes
+
+    def rows_for(files: dict[str, bytes]) -> list[list[str]]:
+        rows = []
+        for relative_path, payload in sorted(files.items()):
+            digest = base64.urlsafe_b64encode(hashlib.sha256(payload).digest()).decode().rstrip("=")
+            rows.append([relative_path, f"sha256={digest}", str(len(payload))])
+        return rows
+
+    rows = rows_for(payloads)
+    record = write_record(rows)
+    source_digest = hashlib.sha256(source).hexdigest()
     metadata_digest = hashlib.sha256(metadata).hexdigest()
-    record_digest = hashlib.sha256(record).hexdigest()
+    payload_inventory = hte_v2._econml_payload_inventory_digest(tmp_path, record)
+    assert payload_inventory is not None
+    platform_tag = "test-cp314-x86_64"
+    wheel_filename = "econml-0.17.0-test-platform.whl"
+    wheel_sha256 = "a" * 64
     identity = {
         "distribution": "econml",
         "version": "0.17.0",
         "metadata_sha256": metadata_digest,
-        "record_sha256": record_digest,
-        "source_files": source_files,
+        "payload_inventory_sha256": payload_inventory,
+        "source_files": {source_path: source_digest},
+        "source_identity_helper_sha256": hte_v2.source_identity_helper_sha256(),
+        "platform_tag": platform_tag,
+        "wheel_filename": wheel_filename,
+        "wheel_sha256": wheel_sha256,
     }
     expected_profile = hte_v2._sha256(identity)
     monkeypatch.setattr(hte_v2, "_ECONML_METADATA_SHA256", metadata_digest)
-    monkeypatch.setattr(hte_v2, "_ECONML_RECORD_SHA256", record_digest)
-    monkeypatch.setattr(hte_v2, "_ECONML_SOURCE_FILES_SHA256", source_files)
-    monkeypatch.setattr(hte_v2, "_ECONML_SOURCE_PROFILE_SHA256", expected_profile)
+    monkeypatch.setattr(hte_v2, "_ECONML_SOURCE_FILES_SHA256", {source_path: source_digest})
+    monkeypatch.setattr(hte_v2, "_active_econml_platform_tag", lambda: platform_tag)
+    monkeypatch.setattr(
+        hte_v2,
+        "_ECONML_PLATFORM_PROFILE_PINS",
+        {
+            platform_tag: {
+                "platform_tag": platform_tag,
+                "wheel_filename": wheel_filename,
+                "wheel_sha256": wheel_sha256,
+                "payload_inventory_sha256": payload_inventory,
+                "source_profile_sha256": expected_profile,
+            }
+        },
+    )
 
-    assert _econml_source_profile_digest(tmp_path) == expected_profile
-    package_file.write_bytes(source + b"# changed source bytes\n")
-    assert _econml_source_profile_digest(tmp_path) is None
+    assert hte_v2._econml_source_profile_digest(tmp_path) == expected_profile
+
+    reordered_record = write_record(list(reversed(rows)), line_terminator="\r\n")
+    assert hte_v2._econml_payload_inventory_digest(tmp_path, reordered_record) == payload_inventory
+    assert hte_v2._econml_source_profile_digest(tmp_path) == expected_profile
+
+    extra_installer_file = "econml-0.17.0.dist-info/INSTALLER"
+    extra_installer_payload = b"uv\n"
+    installer_target = tmp_path / extra_installer_file
+    installer_target.write_bytes(extra_installer_payload)
+    installer_payloads = {**payloads, extra_installer_file: extra_installer_payload}
+    installer_record = write_record(rows_for(installer_payloads))
+    assert hte_v2._econml_payload_inventory_digest(tmp_path, installer_record) is not None
+    assert hte_v2._econml_source_profile_digest(tmp_path) is None
+
+    installer_target.unlink()
+    unrecorded_file = tmp_path / "econml/native/foreign_backend.so"
+    unrecorded_file.write_bytes(b"not part of the wheel")
+    canonical_record = write_record(rows)
+    assert hte_v2._econml_payload_inventory_digest(tmp_path, canonical_record) is None
+    unrecorded_file.unlink()
+
+    native_target = tmp_path / native_path
+    native_target.write_bytes(native_payload + b" changed")
+    assert hte_v2._econml_payload_inventory_digest(tmp_path, canonical_record) is None
+    native_target.write_bytes(native_payload)
+    assert hte_v2._econml_source_profile_digest(tmp_path) == expected_profile
+
+    source_target = tmp_path / source_path
+    source_target.write_bytes(source + b"# changed source bytes\n")
+    assert hte_v2._econml_source_profile_digest(tmp_path) is None
+
+
+def test_econml_platform_profiles_match_uv_lock_and_active_payload_inventory() -> None:
+    """Each platform pin binds its exact lock wheel and complete installed inventory."""
+    import tomllib
+    from importlib.metadata import distribution
+    from pathlib import Path
+
+    from polisyos.foundry.methods.catalog.causal import hte_v2
+    from polisyos.ir.analytics.hte import _native_inference_profile_v1
+
+    lock_path = Path(__file__).resolve().parents[6] / "uv.lock"
+    lock = tomllib.loads(lock_path.read_text())
+    econml_lock = next(package for package in lock["package"] if package["name"] == "econml")
+    locked_wheels = {
+        Path(wheel["url"]).name: wheel["hash"].removeprefix("sha256:")
+        for wheel in econml_lock["wheels"]
+    }
+    expected_pins = {
+        "cp314-manylinux2014_x86_64": (
+            "f8095a472f5bebb6f6bab91ea67d9c2d24576738a40b78e49c4bb9854da71322",
+            "43f282cd6e0030c45f06bf5659be19dda9beae72e3f7663e44ee5483d9815f07",
+        ),
+        "cp314-macosx_11_0_arm64": (
+            "af8be5d97168195a702e24e2346aab6b1de6219844b2fa5a3ff8f90abe5e7099",
+            "5472da54941febe4fa093ac4612750f1137cf0c8c62f7c5ede0f248995f5222c",
+        ),
+    }
+    assert set(hte_v2._ECONML_PLATFORM_PROFILE_PINS) == set(expected_pins)
+    for platform_tag, pin in hte_v2._ECONML_PLATFORM_PROFILE_PINS.items():
+        expected_inventory, expected_profile = expected_pins[platform_tag]
+        assert pin["payload_inventory_sha256"] == expected_inventory
+        assert pin["source_profile_sha256"] == expected_profile
+        assert locked_wheels[pin["wheel_filename"]] == pin["wheel_sha256"]
+        for method_fqn, method_profile_id in (
+            (
+                "causal.hte.causal_forest@2.0.0",
+                "econml.causal_forest_dml.native_mean@2.0",
+            ),
+            ("causal.hte.forest_dr@2.0.0", "econml.forest_dr.native_mean@2.0"),
+        ):
+            profile = _native_inference_profile_v1(
+                method_fqn,
+                "2.0.0",
+                method_profile_id,
+                econml_source_profile_sha256=pin["source_profile_sha256"],
+                econml_platform_tag=pin["platform_tag"],
+                econml_wheel_filename=pin["wheel_filename"],
+                econml_wheel_sha256=pin["wheel_sha256"],
+                econml_payload_inventory_sha256=pin["payload_inventory_sha256"],
+            )
+            assert profile.econml_platform_tag == pin["platform_tag"]
+            assert profile.econml_payload_inventory_sha256 == pin["payload_inventory_sha256"]
+            assert locked_wheels[profile.econml_wheel_filename] == profile.econml_wheel_sha256
+
+    active_tag = hte_v2._active_econml_platform_tag()
+    if active_tag is None:
+        assert hte_v2._installed_econml_distribution_root() is None
+        return
+    active_pin = hte_v2._ECONML_PLATFORM_PROFILE_PINS[active_tag]
+    installed = distribution("econml")
+    assert installed.version == "0.17.0"
+    root = hte_v2.canonical_source_root(installed.locate_file(""))
+    record = hte_v2.read_source_file(
+        hte_v2.canonical_source_path(root, "econml-0.17.0.dist-info/RECORD")
+    )
+    assert (
+        hte_v2._econml_payload_inventory_digest(root, record)
+        == active_pin["payload_inventory_sha256"]
+    )
+    assert hte_v2._econml_source_profile_digest(root) == active_pin["source_profile_sha256"]
+    assert hte_v2._installed_econml_distribution_root() == root
 
 
 def test_native_entry_rejects_same_basename_foreign_classes(
@@ -1284,9 +1423,59 @@ def test_dml_selector_reintroduction_is_a_typed_fit_refusal(
     assert outcome.resource_receipt.joblib_max_jobs == 1
 
 
-def test_dml_unknown_selector_remains_a_preparation_refusal() -> None:
-    """The constructor split does not turn malformed selectors into defaults."""
+def test_valid_dml_selector_has_typed_refusal_when_econml_import_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing backend stays a typed refusal after the one-job scope runs."""
+    import builtins
     from types import MappingProxyType
+
+    original_import = builtins.__import__
+
+    def import_without_econml(name, *args, **kwargs):
+        if name == "econml.dml":
+            raise ModuleNotFoundError("No module named 'econml'", name="econml")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_econml)
+    state, params, context = _dml_selector_fixture("linear")
+    output = DoubleMachineLearningV2.pure_step_with_runtime_context(
+        state, MappingProxyType(dict(params)), runtime_context=context
+    )
+    from polisyos.foundry.methods.catalog.causal.hte_v2 import (
+        validate_hte_writer_ready_json,
+    )
+
+    outcome = validate_hte_writer_ready_json(output["hte_outcome_write_ready"])
+    assert isinstance(outcome, HTEWriterReadyRefusalV1)
+    assert outcome.refusal_stage == "prepare"
+    assert outcome.refusal_reason == "method_profile_unavailable"
+    assert outcome.diagnostic_code == "econml_unavailable"
+    receipt = outcome.resource_receipt
+    assert receipt.execution_status == "returned"
+    assert receipt.scope == "producer_scoped_joblib_parallelism_one"
+    assert receipt.joblib_started is True
+    assert receipt.joblib_finished is True
+    assert receipt.joblib_exit_status == "returned"
+    assert receipt.joblib_entry_effective_jobs == receipt.joblib_exit_effective_jobs == 1
+    assert outcome.capture is None
+
+
+def test_dml_unknown_selector_remains_a_preparation_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The constructor split does not turn malformed selectors into defaults."""
+    import sys
+    from types import MappingProxyType, ModuleType
+
+    econml_module = ModuleType("econml")
+    econml_module.__path__ = []  # type: ignore[attr-defined]
+    dml_module = ModuleType("econml.dml")
+    for name in ("KernelDML", "LinearDML", "SparseLinearDML"):
+        setattr(dml_module, name, object)
+    econml_module.dml = dml_module
+    monkeypatch.setitem(sys.modules, "econml", econml_module)
+    monkeypatch.setitem(sys.modules, "econml.dml", dml_module)
 
     state, params, context = _dml_selector_fixture("not-a-supported-model")
     immutable_params = MappingProxyType(dict(params))

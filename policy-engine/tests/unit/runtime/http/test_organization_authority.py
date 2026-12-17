@@ -73,7 +73,7 @@ from polisyos.scientist.feedback.core import (
     build_monitoring_contract_from_packet,
 )
 from polisyos.scientist.validation.decision_validity import DecisionValidityService
-from tests._helpers.control_worker import stop_embedded_control_worker
+from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 from tests._helpers.organization_mandates import mandate_trust, with_delegation
 from tests._helpers.runtime_http import (
     _finalize_fixture_run,
@@ -849,17 +849,23 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             assert mismatched_launch.json()["code"] == "organization_appointment_not_current"
             service = client.app.state._control_service
             stop_embedded_control_worker(service)
-            admitted = client.post(
-                "/api/v1/control/runs/nl",
-                headers={
-                    **headers_a,
-                    "Idempotency-Key": uuid4().hex,
-                    "Content-Type": "application/json",
-                },
-                content=launch_payload,
-            )
-            assert admitted.status_code == 200, admitted.text
-            job_id = admitted.json()["job_id"]
+
+            def enqueue_nl() -> str:
+                response = client.post(
+                    "/api/v1/control/runs/nl",
+                    headers={
+                        **headers_a,
+                        "Idempotency-Key": uuid4().hex,
+                        "Content-Type": "application/json",
+                    },
+                    content=launch_payload,
+                )
+                assert response.status_code == 200, response.text
+                return response.json()["job_id"]
+
+            first_nl = enqueue_nl()
+            job_id = enqueue_nl()
+            assert first_nl != job_id
             created_event = service._control_store.get_job_created_event_payload(job_id)
             assert created_event["execution_scope"]["actor_subject"] == first.effective_subject
             assert service._control_store.get_job(job_id).state == "pending"
@@ -867,15 +873,50 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             cancelled_launch, cancelled_source = appointment(
                 first, "appointment-a-launch", launch_allow, revision=3, cancelled=True
             )
-            assert (
-                directory.appointments.record(
+
+            process_admitted = service._process_control_job_admitted
+            load_nl = service._load_control_nl_job_payload
+            transitions: list[str] = []
+            reads: list[str] = []
+
+            def withdraw_nl(**kwargs: Any) -> None:
+                assert kwargs["job"].job_id == first_nl
+                revoked = directory.appointments.record(
                     cancelled_launch, source_document=cancelled_source
-                ).outcome
-                == "verified"
-            )
+                )
+                assert revoked.outcome == "verified"
+                transitions.append(first_nl)
+                process_admitted(**kwargs)
+
+            def observe_nl(job: Any) -> Any:
+                reads.append(job.job_id)
+                return load_nl(job)
+
+            with monkeypatch.context() as dispatching:
+                dispatching.setattr(service, "_process_control_job_admitted", withdraw_nl)
+                dispatching.setattr(service, "_load_control_nl_job_payload", observe_nl)
+                dispatch_one_control_job(
+                    store=service._control_store,
+                    handler=service._process_control_job,
+                    expected_job_id=first_nl,
+                )
+            stopped_nl = service._control_store.get_job(first_nl)
+            assert transitions == [first_nl] and not reads
+            assert stopped_nl is not None and stopped_nl.state == "failed"
+            assert stopped_nl.progress["state"] == "failed"
+            assert stopped_nl.progress["phase"] == "job_admission"
+            assert stopped_nl.progress["failure_code"] == "organization_appointment_not_current"
+            assert stopped_nl.error_message == stopped_nl.progress["failure_code"]
+            assert service._control_store.get_job(job_id).state == "pending"
             with pytest.raises(ControlJobExecutionAdmissionError) as withdrawn_worker:
                 service._verify_organization_job_actor(_control_job_admission_for(service, job_id))
             assert withdrawn_worker.value.code == "organization_appointment_not_current"
+            renewed, renewed_source = appointment(
+                first, "appointment-a-launch", launch_allow, revision=4
+            )
+            renewal = directory.appointments.record(renewed, source_document=renewed_source)
+            assert renewal.outcome == "verified"
+            service._verify_organization_job_actor(_control_job_admission_for(service, job_id))
             changed = directory.apply_membership(
                 _member(first, feeds[0], revision=2, groups=frozenset({"groups/immutable-viewers"}))
             )

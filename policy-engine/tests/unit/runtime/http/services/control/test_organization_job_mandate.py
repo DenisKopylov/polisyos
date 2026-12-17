@@ -298,6 +298,10 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             assert not reads
             stopped = service._control_store.get_job(first_job)
             assert stopped is not None and stopped.state == "failed"
+            assert stopped.progress["state"] == "failed"
+            assert stopped.progress["phase"] == "job_admission"
+            assert stopped.progress["failure_code"] == "organization_appointment_not_current"
+            assert stopped.error_message == stopped.progress["failure_code"]
             revoked = directory.appointments.decide(
                 tenant_id,
                 cell.cell_id,

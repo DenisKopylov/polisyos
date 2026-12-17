@@ -18622,6 +18622,22 @@ class ControlPlaneService(
             ],
         )
 
+    def _fail_control_job_admission(self, exc: ControlJobExecutionAdmissionError) -> None:
+        """Retain the same denial before scope binding and immediately before input use."""
+        current = self._control_store.current_execution_job_record()
+        self._control_store.fail_job(
+            job_id=current.job_id,
+            capability_manifest_ref=current.capability_manifest_ref,
+            error_message=exc.code,
+            progress={
+                "state": "failed",
+                "phase": "job_admission",
+                "status": "not_established",
+                "failure_code": exc.code,
+                "execution_scope": "not_established",
+            },
+        )
+
     def _process_control_job(self, job: ControlJobRecord) -> None:
         """Enter only the persisted, live-lease scope before any job artifact read."""
         del job  # The lease-fenced row, not the dispatch snapshot, owns stable fields.
@@ -18632,19 +18648,7 @@ class ControlPlaneService(
             except ControlJobLeaseLostError:
                 raise
             except ControlJobExecutionAdmissionError as exc:
-                current = self._control_store.current_execution_job_record()
-                self._control_store.fail_job(
-                    job_id=current.job_id,
-                    capability_manifest_ref=current.capability_manifest_ref,
-                    error_message=exc.code,
-                    progress={
-                        "state": "failed",
-                        "phase": "job_admission",
-                        "status": "not_established",
-                        "failure_code": exc.code,
-                        "execution_scope": "not_established",
-                    },
-                )
+                self._fail_control_job_admission(exc)
                 return
             with self._install_execution_scope(admission.scope):
                 self._process_control_job_admitted(
@@ -19041,16 +19045,20 @@ class ControlPlaneService(
         try:
             # A revocation can commit between lease admission and scope installation.
             # Hold only for the input read. Never block a writer for the simulation.
-            with self._hold_organization_job_actor(admission):
-                payload_ref = self._require_control_job_payload_ref(job)
-                payload = (
-                    self._load_control_nl_job_payload(job)
-                    if job.kind == "natural_language_run"
-                    else self._load_payload_ref(
-                        payload_ref,
-                        kind=f"runtime.control_job_payload.{job.kind}",
+            try:
+                with self._hold_organization_job_actor(admission):
+                    payload_ref = self._require_control_job_payload_ref(job)
+                    payload = (
+                        self._load_control_nl_job_payload(job)
+                        if job.kind == "natural_language_run"
+                        else self._load_payload_ref(
+                            payload_ref,
+                            kind=f"runtime.control_job_payload.{job.kind}",
+                        )
                     )
-                )
+            except ControlJobExecutionAdmissionError as exc:
+                self._fail_control_job_admission(exc)
+                return
             if self._has_observational_method_job_selection(job=job, payload=payload):
                 self._read_validated_observational_method_job_intent(
                     job=job,

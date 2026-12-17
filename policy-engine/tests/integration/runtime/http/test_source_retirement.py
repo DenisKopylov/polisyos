@@ -87,6 +87,8 @@ from polisyos.runtime.http.services.temporary_artifact_grants import (
     ReviewResourceBinding,
     TemporaryArtifactGrant,
 )
+from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.candidate_holdout_resource import (
     EXPECTED_2023_TO_2024_CHANGE_USD,
     SOURCE_ENDPOINT,
@@ -239,6 +241,7 @@ def _runtime(
     store: FileSystemCAS,
     service: SourceRetirementService,
     *,
+    catalog: CatalogServingSourceSelection,
     provider: SPIFFEIdentityProvider,
     registry: CellRegistry,
     source: PrivateSourceService,
@@ -253,6 +256,7 @@ def _runtime(
         organization_authority=directory,
         opa_client=_LocalPolicy(),
         repo_root=_REPO,
+        catalog_source_selection=catalog,
         source_retirement=service,
         private_source_service=source,
     )
@@ -619,8 +623,15 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         directory, change_membership = source_replay_directory(
             tmp_path / "directory.sqlite", principal, bodies
         )
+    catalog = build_isolated_candidate_catalog(tmp_path)
     before_jobs = _runtime(
-        store, access, provider=provider, registry=registry, directory=directory, source=source
+        store,
+        access,
+        catalog=catalog,
+        provider=provider,
+        registry=registry,
+        directory=directory,
+        source=source,
     )
     headers = office_headers(tenant_id)
     target_profile = refs["search-index"]
@@ -760,6 +771,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     damaged_app = _runtime(
         store,
         missing,
+        catalog=catalog,
         provider=provider,
         registry=registry,
         directory=directory,
@@ -865,6 +877,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     fresh = _runtime(
         store,
         replace(access, rights=reopened_journal),
+        catalog=catalog,
         provider=provider,
         registry=registry,
         directory=directory,
@@ -874,6 +887,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     delivery_app = _runtime(
         store,
         replace(access, rights=reopened_journal),
+        catalog=catalog,
         provider=provider,
         registry=registry,
         directory=directory,
@@ -949,6 +963,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
             resumed = _runtime(
                 store,
                 replace(access, rights=reopened_journal),
+                catalog=catalog,
                 provider=provider,
                 registry=registry,
                 directory=directory,
@@ -1443,6 +1458,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     restored_app = _runtime(
         restored.cas,
         restored_service,
+        catalog=catalog,
         provider=provider,
         registry=registry,
         directory=directory,

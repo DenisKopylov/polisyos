@@ -43,6 +43,7 @@ from polisyos.scientist.orchestration.llm.simulated_gateway import (
     DEFAULT_SIMULATED_MODEL_IDS,
     SimulatedGatewayLLMClient,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 
 _REQUEST = "Analyze a small-business liquidity support policy."
@@ -136,6 +137,18 @@ def _provider_input_digests(calls: list[dict[str, Any]]) -> list[str]:
         hashlib.sha256(json.dumps(call["kwargs"], sort_keys=True, default=str).encode()).hexdigest()
         for call in calls
     ]
+
+
+def _job_producer_binding(admission: Any) -> Any:
+    from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBinding
+
+    return BudgetLedgerProducerRunBinding(
+        run_id=admission.job.run_id,
+        control_job_id=admission.job.job_id,
+        tenant_id=admission.scope.tenant_id,
+        cell_id=admission.scope.cell_id,
+        profile_id=admission.job.effective_execution_profile,
+    )
 
 
 class _CurrentLocalSnapshotOwner:
@@ -434,14 +447,15 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
 
     monkeypatch.setattr(nl_pipeline, "create_traced_gateway_client", observe_pipeline_factory)
     monkeypatch.setattr(llm_factory, "create_traced_gateway_client", observe_pipeline_factory)
+    span_events: dict[str, str] = {}
     if include_span_judge:
         from polisyos.runtime.quality.proving_ground import bounded_request_agent
         from polisyos.scientist.validation import citation_faithfulness
 
         original_admissibility = nl_pipeline._assert_design_problem_admissibility_grounded
 
-        def observe_admissibility(**kwargs: Any) -> None:
-            original_admissibility(**kwargs)
+        def observe_admissibility(problem: Any, **kwargs: Any) -> None:
+            original_admissibility(problem, **kwargs)
             # Exercise the real sibling validator/thread bridge under an explicit
             # test client injection. Its result supplies no authority to the compiler.
             judge_client = bounded_request_agent.create_traced_gateway_client(
@@ -452,6 +466,9 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
             assert judge_client is not None
             current = owner_ref[0]._control_store.current_execution_job_admission()
             assert judge_client._run_id == current.job.run_id
+            settlement = judge_client._producer_settlement_store
+            binding = _job_producer_binding(current)
+            prior = {row.event_id for row in settlement.list_producer_events_for_run_safe(binding)}
             before = len(physical_calls)
             citation_faithfulness.evaluate_span_claim_entailment(
                 claim={
@@ -476,6 +493,14 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
             )
             citation_faithfulness._close_span_support_client(judge_client)
             assert len(physical_calls) == before + 1
+            (event,) = (
+                row
+                for row in settlement.list_producer_events_for_run_safe(binding)
+                if row.event_id not in prior
+            )
+            assert event.control_job_attempt == current.attempt
+            assert event.cost_origin != "reuse"
+            span_events[current.job.run_id] = event.event_id
 
         monkeypatch.setattr(
             nl_pipeline, "_assert_design_problem_admissibility_grounded", observe_admissibility
@@ -488,6 +513,7 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
         tmp_path,
         include_test_client=True,
         app_kwargs={
+            "catalog_source_selection": build_isolated_candidate_catalog(tmp_path),
             "container_overrides": _cache_owner_override(owner),
         },
     )
@@ -614,9 +640,21 @@ def test_control_plane_reuses_only_current_owner_authorized_snapshot(
         second_physical_calls = len(physical_calls) - before_second_calls
         second_provider_inputs = _provider_input_digests(physical_calls[before_second_calls:])
         assert second_physical_calls == first_physical_calls
-        assert {record.request_digest for record in first_records}.isdisjoint(
-            record.request_digest for record in second_records
+        # The injected judge intentionally sees the same claim and source span in both
+        # runs. Its input may match, but the underlying event and job must be distinct.
+        assert {row.event_id for row in first_records}.isdisjoint(
+            row.event_id for row in second_records
         )
+        shared_inputs = {row.request_digest for row in first_records}.intersection(
+            row.request_digest for row in second_records
+        )
+        if include_span_judge:
+            for result, records in ((first, first_records), (second, second_records)):
+                (judge_event,) = [row for row in records if row.request_digest in shared_inputs]
+                assert judge_event.event_id == span_events[result["control_run_id"]]
+                assert judge_event.run_binding == result["binding"]
+        else:
+            assert not shared_inputs
         api_job = env["client"].get(f"/api/v1/control/jobs/{second['job_id']}")
         assert api_job.status_code == 200, api_job.text
         assert api_job.json()["progress"]["producer_cost_projection_status"] == "reconciled"
@@ -761,7 +799,10 @@ def test_authorizer_preserves_no_key_and_explicit_uncached_modes(
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"container_overrides": _cache_owner_override(owner)},
+        app_kwargs={
+            "catalog_source_selection": build_isolated_candidate_catalog(tmp_path),
+            "container_overrides": _cache_owner_override(owner),
+        },
     )
     try:
         assert env["app"].state.runtime_container.llm_prompt_cache is None
@@ -786,7 +827,10 @@ def _configured_cache_runtime(monkeypatch: Any, tmp_path: Path) -> tuple[Any, An
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"container_overrides": _cache_owner_override(owner)},
+        app_kwargs={
+            "catalog_source_selection": build_isolated_candidate_catalog(tmp_path),
+            "container_overrides": _cache_owner_override(owner),
+        },
     )
     owner._control_store = env["app"].state._control_service._control_store
     return env, owner
@@ -925,21 +969,14 @@ def _install_unobserved_citation_call(monkeypatch: Any, owner: Any, event_ids: l
     """Exercise the actual sibling alias without a proposal call observer."""
     from polisyos.runtime.http.services.control import nl_pipeline
     from polisyos.runtime.quality.proving_ground import bounded_request_agent
-    from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBinding
     from polisyos.scientist.validation import citation_faithfulness
 
     original = nl_pipeline._assert_design_problem_admissibility_grounded
 
-    def checked(**kwargs: Any) -> None:
-        original(**kwargs)
+    def checked(problem: Any, **kwargs: Any) -> None:
+        original(problem, **kwargs)
         admission = owner._control_store.current_execution_job_admission()
-        binding = BudgetLedgerProducerRunBinding(
-            run_id=admission.job.run_id,
-            control_job_id=admission.job.job_id,
-            tenant_id=admission.scope.tenant_id,
-            cell_id=admission.scope.cell_id,
-            profile_id=admission.job.effective_execution_profile,
-        )
+        binding = _job_producer_binding(admission)
         client = bounded_request_agent.create_traced_gateway_client(
             model_name="simulated-qwen",
             run_id="layer3-gy-span-support-runtime",
@@ -1288,9 +1325,11 @@ def test_fresh_job_reader_joins_exact_proposal_output_profile(
         close_runtime_api_env(env)
 
 
+@pytest.mark.parametrize("loss", ["scope", "persisted_attempt"])
 def test_ordinary_job_refuses_an_actual_begin_without_attempt_attribution(
     monkeypatch: Any,
     tmp_path: Path,
+    loss: str,
 ) -> None:
     """A live admitted job cannot substitute expected facts for its ledger receipt."""
     env, owner = _configured_cache_runtime(monkeypatch, tmp_path)
@@ -1303,13 +1342,20 @@ def test_ordinary_job_refuses_an_actual_begin_without_attempt_attribution(
         current = middleware._producer_attempt_scope.get()
         if current is None or current.control_job_attempt is None:
             return original_begin(middleware, *args, **kwargs)
-        token = middleware._producer_attempt_scope.set(None)
-        try:
-            receipt = original_begin(middleware, *args, **kwargs)
-            actual_begins.append(receipt)
-            return receipt
-        finally:
-            middleware._producer_attempt_scope.reset(token)
+        if loss == "scope":
+            token = middleware._producer_attempt_scope.set(None)
+            try:
+                return original_begin(middleware, *args, **kwargs)
+            finally:
+                middleware._producer_attempt_scope.reset(token)
+        # An independent writer can have the correct run but no job attempt.
+        # Keep that real, durable pending record visible to the read-back guard.
+        writer = FileBudgetLedger(Path(env["cas_root"]) / "runs/.runtime/llm-cost-ledger.json")
+        receipt = writer.begin_producer_event(
+            *args, **kwargs, run_binding=middleware._active_run_binding_for_key(kwargs["key"])
+        )
+        actual_begins.append(receipt)
+        return receipt
 
     async def count_job_physical(provider: Any, **kwargs: Any) -> Any:
         from polisyos.runtime.http.services.control_plane_store import (
@@ -1332,7 +1378,13 @@ def test_ordinary_job_refuses_an_actual_begin_without_attempt_attribution(
             env, snapshot_id=str(env["data_snapshot_artifact_id"]), require_completed=False
         )
         assert run["job"].state == "failed"
-        assert actual_begins and not physical_job_calls
+        assert not physical_job_calls
+        if loss == "scope":
+            assert run["job"].error_message == "producer_job_scope_closed"
+            assert not actual_begins
+        else:
+            assert actual_begins
+            assert "producer_basis_actual_begin_not_established" in run["job"].error_message
         assert all(row.run_binding == run["binding"] for row in actual_begins)
         assert all(
             row.control_job_attempt is None and row.status == "pending" for row in actual_begins

@@ -37,6 +37,7 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 from polisyos.scientist.orchestration.llm.factory import GatewayLLMConfig
 from polisyos.scientist.orchestration.llm.simulated_gateway import SimulatedGatewayLLMClient
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.control_worker import dispatch_one_control_job
 from tests._helpers.runtime_http import (
     build_runtime_api_env,
@@ -205,10 +206,11 @@ def test_control_nl_report_joins_only_current_settled_methodjob(
         "ControlPlaneService",
         create_control_service_with_distinct_roots,
     )
+    catalog = build_isolated_candidate_catalog(tmp_path)
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"container_overrides": overrides},
+        app_kwargs={"catalog_source_selection": catalog, "container_overrides": overrides},
     )
     reader_env: dict[str, object] | None = None
     try:
@@ -412,9 +414,10 @@ def test_control_nl_report_joins_only_current_settled_methodjob(
                 env,
                 include_test_client=True,
                 app_kwargs={
+                    "catalog_source_selection": catalog,
                     "container_overrides": RuntimeContainerOverrides(
                         llm_producer_settlement_store=reader_owner
-                    )
+                    ),
                 },
             )
             assert reader_owner is not owner

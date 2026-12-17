@@ -45,6 +45,7 @@ from polisyos.scientist.methods.autotune.paid_methodjob import persist_local_met
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.local_methodjob_provider import (
     FixtureMethodJobProvider,
     serve_fixture_compute_account,
@@ -78,6 +79,7 @@ def _open_runtime(
 ) -> Any:
     from polisyos.runtime.http.app import create_runtime_api_app
     from polisyos.runtime.http.container import RuntimeContainerOverrides
+    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 
     provider = _provider(root, config)
     if receipt_view == "expired":
@@ -142,6 +144,11 @@ def _open_runtime(
         cas_root=Path(config["cas_root"]),
         core_runs_root=Path(config.get("core_runs_root", root / "core-runs")),
         repo_root=Path(config.get("repo_root", _REPO)),
+        catalog_source_selection=(
+            CatalogServingSourceSelection.model_validate_json(json.dumps(config["catalog"]))
+            if "catalog" in config
+            else None
+        ),
         allow_fixture_identity=True,
         container_overrides=RuntimeContainerOverrides(
             llm_producer_settlement_store=owner,
@@ -239,12 +246,14 @@ def _prepare_fixture(
     run_budget_usd: Decimal | None = None,
     selected_source: tuple[Path, str, str, SelectedArtifactRef] | None = None,
 ) -> tuple[dict[str, Any], Path]:
+    catalog = None
     if selected_source is None:
         selected_source = _make_fixture_snapshot(root)
+        catalog = build_isolated_candidate_catalog(root).model_dump(mode="json")
     cas_root, tenant_id, cell_id, snapshot = selected_source
     store = FileSystemCAS(cas_root, tenant_id=tenant_id, cell_id=cell_id, ownership_enforced=True)
     return _prepare_paid_source_fixture(
-        root, store, tenant_id, cell_id, snapshot, run_id, charge_usd, run_budget_usd
+        root, store, tenant_id, cell_id, snapshot, run_id, charge_usd, run_budget_usd, catalog
     )
 
 
@@ -284,6 +293,7 @@ def _prepare_paid_source_fixture(
     run_id: str,
     charge_usd: Decimal,
     run_budget_usd: Decimal | None,
+    catalog: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], Path]:
     method_inputs, tariff_ref = _method_inputs(store, tenant_id=tenant_id, cell_id=cell_id)
     spec = method_inputs["spec"]
@@ -334,6 +344,8 @@ def _prepare_paid_source_fixture(
         "run_id": run_id,
         "fixture_charge_usd": str(charge_usd),
     }
+    if catalog is not None:
+        config["catalog"] = catalog
     if run_budget_usd is not None:
         config["run_budget_usd"] = str(run_budget_usd)
     (root / "fixture.json").write_text(json.dumps(config), encoding="utf-8")

@@ -26,6 +26,7 @@ from polisyos.runtime.quality.problem_framing import (
     problem_framing_selection_ref,
 )
 from polisyos.scientist.orchestration.llm._n4_request import _read_payload
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 from tests._helpers.controlled_candidate_profile import (
     ControlledCandidateGateway,
@@ -234,7 +235,10 @@ def test_selected_framing_governs_live_n4_and_replays_history(
         for name, value in gateway.environment().items():
             monkeypatch.setenv(name, value)
         monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-framing-gateway-key")
-        env = build_runtime_api_env(tmp_path)
+        env = build_runtime_api_env(
+            tmp_path,
+            app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+        )
         try:
             client = env["client"]
             service = env["app"].state._control_service

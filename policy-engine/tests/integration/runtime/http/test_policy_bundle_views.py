@@ -50,6 +50,7 @@ from polisyos.runtime.http.services.organization_authority import (
 )
 from polisyos.runtime.http.services.source_retirement import SourceDeliveryMarker
 from polisyos.scientist import DecisionValidityService
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.policy_bundle_views import (
     EXPERT_ASSUMPTION,
     LIMITED_UNCERTAINTY,
@@ -177,6 +178,7 @@ def editions(tmp_path, monkeypatch):
         opa_client=_LocalPolicy(),
         organization_authority=directory,
         repo_root=repo,
+        catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
     )
     with TestClient(app) as client:
         yield client, writer, cell.cell_id, headers, change, all_cases

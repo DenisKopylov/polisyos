@@ -1,4 +1,3 @@
-import { governanceDebugQueryOptions } from "@/api/hooks/useGovernanceDebug";
 import {
   capabilitySearchQueryOptions,
   createCapabilitySearchRequest,
@@ -24,7 +23,6 @@ import type { RunDetailTab } from "@/features/runs";
 export type RunTabKey = RunDetailTab;
 type RunTabQueryOptions =
   | ReturnType<typeof capabilitySearchQueryOptions>
-  | ReturnType<typeof governanceDebugQueryOptions>
   | ReturnType<typeof runAgentsQueryOptions>
   | ReturnType<typeof runDetailsQueryOptions>
   | ReturnType<typeof runErrorsQueryOptions>
@@ -82,10 +80,9 @@ function createRunTabQueries(
       runTimelineQueryOptions(runId),
     ],
     evidence: [runEvidenceContextQueryOptions(runId)],
-    governance: [governanceDebugQueryOptions(runId)],
+    governance: [],
     overview: [
       runAgentsQueryOptions(runId),
-      governanceDebugQueryOptions(runId),
       runEvidenceContextQueryOptions(runId),
       runTimelineQueryOptions(runId),
     ],

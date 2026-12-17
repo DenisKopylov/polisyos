@@ -9,7 +9,9 @@ import {
 
 import {
   authAwareRuntimeFetch,
+  AuthSessionChangedError,
   captureAuthSessionGuard,
+  readAuthSessionCredentialGeneration,
   readAuthSessionGeneration,
   readAuthSessionState,
   subscribeAuthSession,
@@ -51,12 +53,22 @@ export const FALLBACK_AUTH_ME: AuthMePayload = {
 };
 
 const observedSessionGenerations = new WeakMap<AuthMePayload, number>();
+const observedCredentialGenerations = new WeakMap<AuthMePayload, number>();
 
 /** The local session which observed this exact Runtime identity reply. */
 export function readAuthMeSessionGeneration(
   identity: AuthMePayload | undefined,
 ): number | null {
   return identity ? (observedSessionGenerations.get(identity) ?? null) : null;
+}
+
+/** The bearer generation which observed this exact Runtime identity reply. */
+export function readAuthMeCredentialGeneration(
+  identity: AuthMePayload | undefined,
+): number | null {
+  return identity
+    ? (observedCredentialGenerations.get(identity) ?? null)
+    : null;
 }
 
 function readUsableSessionGeneration() {
@@ -80,7 +92,13 @@ async function fetchAuthMe({
   client,
 }: QueryFunctionContext): Promise<AuthMePayload> {
   const generation = readAuthSessionGeneration();
+  const credentialGeneration = readAuthSessionCredentialGeneration();
   const requireCurrentSession = captureAuthSessionGuard();
+  const requireCurrentCredential = () => {
+    if (readAuthSessionCredentialGeneration() !== credentialGeneration) {
+      throw new AuthSessionChangedError();
+    }
+  };
   try {
     const url = new URL(
       buildRuntimeApiUrl("/api/v1/auth/me"),
@@ -95,11 +113,13 @@ async function fetchAuthMe({
       }),
     );
     requireCurrentSession();
+    requireCurrentCredential();
     const contentType = response.headers.get("content-type") ?? "";
     const payload = contentType.includes("application/json")
       ? await response.json()
       : null;
     requireCurrentSession();
+    requireCurrentCredential();
 
     if (!response.ok || !payload) {
       throw createRuntimeApiError(
@@ -110,13 +130,22 @@ async function fetchAuthMe({
     }
 
     const identity = authMeSchema.parse(payload);
-    if (readUsableSessionGeneration() === generation) {
+    requireCurrentSession();
+    requireCurrentCredential();
+    if (
+      readUsableSessionGeneration() === generation &&
+      readAuthSessionCredentialGeneration() === credentialGeneration
+    ) {
       const previous = client.getQueryData<AuthMePayload>(queryKeys.authMe());
-      if (previous) observedSessionGenerations.delete(previous);
+      if (previous) {
+        observedSessionGenerations.delete(previous);
+        observedCredentialGenerations.delete(previous);
+      }
       const scope = authorityScope(identity);
       client.removeQueries({ queryKey: authMeAuthorityKey() });
       if (scope) client.setQueryData(authMeAuthorityKey(scope), identity);
       observedSessionGenerations.set(identity, generation);
+      observedCredentialGenerations.set(identity, credentialGeneration);
     }
     return identity;
   } catch (error) {
@@ -143,12 +172,18 @@ function useVerifiedAuthMeSelection() {
     readUsableSessionGeneration,
     readUsableSessionGeneration,
   );
+  const credentialGeneration = useSyncExternalStore(
+    subscribeAuthSession,
+    readAuthSessionCredentialGeneration,
+    readAuthSessionCredentialGeneration,
+  );
   const queryClient = useQueryClient();
   const select = useCallback(
     (identity: AuthMePayload) => {
       if (
         generation === null ||
-        readAuthMeSessionGeneration(identity) !== generation
+        readAuthMeSessionGeneration(identity) !== generation ||
+        readAuthMeCredentialGeneration(identity) !== credentialGeneration
       ) {
         return undefined;
       }
@@ -158,20 +193,30 @@ function useVerifiedAuthMeSelection() {
         ? identity
         : undefined;
     },
-    [generation, queryClient],
+    [credentialGeneration, generation, queryClient],
   );
 
-  return { generation, queryClient, select };
+  return { credentialGeneration, generation, queryClient, select };
 }
 
 export function useAuthMe(watchSession = false) {
-  const { generation, queryClient, select } = useVerifiedAuthMeSelection();
-  const previousGeneration = useRef(generation);
+  const { credentialGeneration, generation, queryClient, select } =
+    useVerifiedAuthMeSelection();
+  const previousObservation = useRef({ generation, credentialGeneration });
 
   useEffect(() => {
-    const previous = previousGeneration.current;
-    previousGeneration.current = generation;
-    if (!watchSession || previous === generation || previous === null) return;
+    const previous = previousObservation.current;
+    previousObservation.current = { generation, credentialGeneration };
+    const sessionChanged = previous.generation !== generation;
+    const credentialChanged =
+      previous.credentialGeneration !== credentialGeneration;
+    if (
+      !watchSession ||
+      (!sessionChanged && !credentialChanged) ||
+      (sessionChanged && previous.generation === null)
+    ) {
+      return;
+    }
 
     // Only the Authz owner revalidates. The shared key must survive this local
     // observation boundary so all readers wait on the same Runtime response.
@@ -182,20 +227,25 @@ export function useAuthMe(watchSession = false) {
     );
     if (
       priorIdentity &&
-      readAuthMeSessionGeneration(priorIdentity) !== generation
+      (readAuthMeSessionGeneration(priorIdentity) !== generation ||
+        readAuthMeCredentialGeneration(priorIdentity) !== credentialGeneration)
     ) {
       queryClient.removeQueries({ queryKey: authMeAuthorityKey() });
       observedSessionGenerations.delete(priorIdentity);
+      observedCredentialGenerations.delete(priorIdentity);
     }
     if (generation === null) return;
     void cancelled.then(async () => {
-      if (readUsableSessionGeneration() === generation) {
+      if (
+        readUsableSessionGeneration() === generation &&
+        readAuthSessionCredentialGeneration() === credentialGeneration
+      ) {
         await queryClient.invalidateQueries(selection, {
           cancelRefetch: false,
         });
       }
     });
-  }, [generation, queryClient, watchSession]);
+  }, [credentialGeneration, generation, queryClient, watchSession]);
 
   return useQuery({
     ...authMeQueryOptions(),

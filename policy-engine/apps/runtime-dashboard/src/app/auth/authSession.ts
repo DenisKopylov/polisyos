@@ -37,10 +37,12 @@ let state: AuthSessionState = {
   status: "anonymous",
 };
 let sessionGeneration = 0;
+let credentialGeneration = 0;
 let refreshPromise: Promise<string | null> | null = null;
 
 function startNewSessionGeneration() {
   sessionGeneration += 1;
+  credentialGeneration += 1;
   refreshPromise = null;
 }
 
@@ -234,6 +236,7 @@ async function performRefresh(context: RefreshContext, generation: number) {
     return null;
   }
 
+  if (accessToken !== state.accessToken) credentialGeneration += 1;
   emitState({
     accessToken,
     lastError: null,
@@ -258,6 +261,11 @@ export function readAuthSessionState() {
 /** Return the non-credential generation for caches scoped to the active session. */
 export function readAuthSessionGeneration() {
   return sessionGeneration;
+}
+
+/** Return the bearer generation without exposing the bearer token. */
+export function readAuthSessionCredentialGeneration() {
+  return credentialGeneration;
 }
 
 export function subscribeAuthSession(listener: AuthSessionListener) {

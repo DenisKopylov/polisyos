@@ -24,6 +24,19 @@ describe("route intent prefetch", () => {
     expect(ensureQueryData).not.toHaveBeenCalled();
   });
 
+  it("does not prefetch governance debug without a verified reader", async () => {
+    const { primeRunTab } = await import("@/app/routes/prefetch");
+
+    await expect(primeRunTab("run-42", "governance")).resolves.toEqual({
+      runBootstrapPending: false,
+      runId: "run-42",
+      tabKey: "governance",
+    });
+
+    expect(ensureQueryData).toHaveBeenCalledTimes(1);
+    expect(ensureQueryData.mock.calls[0]?.[0]?.queryKey).not.toContain("debug");
+  });
+
   it("keeps the workflow route available when lineage is authority-downgraded", async () => {
     const deniedLineage = new RuntimeApiRequestError(
       {

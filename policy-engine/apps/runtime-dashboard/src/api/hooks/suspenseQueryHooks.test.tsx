@@ -5,7 +5,6 @@ import { renderHook } from "@testing-library/react";
 
 import { useSuspenseDataIndexStats } from "@/api/hooks/useDataIndexStats";
 import { useSuspenseDataPromotionCandidates } from "@/api/hooks/useDataPromotionCandidates";
-import { useSuspenseGovernanceDebug } from "@/api/hooks/useGovernanceDebug";
 import { useSuspenseHealth } from "@/api/hooks/useHealth";
 import { useSuspenseLexGraphStats } from "@/api/hooks/useLexGraphStats";
 import { useSuspenseRunAgents } from "@/api/hooks/useRunAgents";
@@ -26,10 +25,6 @@ function useDataIndexStatsSuspenseFixture() {
 
 function useDataPromotionCandidatesSuspenseFixture() {
   return useSuspenseDataPromotionCandidates();
-}
-
-function useGovernanceDebugSuspenseFixture(runId: string) {
-  return useSuspenseGovernanceDebug(runId);
 }
 
 function useLexGraphStatsSuspenseFixture(outputDir: string) {
@@ -108,11 +103,6 @@ describe("suspense query hooks", () => {
         useHook: useDataPromotionCandidatesSuspenseFixture,
         payload: { candidates: [{ promotion_id: "promo-1" }] },
         queryKey: queryKeys.dataPromotionCandidates(),
-      },
-      {
-        useHook: () => useGovernanceDebugSuspenseFixture(runId),
-        payload: { debug: { run_id: runId, notes: [] } },
-        queryKey: queryKeys.runGovernanceDebug(runId),
       },
       {
         useHook: () => useLexGraphStatsSuspenseFixture(outputDir),

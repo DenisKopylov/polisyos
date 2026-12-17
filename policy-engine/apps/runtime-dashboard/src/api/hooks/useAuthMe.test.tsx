@@ -30,6 +30,7 @@ vi.mock("@/app/auth/authSession", async (importOriginal) => ({
 
 import {
   authMeQueryOptions,
+  readAuthMeCredentialGeneration,
   useAuthMe,
   useSuspenseAuthMe,
 } from "@/api/hooks/useAuthMe";
@@ -124,6 +125,7 @@ describe("useAuthMe", () => {
       client: createTestQueryClient(),
     } as never);
     expect(payload.display_name).toBe("Trace Analyst");
+    expect(readAuthMeCredentialGeneration(payload)).not.toBeNull();
     expect(authAwareRuntimeFetchMock).toHaveBeenCalledWith(expect.any(Request));
 
     const client = createTestQueryClient();

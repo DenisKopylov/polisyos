@@ -37,8 +37,12 @@ describe("auth session", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const { readAuthSessionState, refreshAuthSession } =
-      await import("@/app/auth/authSession");
+    const {
+      readAuthSessionCredentialGeneration,
+      readAuthSessionState,
+      refreshAuthSession,
+    } = await import("@/app/auth/authSession");
+    const credentialGenerationBefore = readAuthSessionCredentialGeneration();
 
     const [first, second] = await Promise.all([
       refreshAuthSession({ reason: "manual" }),
@@ -52,6 +56,9 @@ describe("auth session", () => {
       accessToken: "token-123",
       status: "authenticated",
     });
+    expect(readAuthSessionCredentialGeneration()).toBe(
+      credentialGenerationBefore + 1,
+    );
   });
 
   it("replays one failed request after a successful refresh", async () => {

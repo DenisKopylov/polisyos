@@ -10,10 +10,6 @@ import {
 } from "@/api/hooks/useArtifactReadScope";
 import { useArtifactSchema } from "@/api/hooks/useArtifactSchema";
 import { useCacheStatus } from "@/api/hooks/useCacheStatus";
-import {
-  governanceDebugQueryOptions,
-  useGovernanceDebug,
-} from "@/api/hooks/useGovernanceDebug";
 import { useLexGraphStats } from "@/api/hooks/useLexGraphStats";
 import { useLexPipelineStatus } from "@/api/hooks/useLexPipelineStatus";
 import { useNodeDebug } from "@/api/hooks/useNodeDebug";
@@ -110,14 +106,6 @@ const runTimelinePayload = {
   },
 };
 
-const governanceDebugPayload = {
-  debug: {
-    run_id: runId,
-    source_kind: "core_run",
-  },
-  meta,
-};
-
 const nodeDebugPayload = {
   debug: {
     alias: nodeAlias,
@@ -168,10 +156,6 @@ function useRunTimelineHook() {
 
 function useRunLineageHook() {
   return useRunLineage(runId);
-}
-
-function useGovernanceDebugHook() {
-  return useGovernanceDebug(runId);
 }
 
 function useNodeDebugHook() {
@@ -560,22 +544,6 @@ describe("artifact, debug, and lex query hooks", () => {
         },
       },
       {
-        endpoint: "/api/v1/debug/runs/{run_id}/governance",
-        hook: useGovernanceDebugHook,
-        payload: governanceDebugPayload,
-        assertData: (data: {
-          debug: {
-            fallback_from_decision_packet: boolean;
-            issues: unknown[];
-            notes: unknown[];
-          };
-        }) => {
-          expect(data.debug.issues).toEqual([]);
-          expect(data.debug.notes).toEqual([]);
-          expect(data.debug.fallback_from_decision_packet).toBe(false);
-        },
-      },
-      {
         endpoint: "/api/v1/debug/runs/{run_id}/nodes/{alias}",
         hook: useNodeDebugHook,
         payload: nodeDebugPayload,
@@ -689,8 +657,5 @@ describe("artifact, debug, and lex query hooks", () => {
       "pipeline",
       pipelineId,
     ]);
-    expect(governanceDebugQueryOptions(runId).queryKey).toEqual(
-      queryKeys.runGovernanceDebug(runId),
-    );
   });
 });

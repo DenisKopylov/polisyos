@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactID
+from polisyos.core.artifacts.manifest import ArtifactID, ArtifactRef
 from polisyos.fabric.connectors.base import ConnectionConfig
 from polisyos.fabric.connectors.contracts import (
     DataSchema,
@@ -499,12 +499,14 @@ class _ReplayStoreStub:
     def resolve_record_session_ref(self, selector: object):
         from polisyos.core.artifacts import ArtifactRef
 
-        return ArtifactRef(
-            artifact_id=ArtifactID.model_validate(selector),
-            kind="fabric.record_session",
-            media_type="application/json",
-            manifest_profile_sha256="sha256:" + "a" * 64,
-        )
+        if (
+            not isinstance(selector, ArtifactRef)
+            or selector.kind != "fabric.record_session"
+            or selector.media_type != "application/json"
+            or selector.manifest_profile_sha256 is None
+        ):
+            raise ValueError("record_session_selection_required")
+        return selector
 
     def load_record_session(self, artifact_id: object) -> object:
         from polisyos.fabric.data_plane.replay_store import RecordSession
@@ -571,7 +573,7 @@ def test_run_record_mode_uses_shared_blocking_bridge(
         _ReplayStoreStub,
     )
 
-    result, record_ref = modes_mod.run_record_mode(
+    result = modes_mod.run_record_mode(
         connector_manifest={
             "datasets": [
                 {"connector_id": "test.integration_mock", "dataset_id": "events"},
@@ -593,8 +595,8 @@ def test_run_record_mode_uses_shared_blocking_bridge(
     else:
         assert observed_config is connection_config_input
     assert result.mode_effective == "record"
-    assert record_ref == str(result.record_session_selected_ref.artifact_id)
-    assert result.record_session_ref == record_ref
+    assert result.record_session_selected_ref is not None
+    assert not hasattr(result, "record_session_ref")
 
 
 @pytest.mark.parametrize("config_kind", ["mapping", "subclass", "none"])
@@ -658,7 +660,12 @@ def test_run_replay_mode_uses_shared_blocking_bridge(
         license_name="MIT",
         cas_root=tmp_path / ".polisyos",
         connection_config=connection_config_input,
-        replay_ref="sha256:" + ("0" * 64),
+        replay_ref=ArtifactRef(
+            artifact_id=ArtifactID.model_validate("sha256:" + ("0" * 64)),
+            kind="fabric.record_session",
+            media_type="application/json",
+            manifest_profile_sha256="sha256:" + ("a" * 64),
+        ),
     )
 
     assert blocking_calls == ["_fake_run_connectors_ingestion"]
@@ -721,7 +728,12 @@ def test_run_replay_mode_does_not_fallback_to_live_after_fixture_failure(
             source="test",
             license_name="MIT",
             cas_root=tmp_path / ".polisyos",
-            replay_ref="sha256:" + ("0" * 64),
+            replay_ref=ArtifactRef(
+                artifact_id=ArtifactID.model_validate("sha256:" + ("0" * 64)),
+                kind="fabric.record_session",
+                media_type="application/json",
+                manifest_profile_sha256="sha256:" + ("a" * 64),
+            ),
         )
 
     assert live_calls == []
@@ -766,11 +778,17 @@ def _make_real_replay_case(tmp_path, fixture_body: bytes | None):
                 request_hash=request_hash,
                 connector_id=connector_id,
                 dataset_id=dataset_id,
+                request_body_kind="none",
+                request_body="",
             ).to_dict()
         )
     cas_root = tmp_path / "cas"
     replay_ref = ReplayStore(FileSystemCAS(cas_root)).save_record_session(
-        RecordSession(session_id="test-replay-session", fixtures=fixtures)
+        RecordSession(
+            session_id="test-replay-session",
+            fixtures=fixtures,
+            recorded_at="2026-09-26T00:00:00+00:00",
+        )
     )
 
     class _HTTPFixtureConnector:
@@ -825,7 +843,7 @@ def _make_real_replay_case(tmp_path, fixture_body: bytes | None):
 
     return {
         "cas_root": cas_root,
-        "replay_ref": str(replay_ref.artifact_id),
+        "replay_ref": replay_ref,
         "dependencies": resolve_ingestion_dependencies(registry=cast("Any", _Registry())),
         "connection_config": ConnectionConfig(url=url),
         "connector_id": connector_id,

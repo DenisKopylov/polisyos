@@ -200,6 +200,7 @@ from polisyos.runtime.http.services.human_decision_contracts import (
 )
 from polisyos.runtime.http.services.human_decisions import HumanDecisionPersistenceError
 from polisyos.runtime.http.services.lineage import LineageSurfaceAdmissionError
+from polisyos.runtime.http.services.migration_inspection import MigrationInspectionRefusedError
 from polisyos.runtime.http.services.predictive_calibration import (
     PredictiveCalibrationError,
     PredictiveCalibrationRequest,
@@ -10510,6 +10511,11 @@ if router is not None:
                         ),
                     }
                 )
+        except MigrationInspectionRefusedError as exc:
+            raise conflict(
+                "Use the selected migration audit lineage",
+                code="migration_selected_metadata_required",
+            ) from exc
         except LineageSurfaceAdmissionError as exc:
             raise conflict(
                 "Run lineage blocked or downgraded by composed authority surface admission",

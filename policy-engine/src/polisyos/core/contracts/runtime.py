@@ -10,9 +10,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any, Generic, Literal, TypeVar, cast, get_args, get_origin
+from typing import Annotated, Any, Generic, Literal, Self, TypeVar, cast, get_args, get_origin
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -10782,6 +10783,42 @@ class RunWorkflowView(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class MigrationHistoryView(BaseModel):
+    """Expose a verified receipt and byte binding without granting current authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    family: str = Field(min_length=1)
+    rule_version: str = Field(min_length=1)
+    source_version: str = Field(min_length=1)
+    target_version: str = Field(min_length=1)
+    outcome: Literal["converted", "blocked", "error"]
+    reason: str | None
+    source_ref: ArtifactRef
+    target_ref: ArtifactRef | None
+    event_time: AwareDatetime
+    record_time: AwareDatetime
+    purpose: Literal["migration_verification"]
+    current_authority: Literal["not_established"]
+
+    @model_validator(mode="after")
+    def _validate_history(self) -> Self:
+        converted = self.outcome == "converted"
+        if converted != (self.target_ref is not None) or converted != (self.reason is None):
+            raise ValueError("migration_inspection_outcome_mismatch")
+        if self.reason is not None and not self.reason.strip():
+            raise ValueError("migration_inspection_missing_reason")
+        if self.record_time < self.event_time:
+            raise ValueError("migration_inspection_record_precedes_event")
+        if any(
+            ref.manifest_profile_sha256 is None
+            for ref in (self.source_ref, self.target_ref)
+            if ref is not None
+        ):
+            raise ValueError("migration_inspection_selected_profile_required")
+        return self
+
+
 class ArtifactManifestView(BaseModel):
     """Metadata returned when a client inspects a stored artifact manifest."""
 
@@ -10798,7 +10835,48 @@ class ArtifactManifestView(BaseModel):
     producer_component: str | None = None
     producer_version: str | None = None
     inputs: list[InputRef] = Field(default_factory=list)
+    migration_history: MigrationHistoryView | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     integrity_sha256: str
+
+    @model_validator(mode="after")
+    def _validate_migration_binding(self) -> Self:
+        from .migration import MIGRATION_RECEIPT_KIND, MIGRATION_RECEIPT_SCHEMA
+
+        history = self.migration_history
+        if self.kind != MIGRATION_RECEIPT_KIND and self.schema_name != MIGRATION_RECEIPT_SCHEMA:
+            if history is not None:
+                raise ValueError("migration_history_requires_receipt")
+            return self
+        if (
+            history is None
+            or self.kind != MIGRATION_RECEIPT_KIND
+            or self.media_type != "application/json"
+            or self.schema_name != MIGRATION_RECEIPT_SCHEMA
+            or self.schema_version != "1.0"
+            or not self.manifest_profile_sha256
+            or not (self.producer_component or "").strip()
+            or self.producer_version != history.rule_version
+            or self.artifact_id != "sha256:" + self.integrity_sha256
+        ):
+            raise ValueError("migration_receipt_requires_selected_history")
+        ArtifactRef.model_validate(
+            {
+                "artifact_id": self.artifact_id,
+                "kind": self.kind,
+                "media_type": self.media_type,
+                "manifest_profile_sha256": self.manifest_profile_sha256,
+            }
+        )
+        expected = [("migration.source", history.source_ref)]
+        if history.target_ref is not None:
+            expected.append(("migration.target", history.target_ref))
+        if [
+            (item.role, item.artifact_id, item.manifest_profile_sha256) for item in self.inputs
+        ] != [(role, ref.artifact_id, ref.manifest_profile_sha256) for role, ref in expected]:
+            raise ValueError("migration_receipt_edges_mismatch")
+        return self
 
 
 class DecisionPacketOutlineEntry(BaseModel):

@@ -584,6 +584,17 @@ describe("ArtifactViewerRegistry", () => {
     }
   });
 
+  it("withholds raw migration receipt previews when history is not available", () => {
+    const rawMarker = "migration-receipt-raw-payload-must-not-render";
+    renderViewer("runtime.migration_receipt", { raw: rawMarker });
+
+    expect(screen.getByTestId("migration-history-unavailable")).toBeVisible();
+    expect(screen.queryByTestId("json-preview")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(new RegExp(rawMarker, "u")),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders mocked lazy viewers for decision, simulation, and trinity kinds", async () => {
     let view = renderViewer("scientist.decision_card", {
       title: "Decision",

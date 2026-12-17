@@ -15,6 +15,29 @@ verification.
 - IC and implementation-conformance verification: [`verification/`](verification/)
 - Metric and fairness validation: [`metrics.py`](metrics.py), [`benchmarks.py`](benchmarks.py), and [`fairness_audit.py`](fairness_audit.py)
 
+## Phase 5 publication
+
+Persist the target first. A Phase 5 report is a separate artifact, so its
+inputs can name the exact target profile without a circular reference.
+Keep the packet out of the selected outputs until publication passes.
+Read a v2 report only for audit. A v3 report records the evidence roles,
+selected profiles, evaluation time, rule, taxonomy and Engine attempt.
+
+Use `reissue_phase5_artifact_preflight` on the live attempt, even for a cache
+hit. The four publication nodes reject whole-node cache replay through
+the Engine's cache validator. They may reuse a current target. Its old
+judgment is checked under `prior_judge_verdict_audit`, separately from
+the new `judge_verdict_ref`. The current attempt runs the six
+judges against the selected candidate, evaluation and replay inputs in
+`state.params.phase5_judge_input_bundle`. Decision packets must independently
+select `policy_candidate_ref` and `policy_evaluation_ref` in the run's inputs
+or artifact index. Their manifest edges must match the judged profiles.
+If readiness or replay verification accompanies a reference, the inline
+view must agree with the selected record. Reopen the validation report
+inside the issuing attempt before admitting its result. A caller-supplied
+verdict or a result from a completed attempt cannot fill this slot.
+A warning remains visible as `monitor`. Missing bindings prevent publication.
+
 ## Compatibility
 
 The old first-level packages `polisyos.scientist.decision_validity`,

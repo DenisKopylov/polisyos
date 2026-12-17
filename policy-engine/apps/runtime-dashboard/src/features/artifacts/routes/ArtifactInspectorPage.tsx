@@ -37,6 +37,7 @@ import {
 import DistributionalHistogramPreview from "@/features/artifacts/components/simulation/DistributionalHistogramPreview";
 import { PolicyBundleView } from "@/features/artifacts/components/PolicyBundleView";
 import { TemporaryArtifactDownload } from "@/features/artifacts/components/TemporaryArtifactDownload";
+import { MigrationHistorySummary } from "@/features/artifacts/components/MigrationHistorySummary";
 import { BureaucraticArtifactView } from "@/features/artifacts/bureaucratic/BureaucraticArtifactView";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
@@ -56,6 +57,15 @@ import { ApiErrorAlert, LineageGraph } from "@/shared/ui";
 
 const PREVIEW_LIMITS = [64 * 1024, 256 * 1024, 1024 * 1024, 2_000_000] as const;
 const HISTOGRAM_PROFILE_SHA256 = /^sha256:[0-9a-f]{64}$/u;
+const METADATA_ONLY_ARTIFACT_KINDS = new Set<string>([
+  "runtime.migration_receipt",
+  "runtime.migration_document.target",
+  "fabric.record_session",
+]);
+
+function isMetadataOnlyArtifactKind(kind: string | null | undefined): boolean {
+  return typeof kind === "string" && METADATA_ONLY_ARTIFACT_KINDS.has(kind);
+}
 
 function nextPreviewLimit(current: number): number | null {
   for (const limit of PREVIEW_LIMITS) {
@@ -209,7 +219,7 @@ function StandardArtifactInspector() {
     user: typeof authz.user;
   } | null>(null);
 
-  const { tab: activeTab, view: activeView } =
+  const { tab: requestedTab, view: activeView } =
     parseArtifactSearchParams(searchParams);
 
   useEffect(() => {
@@ -225,6 +235,17 @@ function StandardArtifactInspector() {
       ? undefined
       : queryArtifact,
   );
+  const manifestAuthorityMissing =
+    isRuntimeApiRequestError(manifestQuery.error) &&
+    manifestQuery.error.status === 409 &&
+    manifestQuery.error.code === "authority_surface_admission_blocked";
+  const isMetadataOnlyArtifact =
+    isMetadataOnlyArtifactKind(expectedRef?.kind) ||
+    (!manifestQuery.isError &&
+      isMetadataOnlyArtifactKind(manifestQuery.data?.artifact.kind));
+  const activeTab: ArtifactTab = isMetadataOnlyArtifact
+    ? "lineage"
+    : requestedTab;
   const selectedDecisionPacket = isExactDecisionPacketRef(expectedRef);
   const protectedPacket =
     selectedDecisionPacket &&
@@ -243,17 +264,31 @@ function StandardArtifactInspector() {
       : null;
   const genericReadArtifact = protectedPacket ? undefined : queryArtifact;
   const contentQuery = useArtifactContent(genericReadArtifact, {
-    enabled: activeTab === "content" && selectedHistogramRef === null,
+    enabled:
+      activeTab === "content" &&
+      selectedHistogramRef === null &&
+      !temporaryRecipient &&
+      !isMetadataOnlyArtifact &&
+      ((!manifestQuery.isError && Boolean(manifestQuery.data?.artifact)) ||
+        manifestAuthorityMissing ||
+        Boolean(protectedPacket)),
     maxBytes: previewLimit,
     ...(selectedDecisionPacket && { candidateCausalPreview: "fallback" }),
   });
   const schemaQuery = useArtifactSchema(
     genericReadArtifact,
-    activeTab === "schema",
+    activeTab === "schema" &&
+      !temporaryRecipient &&
+      !isMetadataOnlyArtifact &&
+      !manifestQuery.isError &&
+      Boolean(manifestQuery.data?.artifact),
   );
   const lineageQuery = useArtifactLineage(
     genericReadArtifact,
-    activeTab === "lineage",
+    activeTab === "lineage" &&
+      !temporaryRecipient &&
+      !manifestQuery.isError &&
+      Boolean(manifestQuery.data?.artifact),
   );
 
   useEffect(() => {
@@ -389,6 +424,15 @@ function StandardArtifactInspector() {
     updateSearch({ view });
   }
 
+  useEffect(() => {
+    if (!isMetadataOnlyArtifact || searchParams.get("tab") === "lineage") {
+      return;
+    }
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", "lineage");
+    setSearchParams(next, { replace: true });
+  }, [isMetadataOnlyArtifact, searchParams, setSearchParams]);
+
   if (!artifactId) {
     return <Card>{t("pages.artifacts.requiredArtifactId")}</Card>;
   }
@@ -414,10 +458,6 @@ function StandardArtifactInspector() {
       !manifestQuery.isError),
   );
   const candidateCausalContent = isCandidateCausalArtifactView(contentResponse);
-  const manifestAuthorityMissing =
-    isRuntimeApiRequestError(manifestQuery.error) &&
-    manifestQuery.error.status === 409 &&
-    manifestQuery.error.code === "authority_surface_admission_blocked";
   const candidateCausalFresh = Boolean(
     selectedDecisionPacket &&
     readScope &&
@@ -471,6 +511,15 @@ function StandardArtifactInspector() {
           freshManifestForHistogram),
   );
   const content = contentReferenceMatches ? contentResponse : undefined;
+  const migrationReceiptKind = "runtime.migration_receipt";
+  const isMigrationReceipt =
+    manifest?.kind === migrationReceiptKind ||
+    contentResponse?.kind === migrationReceiptKind;
+  const migrationHistory =
+    manifest?.kind === migrationReceiptKind &&
+    (!contentResponse || content?.kind === migrationReceiptKind)
+      ? manifest.migration_history
+      : null;
   const selectedCandidateView = Boolean(content && candidateCausalContent);
   const freshHistogram =
     selectedHistogramRef &&
@@ -525,16 +574,50 @@ function StandardArtifactInspector() {
     ),
   );
   const lineageView = lineageReferenceMatches ? lineageResponse : undefined;
+  const migrationSourceArtifactId =
+    isMigrationReceipt &&
+    typeof migrationHistory?.source_ref?.artifact_id === "string"
+      ? migrationHistory.source_ref.artifact_id
+      : null;
+  const lineageGraphNodes = (lineageView?.nodes ?? []).filter(
+    (node) => node.artifact_id !== migrationSourceArtifactId,
+  );
+  const lineageGraphEdges = (lineageView?.edges ?? []).filter(
+    (edge) =>
+      edge.parent_artifact_id !== migrationSourceArtifactId &&
+      edge.child_artifact_id !== migrationSourceArtifactId,
+  );
+  const lineageGraphRootIds = (lineageView?.root_artifact_ids ?? []).filter(
+    (artifactId) => artifactId !== migrationSourceArtifactId,
+  );
+  const lineageGraphRootRefs = (lineageView?.root_artifact_refs ?? []).filter(
+    (ref) => ref.artifact_id !== migrationSourceArtifactId,
+  );
   const canLoadMore = content
     ? Boolean(content.truncated && nextPreviewLimit(previewLimit) !== null)
     : false;
   const resolvedPreview = resolveArtifactPreviewPayload(content);
-  const viewerDescriptor = content
-    ? getArtifactViewerDescriptor({
-        kind: content.kind,
-        preview: resolvedPreview,
-      })
-    : null;
+  const viewerDescriptor =
+    content && !isMetadataOnlyArtifact
+      ? getArtifactViewerDescriptor({
+          kind: content.kind,
+          preview: resolvedPreview,
+        })
+      : null;
+
+  if (
+    readScope &&
+    temporaryRecipient &&
+    isMetadataOnlyArtifactKind(expectedRef?.kind)
+  ) {
+    return (
+      <Card>
+        <p role="status" data-testid="artifact-temporary-metadata-restricted">
+          {t("pages.artifacts.metadataOnlyTemporaryRestricted")}
+        </p>
+      </Card>
+    );
+  }
 
   if (readScope && temporaryRecipient) {
     const exactRef =
@@ -695,6 +778,10 @@ function StandardArtifactInspector() {
         ) : null}
       </Card>
 
+      {isMigrationReceipt ? (
+        <MigrationHistorySummary history={migrationHistory} />
+      ) : null}
+
       {manifest?.kind === "scientist.decision_packet" &&
       manifest.inputs?.some(
         (input) => input.role === "artifact.policy_output_bundle_ref",
@@ -713,7 +800,10 @@ function StandardArtifactInspector() {
 
       <Card>
         <div className="mb-4 flex gap-2">
-          {ARTIFACT_TABS.map((tab) => (
+          {(isMetadataOnlyArtifact
+            ? (["lineage"] as const)
+            : ARTIFACT_TABS
+          ).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -754,7 +844,10 @@ function StandardArtifactInspector() {
               </p>
             ) : null}
 
-            {!contentQuery.isLoading && !contentQuery.isError && content ? (
+            {!isMetadataOnlyArtifact &&
+            !contentQuery.isLoading &&
+            !contentQuery.isError &&
+            content ? (
               <>
                 <div className="grid gap-2 md:grid-cols-5">
                   <div className="border-line rounded-xl border p-2 text-sm">
@@ -1084,13 +1177,13 @@ function StandardArtifactInspector() {
                 </div>
 
                 <LineageGraph
-                  nodes={lineageView.nodes}
-                  edges={lineageView.edges}
+                  nodes={lineageGraphNodes ?? []}
+                  edges={lineageGraphEdges ?? []}
                   artifactHrefFor={(ref) =>
                     buildArtifactHref(ref.artifact_id, { artifactRef: ref })
                   }
-                  rootArtifactIds={lineageView.root_artifact_ids}
-                  rootArtifactRefs={lineageView.root_artifact_refs}
+                  rootArtifactIds={lineageGraphRootIds ?? []}
+                  rootArtifactRefs={lineageGraphRootRefs ?? []}
                 />
 
                 {lineageView.missing_artifact_ids.length > 0 ? (

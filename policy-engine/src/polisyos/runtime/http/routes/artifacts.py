@@ -97,6 +97,10 @@ from polisyos.runtime.http.services.distributional_histogram import (
     load_distributional_histogram_run_owner,
 )
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
+from polisyos.runtime.http.services.migration_inspection import (
+    MigrationInspectionRefusedError,
+    migration_surface,
+)
 from polisyos.runtime.http.services.policy_bundle_view import (
     PolicyBundleAudience,
     PolicyBundleViewRefusedError,
@@ -504,20 +508,27 @@ if router is not None:
                 parsed_id,
                 manifest_profile_sha256,
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}",
+                migration_metadata=True,
             )
             manifest = manifest_read.manifest
             _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
             _require_json_artifact_profile(manifest, manifest_read.declaration)
-            _ensure_surface_admission_allowed(
-                manifest.model_dump(mode="json"),
-                artifact_ref_or_route=f"cas-manifest://{parsed_id}",
-                surface="artifact",
-                scope="CAS manifests",
-                artifact_store=ctx.store,
-                artifact_id=parsed_id,
-                artifact_ref=_artifact_ref_for_manifest(manifest),
-            )
+            if not migration_surface(manifest):
+                _ensure_surface_admission_allowed(
+                    manifest.model_dump(mode="json"),
+                    artifact_ref_or_route=f"cas-manifest://{parsed_id}",
+                    surface="artifact",
+                    scope="CAS manifests",
+                    artifact_store=ctx.store,
+                    artifact_id=parsed_id,
+                    artifact_ref=_artifact_ref_for_manifest(manifest),
+                )
             view = ctx.artifacts.get_manifest_view(parsed_id, manifest=manifest)
+        except MigrationInspectionRefusedError as exc:
+            raise conflict(
+                "Selected migration metadata could not be verified",
+                code="migration_inspection_refused",
+            ) from exc
         except FileNotFoundError as exc:
             raise not_found(str(exc), code="artifact_not_found") from exc
         except ArtifactSurfaceAdmissionError as exc:
@@ -525,15 +536,25 @@ if router is not None:
                 exc,
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}",
             ) from exc
-        _ensure_surface_admission_allowed(
-            view.model_dump(mode="json"),
-            artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}",
-            surface="dashboard",
-            scope="dashboard/public/export packets",
-            artifact_store=ctx.store,
-            artifact_id=parsed_id,
-            artifact_ref=_artifact_ref_for_manifest(manifest),
-        )
+        if migration_surface(manifest):
+            _ensure_candidate_descriptive_projection_admission_allowed(
+                view.model_dump(mode="json"),
+                artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}",
+                artifact_store=ctx.store,
+                artifact_id=parsed_id,
+                artifact_ref=_artifact_ref_for_manifest(manifest),
+                refusal_detail="Migration metadata is restricted to verified audit views",
+            )
+        else:
+            _ensure_surface_admission_allowed(
+                view.model_dump(mode="json"),
+                artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}",
+                surface="dashboard",
+                scope="dashboard/public/export packets",
+                artifact_store=ctx.store,
+                artifact_id=parsed_id,
+                artifact_ref=_artifact_ref_for_manifest(manifest),
+            )
         etag = build_artifact_etag(
             view.artifact_id,
             view.integrity_sha256,
@@ -1200,6 +1221,7 @@ if router is not None:
                 parsed_id,
                 manifest_profile_sha256,
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/lineage",
+                migration_metadata=True,
             )
             manifest = manifest_read.manifest
             _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
@@ -1211,6 +1233,11 @@ if router is not None:
                 manifest=manifest,
                 manifest_profile_sha256=manifest_profile_sha256,
             )
+        except MigrationInspectionRefusedError as exc:
+            raise conflict(
+                "Selected migration metadata could not be verified",
+                code="migration_inspection_refused",
+            ) from exc
         except FileNotFoundError as exc:
             raise not_found(str(exc), code="artifact_not_found") from exc
         except ArtifactSurfaceAdmissionError as exc:
@@ -1246,15 +1273,25 @@ if router is not None:
                 manifest_profile_sha256=resolved_profile,
             )
             return not_modified
-        _ensure_surface_admission_allowed(
-            lineage.model_dump(mode="json"),
-            artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/lineage",
-            surface="lineage",
-            scope="dashboard/public/export packets",
-            artifact_store=ctx.store,
-            artifact_id=parsed_id,
-            artifact_ref=_artifact_ref_for_manifest(manifest),
-        )
+        if migration_surface(manifest):
+            _ensure_candidate_descriptive_projection_admission_allowed(
+                lineage.model_dump(mode="json"),
+                artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/lineage",
+                artifact_store=ctx.store,
+                artifact_id=parsed_id,
+                artifact_ref=_artifact_ref_for_manifest(manifest),
+                refusal_detail="Migration metadata is restricted to verified audit views",
+            )
+        else:
+            _ensure_surface_admission_allowed(
+                lineage.model_dump(mode="json"),
+                artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/lineage",
+                surface="lineage",
+                scope="dashboard/public/export packets",
+                artifact_store=ctx.store,
+                artifact_id=parsed_id,
+                artifact_ref=_artifact_ref_for_manifest(manifest),
+            )
         set_artifact_view_headers(
             response,
             etag=etag,
@@ -2020,6 +2057,7 @@ def _resolve_selected_artifact_manifest(
     *,
     artifact_ref_or_route: str,
     read_budget: _ArtifactBatchManifestReadBudget | None = None,
+    migration_metadata: bool = False,
 ) -> CoreJsonManifestBoundedRead:
     """Resolve a default or exact view only through Core's owner-bound bounded reader."""
     try:
@@ -2044,6 +2082,13 @@ def _resolve_selected_artifact_manifest(
         )
         if default_read is not None and selected_read.manifest != default_read.manifest:
             raise CanonicalProfileRefusalError("canon_profile_selected_manifest_changed")
+        if migration_surface(selected_read.manifest) and (
+            not migration_metadata or manifest_profile_sha256 is None
+        ):
+            raise conflict(
+                "An exact migration audit view is required",
+                code="migration_selected_metadata_required",
+            )
         return selected_read
     except CanonicalProfileRefusalError as exc:
         raise _canonical_profile_conflict(

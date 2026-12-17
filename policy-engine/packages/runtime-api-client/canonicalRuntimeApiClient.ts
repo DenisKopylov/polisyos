@@ -1448,6 +1448,9 @@ export type MetricValidationReportRef =
 
 export type MetricsRef = RuntimeApiComponents["schemas"]["MetricsRef"];
 
+export type MigrationHistoryView =
+  RuntimeApiComponents["schemas"]["MigrationHistoryView"];
+
 export type MobilityBoundsRequest =
   RuntimeApiComponents["schemas"]["MobilityBoundsRequest"];
 

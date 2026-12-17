@@ -160,12 +160,33 @@ class FabricIntegrationService:
         lineage_ids = list(dict.fromkeys(request.lineage_ids))
         if not lineage_ids and decision_data:
             lineage_ids = list(dict.fromkeys(item.lineage.id for item in decision_data))
-        lineages = self._lineage.build_runtime_lineage_batch(lineage_ids)
         data_by_lineage: defaultdict[str, list[FabricDecisionData]] = defaultdict(list)
         data_by_source_contract: defaultdict[str, list[FabricDecisionData]] = defaultdict(list)
         for item in decision_data:
             data_by_lineage[item.lineage.id].append(item)
             data_by_source_contract[item.source_contract.id].append(item)
+
+        # A run can supply an exact view only for its own measured quantities.
+        # Unqualified, conflicting or unrelated IDs keep their graph limitations.
+        selections = []
+        for lineage_id in lineage_ids:
+            rows = data_by_lineage.get(lineage_id, [])
+            selected = rows[0].lineage.artifact_ref if rows else None
+            if (
+                run is None
+                or selected is None
+                or selected.manifest_profile_sha256 is None
+                or lineage_id != f"artifact:{selected.artifact_id}"
+                or any(
+                    row.lineage.artifact_ref != selected or row.lineage.source_run_id != run.run_id
+                    for row in rows
+                )
+            ):
+                selected = None
+            selections.append(selected)
+        lineages = self._lineage.build_runtime_lineage_batch(
+            lineage_ids, selected_artifact_refs=selections, run_id=run.run_id if run else None
+        )
 
         impacts: list[FabricImpactRecord] = []
         for lineage in lineages:
@@ -174,7 +195,12 @@ class FabricIntegrationService:
                 FabricImpactRecord(
                     subject_id=lineage.id,
                     subject_kind="lineage",
-                    lineage_status=lineage.status,
+                    lineage_status=(
+                        "disputed"
+                        if lineage.status == "verified"
+                        and lineage.profile_binding_status != "verified"
+                        else lineage.status
+                    ),
                     quality_status=_single_status(item.quality.status for item in linked_data),
                     replay_status=_single_status(item.replay.status for item in linked_data),
                     downstream_refs=sorted({edge.target_id for edge in lineage.edges}),

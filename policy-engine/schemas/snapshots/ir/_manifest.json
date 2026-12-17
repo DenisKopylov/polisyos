@@ -6,8 +6,8 @@
     "release_fragment_change_class": "persisted-artifact-format",
     "version_owner": "team-ir"
   },
-  "content_hash": "ece4ee09e7517c144348a4d73b1273a4386bd57bd2c5a47de60b9d2206798ce9",
-  "generated_at": "2026-12-03T15:07:09+00:00",
+  "content_hash": "c6382f08f69318fa39ca931414288dca7442c9aecf37cd56f649955d940c525f",
+  "generated_at": "2026-12-17T01:34:12+00:00",
   "generator_version": "1.1.0",
   "models": {
     "abm_alignment_report": {
@@ -1266,8 +1266,8 @@
       "priority": "p0",
       "schema_file": "trinity_bundle.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "7ff6eac93b17de2990b857f609028c3587281644b6fcf7d4a82df8ba858fca50",
-      "sha256_semantic": "1ee96937ae8679aabe74bc184883499d440d1ead807e183f3829d9e65c11c623",
+      "sha256_full": "904fa71e8cc562fa07c1d49b33cc284b4e4037219bb04203127adf1ff9a72248",
+      "sha256_semantic": "4b612076101249cb6e5d316e64c6be3324f2343f47277583db2e91268ecf082b",
       "version_field": "schema_version"
     },
     "trust_assessment": {

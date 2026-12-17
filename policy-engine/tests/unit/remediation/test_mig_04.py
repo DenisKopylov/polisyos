@@ -120,14 +120,20 @@ def test_alias_conflict_is_not_presented_as_a_validated_fabric_manifest() -> Non
         DatasetManifest.model_validate(migrated)
 
 
-def test_complete_legacy_manifest_remains_validatable_by_fabric_dto() -> None:
-    """A complete legacy profile can be validated after alias conversion."""
+def test_complete_legacy_manifest_is_validated_after_offline_migration() -> None:
+    """Only the offline engine stamps the target version before DTO validation."""
+    from polisyos.common.migrations.base import migrate_artifact
     from polisyos.fabric.identity.manifest import DatasetManifest
     from polisyos.fabric.identity.migrations import migrate_manifest_0_9_to_1_0
 
-    migrated = migrate_manifest_0_9_to_1_0(_complete_current_manifest())
+    converted = migrate_artifact(
+        _complete_current_manifest(),
+        "dataset_manifest",
+        "1.0",
+        selected_edges={"0.9": ("1.0", migrate_manifest_0_9_to_1_0)},
+    )
 
-    model = DatasetManifest.model_validate(migrated)
+    model = DatasetManifest.model_validate(converted)
     assert model.dataset_name == "baseline"
     assert model.raw_hash == "sha256:abc"
     assert model.created_at == "2026-09-22T00:00:00+00:00"
@@ -172,21 +178,29 @@ def test_fabric_owner_is_the_only_manifest_edge_in_fresh_process(order: str) -> 
     code = r"""
 import copy
 import importlib
+import importlib.util
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path.cwd() / "src"))
 
 if sys.argv[1] == "common_first":
-    legacy = importlib.import_module("polisyos.common.migrations.manifest")
+    common = importlib.import_module("polisyos.common.migrations")
     fabric = importlib.import_module("polisyos.fabric.identity.migrations")
 else:
     fabric = importlib.import_module("polisyos.fabric.identity.migrations")
-    legacy = importlib.import_module("polisyos.common.migrations.manifest")
-common = importlib.import_module("polisyos.common.migrations")
-common_base = importlib.import_module("polisyos.common.migrations.base")
+    common = importlib.import_module("polisyos.common.migrations")
 
-assert legacy.MANIFEST_CURRENT_VERSION == fabric.MANIFEST_CURRENT_VERSION == "1.0"
-assert not hasattr(legacy, "migrate_manifest_0_9_to_1_0")
+obsolete_name = "polisyos.common.migrations.manifest"
+assert importlib.util.find_spec(obsolete_name) is None
+try:
+    importlib.import_module(obsolete_name)
+except ModuleNotFoundError as exc:
+    assert exc.name == obsolete_name
+else:
+    raise AssertionError("obsolete Common manifest alias remains importable")
+
+common_base = importlib.import_module("polisyos.common.migrations.base")
+assert fabric.MANIFEST_CURRENT_VERSION == "1.0"
 assert "dataset_manifest" not in common_base._MIGRATIONS
 payload = {"schema_version": "0.9", "datasetName": "baseline", "rawHash": "sha256:abc"}
 try:
@@ -236,8 +250,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path.cwd() / "src"))
 import polisyos.common.migrations as common
 import polisyos.common.migrations.base as common_base
-from polisyos.common.migrations import MANIFEST_CURRENT_VERSION
-assert MANIFEST_CURRENT_VERSION == "1.0"
+assert not hasattr(common, "MANIFEST_CURRENT_VERSION")
 assert "dataset_manifest" not in common_base._MIGRATIONS
 assert not any(name.startswith("polisyos.fabric") for name in sys.modules)
 """

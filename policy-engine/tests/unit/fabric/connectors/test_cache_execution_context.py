@@ -55,7 +55,9 @@ def _context(
 ) -> IngestionExecutionContext:
     session_ref = None
     if mode == "replay":
-        session_ref = ReplayStore(cas).save_record_session(RecordSession(session_id=session_id))
+        session_ref = ReplayStore(cas).save_record_session(
+            RecordSession(session_id=session_id, recorded_at="2026-10-01T00:00:00+00:00")
+        )
     return IngestionExecutionContext(
         mode=mode, capture_session_id=session_id, selected_record_session_ref=session_ref
     )
@@ -329,7 +331,7 @@ def test_execution_put_requires_bound_source_and_missing_session_fails_before_in
         _cache(cas, missing)
 
 
-@pytest.mark.parametrize("mismatch", ["capture_id", "unknown_schema"])
+@pytest.mark.parametrize("mismatch", ["capture_id", "unknown_schema", "legacy_schema", "profile"])
 def test_execution_session_binding_reads_selected_schema_and_capture_identity(
     tmp_path: Path,
     mismatch: str,
@@ -340,16 +342,20 @@ def test_execution_session_binding_reads_selected_schema_and_capture_identity(
     assert selected is not None
     if mismatch == "capture_id":
         invalid = context.model_copy(update={"capture_session_id": "different-capture"})
+    elif mismatch == "profile":
+        swapped = selected.model_copy(update={"manifest_profile_sha256": "sha256:" + "0" * 64})
+        invalid = context.model_copy(update={"selected_record_session_ref": swapped})
     else:
-        unknown = cas.put_json(
+        version = "1.0" if mismatch == "legacy_schema" else "unknown"
+        incompatible = cas.put_json(
             load_core_json_artifact(cas, selected),
             ArtifactWriteOptions(
                 kind="fabric.record_session",
                 media_type="application/json",
-                schema=SchemaInfo(name="polisyos.fabric.RecordSession", version="unknown"),
+                schema=SchemaInfo(name="polisyos.fabric.RecordSession", version=version),
             ),
             return_selected_profile=True,
         )
-        invalid = context.model_copy(update={"selected_record_session_ref": unknown})
+        invalid = context.model_copy(update={"selected_record_session_ref": incompatible})
     with pytest.raises(ValueError, match="execution_session_unavailable"):
         _cache(cas, invalid)

@@ -122,6 +122,11 @@ def _validate_fixture_fields(fixture: dict[str, Any], version: str) -> None:
             raise ValueError("record_session_request_body_invalid") from exc
 
 
+def _upgrade_no_body_request(fixture: dict[str, Any]) -> dict[str, Any]:
+    """Bind a v1 capture to explicit empty request bytes, only on the offline path."""
+    return {**copy.deepcopy(fixture), "request_body_kind": "none", "request_body": ""}
+
+
 def _validate_session(
     data: dict[str, Any], *, expected_version: Literal["1.0", "2.0"] | None
 ) -> list[dict[str, Any]]:
@@ -176,7 +181,8 @@ def _validate_session(
         if version == "1.0" and expected_version is None:
             continue
         try:
-            identity = SimulatorFixture.from_dict(fixture).reconciled_request_hash()
+            current = _upgrade_no_body_request(fixture) if version == "1.0" else fixture
+            identity = SimulatorFixture.from_dict(current).request_hash
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("record_session_request_identity_invalid") from exc
         if identity in request_hashes:
@@ -312,19 +318,11 @@ def migrate_record_session_1_to_2(data: dict[str, Any]) -> RecordSession:
 
     upgraded: list[dict[str, Any]] = []
     for fixture_data in fixtures:
-        source = SimulatorFixture.from_dict(fixture_data)
         source_body = _decode_base64(fixture_data["body"])
+        source_identity = fixture_data["request_hash"]
+        upgraded_data = _upgrade_no_body_request(fixture_data)
         try:
-            source_identity = source.reconciled_request_hash()
-        except ValueError as exc:
-            raise ValueError("record_session_request_identity_invalid") from exc
-
-        upgraded_data = copy.deepcopy(fixture_data)
-        upgraded_data["request_body_kind"] = "none"
-        upgraded_data["request_body"] = ""
-        target = SimulatorFixture.from_dict(upgraded_data)
-        try:
-            target_identity = target.reconciled_request_hash()
+            target_identity = SimulatorFixture.from_dict(upgraded_data).request_hash
         except ValueError as exc:
             raise ValueError("record_session_request_identity_invalid") from exc
         target_body = _decode_base64(upgraded_data["body"])

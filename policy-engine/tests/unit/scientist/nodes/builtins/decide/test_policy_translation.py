@@ -33,6 +33,7 @@ from polisyos.scientist.policy_design.output import (
     SubgroupImpactReport,
     UncertaintyReport,
 )
+from polisyos.scientist.validation.phase5_preflight import Phase5PublicationResult
 
 _POLICY_PROMOTION_PROJECTION_WRITE_PATHS = (
     "params.policy_promotion_result",
@@ -192,6 +193,14 @@ def test_policy_translation_uses_branch_state_for_declared_outputs(
 ):
     candidate_ref = artifact_ref_factory(kind="scientist.policy_candidate")
     brief_ref = artifact_ref_factory(kind="scientist.policy_brief")
+    validation_ref = artifact_ref_factory(kind="scientist.validation_report")
+    publication = Phase5PublicationResult(
+        validation_report=SimpleNamespace(verdict="pass", readiness="ready", gate_failures=[]),
+        validation_ref=validation_ref,
+        publishable=True,
+        readiness="ready",
+        currentness="recomputed",
+    )
     candidate = MagicMock()
     candidate.candidate_hash.return_value = "cand-123"
     brief = _policy_brief()
@@ -268,6 +277,15 @@ def test_policy_translation_uses_branch_state_for_declared_outputs(
         patch(
             "polisyos.scientist.nodes.builtins.decide.run_policy_translation.PolicyTranslatorWorker",
         ) as worker_cls,
+        # This isolated branch-write test stubs the full publication boundary.
+        # Fresh verdict admission is exercised by the real Engine packet tests.
+        patch(
+            "polisyos.scientist.nodes.builtins.decide.run_policy_translation.enforce_phase5_publication"
+        ),
+        patch(
+            "polisyos.scientist.nodes.builtins.decide.run_policy_translation._reissue_policy_brief_phase5",
+            return_value=publication,
+        ),
     ):
         worker_cls.return_value.translate_and_persist.return_value = (brief, brief_ref)
         outcome = node.execute(execution_context, state)

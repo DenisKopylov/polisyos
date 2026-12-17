@@ -12,10 +12,7 @@ from polisyos.common.migrations.base import (
     register_migration,
 )
 
-MANIFEST_CURRENT_VERSION = "1.0"
-
 __all__ = [
-    "MANIFEST_CURRENT_VERSION",
     "ArtifactPayload",
     "LinearMigrationProfile",
     "migrate_artifact",

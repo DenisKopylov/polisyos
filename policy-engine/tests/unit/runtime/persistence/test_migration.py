@@ -13,7 +13,13 @@ from typing import Any
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, FileSystemCAS, SchemaInfo
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactWriteOptions,
+    FileSystemCAS,
+    ReadOnlyFileSystemCAS,
+    SchemaInfo,
+)
 from polisyos.core.artifacts.manifest import WarningRecord
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts.migration import (
@@ -411,6 +417,81 @@ def _verify_document(
     )
 
 
+def test_migration_readers_accept_only_exact_tenant_scoped_read_only_cas(
+    tmp_path: Path,
+) -> None:
+    """Historical readers retain exact tenant selection with the read-only facade."""
+    writer = _store(tmp_path)
+    record_source = _put(writer, json.loads(SOURCE.read_bytes()))
+    record_receipt_ref = _migrate(writer, record_source)
+    document_source, document_target = _document_payloads()
+    document_receipt_ref = _persist_document(writer, document_source, document_target)
+
+    reader = FileSystemCAS.open_existing_read_only_for_tenant(
+        tmp_path,
+        tenant_id=TENANT,
+        cell_id=None,
+    )
+    assert type(reader) is ReadOnlyFileSystemCAS
+    assert reader.has_scoped_read_owner(tenant_id=TENANT, cell_id=None)
+    assert read_migration_history(reader, record_receipt_ref, tenant_id=TENANT).rule == (
+        RECORD_SESSION_RULE
+    )
+    assert read_migration_history(reader, document_receipt_ref, tenant_id=TENANT).rule == (
+        DOCUMENT_RULE
+    )
+    verify_migration(
+        reader,
+        record_receipt_ref,
+        tenant_id=TENANT,
+        expected_source=record_source,
+        current_rule=RECORD_SESSION_RULE,
+        expected_environment=_environment(),
+    )
+    verify_document_migration(
+        reader,
+        document_receipt_ref,
+        expected_source=document_source,
+        expected_target=document_target,
+        current_rule=DOCUMENT_RULE,
+        expected_environment=_environment(),
+        tenant_id=TENANT,
+        actor=DOCUMENT_ACTOR,
+        origin=DOCUMENT_ORIGIN,
+        event_time=EVENT,
+        record_time=RECORDED,
+    )
+
+    with pytest.raises(ValueError, match="expected tenant and cell"):
+        read_migration_history(reader, record_receipt_ref, tenant_id="migration-fixture-b")
+    with pytest.raises(ValueError, match="expected tenant and cell"):
+        read_migration_history(reader, document_receipt_ref, tenant_id="migration-fixture-b")
+    with pytest.raises(ValueError, match="expected tenant and cell"):
+        read_migration_history(
+            reader,
+            record_receipt_ref,
+            tenant_id=TENANT,
+            cell_id="migration-fixture-cell",
+        )
+
+
+def test_migration_reader_refuses_non_stock_reader_even_if_it_claims_scope(
+    tmp_path: Path,
+) -> None:
+    """A duck-typed object cannot substitute for either exact stock CAS reader."""
+    writer = _store(tmp_path)
+    source = _put(writer, json.loads(SOURCE.read_bytes()))
+    receipt_ref = _migrate(writer, source)
+
+    class ReaderLike:
+        def has_scoped_read_owner(self, *, tenant_id: str, cell_id: str | None) -> bool:
+            del tenant_id, cell_id
+            return True
+
+    with pytest.raises(ValueError, match="expected tenant and cell"):
+        read_migration_history(ReaderLike(), receipt_ref, tenant_id=TENANT)  # type: ignore[arg-type]
+
+
 def test_document_migration_canonical_receipt_roundtrip(tmp_path: Path) -> None:
     """A fresh reader verifies nested floats, reserved keys and exact selected profiles."""
     writer = _store(tmp_path)
@@ -445,9 +526,102 @@ def test_document_migration_canonical_receipt_roundtrip(tmp_path: Path) -> None:
         "migration.source",
         "migration.target",
     ]
+    history = read_migration_history(reader, receipt_ref, tenant_id=TENANT)
+    assert history == receipt
     assert _persist_document(writer, source, target) == receipt_ref
-    with pytest.raises(ValueError, match="unrecognized migration rule"):
-        read_migration_history(reader, receipt_ref, tenant_id=TENANT)
+
+
+@pytest.mark.parametrize(
+    ("family", "owner", "converter", "source_version", "target_version"),
+    [
+        (
+            "dataset_manifest",
+            "team-fabric",
+            "polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0",
+            "0.9",
+            "1.0",
+        ),
+        (
+            "run_manifest",
+            "team-runtime",
+            "polisyos.runtime.manifest_migrations.migrate_run_manifest_paths",
+            "1.0",
+            "1.0",
+        ),
+        (
+            "policy_ir",
+            "team-ir",
+            "polisyos.ir.migrations.migrate_policy_ir",
+            "1.0",
+            "1.0",
+        ),
+    ],
+)
+def test_historical_document_reader_accepts_selected_dataset_run_and_ir_receipts(
+    tmp_path: Path,
+    family: str,
+    owner: str,
+    converter: str,
+    source_version: str,
+    target_version: str,
+) -> None:
+    """The shared receipt reader inspects these carrier families without current promotion."""
+    writer = _store(tmp_path)
+    source, target = _document_payloads()
+    source["schema_version"] = source_version
+    target["schema_version"] = target_version
+    rule = MigrationRule(
+        family=family,
+        owner=owner,
+        converter=converter,
+        version="1.0",
+        source_version=source_version,
+        target_version=target_version,
+    )
+    receipt_ref = persist_document_migration(
+        writer,
+        source=source,
+        target=target,
+        rule=rule,
+        environment=_environment(),
+        tenant_id=TENANT,
+        actor=DOCUMENT_ACTOR,
+        origin=DOCUMENT_ORIGIN,
+        event_time=EVENT,
+        record_time=RECORDED,
+    )
+
+    history = read_migration_history(_store(tmp_path), receipt_ref, tenant_id=TENANT)
+    assert history.rule == rule
+    assert history.source.schema_version == source_version
+    assert history.result.target.schema_version == target_version
+
+
+def test_document_history_keeps_withdrawn_rule_as_audit_without_current_promotion(
+    tmp_path: Path,
+) -> None:
+    """History survives withdrawal while current-rule verification remains closed."""
+    writer = _store(tmp_path)
+    source, target = _document_payloads()
+    withdrawn_rule = DOCUMENT_RULE.model_copy(update={"version": "withdrawn/document-0"})
+    receipt_ref = persist_document_migration(
+        writer,
+        source=source,
+        target=target,
+        rule=withdrawn_rule,
+        environment=_environment(),
+        tenant_id=TENANT,
+        actor=DOCUMENT_ACTOR,
+        origin=DOCUMENT_ORIGIN,
+        event_time=EVENT,
+        record_time=RECORDED,
+    )
+
+    history = read_migration_history(_store(tmp_path), receipt_ref, tenant_id=TENANT)
+    assert history.rule == withdrawn_rule
+    assert history.may_not_use_for == ("source_admission", "publication", "execution")
+    with pytest.raises(ValueError, match="receipt facts"):
+        _verify_document(_store(tmp_path), receipt_ref, source, target)
 
 
 def test_document_same_bytes_keep_distinct_selected_source_and_target_roles(
@@ -590,5 +764,7 @@ def test_document_migration_refuses_damaged_selected_bytes(tmp_path: Path, membe
     )
     assert marker in raw
     blob.write_bytes(raw.replace(marker, b"tampered-data", 1))
+    with pytest.raises(ValueError):
+        read_migration_history(_store(tmp_path), receipt_ref, tenant_id=TENANT)
     with pytest.raises(ValueError):
         _verify_document(_store(tmp_path), receipt_ref, source, target)

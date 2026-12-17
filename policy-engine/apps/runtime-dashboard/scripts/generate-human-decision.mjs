@@ -9,6 +9,9 @@ const GATE_COMPONENT = "HumanDecisionGateResponse";
 const GATE_EXPORT = "humanDecisionGateStructure";
 const SELECTOR_EXPORT = "humanDecisionReplaySelectorStructure";
 const GATE_CONTRACT = "policyos.runtime.human_decision_gate.v1";
+const ARTIFACT_MANIFEST_COMPONENT = "ArtifactManifestView";
+const MIGRATION_HISTORY_PROPERTY = "migration_history";
+const MIGRATION_HISTORY_EXPORT = "artifactManifestMigrationHistorySchema";
 const OPTIONAL_V1_PROVENANCE = new Set(["source_ref"]);
 
 function fail(message) {
@@ -170,6 +173,185 @@ function validateGateRoles(gateSchema) {
   }
 }
 
+function schemaReferenceName(schema, owner) {
+  keywords(schema, ["$ref"], owner);
+  return componentNameFromRef(schema.$ref, owner);
+}
+
+function nullableSchemaValue(schema, owner, expectedType) {
+  keywords(schema, ["anyOf"], owner);
+  if (!Array.isArray(schema.anyOf) || schema.anyOf.length !== 2) {
+    fail("Expected one nullable " + expectedType + " in " + owner);
+  }
+  const nullArms = schema.anyOf.filter((arm) => arm?.type === "null");
+  const valueArms = schema.anyOf.filter((arm) => arm?.type !== "null");
+  if (nullArms.length !== 1 || valueArms.length !== 1) {
+    fail("Expected one nullable " + expectedType + " in " + owner);
+  }
+  keywords(nullArms[0], ["type"], owner);
+  if (nullArms[0].type !== "null")
+    fail("Expected a nullable " + expectedType + " in " + owner);
+  return valueArms[0];
+}
+
+function nullableReferenceName(schema, owner) {
+  const value = nullableSchemaValue(schema, owner, "component reference");
+  return schemaReferenceName(value, owner);
+}
+
+function nullableString(schema, owner) {
+  const value = nullableSchemaValue(schema, owner, "string");
+  keywords(value, ["type"], owner);
+  if (value.type !== "string") fail("Expected nullable string in " + owner);
+}
+
+function requireStringLiteral(schema, expected, owner) {
+  requireRecord(schema, owner);
+  const literal =
+    schema.type === "string" &&
+    (schema.const === expected ||
+      (Array.isArray(schema.enum) &&
+        schema.enum.length === 1 &&
+        schema.enum[0] === expected));
+  if (!literal) fail("Expected literal " + json(expected) + " in " + owner);
+}
+
+function migrationHistoryComponentName(schemas) {
+  const manifest = requireRecord(
+    schemas[ARTIFACT_MANIFEST_COMPONENT],
+    ARTIFACT_MANIFEST_COMPONENT,
+  );
+  const properties = requireRecord(
+    manifest.properties,
+    ARTIFACT_MANIFEST_COMPONENT + " properties",
+  );
+  const required = requiredPropertyNames(manifest, ARTIFACT_MANIFEST_COMPONENT);
+  if (required.has(MIGRATION_HISTORY_PROPERTY)) {
+    fail("ArtifactManifestView.migration_history must remain optional");
+  }
+  const historySchema = requireRecord(
+    properties[MIGRATION_HISTORY_PROPERTY],
+    ARTIFACT_MANIFEST_COMPONENT + "." + MIGRATION_HISTORY_PROPERTY,
+  );
+  const componentName = nullableReferenceName(
+    historySchema,
+    ARTIFACT_MANIFEST_COMPONENT + "." + MIGRATION_HISTORY_PROPERTY,
+  );
+  const history = requireRecord(schemas[componentName], componentName);
+  const historyProperties = requireRecord(
+    history.properties,
+    componentName + " properties",
+  );
+  const expectedFields = [
+    "family",
+    "rule_version",
+    "source_version",
+    "target_version",
+    "outcome",
+    "reason",
+    "source_ref",
+    "target_ref",
+    "event_time",
+    "record_time",
+    "purpose",
+    "current_authority",
+  ].sort();
+  if (json(Object.keys(historyProperties).sort()) !== json(expectedFields)) {
+    fail(componentName + " field family changed");
+  }
+  if (history.type !== "object" || history.additionalProperties !== false) {
+    fail(componentName + " must remain a strict object");
+  }
+  const historyRequired = requiredPropertyNames(history, componentName);
+  if (
+    historyRequired.size !== expectedFields.length ||
+    expectedFields.some((field) => !historyRequired.has(field))
+  ) {
+    fail(
+      componentName +
+        " fields must remain required, with nullable values explicit",
+    );
+  }
+  for (const field of [
+    "family",
+    "rule_version",
+    "source_version",
+    "target_version",
+  ]) {
+    const value = requireRecord(
+      historyProperties[field],
+      componentName + "." + field,
+    );
+    if (value.type !== "string" || value.minLength !== 1) {
+      fail(componentName + "." + field + " must remain a non-empty string");
+    }
+  }
+  const outcome = requireRecord(
+    historyProperties.outcome,
+    componentName + ".outcome",
+  );
+  if (
+    outcome.type !== "string" ||
+    json(outcome.enum) !== json(["converted", "blocked", "error"])
+  ) {
+    fail(componentName + ".outcome changed its supported migration outcomes");
+  }
+  nullableString(historyProperties.reason, componentName + ".reason");
+  if (
+    requireRecord(historyProperties.event_time, componentName + ".event_time")
+      .format !== "date-time" ||
+    requireRecord(historyProperties.record_time, componentName + ".record_time")
+      .format !== "date-time"
+  ) {
+    fail(componentName + " audit times must remain date-time values");
+  }
+  requireStringLiteral(
+    historyProperties.purpose,
+    "migration_verification",
+    componentName + ".purpose",
+  );
+  requireStringLiteral(
+    historyProperties.current_authority,
+    "not_established",
+    componentName + ".current_authority",
+  );
+  const sourceRef = schemaReferenceName(
+    historyProperties.source_ref,
+    componentName + ".source_ref",
+  );
+  const targetRef = nullableReferenceName(
+    historyProperties.target_ref,
+    componentName + ".target_ref",
+  );
+  if (sourceRef !== targetRef) {
+    fail(
+      componentName +
+        " source and target must use the same ArtifactRef contract",
+    );
+  }
+  const artifactRef = requireRecord(schemas[sourceRef], sourceRef);
+  const refProperties = requireRecord(
+    artifactRef.properties,
+    sourceRef + " properties",
+  );
+  for (const field of [
+    "artifact_id",
+    "kind",
+    "media_type",
+    "manifest_profile_sha256",
+  ]) {
+    if (!Object.hasOwn(refProperties, field)) {
+      fail(
+        sourceRef +
+          "." +
+          field +
+          " is required for selected migration references",
+      );
+    }
+  }
+  return componentName;
+}
+
 function componentIdentifier(name) {
   if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(name))
     fail(
@@ -215,11 +397,20 @@ export function compileHumanDecisionSource(document) {
   validateGateRoles(root);
   const active = new Set();
   const emitted = new Map();
+  let inlineReferences = false;
 
   function component(name) {
     if (!Object.hasOwn(schemas, name))
       fail("Unresolved schema component " + json(name));
     if (active.has(name)) fail("Recursive component reference at " + name);
+    if (inlineReferences) {
+      active.add(name);
+      try {
+        return compile(schemas[name], name);
+      } finally {
+        active.delete(name);
+      }
+    }
     const identifier =
       name === GATE_COMPONENT ? GATE_EXPORT : componentIdentifier(name);
     if (!emitted.has(identifier)) {
@@ -382,6 +573,20 @@ export function compileHumanDecisionSource(document) {
   }
 
   component(GATE_COMPONENT);
+  const migrationHistoryComponent = migrationHistoryComponentName(schemas);
+  const previousInlineReferences = inlineReferences;
+  inlineReferences = true;
+  active.add(migrationHistoryComponent);
+  let migrationHistoryExpression;
+  try {
+    migrationHistoryExpression = compile(
+      schemas[migrationHistoryComponent],
+      migrationHistoryComponent,
+    );
+  } finally {
+    active.delete(migrationHistoryComponent);
+    inlineReferences = previousInlineReferences;
+  }
   const selector = root.properties.continuation?.anyOf?.find(
     (arm) => arm.oneOf,
   );
@@ -404,6 +609,12 @@ export function compileHumanDecisionSource(document) {
       ...[...emitted].map(
         ([id, expression]) => "export const " + id + " = " + expression + ";",
       ),
+      "// Generated from ArtifactManifestView.migration_history in the Runtime OpenAPI snapshot.",
+      "export const " +
+        MIGRATION_HISTORY_EXPORT +
+        " = " +
+        migrationHistoryExpression +
+        ";",
     ].join("\n\n") + "\n"
   );
 }

@@ -164,12 +164,10 @@ ordinary cached source results, including before a later fixture failure.
 
 Record results expose `record_session_selected_ref`; the served response exposes
 the same typed reference. Supply it as `replay_selected_ref` to the ingestion API,
-or pass the `ArtifactRef` to `run_replay_mode`. Legacy `record_ref`/ID-only replay
-selects only the default manifest. A record ID is returned only when that default
-is the produced view; otherwise it is absent and the selected reference remains
-available. Formats 1.0 and 2.0 may share payload bytes with distinct manifest
-profiles. This execution provenance does not establish external currentness,
-rights or scientific authority.
+or pass the `ArtifactRef` to `run_replay_mode`. Runtime replay rejects bare IDs and
+requires the exact selected v2 manifest profile; v1 remains migration input, not
+a runtime replay selector. A wrong or missing profile fails closed. This execution
+provenance does not establish external currentness, rights or scientific authority.
 
 New ordinary ingestion also emits evidence format 2.0 with the producer-selected
 provenance graph and payload dependencies. Incremental promotion, retained cursor

@@ -21,7 +21,6 @@ from pydantic import (
     model_validator,
 )
 
-from ..artifacts.ids import ArtifactID as _ArtifactID
 from ..artifacts.manifest import ArtifactRef
 from .decision_validity import (
     DecisionDependencyEvent,
@@ -1333,7 +1332,6 @@ class IngestRequest(BaseModel):
     execution_mode: ExecutionMode = "batch_full"
     produce_data_snapshot: bool = True
     record_mode: bool = False
-    replay_ref: str | None = None
     replay_selected_ref: ArtifactRef | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1345,18 +1343,12 @@ class IngestRequest(BaseModel):
         if not self.datasets and not self.fetch_plans:
             raise ValueError("Either datasets or fetch_plans must be provided")
         selected = self.replay_selected_ref
-        if selected is not None:
-            if (
-                selected.kind != "fabric.record_session"
-                or selected.media_type != "application/json"
-                or selected.manifest_profile_sha256 is None
-            ):
-                raise ValueError("replay_selected_ref_requires_record_session_profile")
-            if (
-                self.replay_ref is not None
-                and _ArtifactID.model_validate(self.replay_ref) != selected.artifact_id
-            ):
-                raise ValueError("replay_ref_selected_ref_conflict")
+        if selected is not None and (
+            selected.kind != "fabric.record_session"
+            or selected.media_type != "application/json"
+            or selected.manifest_profile_sha256 is None
+        ):
+            raise ValueError("replay_selected_ref_requires_record_session_profile")
         return self
 
 
@@ -1380,7 +1372,6 @@ class IngestResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     cursor_ref: str | None = None
     mode_effective: str | None = None
-    record_ref: str | None = None
     record_session_selected_ref: ArtifactRef | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

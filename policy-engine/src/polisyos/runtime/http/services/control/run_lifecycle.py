@@ -21274,16 +21274,11 @@ class ControlPlaneService(
         )
 
         mode = request.execution_mode
-        replay_selector = (
-            request.replay_selected_ref
-            if request.replay_selected_ref is not None
-            else request.replay_ref
-        )
+        replay_selector = request.replay_selected_ref
         if replay_selector is not None:
             mode = "replay"
         elif request.record_mode:
             mode = "record"
-        record_ref: str | None = None
         try:
             # Record/replay takes priority over execution mode dispatch
             if replay_selector is not None:
@@ -21303,7 +21298,7 @@ class ControlPlaneService(
             elif request.record_mode:
                 from polisyos.fabric.data_plane.modes import run_record_mode
 
-                result, record_ref = run_record_mode(
+                result = run_record_mode(
                     connector_manifest=manifest,
                     source=request.source,
                     license_name=request.license_name,
@@ -21414,7 +21409,6 @@ class ControlPlaneService(
                 warnings=result.warnings,
                 cursor_ref=result.cursor_ref,
                 mode_effective=result.mode_effective or mode,
-                record_ref=_legacy_default_ref(result.record_session_selected_ref, record_ref),
                 record_session_selected_ref=result.record_session_selected_ref,
                 input_bindings_ref=input_bindings_ref,
             )

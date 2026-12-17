@@ -1039,15 +1039,14 @@ def run_record_mode(
     produce_snapshot: bool = True,
     ingestion_dependencies: IngestionDependencies | None = None,
     sidecar_scope: TenantSidecarScope | None = None,
-) -> tuple[IngestionResult, str | None]:
+) -> IngestionResult:
     """Run ingestion with HTTP recording enabled.
 
     1. Create APISimulator in RECORD mode with a temp fixture_root.
     2. Run ingestion inside the simulator context.
     3. Collect captured fixtures from the temp directory.
-    4. Persist RecordSession to CAS via ReplayStore.
-    5. Return the selected session on IngestionResult and a compatible default ID,
-       or None when that legacy ID would select another manifest view.
+    4. Persist a request-bound v2 RecordSession to CAS via ReplayStore.
+    5. Return its selected reference on IngestionResult; no default-only alias is emitted.
     """
     import tempfile
     import uuid
@@ -1144,13 +1143,8 @@ def run_record_mode(
         )
         replay_store = ReplayStore(store)
         ref = replay_store.save_record_session(session, evidence_ref=evidence_ref)
-        from polisyos.core.artifacts import legacy_default_artifact_id
-
-        legacy_id = legacy_default_artifact_id(store, ref)
-        legacy_ref = str(legacy_id) if legacy_id is not None else None
         result.record_session_selected_ref = ref
-        result.record_session_ref = legacy_ref
-        return result, legacy_ref
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -1164,7 +1158,7 @@ def run_replay_mode(
     source: str,
     license_name: str,
     cas_root: Path,
-    replay_ref: ArtifactRef | str,
+    replay_ref: ArtifactRef,
     connection_config: ConnectionConfig | dict[str, object] | None = None,
     produce_snapshot: bool = True,
     ingestion_dependencies: IngestionDependencies | None = None,

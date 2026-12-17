@@ -58,6 +58,11 @@ from polisyos.core.contracts.runtime import (
     PreviewMode,
 )
 from polisyos.runtime.http.services.citation_language import citation_source_language
+from polisyos.runtime.http.services.migration_inspection import (
+    MigrationInspectionRefusedError,
+    inspect_selected_migration,
+    migration_surface,
+)
 from polisyos.runtime.quality.authority import (
     AuthoritySurfaceDecision,
     authority_surface_decision,
@@ -1136,18 +1141,26 @@ class ArtifactInspectorService:
             FileNotFoundError: If the artifact or its manifest sidecar is
                 missing from CAS.
         """
+        explicit_selection = manifest is not None
         manifest = manifest or self._store.get_manifest(artifact_id)
         payload = manifest.model_dump(mode="json")
-        self._assert_surface_admission_allowed(
-            payload,
-            artifact_id=artifact_id,
-            manifest=manifest,
-            surface="artifact",
-            scope="CAS manifests",
-        )
+        history = None
+        if migration_surface(manifest):
+            if not explicit_selection or manifest.artifact_id != artifact_id:
+                raise MigrationInspectionRefusedError("selected_migration_profile_required")
+            history = inspect_selected_migration(self._store, manifest)
+        else:
+            self._assert_surface_admission_allowed(
+                payload,
+                artifact_id=artifact_id,
+                manifest=manifest,
+                surface="artifact",
+                scope="CAS manifests",
+            )
         schema = manifest.artifact_schema
         producer = manifest.producer
-        return ArtifactManifestView(
+        view = ArtifactManifestView(
+            migration_history=history,
             artifact_id=str(manifest.artifact_id),
             manifest_profile_sha256=artifact_manifest_profile_sha256(manifest),
             kind=manifest.kind,
@@ -1161,6 +1174,14 @@ class ArtifactInspectorService:
             inputs=list(manifest.inputs),
             integrity_sha256=manifest.integrity.sha256,
         )
+        if migration_surface(manifest):
+            self._assert_candidate_descriptive_surface_allowed(
+                view.model_dump(mode="json"),
+                artifact_id=artifact_id,
+                manifest=manifest,
+                representation="migration-metadata",
+            )
+        return view
 
     def get_predictive_coverage_diagnostic(
         self,
@@ -1592,21 +1613,42 @@ class ArtifactInspectorService:
         """
         selected_manifest = manifest or self._store.get_manifest(artifact_id)
         selected_ref = _artifact_ref_for_manifest(selected_manifest)
-        self._assert_surface_admission_allowed(
-            {
-                "lineage_root_artifact_id": str(artifact_id),
-                "selected_manifest": selected_manifest.model_dump(mode="json"),
-            },
-            artifact_id=artifact_id,
-            artifact_ref=selected_ref,
-            surface="lineage",
-            scope="dashboard/public/export packets",
-        )
-        return self._lineage_service.build_for_artifact_ids(
+        if migration_surface(selected_manifest):
+            if (
+                manifest is None
+                or selected_ref.artifact_id != artifact_id
+                or selected_ref.manifest_profile_sha256 != manifest_profile_sha256
+            ):
+                raise MigrationInspectionRefusedError("selected_migration_profile_required")
+        else:
+            self._assert_surface_admission_allowed(
+                {
+                    "lineage_root_artifact_id": str(artifact_id),
+                    "selected_manifest": selected_manifest.model_dump(mode="json"),
+                },
+                artifact_id=artifact_id,
+                artifact_ref=selected_ref,
+                surface="lineage",
+                scope="dashboard/public/export packets",
+            )
+        lineage = self._lineage_service.build_for_artifact_ids(
             [selected_ref],
             max_depth=max_depth,
             max_nodes=max_nodes,
+            **(
+                {"migration_audit_ref": selected_ref}
+                if migration_surface(selected_manifest)
+                else {}
+            ),
         )
+        if migration_surface(selected_manifest):
+            self._assert_candidate_descriptive_surface_allowed(
+                lineage.model_dump(mode="json"),
+                artifact_id=artifact_id,
+                manifest=selected_manifest,
+                representation="migration-lineage",
+            )
+        return lineage
 
     def _assert_surface_admission_allowed(
         self,

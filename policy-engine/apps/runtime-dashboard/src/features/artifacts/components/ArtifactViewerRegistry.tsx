@@ -7,6 +7,7 @@ import {
 } from "@/features/artifacts/domain/searchParams";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { useDecisionGradeAssessment } from "@/features/artifacts/components/useDecisionGradeAssessment";
+import { MigrationHistorySummary } from "./MigrationHistorySummary";
 import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
@@ -1075,7 +1076,8 @@ export function getArtifactViewerDescriptor({
   const viewerTitle = kind;
   // A live export carries a display assessment, never navigable archived references.
   const relatedRefs =
-    kind === "scientist.decision_grade_export"
+    kind === "scientist.decision_grade_export" ||
+    kind === "runtime.migration_receipt"
       ? []
       : extractRelatedRefs(preview);
   const title = viewerTitle;
@@ -1139,6 +1141,9 @@ export function renderArtifactViewer({
   preview,
   view,
 }: ArtifactViewerProps): ReactNode {
+  if (kind === "runtime.migration_receipt") {
+    return <MigrationHistorySummary history={null} />;
+  }
   if (!hasTypedViewer(kind)) {
     return <JsonPreview data={preview} />;
   }

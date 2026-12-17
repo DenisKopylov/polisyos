@@ -28,7 +28,6 @@ from polisyos.core.artifacts import (
     artifact_manifest_profile_sha256,
     expected_artifact_manifest_for_write,
     input_ref_from_artifact_ref,
-    load_core_json_artifact,
 )
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts import IngestionExecutionContext
@@ -197,21 +196,10 @@ def _execution_context_edges_verify(
         return False
     if context is None or context.selected_record_session_ref is None:
         return True
-    selected = context.selected_record_session_ref
-    if not cas_store.verify(selected).ok:
-        return False
-    manifest = cas_store.get_manifest(selected)
-    schema = manifest.artifact_schema
-    if (
-        manifest.kind != selected.kind
-        or manifest.media_type != selected.media_type
-        or schema is None
-        or schema.name != "polisyos.fabric.RecordSession"
-        or schema.version not in {"1.0", "2.0"}
-    ):
-        return False
-    payload = load_core_json_artifact(cas_store, selected)
-    return isinstance(payload, dict) and payload.get("session_id") == context.capture_session_id
+    from polisyos.fabric.data_plane.replay_store import ReplayStore
+
+    session = ReplayStore(cas_store).load_record_session(context.selected_record_session_ref)
+    return session.session_id == context.capture_session_id
 
 
 def _selected_cache_source_intent(

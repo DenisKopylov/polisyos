@@ -2,22 +2,38 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass, replace
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import ArtifactRef, InputRef
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    InputRef,
+    artifact_ref_identity_key,
+    input_ref_from_artifact_ref,
+)
 from polisyos.ir.analytics import ExplanationBundleRef
 from polisyos.ir.governance.validation import (
+    Phase5ArtifactIdentity,
+    Phase5Currentness,
     Phase5GateComponent,
+    Phase5InvocationBasis,
+    Phase5ReissueComparison,
+    Phase5ReissueStatus,
+    Phase5SelectedInput,
+    Phase5ValidationBasis,
     ValidationReport,
     load_validation_report,
     persist_validation_report,
 )
+from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
+from polisyos.ir.registry.refs import ValidationReportRef
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DRIFT_READINESS_REF,
     ARTIFACT_EXPLANATION_BUNDLE_REF,
@@ -26,9 +42,16 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF,
     ARTIFACT_SENSITIVITY_RESULT_REF,
     ARTIFACT_SHIFT_DIAGNOSTIC_REPORT_REF,
+    ARTIFACT_VALIDATION_REPORT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
+from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+
+PHASE5_RULE_VERSION = "phase5.publication-rules.v1"
+PHASE5_TAXONOMY_VERSION = "phase5.evidence-taxonomy.v1"
+PHASE5_SOURCE_BASIS_ID = "phase5.preflight-state-projection.v2"
+_UNSET_TARGET_PAYLOAD = object()
 
 _BLOCKING_STATUSES = {"fail", "blocked", "not_run"}
 _READINESS_ORDER: dict[str, int] = {
@@ -88,6 +111,16 @@ _PHASE5_REF_HINTS = (
 )
 
 
+class Phase5PublicationNode:
+    """Reissue under a live Engine attempt even when the target itself is reusable."""
+
+    def validate_cache_hit(
+        self, ctx: ExecutionContext, state: ExperimentState, cached_outcome: NodeOutcome
+    ) -> bool:
+        """Require node execution so cached authority cannot escape rule replay."""
+        return False
+
+
 @dataclass(frozen=True)
 class Phase5ArtifactPreflightInput:
     """Inputs for one analyst-facing artifact publication preflight."""
@@ -106,12 +139,14 @@ class Phase5PublicationResult:
     """Persisted Phase-5 verdict for an artifact publication attempt."""
 
     validation_report: ValidationReport
-    validation_ref: Any
+    validation_ref: ValidationReportRef
     judge_verdict: Any | None = None
     judge_verdict_ref: ArtifactRef | None = None
     publishable: bool = False
     readiness: str = "blocked"
     blocked_reason: str | None = None
+    currentness: Phase5Currentness = "not_established"
+    reissue_comparison: Phase5ReissueStatus = "not_requested"
 
 
 @dataclass(frozen=True)
@@ -121,6 +156,10 @@ class Phase5EvidenceBundle:
     payload: dict[str, Any]
     loaded_refs: tuple[str, ...] = ()
     failed_refs: tuple[str, ...] = ()
+    selected_inputs: tuple[Phase5SelectedInput, ...] = ()
+    target: Phase5SelectedInput | None = None
+    target_payload: Any | None = None
+    target_canon_spec: CanonSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -151,8 +190,13 @@ def build_phase5_validation_report(
     base_readiness: Literal["ready", "monitor", "restricted", "blocked"] = "ready",
     generated_for: str | None = None,
     analyst_facing: bool = False,
+    explicit_judge_verdict_ref: str | None = None,
+    target_payload_for_basis: Any = _UNSET_TARGET_PAYLOAD,
+    reissue_comparison: Phase5ReissueComparison | None = None,
+    evaluated_judges: Any | None = None,
+    judge_inputs: tuple[Phase5SelectedInput, ...] = (),
 ) -> ValidationReport:
-    """Build the additive ValidationReport v2 evidence bundle for Phase 5."""
+    """Build the current owner-bound ValidationReport v3 evidence bundle for Phase 5."""
 
     evidence = collect_phase5_evidence(
         ctx,
@@ -160,7 +204,10 @@ def build_phase5_validation_report(
         artifact_ref=artifact_ref,
         artifact_payload=artifact_payload,
         artifact_kind=artifact_kind,
+        issuing_judgment=evaluated_judges is not None,
     )
+    if judge_inputs:
+        evidence = replace(evidence, selected_inputs=(*evidence.selected_inputs, *judge_inputs))
     payload = evidence.payload
     all_mappings = list(_walk_mappings(payload))
     components = [
@@ -174,7 +221,9 @@ def build_phase5_validation_report(
         _sensitivity_component(all_mappings),
         _drift_component(all_mappings),
         _advisor_component(state, payload, advisor_result),
-        _six_judges_component(state, payload, all_mappings, analyst_facing=analyst_facing),
+        _six_judges_component(
+            state, payload, all_mappings, analyst_facing=analyst_facing, evaluated=evaluated_judges
+        ),
     ]
 
     readiness = _resolve_readiness(base_readiness, components)
@@ -184,21 +233,40 @@ def build_phase5_validation_report(
     evidence_refs = sorted(
         {ref for component in components for ref in component.evidence_refs if ref}
     )
-    judge_verdict_ref = _first_present_string(
+    judge_verdict_ref = explicit_judge_verdict_ref or _first_present_string(
         payload.get("judge_verdict_ref"),
         state.artifacts_index.get(ARTIFACT_JUDGE_VERDICT_REF),
         state.reports_index.get(ARTIFACT_JUDGE_VERDICT_REF),
     )
     advisor_consensus = _advisor_consensus_payload(payload, advisor_result)
+    basis_target_payload = (
+        artifact_payload
+        if target_payload_for_basis is _UNSET_TARGET_PAYLOAD
+        else target_payload_for_basis
+    )
+    phase5_basis = _build_phase5_validation_basis(
+        ctx,
+        state,
+        evidence,
+        candidate_target_payload=basis_target_payload,
+    )
+    error_summary = _summary(verdict, readiness, gate_failures)
+    if phase5_basis.assessment == "not_established":
+        error_summary = (
+            f"{error_summary} Phase-5 source currentness is not established: "
+            f"{phase5_basis.reason_code}."
+        )
 
     return ValidationReport(
-        error_summary=_summary(verdict, readiness, gate_failures),
+        error_summary=error_summary,
         issues=[],
         verdict=verdict,
         readiness=readiness,
         artifact_ref=artifact_ref_text,
         artifact_kind=artifact_kind,
         phase5_components=components,
+        phase5_basis=phase5_basis,
+        phase5_reissue=reissue_comparison or Phase5ReissueComparison(),
         gate_failures=gate_failures,
         evidence_refs=evidence_refs,
         judge_verdict_ref=judge_verdict_ref,
@@ -227,6 +295,7 @@ def collect_phase5_evidence(
     artifact_ref: ArtifactRef | ExplanationBundleRef | str | None = None,
     artifact_payload: Any | None = None,
     artifact_kind: str | None = None,
+    issuing_judgment: bool = False,
 ) -> Phase5EvidenceBundle:
     """Load Phase-5 evidence refs and project them into one validation payload."""
 
@@ -235,6 +304,11 @@ def collect_phase5_evidence(
     loaded_refs: list[str] = []
     failed_refs: list[str] = []
     candidates: dict[str, _Phase5RefCandidate] = {}
+    conflicting_roles: list[str] = []
+    selected_inputs: list[Phase5SelectedInput] = []
+    target_binding: Phase5SelectedInput | None = None
+    selected_target_payload: Any | None = None
+    target_canon_spec: CanonSpec | None = None
     expected_target_kind = (
         "scientist.explanation_bundle"
         if artifact_kind == "scientist.explanation_bundle"
@@ -247,24 +321,29 @@ def collect_phase5_evidence(
     if payload and target_record.get("artifact_kind") in _SENSITIVITY_KINDS:
         evidence_records.append(target_record)
     _add_ref_candidate(
-        candidates, "target_artifact", artifact_ref, expected_kind=expected_target_kind
+        candidates,
+        "target_artifact",
+        artifact_ref,
+        expected_kind=expected_target_kind,
+        conflicting_roles=conflicting_roles,
     )
-    for key, ref in getattr(state, "artifacts_index", {}).items():
-        if _is_phase5_ref_key(key):
-            _add_ref_candidate(
-                candidates,
-                key,
-                ref,
-                expected_kind=_expected_phase5_ref_kind(key, ref),
-            )
-    for key, ref in getattr(state, "reports_index", {}).items():
-        if _is_phase5_ref_key(key):
-            _add_ref_candidate(
-                candidates,
-                key,
-                ref,
-                expected_kind=_expected_phase5_ref_kind(key, ref),
-            )
+    for index in (state.artifacts_index, state.reports_index):
+        for key, ref in index.items():
+            if _is_phase5_ref_key(key):
+                # Previous output remains a selected, checked audit input. Only
+                # the fresh verdict in this attempt can fill the decision role.
+                role = (
+                    "prior_judge_verdict_audit"
+                    if issuing_judgment and key == ARTIFACT_JUDGE_VERDICT_REF
+                    else key
+                )
+                _add_ref_candidate(
+                    candidates,
+                    role,
+                    ref,
+                    expected_kind=_expected_phase5_ref_kind(key, ref),
+                    conflicting_roles=conflicting_roles,
+                )
     for key, value in payload.items():
         if _is_phase5_ref_key(key):
             _add_ref_candidate(
@@ -272,6 +351,7 @@ def collect_phase5_evidence(
                 key,
                 value,
                 expected_kind=_expected_phase5_ref_kind(key, value),
+                conflicting_roles=conflicting_roles,
             )
     for key, value in state.params.items():
         if key in {
@@ -298,26 +378,42 @@ def collect_phase5_evidence(
             role,
             reference,
             expected_kind=_expected_phase5_ref_kind(role, reference),
+            conflicting_roles=conflicting_roles,
         )
 
     for role, candidate in sorted(candidates.items()):
         loaded_kind = None
         if candidate.expected_kind == "scientist.explanation_bundle":
             try:
-                loaded = _load_explanation_bundle_payload(ctx, candidate.reference)
+                loaded, selected_input, canon_spec = _load_explanation_bundle_payload(
+                    ctx, candidate.reference, role=role
+                )
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 failed_refs.append(f"{candidate.ref_text} ({exc})")
                 continue
         else:
             loaded_source = _load_ref_payload(
-                ctx, candidate, identify_target=role == "target_artifact"
+                ctx, candidate, role=role, identify_target=role == "target_artifact"
             )
             if loaded_source is None:
                 if _ctx_store(ctx) is not None:
                     failed_refs.append(candidate.ref_text)
                 continue
-            loaded, loaded_kind = loaded_source
+            loaded, loaded_kind, selected_input, canon_spec = loaded_source
         loaded_refs.append(candidate.ref_text)
+        if selected_input is None:
+            failed_refs.append(f"{role} (phase5_selected_input_profile_not_established)")
+        if role == "target_artifact":
+            if selected_input is not None:
+                if target_binding is not None and target_binding != selected_input:
+                    failed_refs.append("target_artifact (conflicting_selected_views)")
+                target_binding = selected_input
+            selected_target_payload = loaded
+            target_canon_spec = canon_spec
+        elif selected_input is not None:
+            selected_inputs.append(selected_input)
+        if role == "prior_judge_verdict_audit":
+            continue
         record = _phase5_source_record(
             role,
             loaded,
@@ -330,6 +426,9 @@ def collect_phase5_evidence(
             record["selected_artifact_ref"] = _reference_payload(candidate.reference)
         evidence_records.append(record)
 
+    failed_refs.extend(
+        f"{role} (conflicting_selected_refs)" for role in sorted(set(conflicting_roles))
+    )
     if evidence_records:
         payload = dict(payload)
         payload["_phase5_evidence"] = evidence_records
@@ -337,6 +436,12 @@ def collect_phase5_evidence(
         payload=payload,
         loaded_refs=tuple(dict.fromkeys(loaded_refs)),
         failed_refs=tuple(dict.fromkeys(failed_refs)),
+        selected_inputs=tuple(
+            sorted(selected_inputs, key=lambda item: (item.role, item.artifact.artifact_id))
+        ),
+        target=target_binding,
+        target_payload=selected_target_payload,
+        target_canon_spec=target_canon_spec,
     )
 
 
@@ -357,21 +462,285 @@ def _phase5_source_record(
     return record
 
 
+def _phase5_payload_sha256(payload: Any, canon_spec: CanonSpec | None = None) -> str | None:
+    """Hash one canonical payload without claiming its source or authority."""
+    if payload is None:
+        return None
+    try:
+        # Match the producer's canonical encoding, including omission rules
+        # for optional model fields. A JSON view may have different bytes.
+        encoded = to_canonical_bytes(
+            payload,
+            canon_spec or CanonSpec(forbid_floats=False),
+        )
+    except (TypeError, ValueError):
+        return None
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def _phase5_reference_payload(reference: Any) -> Any:
+    """Canonicalize selected refs to JSON-safe values for source-state hashing."""
+    model_dump = getattr(reference, "model_dump", None)
+    if callable(model_dump):
+        return model_dump(mode="json", exclude_none=False)
+    if isinstance(reference, Mapping):
+        return dict(reference)
+    return reference
+
+
+def _phase5_state_sha256(state: ExperimentState) -> str | None:
+    """Bind all state fields and reference maps this preflight actually consumes."""
+    try:
+        payload = {
+            "params": state.params,
+            "artifacts_index": {
+                key: _phase5_reference_payload(ref)
+                for key, ref in sorted(state.artifacts_index.items())
+                if _is_phase5_ref_key(key)
+            },
+            "reports_index": {
+                key: _phase5_reference_payload(ref)
+                for key, ref in sorted(state.reports_index.items())
+                if _is_phase5_ref_key(key)
+            },
+        }
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return _phase5_payload_sha256(payload, CanonSpec(forbid_floats=False))
+
+
+def _capture_phase5_invocation(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+) -> tuple[Phase5InvocationBasis | None, tuple[Phase5SelectedInput, ...], str | None]:
+    """Capture and validate the live Engine attempt that is producing this report."""
+    binding = getattr(ctx, "_engine_invocation", None)
+    if binding is None:
+        return None, (), "phase5_engine_attempt_not_established"
+    try:
+        from polisyos.scientist.orchestration.engine.context import (
+            _EngineInvocationBinding,
+            _load_engine_owned_invocation_input_state,
+        )
+
+        if type(binding) is not _EngineInvocationBinding:
+            return None, (), "phase5_engine_invocation_binding_invalid"
+        run = ctx.run
+        if (
+            binding.run_id != run.run_manifest.run_id
+            or state.run_id != binding.run_id
+            or binding.basis_ref.manifest_profile_sha256 is None
+        ):
+            return None, (), "phase5_engine_invocation_scope_mismatch"
+        attempts = run.read_runtime_invocation_attempts()
+        matches = [
+            item
+            for item in attempts
+            if item.basis.attempt_id == binding.attempt_id and item.basis_ref == binding.basis_ref
+        ]
+        if len(matches) != 1:
+            return None, (), "phase5_engine_attempt_not_owner_linked"
+        attempt = matches[0]
+        basis = attempt.basis
+        if basis.run_id != state.run_id or attempt.outcome is not None:
+            return None, (), "phase5_engine_attempt_not_active"
+        if _load_engine_owned_invocation_input_state(ctx, state) is None:
+            return None, (), "phase5_engine_attempt_input_state_not_established"
+        selected = (
+            _phase5_selected_input_from_ref(ctx, binding.basis_ref, "engine_attempt_basis"),
+            _phase5_selected_input_from_ref(ctx, basis.workflow_spec_ref, "engine_workflow_spec"),
+            _phase5_selected_input_from_ref(ctx, basis.input_state_ref, "engine_input_state"),
+        )
+        invocation = Phase5InvocationBasis(
+            run_id=basis.run_id,
+            attempt_id=basis.attempt_id,
+            attempt_basis=selected[0],
+            workflow_spec=selected[1],
+            input_state=selected[2],
+            node_alias=basis.node_alias,
+            component_id=basis.component_id,
+            source_basis_id=PHASE5_SOURCE_BASIS_ID,
+        )
+        return invocation, selected, None
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return None, (), "phase5_engine_attempt_basis_unavailable"
+
+
+def _phase5_selected_input_from_ref(
+    ctx: ExecutionContext,
+    reference: ArtifactRef,
+    role: str,
+) -> Phase5SelectedInput:
+    manifest, selected_ref, _canon_spec = _resolve_selected_input(ctx, reference, role=role)
+    return _phase5_selected_input(role, manifest, selected_ref)
+
+
+def _build_phase5_validation_basis(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    evidence: Phase5EvidenceBundle,
+    *,
+    candidate_target_payload: Any,
+) -> Phase5ValidationBasis:
+    """Record exact selected target/evidence and current Engine/rule/time basis."""
+    limitations: list[str] = []
+    target = evidence.target
+    inline_target_hash = _phase5_payload_sha256(
+        candidate_target_payload,
+        evidence.target_canon_spec,
+    )
+    if target is None:
+        limitations.append("phase5_target_ref_not_established")
+    elif inline_target_hash is not None and inline_target_hash != target.payload_sha256:
+        limitations.append("phase5_target_payload_ref_mismatch")
+    if evidence.failed_refs:
+        limitations.append("phase5_selected_input_resolution_incomplete")
+    state_hash = _phase5_state_sha256(state)
+    if state_hash is None:
+        limitations.append("phase5_source_state_hash_unavailable")
+    invocation, invocation_inputs, invocation_reason = _capture_phase5_invocation(ctx, state)
+    if invocation_reason is not None:
+        limitations.append(invocation_reason)
+    selected_inputs = tuple(
+        sorted(
+            (*evidence.selected_inputs, *invocation_inputs),
+            key=lambda item: (item.role, item.artifact.artifact_id),
+        )
+    )
+    reason_code = limitations[0] if limitations else None
+    return Phase5ValidationBasis(
+        assessment="recomputed" if not limitations else "not_established",
+        reason_code=reason_code,
+        limitation_codes=limitations,
+        rule_version=PHASE5_RULE_VERSION,
+        taxonomy_version=PHASE5_TAXONOMY_VERSION,
+        evaluated_at=datetime.now(UTC).isoformat(),
+        target=target,
+        candidate_target_payload_sha256=inline_target_hash,
+        inline_target_payload_sha256=inline_target_hash if target is None else None,
+        selected_inputs=list(selected_inputs),
+        source_state_sha256=state_hash,
+        invocation=invocation,
+    )
+
+
 def run_phase5_artifact_preflight(
     ctx: ExecutionContext,
     state: ExperimentState,
     preflight_input: Phase5ArtifactPreflightInput,
 ) -> Phase5PublicationResult:
-    """Run and persist the common Phase-5 publication preflight."""
+    """Recompute and persist one current Phase-5 report for selected inputs."""
+    return _run_phase5_artifact_preflight(ctx, state, preflight_input)
 
+
+def reissue_phase5_artifact_preflight(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    preflight_input: Phase5ArtifactPreflightInput,
+    *,
+    previous_ref: ValidationReportRef | None = None,
+) -> Phase5PublicationResult:
+    """Recompute a fresh report; the previous report contributes audit history only."""
+    if previous_ref is None:
+        return run_phase5_artifact_preflight(ctx, state, preflight_input)
+
+    prior_report: ValidationReport | None = None
+    prior_identity: Phase5ArtifactIdentity | None = None
+    prior_basis_unestablished = True
+    try:
+        if previous_ref.manifest_profile_sha256 is None:
+            raise ValueError("phase5_prior_report_profile_not_established")
+        prior_selected = _phase5_selected_input_from_ref(ctx, previous_ref, "prior_phase5_report")
+        prior_ref = ValidationReportRef.model_validate(
+            {
+                "artifact_id": prior_selected.artifact.artifact_id,
+                "kind": prior_selected.artifact.kind,
+                "media_type": prior_selected.artifact.media_type,
+                "manifest_profile_sha256": prior_selected.artifact.manifest_profile_sha256,
+            }
+        )
+        prior_report = load_validation_report(_ensure_ir_artifact_store(ctx.store), prior_ref)
+        prior_identity = prior_selected.artifact
+        prior_basis_unestablished = False
+    except Exception:
+        # A prior result can never supply the fresh verdict. Retain this as a
+        # comparison limitation and run the current producer independently.
+        prior_report = None
+        prior_identity = None
+
+    return _run_phase5_artifact_preflight(
+        ctx,
+        state,
+        preflight_input,
+        previous_report=prior_report,
+        previous_identity=prior_identity,
+        prior_basis_unestablished=prior_basis_unestablished,
+    )
+
+
+def selected_phase5_validation_report_for_target(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    target_ref: ArtifactRef,
+) -> ValidationReportRef | None:
+    """Select only an owner-loaded current-schema report for the exact target view."""
+    selected_report = state.artifacts_index.get(ARTIFACT_VALIDATION_REPORT_REF)
+    if (
+        selected_report is None
+        or target_ref.manifest_profile_sha256 is None
+        or getattr(selected_report, "manifest_profile_sha256", None) is None
+    ):
+        return None
+    try:
+        target = _phase5_selected_input_from_ref(ctx, target_ref, "target_artifact")
+        prior = _phase5_selected_input_from_ref(ctx, selected_report, "prior_phase5_report")
+        if prior.artifact.manifest_profile_sha256 is None:
+            return None
+        prior_ref = ValidationReportRef.model_validate(
+            {
+                "artifact_id": prior.artifact.artifact_id,
+                "kind": prior.artifact.kind,
+                "media_type": prior.artifact.media_type,
+                "manifest_profile_sha256": prior.artifact.manifest_profile_sha256,
+            }
+        )
+        report = load_validation_report(_ensure_ir_artifact_store(ctx.store), prior_ref)
+    except Exception:
+        return None
+    basis = report.phase5_basis
+    if (
+        basis is None
+        or basis.assessment != "recomputed"
+        or basis.target is None
+        or basis.target.artifact != target.artifact
+        or basis.target.payload_sha256 != target.payload_sha256
+    ):
+        return None
+    return prior_ref
+
+
+def _run_phase5_artifact_preflight(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    preflight_input: Phase5ArtifactPreflightInput,
+    *,
+    previous_report: ValidationReport | None = None,
+    previous_identity: Phase5ArtifactIdentity | None = None,
+    prior_basis_unestablished: bool = False,
+) -> Phase5PublicationResult:
+    """Run, compare, persist, then reload one fresh Phase-5 result."""
     payload = _as_mapping(preflight_input.artifact_payload)
     judge_verdict = None
     judge_verdict_ref = None
+    judge_inputs: tuple[Phase5SelectedInput, ...] = ()
     if preflight_input.analyst_facing:
-        judge_verdict, judge_verdict_ref = _phase5_judge_verdict(ctx, state, payload)
+        judge_verdict, judge_verdict_ref, judge_inputs = _phase5_judge_verdict(
+            ctx, state, preflight_input
+        )
         payload = dict(payload)
         payload["judge_verdict"] = _as_mapping(judge_verdict)
-        payload["judge_verdict_ref"] = _artifact_ref_to_text(judge_verdict_ref)
+        if judge_verdict_ref is not None:
+            payload["judge_verdict_ref"] = _reference_payload(judge_verdict_ref)
         payload["requires_six_judges"] = True
 
     report = build_phase5_validation_report(
@@ -384,46 +753,154 @@ def run_phase5_artifact_preflight(
         base_readiness=preflight_input.base_readiness,
         generated_for=preflight_input.generated_for or preflight_input.artifact_kind,
         analyst_facing=preflight_input.analyst_facing,
+        explicit_judge_verdict_ref=(
+            str(judge_verdict_ref.artifact_id) if judge_verdict_ref is not None else None
+        ),
+        target_payload_for_basis=preflight_input.artifact_payload,
+        evaluated_judges=judge_verdict,
+        judge_inputs=judge_inputs,
     )
+    comparison = _compare_phase5_reissue(
+        previous_report,
+        report,
+        prior_identity=previous_identity,
+        prior_basis_unestablished=prior_basis_unestablished,
+    )
+    report = report.model_copy(update={"phase5_reissue": comparison})
+
     ir_store = _ensure_ir_artifact_store(ctx.store)
     validation_ref = persist_validation_report(
         ir_store,
         report,
-        inputs=_input_refs_for_publication(preflight_input.artifact_ref, judge_verdict_ref),
+        inputs=_input_refs_for_publication(report.phase5_basis, previous_identity),
     )
     validation_report = load_validation_report(ir_store, validation_ref)
-    publishable = validation_report.verdict not in {
-        "fail",
-        "blocked",
-    } and validation_report.readiness not in {
-        "restricted",
-        "blocked",
-    }
+    basis = validation_report.phase5_basis
+    currentness: Phase5Currentness = basis.assessment if basis is not None else "not_established"
+    publishable = (
+        currentness == "recomputed"
+        and validation_report.verdict not in {"fail", "blocked"}
+        and validation_report.readiness not in {"restricted", "blocked"}
+    )
+    blocked_reason = None
+    if not publishable:
+        blocked_reason = (
+            "; ".join(basis.limitation_codes)
+            if basis is not None and basis.assessment == "not_established"
+            else validation_report.error_summary
+        )
     return Phase5PublicationResult(
         validation_report=validation_report,
         validation_ref=validation_ref,
         judge_verdict=judge_verdict,
         judge_verdict_ref=judge_verdict_ref,
         publishable=publishable,
-        readiness=report.readiness,
-        blocked_reason=None if publishable else report.error_summary,
+        readiness=validation_report.readiness,
+        blocked_reason=blocked_reason,
+        currentness=currentness,
+        reissue_comparison=comparison.status,
     )
 
 
-def enforce_phase5_publication(result: Phase5PublicationResult) -> Phase5PublicationResult:
-    """Fail closed for a persisted analyst-facing artifact publication result."""
+def _compare_phase5_reissue(
+    previous_report: ValidationReport | None,
+    fresh_report: ValidationReport,
+    *,
+    prior_identity: Phase5ArtifactIdentity | None,
+    prior_basis_unestablished: bool,
+) -> Phase5ReissueComparison:
+    """Classify a fresh reissue without allowing prior verdicts to affect it."""
+    if previous_report is None and not prior_basis_unestablished:
+        return Phase5ReissueComparison()
+    current = fresh_report.phase5_basis
+    prior = previous_report.phase5_basis if previous_report is not None else None
+    prior_rule = prior.rule_version if prior is not None else None
+    prior_taxonomy = prior.taxonomy_version if prior is not None else None
+    if prior_basis_unestablished or prior is None or prior.assessment != "recomputed":
+        status: Phase5ReissueStatus = "prior_basis_unestablished"
+    elif current is None or current.assessment != "recomputed":
+        status = "reissue_basis_not_established"
+    elif (
+        prior.target is None
+        or current.target is None
+        or prior.target.artifact != current.target.artifact
+        or prior.target.payload_sha256 != current.target.payload_sha256
+    ):
+        status = "prior_target_mismatch"
+    else:
+        prior_evidence = [
+            item.model_dump(mode="json")
+            for item in prior.selected_inputs
+            if not item.role.startswith("engine_")
+        ]
+        current_evidence = [
+            item.model_dump(mode="json")
+            for item in current.selected_inputs
+            if not item.role.startswith("engine_")
+        ]
+        same_inputs = (
+            prior_evidence == current_evidence
+            and prior.source_state_sha256 == current.source_state_sha256
+        )
+        if not same_inputs:
+            status = "input_basis_changed"
+        elif (
+            prior.rule_version != current.rule_version
+            or prior.taxonomy_version != current.taxonomy_version
+        ):
+            status = "rules_changed_same_inputs"
+        else:
+            status = "same_rules_same_inputs"
+    return Phase5ReissueComparison(
+        status=status,
+        prior_report=prior_identity,
+        prior_rule_version=prior_rule,
+        prior_taxonomy_version=prior_taxonomy,
+    )
 
-    if not result.publishable:
-        raise Phase5ValidationBlocked(result.validation_report)
+
+def enforce_phase5_publication(
+    result: Phase5PublicationResult,
+    *,
+    ctx: ExecutionContext | None = None,
+    state: ExperimentState | None = None,
+    target_ref: ArtifactRef | None = None,
+) -> Phase5PublicationResult:
+    """Reopen the bound verdict in its active attempt; never promote a detached result."""
+    report = result.validation_report
+    if not result.publishable or result.currentness != "recomputed":
+        raise Phase5ValidationBlocked(report)
+    if ctx is None or state is None or target_ref is None:
+        raise Phase5ValidationBlocked(report)
+    try:
+        actual = load_validation_report(_ensure_ir_artifact_store(ctx.store), result.validation_ref)
+        basis = actual.phase5_basis
+        invocation, _, reason = _capture_phase5_invocation(ctx, state)
+        if (
+            actual != report
+            or basis is None
+            or basis.assessment != "recomputed"
+            or basis.rule_version != PHASE5_RULE_VERSION
+            or basis.taxonomy_version != PHASE5_TAXONOMY_VERSION
+            or basis.source_state_sha256 != _phase5_state_sha256(state)
+            or reason is not None
+            or invocation is None
+            or basis.invocation != invocation
+            or basis.target != _phase5_selected_input_from_ref(ctx, target_ref, "target_artifact")
+            or actual.verdict not in {"pass", "warn"}
+            or actual.readiness not in {"ready", "monitor"}
+            or actual.gate_failures
+            or _resolve_verdict(actual.phase5_components, actual.readiness) != actual.verdict
+        ):
+            raise Phase5ValidationBlocked(report)
+    except (AttributeError, OSError, TypeError, ValueError, KeyError) as exc:
+        raise Phase5ValidationBlocked(report) from exc
     return result
 
 
 def enforce_phase5_validation_report(report: ValidationReport) -> ValidationReport:
-    """Fail closed for analyst-facing artifacts whose Phase-5 report is not publishable."""
-
-    if report.verdict in {"fail", "blocked"} or report.readiness in {"restricted", "blocked"}:
-        raise Phase5ValidationBlocked(report)
-    return report
+    """Refuse status-only reports because a DTO alone cannot establish live currentness."""
+    raise Phase5ValidationBlocked(report)
 
 
 def _evidence_resolution_component(evidence: Phase5EvidenceBundle) -> Phase5GateComponent:
@@ -939,58 +1416,43 @@ def _six_judges_component(
     mappings: Iterable[Mapping[str, Any]],
     *,
     analyst_facing: bool = False,
+    evaluated: Any | None = None,
 ) -> Phase5GateComponent:
-    required = bool(
+    """Only this attempt's stack output may satisfy the gate."""
+    required = (
         analyst_facing
         or state.params.get("phase5_require_judge_verdict")
         or payload.get("requires_six_judges")
-        or payload.get("judge_verdict")
         or payload.get("judge_verdict_ref")
+        or any("judge_verdict" in item or "per_judge" in item for item in mappings)
     )
-    verdicts = [
-        _as_mapping(record.get("judge_verdict") or record)
-        for record in mappings
-        if "judge_verdict" in record or "per_judge" in record
-    ]
-    if not required and not verdicts:
+    if not required:
         return _component(
-            "six_judges",
-            "not_applicable",
-            required=False,
-            summary="No six-judge verdict attached.",
+            "six_judges", "not_applicable", required=False, summary="No six-judge verdict attached."
         )
-    if not verdicts:
+    if evaluated is None:
         return _component(
-            "six_judges",
-            "blocked",
-            blockers=["Phase 5 requires the six-judge stack verdict."],
+            "six_judges", "blocked", blockers=["Phase 5 requires the six-judge stack verdict."]
         )
     blockers: list[str] = []
     warnings: list[str] = []
-    evidence_refs: list[str] = []
-    for verdict in verdicts:
-        evidence_refs.extend(_collect_ref_strings(verdict))
-        per_judge = _as_mapping(verdict.get("per_judge"))
-        present = {str(name) for name in per_judge}
-        missing = sorted(_JUDGES - present)
-        if missing:
-            blockers.append("Six-judge verdict missing: " + ", ".join(missing))
-        for judge_name, judge_verdict in per_judge.items():
-            judge_payload = _as_mapping(judge_verdict)
-            if not judge_payload:
-                blockers.append(f"Judge {judge_name} verdict is unavailable.")
-                continue
-            if judge_payload.get("passed") is False and judge_payload.get("is_fatal", True):
-                blockers.append(f"Judge {judge_name} failed fatally.")
-            status = _norm_status(judge_payload.get("status") or judge_payload.get("availability"))
-            if status in {"inactive", "unavailable", "not_run"}:
-                blockers.append(f"Judge {judge_name} is {status}.")
-            elif status in {"warn", "warning"}:
-                warnings.append(f"Judge {judge_name} passed with warnings.")
+    if not evaluated.is_promotable or evaluated.blocking_failures:
+        blockers.append("Six-judge assessment did not authorize promotion.")
+    if set(evaluated.per_judge) != _JUDGES:
+        blockers.append("Six-judge assessment has incomplete or unexpected judges.")
+    for name, decision in evaluated.per_judge.items():
+        if decision.judge_name != name:
+            blockers.append(f"Judge {name} has a mismatched identity.")
+        if not decision.passed and decision.is_fatal:
+            blockers.append(f"Judge {name} failed fatally.")
+        elif not decision.passed or decision.warnings:
+            warnings.append(f"Judge {name} reported limitations.")
+        if {"judge_inactive", "judge_unavailable"}.intersection(decision.violations):
+            blockers.append(f"Judge {name} is unavailable.")
     return _component(
         "six_judges",
         "blocked" if blockers else ("warn" if warnings else "pass"),
-        evidence_refs=evidence_refs,
+        evidence_refs=_collect_ref_strings(_as_mapping(evaluated)),
         blockers=blockers,
         warnings=warnings,
     )
@@ -1064,6 +1526,7 @@ def _add_ref_candidate(
     value: Any,
     *,
     expected_kind: str | None = None,
+    conflicting_roles: list[str] | None = None,
 ) -> None:
     if value is None or isinstance(value, list | tuple):
         return
@@ -1076,14 +1539,17 @@ def _add_ref_candidate(
         return
     if ref_text is None:
         ref_text = value if isinstance(value, str) else f"invalid:{role}"
-    candidates.setdefault(
-        role,
-        _Phase5RefCandidate(
-            reference=value,
-            ref_text=ref_text,
-            expected_kind=required_kind,
-        ),
+    candidate = _Phase5RefCandidate(
+        reference=value,
+        ref_text=ref_text,
+        expected_kind=required_kind,
     )
+    existing = candidates.get(role)
+    if existing is None:
+        candidates[role] = candidate
+    elif _reference_identity_key(existing.reference) != _reference_identity_key(value):
+        if conflicting_roles is not None:
+            conflicting_roles.append(role)
 
 
 def _expected_phase5_ref_kind(role: str, reference: Any) -> str | None:
@@ -1138,46 +1604,194 @@ def _ref_to_artifact_id(value: Any) -> str | None:
 
 
 def _load_ref_payload(
-    ctx: ExecutionContext, candidate: _Phase5RefCandidate, *, identify_target: bool
-) -> tuple[Any, str | None] | None:
-    from polisyos.core.artifacts import (
-        artifact_ref_for_manifest,
-        load_core_json_artifact,
-        read_core_manifest_profile,
-    )
+    ctx: ExecutionContext,
+    candidate: _Phase5RefCandidate,
+    *,
+    role: str,
+    identify_target: bool,
+) -> tuple[Any, str | None, Phase5SelectedInput | None, CanonSpec] | None:
+    from polisyos.core.artifacts import load_core_json_artifact
 
     store = _ctx_store(ctx)
     if store is None:
         return None
     try:
-        selector: ArtifactID | ArtifactRef = ArtifactID.model_validate(candidate.ref_text)
-        reference_kind = _reference_kind(candidate.reference)
-        loaded_kind = None
-        if reference_kind in _SENSITIVITY_KINDS:
-            selector = ArtifactRef.model_validate(_reference_payload(candidate.reference))
-        elif identify_target:
-            manifest, _ = read_core_manifest_profile(store, selector)
-            if manifest.kind in _SENSITIVITY_KINDS:
-                selector = artifact_ref_for_manifest(manifest)
-                loaded_kind = manifest.kind
-        payload = load_core_json_artifact(store, selector)
-        return (payload, loaded_kind) if payload is not None else None
+        manifest, selected_ref, canon_spec = _resolve_selected_input(
+            ctx,
+            candidate.reference,
+            role=role,
+            expected_kind=candidate.expected_kind,
+            allow_unselected_profile=_reference_profile(candidate.reference) is None,
+        )
+        payload = load_core_json_artifact(store, selected_ref)
+        loaded_kind = (
+            manifest.kind if identify_target and manifest.kind in _SENSITIVITY_KINDS else None
+        )
+        selected_input = (
+            None
+            if _reference_profile(candidate.reference) is None
+            else _phase5_selected_input(role, manifest, selected_ref)
+        )
+        return payload, loaded_kind, selected_input, canon_spec
     except (OSError, RuntimeError, TypeError, ValueError):
         return None
 
 
-def _load_explanation_bundle_payload(ctx: ExecutionContext, reference: Any) -> dict[str, Any]:
+def _load_explanation_bundle_payload(
+    ctx: ExecutionContext, reference: Any, *, role: str
+) -> tuple[dict[str, Any], Phase5SelectedInput | None, CanonSpec]:
     store = _ctx_store(ctx)
     if store is None:
         raise ValueError("explanation_bundle_store_unavailable")
-    reference_payload = _reference_payload(reference)
-    if not isinstance(reference_payload, Mapping):
-        raise ValueError("explanation_bundle_ref_invalid")
-
     from polisyos.berl import load_explanation_bundle
 
-    bundle = load_explanation_bundle(store, reference_payload)
-    return bundle.model_dump(mode="json")
+    # The BERL owner checks the requested manifest first and preserves typed
+    # refusals. Only an unqualified diagnostic must resolve its candidate first.
+    profile = _reference_profile(reference)
+    if profile is not None and _core_artifact_ref(reference) is None:
+        raise ValueError("phase5_artifact_ref_invalid")
+    bundle = load_explanation_bundle(store, _reference_payload(reference)) if profile else None
+    manifest, selected_ref, canon_spec = _resolve_selected_input(
+        ctx,
+        reference,
+        role=role,
+        expected_kind="scientist.explanation_bundle",
+        allow_unselected_profile=profile is None,
+    )
+    if bundle is None:
+        bundle = load_explanation_bundle(store, selected_ref.model_dump(mode="python"))
+    return (
+        bundle.model_dump(mode="json"),
+        (
+            None
+            if _reference_profile(reference) is None
+            else _phase5_selected_input(role, manifest, selected_ref)
+        ),
+        canon_spec,
+    )
+
+
+def _reference_identity_key(value: Any) -> tuple[str, str | None, str | None, str | None]:
+    """Return every caller-selected reference field relevant to manifest identity."""
+    reference = _core_artifact_ref(value)
+    if reference is None:
+        return (
+            _ref_to_artifact_id(value) or "",
+            _reference_kind(value),
+            None,
+            _reference_profile(value),
+        )
+    return (
+        str(reference.artifact_id),
+        reference.kind,
+        reference.media_type,
+        reference.manifest_profile_sha256,
+    )
+
+
+def _core_artifact_ref(value: Any) -> ArtifactRef | None:
+    """Adapt a supported typed ref or mapping without discarding its selected profile."""
+    if isinstance(value, ArtifactRef):
+        return value
+    payload = _reference_payload(value)
+    if not isinstance(payload, Mapping):
+        return None
+    try:
+        return ArtifactRef.model_validate(payload)
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_selected_input(
+    ctx: ExecutionContext,
+    reference: Any,
+    *,
+    role: str,
+    expected_kind: str | None = None,
+    allow_unselected_profile: bool = False,
+) -> tuple[Any, ArtifactRef, CanonSpec]:
+    """Resolve and pin one complete exact-profile artifact view."""
+    from polisyos.core.artifacts import artifact_ref_for_manifest
+    from polisyos.core.artifacts.canonical_profile import read_core_manifest_profile
+
+    store = _ctx_store(ctx)
+    if store is None:
+        raise ValueError("phase5_artifact_store_unavailable")
+    selected = _core_artifact_ref(reference)
+    artifact_id = _ref_to_artifact_id(reference)
+    if selected is None and artifact_id is None:
+        raise ValueError("phase5_artifact_ref_invalid")
+    if selected is None and _reference_profile(reference) is not None:
+        raise ValueError("phase5_artifact_ref_invalid")
+    if selected is not None and expected_kind is not None and selected.kind != expected_kind:
+        raise ValueError("phase5_selected_artifact_ref_kind_mismatch")
+    selected_profile = selected.manifest_profile_sha256 if selected is not None else None
+    if selected_profile is None and not allow_unselected_profile:
+        raise ValueError(f"phase5_selected_input_profile_not_established:{role}")
+    selector: ArtifactID | ArtifactRef = (
+        selected
+        if selected is not None and selected_profile is not None
+        else ArtifactID.model_validate(artifact_id)
+    )
+    try:
+        manifest, _declaration = read_core_manifest_profile(store, selector)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        if selected_profile is None:
+            raise ValueError(f"phase5_selected_input_profile_not_established:{role}") from exc
+        raise
+    reference_kind = _reference_kind(reference)
+    reference_media_type = (
+        reference.get("media_type")
+        if isinstance(reference, Mapping)
+        else getattr(reference, "media_type", None)
+    )
+    if expected_kind is not None and manifest.kind != expected_kind:
+        raise ValueError("phase5_selected_artifact_kind_mismatch")
+    if reference_kind is not None and reference_kind != manifest.kind:
+        raise ValueError("phase5_selected_artifact_ref_kind_mismatch")
+    if isinstance(reference_media_type, str) and reference_media_type != manifest.media_type:
+        raise ValueError("phase5_selected_artifact_ref_media_type_mismatch")
+    selected_ref = artifact_ref_for_manifest(manifest)
+    if selected_profile is not None and artifact_ref_identity_key(
+        selected
+    ) != artifact_ref_identity_key(selected_ref):
+        raise ValueError("phase5_selected_artifact_profile_mismatch")
+    canon = manifest.canon
+    canon_spec = CanonSpec(
+        name=canon.name if canon is not None else "polisyos.canon.json",
+        version=canon.version if canon is not None else "0.2.0",
+        forbid_floats=canon.forbid_floats if canon is not None else False,
+        forbid_nan_inf=canon.forbid_nan_inf if canon is not None else True,
+        exclude_none=canon.exclude_none if canon is not None else True,
+        max_depth=canon.max_depth if canon is not None else 128,
+        sort_keys=canon.sort_keys if canon is not None else True,
+        separators=canon.separators if canon is not None else (",", ":"),
+        ensure_ascii=canon.ensure_ascii if canon is not None else False,
+    )
+    return manifest, selected_ref, canon_spec
+
+
+def _phase5_selected_input(
+    role: str, manifest: Any, selected_ref: ArtifactRef
+) -> Phase5SelectedInput:
+    """Build a strict selected-input binding from the manifest actually read."""
+    schema = manifest.artifact_schema
+    producer = manifest.producer
+    return Phase5SelectedInput(
+        role=role,
+        artifact=Phase5ArtifactIdentity(
+            artifact_id=str(selected_ref.artifact_id),
+            kind=selected_ref.kind,
+            media_type=selected_ref.media_type,
+            manifest_profile_sha256=selected_ref.manifest_profile_sha256,
+        ),
+        payload_sha256=str(manifest.artifact_id),
+        manifest_created_at=manifest.created_at.isoformat(),
+        schema_name=schema.name if schema is not None else None,
+        schema_version=schema.version if schema is not None else None,
+        producer_component=str(producer.component) if producer is not None else None,
+        producer_version=producer.version if producer is not None else None,
+    )
 
 
 def _reference_payload(reference: Any) -> Any:
@@ -1197,38 +1811,175 @@ def _reference_kind(reference: Any) -> str | None:
     return str(kind) if isinstance(kind, str) else None
 
 
+def _verified_judge_inputs(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    bundle: Any,
+    target: Any,
+    target_manifest: Any,
+) -> tuple[Phase5SelectedInput, ...]:
+    """Reopen the current Engine input, candidate, evaluation and replay evidence."""
+    from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.scientist.methods.autotune.models import BenchmarkEvaluation
+    from polisyos.scientist.orchestration.engine.context import (
+        _load_engine_owned_invocation_input_state,
+    )
+    from polisyos.scientist.policy_design.output import load_replayable_audit_bundle
+    from polisyos.scientist.policy_design.schema import (
+        PolicyCandidateSchema,
+        load_policy_candidate_schema,
+    )
+
+    if bundle.run_id != state.run_id or getattr(ctx, "_engine_invocation", None) is None:
+        raise ValueError("phase5_judge_run_mismatch")
+    original = _load_engine_owned_invocation_input_state(ctx, state)
+    if original is None or _judge_input_bundle_from_state(original) != bundle:
+        raise ValueError("phase5_judge_inputs_changed")
+    if (
+        bundle.candidate_ref is None
+        or bundle.evaluation_ref is None
+        or bundle.replay_bundle_ref is None
+    ):
+        raise ValueError("phase5_judge_source_missing")
+    selected = []
+    for key in sorted(type(bundle).model_fields):
+        ref = getattr(bundle, key)
+        if not isinstance(ref, ArtifactRef):
+            continue
+        selected.append(_phase5_selected_input_from_ref(ctx, ref, f"judge.{key}"))
+        load_core_json_artifact(ctx.store, ref)
+    candidate = load_policy_candidate_schema(ctx.store, bundle.candidate_ref)
+    evaluation = BenchmarkEvaluation.model_validate(
+        load_core_json_artifact(ctx.store, bundle.evaluation_ref)
+    )
+    replay = load_replayable_audit_bundle(ctx.store, bundle.replay_bundle_ref)
+    if (
+        candidate.model_dump(mode="json") != bundle.candidate.model_dump(mode="json")
+        or bundle.candidate_ref.kind != PolicyCandidateSchema.ARTIFACT_KIND
+        or evaluation != bundle.benchmark_evaluation
+        or evaluation.candidate_ref != bundle.candidate_ref
+        or replay.candidate_ref != bundle.candidate_ref
+        or replay.evaluation_ref != bundle.evaluation_ref
+        or replay.run_id != state.run_id
+    ):
+        raise ValueError("phase5_judge_subject_mismatch")
+    if bundle.data_readiness_report_ref is not None:
+        from polisyos.ir.analytics.causal import load_data_readiness_report
+        from polisyos.ir.registry import DataReadinessReportRef
+
+        readiness = load_data_readiness_report(
+            _ensure_ir_artifact_store(ctx.store),
+            DataReadinessReportRef.model_validate(
+                bundle.data_readiness_report_ref.model_dump(mode="json")
+            ),
+        )
+        if bundle.data_readiness_report is not None and readiness != bundle.data_readiness_report:
+            raise ValueError("phase5_judge_readiness_mismatch")
+    if bundle.replay_verification_ref is not None:
+        from polisyos.scientist.replay.verification import load_replay_verification_report
+
+        measured = load_replay_verification_report(
+            ctx.store,
+            bundle.replay_verification_ref,
+            expected_run_id=state.run_id,
+            expected_replay_bundle_ref=bundle.replay_bundle_ref,
+            expected_candidate_ref=bundle.candidate_ref,
+            expected_evaluation_ref=bundle.evaluation_ref,
+        )
+        if (
+            bundle.replay_verification_report is not None
+            and measured != bundle.replay_verification_report
+        ):
+            raise ValueError("phase5_judge_replay_mismatch")
+    _check_judge_subject(target, target_manifest, bundle)
+    return tuple(selected)
+
+
+def _check_judge_subject(target: Any, manifest: Any, bundle: Any) -> None:
+    """Bind declared target subjects to the views actually evaluated for this attempt."""
+    document = _as_mapping(target)
+    if document.get("candidate_id") not in (None, bundle.candidate.candidate_id):
+        raise ValueError("phase5_judge_target_mismatch")
+    if manifest.kind == "scientist.policy_artifact_bundle" and (
+        _core_artifact_ref(document.get("replayable_audit_bundle_ref")) != bundle.replay_bundle_ref
+    ):
+        raise ValueError("phase5_judge_replay_target_mismatch")
+    for key in ("candidate_ref", "evaluation_ref"):
+        expected = getattr(bundle, key)
+        roles = {key, f"policy_{key}"}
+        edges = [edge for edge in manifest.inputs if edge.role.split(".")[-1] in roles]
+        if manifest.kind == "scientist.decision_packet" and not edges:
+            raise ValueError("phase5_packet_subject_not_established")
+        if any(
+            edge.artifact_id != expected.artifact_id
+            or edge.manifest_profile_sha256 != expected.manifest_profile_sha256
+            for edge in edges
+        ):
+            raise ValueError("phase5_judge_target_edge_mismatch")
+        for section in (
+            document,
+            _as_mapping(document.get("inputs")),
+            _as_mapping(document.get("artifacts")),
+        ):
+            for role in roles:
+                declared = section.get(role)
+                if declared is None:
+                    continue
+                if isinstance(declared, str) and edges and declared == str(expected.artifact_id):
+                    continue
+                if _core_artifact_ref(declared) != expected:
+                    raise ValueError("phase5_judge_target_mismatch")
+
+
 def _phase5_judge_verdict(
     ctx: ExecutionContext,
     state: ExperimentState,
-    payload: Mapping[str, Any],
-) -> tuple[Any, ArtifactRef | None]:
-    existing = _extract_existing_judge_verdict(payload)
-    if existing is None:
-        existing = _extract_existing_judge_verdict(state.params)
-    if existing is not None and _has_all_six_judges(_as_mapping(existing)):
-        verdict = existing
-    else:
-        judge_input = _judge_input_bundle_from_state(state)
-        if judge_input is not None:
-            from polisyos.scientist.methods.search.judge_stack import JudgeStack
-
-            verdict = JudgeStack(store=_ctx_store(ctx)).evaluate_phase5_preflight(judge_input)
-        else:
-            verdict = _blocked_judge_verdict("phase5_judge_input_missing")
+    request: Phase5ArtifactPreflightInput,
+) -> tuple[Any, ArtifactRef | None, tuple[Phase5SelectedInput, ...]]:
+    from polisyos.scientist.methods.search.judge_stack import JudgeStack, persist_judge_verdict
 
     store = _ctx_store(ctx)
-    if store is None:
-        return verdict, None
-    from polisyos.scientist.methods.search.judge_stack import persist_judge_verdict
+    bundle = _judge_input_bundle_from_state(state)
+    selected: tuple[Phase5SelectedInput, ...] = ()
+    target = None
+    if store is None or bundle is None or request.artifact_ref is None:
+        verdict = _blocked_judge_verdict("phase5_judge_input_missing")
+    else:
+        try:
+            from polisyos.core.artifacts import load_core_json_artifact
 
-    ref = persist_judge_verdict(store, verdict, inputs=_input_refs_for_publication(None, None))
-    model_copy = getattr(verdict, "model_copy", None)
-    if callable(model_copy):
-        verdict = model_copy(update={"audit_log_ref": ref})
-    return verdict, ref
+            manifest, ref, _ = _resolve_selected_input(
+                ctx,
+                request.artifact_ref,
+                role="target_artifact",
+                expected_kind=request.artifact_kind,
+            )
+            target = _phase5_selected_input("target_artifact", manifest, ref)
+            selected = _verified_judge_inputs(
+                ctx, state, bundle, load_core_json_artifact(store, ref), manifest
+            )
+            verdict = JudgeStack(store=store).evaluate_phase5_preflight(bundle)
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+            verdict = _blocked_judge_verdict("phase5_judge_input_not_established")
+    if store is None:
+        return verdict, None, ()
+    inputs = [
+        input_ref_from_artifact_ref(
+            ArtifactRef.model_validate(item.artifact.model_dump()),
+            role=item.role,
+        )
+        for item in (*selected, *((target,) if target else ()))
+    ]
+    ref = persist_judge_verdict(store, verdict, inputs=inputs)
+    return verdict.model_copy(update={"audit_log_ref": ref}), ref, selected
 
 
 def _judge_input_bundle_from_state(state: ExperimentState) -> Any | None:
+    if all(
+        state.params.get(key) is not None
+        for key in ("phase5_judge_input_bundle", "judge_input_bundle")
+    ):
+        return None
     for key in ("phase5_judge_input_bundle", "judge_input_bundle"):
         value = state.params.get(key)
         if value is None:
@@ -1242,26 +1993,6 @@ def _judge_input_bundle_from_state(state: ExperimentState) -> Any | None:
         except (TypeError, ValueError):
             continue
     return None
-
-
-def _extract_existing_judge_verdict(payload: Any) -> Any | None:
-    from polisyos.scientist.methods.search.judge_stack import JudgeVerdict
-
-    for record in _walk_mappings(payload):
-        candidate = record.get("judge_verdict") if "judge_verdict" in record else record
-        candidate_mapping = _as_mapping(candidate)
-        if "per_judge" not in candidate_mapping:
-            continue
-        try:
-            return JudgeVerdict.model_validate(candidate_mapping)
-        except (TypeError, ValueError):
-            continue
-    return None
-
-
-def _has_all_six_judges(verdict: Mapping[str, Any]) -> bool:
-    per_judge = _as_mapping(verdict.get("per_judge"))
-    return _JUDGES.issubset({str(name) for name in per_judge})
 
 
 def _blocked_judge_verdict(reason: str) -> Any:
@@ -1280,7 +2011,7 @@ def _blocked_judge_verdict(reason: str) -> Any:
             failure_type=reason,
             severity=FailureSeverity.BLOCKER,
             description="Phase 5 could not build a judge input bundle for this artifact.",
-            remediation_hint="Attach phase5_judge_input_bundle or a persisted six-judge verdict.",
+            remediation_hint="Provide phase5_judge_input_bundle for the active run.",
         )
         failures.append(card)
         per_judge[judge.value] = SingleJudgeVerdict(
@@ -1299,23 +2030,41 @@ def _blocked_judge_verdict(reason: str) -> Any:
 
 
 def _input_refs_for_publication(
-    artifact_ref: ArtifactRef | ExplanationBundleRef | str | None,
-    judge_verdict_ref: ArtifactRef | None,
+    basis: Phase5ValidationBasis | None,
+    prior_report: Phase5ArtifactIdentity | None,
 ) -> list[InputRef] | None:
-    inputs: list[InputRef] = []
-    artifact_id = _ref_to_artifact_id(artifact_ref)
-    if artifact_id:
-        manifest_profile_sha256 = _reference_profile(artifact_ref)
-        inputs.append(
-            InputRef(
-                artifact_id=ArtifactID.model_validate(artifact_id),
-                role="artifact",
-                manifest_profile_sha256=manifest_profile_sha256,
-            )
+    """Persist every exact selected target, evidence, and invocation ref as lineage."""
+    if basis is None:
+        return None
+    selected = list(basis.selected_inputs)
+    if basis.target is not None:
+        selected.append(basis.target)
+    inputs_by_key: dict[tuple[str, str, str | None], InputRef] = {}
+    for item in selected:
+        ref = ArtifactRef(
+            artifact_id=ArtifactID.model_validate(item.artifact.artifact_id),
+            kind=item.artifact.kind,
+            media_type=item.artifact.media_type,
+            manifest_profile_sha256=item.artifact.manifest_profile_sha256,
         )
-    if judge_verdict_ref is not None:
-        inputs.append(InputRef(artifact_id=judge_verdict_ref.artifact_id, role="judge_verdict"))
-    return inputs or None
+        edge = input_ref_from_artifact_ref(ref, role=item.role)
+        inputs_by_key[(str(edge.artifact_id), edge.role, edge.manifest_profile_sha256)] = edge
+    if prior_report is not None:
+        ref = ArtifactRef(
+            artifact_id=ArtifactID.model_validate(prior_report.artifact_id),
+            kind=prior_report.kind,
+            media_type=prior_report.media_type,
+            manifest_profile_sha256=prior_report.manifest_profile_sha256,
+        )
+        edge = input_ref_from_artifact_ref(ref, role="prior_phase5_report_audit")
+        inputs_by_key[(str(edge.artifact_id), edge.role, edge.manifest_profile_sha256)] = edge
+    return (
+        sorted(
+            inputs_by_key.values(),
+            key=lambda item: (item.role, str(item.artifact_id), item.manifest_profile_sha256 or ""),
+        )
+        or None
+    )
 
 
 def _run_berl_validation(record: Mapping[str, Any]) -> dict[str, Any] | None:

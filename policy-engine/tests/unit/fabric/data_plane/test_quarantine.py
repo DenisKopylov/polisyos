@@ -33,7 +33,9 @@ def test_replay_rejected_rows_retain_context_and_exact_session_edges(tmp_path):
     from polisyos.ir.connectors import DataVersion, FetchResult, VersionStrategy
 
     store = FileSystemCAS(tmp_path / "cas")
-    selected_session = ReplayStore(store).save_record_session(RecordSession(session_id="rejected"))
+    selected_session = ReplayStore(store).save_record_session(
+        RecordSession(session_id="rejected", recorded_at="2026-10-01T00:00:00+00:00")
+    )
     context = IngestionExecutionContext(
         mode="replay",
         capture_session_id="rejected",

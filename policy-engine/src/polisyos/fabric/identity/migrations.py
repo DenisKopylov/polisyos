@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from polisyos.common import migrations as common_migrations
 
+from .manifest import MANIFEST_CURRENT_VERSION
+
 if TYPE_CHECKING:
     from polisyos.common.migrations import ArtifactPayload
-
-MANIFEST_CURRENT_VERSION: Final[str] = "1.0"
 
 
 def migrate_manifest_0_9_to_1_0(data: ArtifactPayload) -> ArtifactPayload:
@@ -28,7 +28,7 @@ def migrate_manifest_0_9_to_1_0(data: ArtifactPayload) -> ArtifactPayload:
 
 def register_manifest_migration() -> None:
     """Register the Fabric-owned manifest migration with Common's engine."""
-    common_migrations.register_migration("dataset_manifest", "0.9", "1.0")(
+    common_migrations.register_migration("dataset_manifest", "0.9", MANIFEST_CURRENT_VERSION)(
         migrate_manifest_0_9_to_1_0
     )
 

@@ -78,9 +78,10 @@ typed artifact references, not that nested payload.
 1. `polisyos.ir.trinity.loaders.load_trinity_bundle()` parses a mapping, JSON,
    YAML, or UTF-8 bytes and requires exact equality with the requested bundle
    schema version, defaulting to `1.0`. It rejects mismatches; it does not
-   migrate or hand the payload to a version-transition path. The separate
-   `polisyos.ir.loading.loaders` API has different return and version behavior;
-   see the [TRINITY contract](../contracts/TRINITY.md).
+   migrate or hand the payload to a version-transition path. The compatibility `polisyos.ir.loading.loaders` API returns a
+   `(TrinityBundle, None)` tuple but delegates current-version admission to
+   this canonical loader; it does not migrate. See the
+   [TRINITY contract](../contracts/TRINITY.md).
 2. `TrinityBundle` and its nested models validate field types, allowed fields,
    identifiers, bounds, and implemented local relationships. The common
    `KernelModel` base forbids extra fields and freezes instantiated models.

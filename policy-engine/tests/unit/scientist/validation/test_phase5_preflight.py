@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.ir.analytics.sensitivity import (
     EValueResult,
     SensitivityAnalysisBundle,
@@ -20,23 +21,30 @@ from polisyos.ir.analytics.sensitivity import (
 )
 from polisyos.ir.governance.validation import (
     Phase5GateComponent,
+    Phase5ValidationBasis,
     ValidationReport,
+    ValidationReportRef,
     load_validation_report,
 )
+from polisyos.ir.model_layer.canon import CanonViolation
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_EXPLANATION_BUNDLE_REF,
     ARTIFACT_FAIRNESS_AUDIT_REPORT_REF,
     ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF,
     ARTIFACT_SENSITIVITY_RESULT_REF,
+    ARTIFACT_VALIDATION_REPORT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.validation.phase5_preflight import (
     Phase5ArtifactPreflightInput,
+    Phase5PublicationResult,
     Phase5ValidationBlocked,
     build_phase5_validation_report,
     enforce_phase5_validation_report,
+    reissue_phase5_artifact_preflight,
     run_phase5_artifact_preflight,
+    selected_phase5_validation_report_for_target,
 )
 
 
@@ -67,9 +75,9 @@ def _passing_judge_verdict() -> dict[str, object]:
     }
 
 
-def test_validation_report_v2_accepts_legacy_and_phase5_payloads() -> None:
+def test_validation_report_v3_preserves_legacy_fields_and_phase5_gates() -> None:
     legacy = ValidationReport(error_summary="ok", issues=[])
-    assert legacy.schema_version == "2.0"
+    assert legacy.schema_version == "3.0"
     assert legacy.verdict == "pass"
     assert legacy.readiness == "ready"
 
@@ -88,6 +96,62 @@ def test_validation_report_v2_accepts_legacy_and_phase5_payloads() -> None:
         gate_failures=["Prior-sensitivity checks were not run."],
     )
     assert report.phase5_components[0].name == "prior_sensitivity"
+
+
+def test_v2_validation_report_is_readable_for_audit_but_never_enforceable(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    selected = store.put_json(
+        {
+            "schema_version": "2.0",
+            "error_summary": "historical pass",
+            "issues": [],
+            "verdict": "pass",
+            "readiness": "ready",
+            "phase5_components": [],
+            "gate_failures": [],
+            "evidence_refs": [],
+        },
+        PutOptions(
+            kind="scientist.validation_report",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.validation_report", version="2.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    report = load_validation_report(
+        ensure_ir_artifact_store(store),
+        ValidationReportRef.model_validate(selected.model_dump(mode="json")),
+    )
+
+    assert report.schema_version == "2.0"
+    assert report.phase5_basis is None
+    assert report.verdict == "pass"
+    with pytest.raises(Phase5ValidationBlocked):
+        enforce_phase5_validation_report(report)
+
+    unselected_ref = ValidationReportRef.model_validate(
+        {
+            "artifact_id": selected.artifact_id,
+            "kind": selected.kind,
+            "media_type": selected.media_type,
+        }
+    )
+    with pytest.raises(CanonViolation, match="ir_owned_artifact_selected_profile_not_established"):
+        load_validation_report(ensure_ir_artifact_store(store), unselected_ref)
+
+
+def test_recomputed_phase5_basis_requires_exact_target_and_invocation() -> None:
+    with pytest.raises(ValidationError, match="recomputed Phase-5 basis is incomplete"):
+        Phase5ValidationBasis(
+            assessment="recomputed",
+            rule_version="phase5.publication-rules.v1",
+            taxonomy_version="phase5.evidence-taxonomy.v1",
+            evaluated_at="2026-12-17T00:00:00+00:00",
+            source_state_sha256="sha256:" + "0" * 64,
+        )
 
 
 def test_preflight_blocks_prior_sensitivity_not_run() -> None:
@@ -255,7 +319,9 @@ def test_analyst_publication_blocks_selected_unbound_e_value(tmp_path: Path, sou
     assert not result.publishable
     assert report.verdict == sensitivity.status == "blocked"
     assert str(ref.artifact_id) in sensitivity.evidence_refs
-    assert report.gate_failures == sensitivity.blockers
+    judges = next(c for c in report.phase5_components if c.name == "six_judges")
+    assert judges.status == "blocked"
+    assert report.gate_failures == [*sensitivity.blockers, *judges.blockers]
     assert any("selected_effect_scale_not_established" in item for item in sensitivity.blockers)
     assert reopened.get_bytes(ref) == historical_bytes
 
@@ -296,7 +362,16 @@ def test_analyst_publication_blocks_e_value_in_sensitivity_target(
     sensitivity = next(c for c in report.phase5_components if c.name == "sensitivity")
     assert not result.publishable
     assert report.verdict == sensitivity.status == "blocked"
-    assert report.gate_failures == sensitivity.blockers
+    if source == "hash_ref":
+        assert set(sensitivity.blockers).issubset(report.gate_failures)
+        assert any(
+            "phase5_selected_input_profile_not_established" in item for item in report.gate_failures
+        )
+        assert result.currentness == "not_established"
+    else:
+        judges = next(c for c in report.phase5_components if c.name == "six_judges")
+        assert judges.status == "blocked"
+        assert report.gate_failures == [*sensitivity.blockers, *judges.blockers]
     assert any("selected_effect_scale_not_established" in item for item in sensitivity.blockers)
 
 
@@ -351,7 +426,8 @@ def test_analyst_publication_preserves_independent_sensitivity_indices(tmp_path:
     sensitivity = next(
         c for c in result.validation_report.phase5_components if c.name == "sensitivity"
     )
-    assert result.publishable
+    assert not result.publishable
+    assert result.currentness == "not_established"
     assert sensitivity.status == "pass"
     assert str(ref.artifact_id) in sensitivity.evidence_refs
     assert not sensitivity.blockers
@@ -416,6 +492,7 @@ def test_preflight_loads_fairness_ref_from_cas(tmp_path) -> None:
             media_type="application/json",
             schema=SchemaInfo(name="polisyos.scientist.fairness_audit_report", version="1.0"),
         ),
+        return_selected_profile=True,
     )
     state = ExperimentState(
         run_id="phase5-test",
@@ -438,15 +515,15 @@ def test_preflight_loads_fairness_ref_from_cas(tmp_path) -> None:
 @pytest.mark.parametrize(
     ("reference", "expected_error"),
     [
-        ("not-an-artifact-ref", "explanation_bundle_ref_invalid"),
-        ("sha256:" + "1" * 64, "explanation_bundle_ref_invalid"),
+        ("not-an-artifact-ref", "phase5_artifact_ref_invalid"),
+        ("sha256:" + "1" * 64, "phase5_selected_input_profile_not_established"),
         (
             {
                 "artifact_id": "sha256:" + "0" * 64,
                 "kind": "scientist.other_bundle",
                 "media_type": "application/json",
             },
-            "explanation_bundle_ref_invalid",
+            "phase5_selected_artifact_ref_kind_mismatch",
         ),
         (
             {
@@ -454,7 +531,7 @@ def test_preflight_loads_fairness_ref_from_cas(tmp_path) -> None:
                 "kind": "scientist.explanation_bundle",
                 "media_type": "application/json",
             },
-            "explanation_bundle_manifest_contract_mismatch",
+            "phase5_selected_input_profile_not_established",
         ),
         (
             {
@@ -463,7 +540,7 @@ def test_preflight_loads_fairness_ref_from_cas(tmp_path) -> None:
                 "media_type": "application/json",
                 "manifest_profile_sha256": "sha256:not-a-digest",
             },
-            "explanation_bundle_ref_invalid",
+            "phase5_artifact_ref_invalid",
         ),
     ],
 )
@@ -526,7 +603,7 @@ def test_analyst_publication_persists_blocking_judge_verdict_when_missing_input(
     assert any("judge" in failure.lower() for failure in result.validation_report.gate_failures)
 
 
-def test_analyst_publication_accepts_attached_full_judge_verdict(tmp_path) -> None:
+def test_analyst_publication_refuses_attached_full_judge_verdict(tmp_path) -> None:
     store = FileSystemCAS(tmp_path)
     ctx = cast("ExecutionContext", SimpleNamespace(store=store))
     result = run_phase5_artifact_preflight(
@@ -539,9 +616,16 @@ def test_analyst_publication_accepts_attached_full_judge_verdict(tmp_path) -> No
         ),
     )
 
-    assert result.publishable
+    assert not result.publishable
+    assert result.currentness == "not_established"
     assert result.judge_verdict_ref is not None
-    assert result.validation_report.verdict == "pass"
+    assert result.validation_report.verdict == "blocked"
+    assert result.judge_verdict.composite_decision == "reject"
+    assert "six_judges" in {
+        component.name
+        for component in result.validation_report.phase5_components
+        if component.status == "blocked"
+    }
 
 
 def _present_berl_payload() -> dict[str, object]:
@@ -717,6 +801,215 @@ def test_preflight_fails_closed_when_actual_berl_validation_is_unavailable(
     assert any(expected_reason in x for x in report.gate_failures)
 
 
+def test_phase5_reissue_recomputes_rule_stale_report_from_real_engine_and_cas(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import logging
+
+    import polisyos.scientist.validation.phase5_preflight as phase5
+    from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.run.context import RunContext
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.protocol import NodeOutcome, NodeSpec
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+    from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+
+    store = FileSystemCAS(tmp_path / "cas")
+    payload = {"summary": "stable persisted target"}
+    target_ref = store.put_json(
+        payload,
+        PutOptions(
+            kind="scientist.phase5_target",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.phase5.target", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    registry_ref = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+    results: list[Phase5PublicationResult] = []
+
+    class _Phase5Node:
+        def __init__(self, component_id: str, *, reissue: bool) -> None:
+            self.component_id = component_id
+            self.reissue = reissue
+
+        @property
+        def spec(self) -> NodeSpec:
+            reads = ["run_id", "params", "artifacts_index.phase5_target_ref"]
+            if self.reissue:
+                reads.append(f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}")
+            return NodeSpec(
+                metadata=ComponentMetadata(
+                    component_id=ComponentId.parse(self.component_id),
+                    kind=ComponentKind.SCIENTIST_NODE,
+                    abi_targets={"world_abi": "1.x"},
+                    display_name="Phase-5 currentness test",
+                    description="Exercises the real preflight inside a live Engine attempt.",
+                    capabilities=Capability.SCIENTIST_NODE,
+                ),
+                state_reads=reads,
+                state_writes=[f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}"],
+            )
+
+        def execute(self, node_ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+            selected_target = state.artifacts_index["phase5_target_ref"]
+            preflight_input = Phase5ArtifactPreflightInput(
+                artifact_ref=selected_target,
+                artifact_payload=state.params["phase5_target_payload"],
+                artifact_kind="scientist.phase5_target",
+                analyst_facing=False,
+            )
+            if self.reissue:
+                previous = ValidationReportRef.model_validate(
+                    state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF].model_dump(mode="json")
+                )
+                result = reissue_phase5_artifact_preflight(
+                    node_ctx,
+                    state,
+                    preflight_input,
+                    previous_ref=previous,
+                )
+            else:
+                result = run_phase5_artifact_preflight(node_ctx, state, preflight_input)
+            results.append(result)
+            state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = result.validation_ref
+            return NodeOutcome(status="ok", state=state)
+
+    def execute_run(
+        run_id: str,
+        alias: str,
+        *,
+        payload_for_run: dict[str, str],
+        previous_ref: ValidationReportRef | None = None,
+    ) -> tuple[ExecutionContext, Any, Phase5PublicationResult]:
+        run = RunContext.start(
+            store=store,
+            registry_bundle=registry_ref,
+            run_dir=tmp_path / "runs" / run_id,
+            run_id=run_id,
+        )
+        ctx = ExecutionContext(
+            store=store,
+            run=run,
+            logger=logging.getLogger(f"test.phase5.currentness.{alias}"),
+        )
+        node_id = f"test.phase5_currentness_{alias}@1.0.0"
+        node = _Phase5Node(node_id, reissue=previous_ref is not None)
+        registry = NodeRegistry()
+        registry.register(node)
+        artifacts_index = {"phase5_target_ref": target_ref}
+        if previous_ref is not None:
+            artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = previous_ref
+        state = ExperimentState(
+            run_id=run_id,
+            params={"phase5_target_payload": payload_for_run},
+            artifacts_index=artifacts_index,
+        )
+        workflow = WorkflowSpec(
+            workflow_id=f"phase5_{alias}",
+            nodes=[NodeInvocation(alias=alias, node_id=ComponentId.parse(node_id))],
+            required_binds=["run_id"],
+        )
+        execution = WorkflowExecutor(ctx, registry).execute(workflow, state)
+        return ctx, execution, results[-1]
+
+    run_id = "phase5-currentness-test"
+    first_ctx, first_execution, first_result = execute_run(
+        run_id, "phase5_first", payload_for_run=payload
+    )
+    assert first_execution.report.nodes[0].status == "ok"
+    assert first_result.currentness == "recomputed"
+    assert first_result.publishable
+    # Even an authentic result and its original context expire at attempt close.
+    with pytest.raises(phase5.Phase5ValidationBlocked):
+        phase5.enforce_phase5_publication(first_result)
+    with pytest.raises(phase5.Phase5ValidationBlocked):
+        phase5.enforce_phase5_publication(
+            first_result, ctx=first_ctx, state=first_execution.state, target_ref=target_ref
+        )
+    assert first_result.validation_report.phase5_basis is not None
+    first_basis = first_result.validation_report.phase5_basis
+    assert first_basis.target is not None
+    assert first_basis.target.artifact.manifest_profile_sha256
+    assert first_basis.candidate_target_payload_sha256 == first_basis.target.payload_sha256
+    assert first_basis.invocation is not None
+    assert first_basis.invocation.run_id == run_id
+    assert (
+        selected_phase5_validation_report_for_target(first_ctx, first_execution.state, target_ref)
+        == first_result.validation_ref
+    )
+
+    first_manifest = store.get_manifest(first_result.validation_ref)
+    first_roles = {item.role for item in first_manifest.inputs}
+    assert {
+        "target_artifact",
+        "engine_attempt_basis",
+        "engine_workflow_spec",
+        "engine_input_state",
+    }.issubset(first_roles)
+    assert all(item.manifest_profile_sha256 is not None for item in first_manifest.inputs)
+
+    monkeypatch.setattr(phase5, "PHASE5_RULE_VERSION", "phase5.publication-rules.v2-test")
+    reissue_run_id = "phase5-currentness-reissue"
+    reissue_ctx, reissue_execution, reissued = execute_run(
+        reissue_run_id,
+        "phase5_reissue",
+        payload_for_run=payload,
+        previous_ref=first_result.validation_ref,
+    )
+    assert reissue_execution.report.nodes[0].status == "ok"
+    assert reissued.currentness == "recomputed"
+    assert reissued.publishable
+    assert reissued.reissue_comparison == "rules_changed_same_inputs"
+    assert reissued.validation_report.phase5_reissue is not None
+    assert reissued.validation_report.phase5_reissue.prior_rule_version == (
+        "phase5.publication-rules.v1"
+    )
+    reissued_basis = reissued.validation_report.phase5_basis
+    assert reissued_basis is not None
+    assert reissued_basis.rule_version == "phase5.publication-rules.v2-test"
+    assert reissued_basis.invocation is not None
+    assert reissued_basis.invocation.run_id == reissue_run_id
+    assert reissued_basis.source_state_sha256 == first_basis.source_state_sha256
+    assert (
+        selected_phase5_validation_report_for_target(
+            reissue_ctx, reissue_execution.state, target_ref
+        )
+        == reissued.validation_ref
+    )
+    old_report = load_validation_report(
+        ensure_ir_artifact_store(store), first_result.validation_ref
+    )
+    assert old_report.phase5_basis is not None
+    assert old_report.phase5_basis.rule_version == "phase5.publication-rules.v1"
+    new_roles = {item.role for item in store.get_manifest(reissued.validation_ref).inputs}
+    assert "prior_phase5_report_audit" in new_roles
+
+    revoked_ctx, revoked_execution, revoked = execute_run(
+        "phase5-currentness-revoked",
+        "phase5_revoked",
+        payload_for_run={"summary": "changed candidate bytes"},
+        previous_ref=reissued.validation_ref,
+    )
+    assert revoked_execution.report.nodes[0].status == "ok"
+    assert not revoked.publishable
+    assert revoked.currentness == "not_established"
+    revoked_basis = revoked.validation_report.phase5_basis
+    assert revoked_basis is not None
+    assert revoked_basis.candidate_target_payload_sha256 is not None
+    assert revoked_basis.target is not None
+    assert revoked_basis.candidate_target_payload_sha256 != revoked_basis.target.payload_sha256
+    assert "phase5_target_payload_ref_mismatch" in revoked_basis.limitation_codes
+    assert (
+        selected_phase5_validation_report_for_target(
+            revoked_ctx, revoked_execution.state, target_ref
+        )
+        is None
+    )
+
+
 def test_publication_result_uses_same_persisted_owner_loaded_report(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
@@ -744,13 +1037,16 @@ def test_publication_result_uses_same_persisted_owner_loaded_report(
         ),
     )
 
-    assert result.publishable
+    assert not result.publishable
+    assert result.currentness == "not_established"
     assert len(loaded) == 1
     loaded_ref, loaded_report = loaded[0]
     assert loaded_ref == result.validation_ref
     assert result.validation_report is loaded_report
     assert result.readiness == loaded_report.readiness
     assert result.publishable == (
-        loaded_report.verdict not in {"fail", "blocked"}
+        loaded_report.phase5_basis is not None
+        and loaded_report.phase5_basis.assessment == "recomputed"
+        and loaded_report.verdict not in {"fail", "blocked"}
         and loaded_report.readiness not in {"restricted", "blocked"}
     )

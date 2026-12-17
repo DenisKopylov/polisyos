@@ -1,8 +1,13 @@
 """Public fabric manifest module API."""
 
+import re
+from typing import Final
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.fabric.data_plane.temporal import utc_now
+
+MANIFEST_CURRENT_VERSION: Final[str] = "1.0"
 
 
 class CoverageMetrics(BaseModel):
@@ -76,7 +81,7 @@ class DatasetManifest(BaseModel):
     source: str
     license: str
     raw_hash: str
-    schema_version: str
+    schema_version: str = Field(..., pattern=f"^{re.escape(MANIFEST_CURRENT_VERSION)}$")
     row_count: int
     pii_flags: dict[str, bool]
     quality: QualityMetrics

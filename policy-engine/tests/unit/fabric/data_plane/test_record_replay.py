@@ -8,7 +8,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, ClassVar
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -65,6 +65,34 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+_CAPTURED_AT = "2026-10-01T00:00:00+00:00"
+
+
+def _request_bound_fixture(
+    *,
+    connector_id: str = "test.conn",
+    dataset_id: str = "rows",
+    url: str = "https://fixture.invalid/rows",
+    method: str = "GET",
+    response_body: bytes = b"{}",
+) -> SimulatorFixture:
+    """Build a current fixture whose request bytes match its digest."""
+    canonical_url = _canonicalize_url(url, None)
+    return SimulatorFixture(
+        status_code=200,
+        headers={"Content-Type": "application/json"},
+        body=base64.b64encode(response_body).decode("ascii"),
+        captured_at=_CAPTURED_AT,
+        request_url=canonical_url,
+        request_method=method,
+        request_hash=_request_hash(method, canonical_url, "none", b""),
+        connector_id=connector_id,
+        dataset_id=dataset_id,
+        request_body_kind="none",
+        request_body="",
+    )
+
+
 # ---------------------------------------------------------------------------
 # ReplayStore tests
 # ---------------------------------------------------------------------------
@@ -76,19 +104,15 @@ class TestReplayStore:
         store = FileSystemCAS(cas_root)
         replay_store = ReplayStore(store)
 
+        fixture = _request_bound_fixture(
+            connector_id="worldbank.wdi",
+            dataset_id="NY.GDP.MKTP.CD",
+            url="https://api.worldbank.org/v2/rows",
+            response_body=b'{"data": []}',
+        )
         session = RecordSession(
             session_id="sess_001",
-            fixtures=[
-                {
-                    "connector_id": "worldbank.wdi",
-                    "dataset_id": "NY.GDP.MKTP.CD",
-                    "request_hash": "abc123",
-                    "url": "https://api.worldbank.org/v2/...",
-                    "method": "GET",
-                    "status": 200,
-                    "body_b64": "eyJkYXRhIjogW119",
-                }
-            ],
+            fixtures=[fixture.to_dict()],
             connector_datasets=[{"connector_id": "worldbank.wdi", "dataset_id": "NY.GDP.MKTP.CD"}],
             recorded_at="2026-02-12T10:00:00Z",
         )
@@ -97,7 +121,7 @@ class TestReplayStore:
         assert ref is not None
         assert ref.artifact_id is not None
 
-        loaded = replay_store.load_record_session(ref.artifact_id)
+        loaded = replay_store.load_record_session(ref)
         assert loaded.session_id == "sess_001"
         assert len(loaded.fixtures) == 1
         assert loaded.fixtures[0]["connector_id"] == "worldbank.wdi"
@@ -108,9 +132,9 @@ class TestReplayStore:
         store = FileSystemCAS(cas_root)
         replay_store = ReplayStore(store)
 
-        session = RecordSession(session_id="empty_sess")
+        session = RecordSession(session_id="empty_sess", recorded_at=_CAPTURED_AT)
         ref = replay_store.save_record_session(session)
-        loaded = replay_store.load_record_session(ref.artifact_id)
+        loaded = replay_store.load_record_session(ref)
 
         assert loaded.session_id == "empty_sess"
         assert loaded.fixtures == []
@@ -124,17 +148,7 @@ class TestReplayStore:
 
         target = tmp_path / "fixtures"
         outside = tmp_path / "owned-outside"
-        fixture = SimulatorFixture(
-            status_code=200,
-            headers={},
-            body="",
-            captured_at="2026-10-01T00:00:00Z",
-            request_url="https://fixture.invalid/rows",
-            request_method="GET",
-            request_hash="safe-hash",
-            connector_id="source",
-            dataset_id="rows",
-        )
+        fixture = _request_bound_fixture(connector_id="source", dataset_id="rows")
         bad = fixture.to_dict()
         if unsafe_part == "connector":
             bad["connector_id"] = str(outside)
@@ -146,31 +160,36 @@ class TestReplayStore:
             outside.mkdir()
             (target / "source").mkdir(parents=True)
             (target / "source" / "rows").symlink_to(outside, target_is_directory=True)
-        session = RecordSession(session_id="unsafe-layout", fixtures=[fixture.to_dict(), bad])
+        session = RecordSession(
+            session_id="unsafe-layout",
+            fixtures=[fixture.to_dict(), bad],
+            recorded_at=_CAPTURED_AT,
+        )
         with pytest.raises(ReplayFixtureIdentityError, match="fixture_root"):
             ReplayStore(FileSystemCAS(tmp_path / "cas")).build_replay_fixture_dir(session, target)
         assert not list(target.rglob("*.json")), "known invalid layouts must not partially publish"
         assert not outside.exists() or not list(outside.rglob("*.json"))
 
     def test_nested_dataset_namespace_stays_supported_within_fixture_root(self, tmp_path: Path):
-        fixture = SimulatorFixture(
-            status_code=200,
-            headers={},
-            body="",
-            captured_at="2026-10-01T00:00:00Z",
-            request_url="https://fixture.invalid/rows",
-            request_method="GET",
-            request_hash="nested-hash",
+        fixture = _request_bound_fixture(
             connector_id="source",
             dataset_id="collection/rows",
         )
         target = tmp_path / "fixtures"
         ReplayStore(FileSystemCAS(tmp_path / "cas")).build_replay_fixture_dir(
-            RecordSession(session_id="nested", fixtures=[fixture.to_dict()]), target
+            RecordSession(
+                session_id="nested", fixtures=[fixture.to_dict()], recorded_at=_CAPTURED_AT
+            ),
+            target,
         )
-        assert SimulatorFixture.read(target / "source/collection/rows/nested-hash.json") == fixture
+        assert (
+            SimulatorFixture.read(
+                target / "source/collection/rows" / f"{fixture.request_hash}.json"
+            )
+            == fixture
+        )
 
-    def test_session_wire_versions_preserve_legacy_bytes_and_reject_unknown_format(
+    def test_session_wire_versions_preserve_v1_bytes_but_live_reads_require_v2(
         self, tmp_path: Path
     ) -> None:
         from polisyos.core.artifacts.manifest import SchemaInfo
@@ -179,9 +198,9 @@ class TestReplayStore:
 
         store = FileSystemCAS(tmp_path / "cas")
         replay_store = ReplayStore(store)
-        legacy = RecordSession(session_id="legacy-wire")
+        current = RecordSession(session_id="selected-wire", recorded_at=_CAPTURED_AT)
         legacy_ref = store.put_json(
-            legacy.to_dict(),
+            current.to_dict(),
             ArtifactWriteOptions(
                 kind="fabric.record_session",
                 media_type="application/json",
@@ -191,18 +210,22 @@ class TestReplayStore:
             return_selected_profile=True,
         )
         legacy_bytes = store.get_bytes(legacy_ref)
-        assert replay_store.load_record_session(legacy_ref) == legacy
+        with pytest.raises(ValueError, match="record_session_schema_unsupported"):
+            replay_store.load_record_session(legacy_ref)
+        with pytest.raises(ValueError, match="record_session_selection_required"):
+            replay_store.load_record_session(legacy_ref.artifact_id)
         assert store.get_bytes(legacy_ref) == legacy_bytes
         assert store.get_manifest(legacy_ref).artifact_schema.version == "1.0"
-        current_ref = replay_store.save_record_session(legacy)
+
+        current_ref = replay_store.save_record_session(current)
         assert current_ref.artifact_id == legacy_ref.artifact_id
         assert current_ref.manifest_profile_sha256 != legacy_ref.manifest_profile_sha256
         assert store.get_manifest(current_ref).artifact_schema.version == "2.0"
-        assert replay_store.load_record_session(current_ref) == legacy
-        assert store.get_manifest(legacy_ref.artifact_id).artifact_schema.version == "1.0"
+        assert replay_store.load_record_session(current_ref) == current
         assert store.get_bytes(legacy_ref) == legacy_bytes
+
         unknown_ref = store.put_json(
-            RecordSession(session_id="unknown-wire").to_dict(),
+            current.to_dict(),
             ArtifactWriteOptions(
                 kind="fabric.record_session",
                 media_type="application/json",
@@ -213,6 +236,93 @@ class TestReplayStore:
         )
         with pytest.raises(ValueError, match="record_session_schema_unsupported"):
             replay_store.load_record_session(unknown_ref)
+
+    def test_duplicate_capture_does_not_replace_a_previous_response(self, tmp_path: Path) -> None:
+        store = FileSystemCAS(tmp_path / "cas")
+        replay = ReplayStore(store)
+        session = RecordSession(
+            session_id="ambiguous-capture",
+            recorded_at=_CAPTURED_AT,
+            connector_datasets=[{"connector_id": "test.conn", "dataset_id": "rows"}],
+            fixtures=[
+                _request_bound_fixture(response_body=body).to_dict()
+                for body in (b'{"balance":1}', b'{"balance":2}')
+            ],
+        )
+        before = tuple(store.iter_artifact_ids())
+        with pytest.raises(ValueError, match="record_session_request_hash_ambiguous"):
+            replay.save_record_session(session)
+        assert tuple(store.iter_artifact_ids()) == before
+        target = tmp_path / "replay"
+        with pytest.raises(ValueError, match="record_session_request_hash_ambiguous"):
+            replay.build_replay_fixture_dir(session, target)
+        assert not target.exists()
+
+    def test_v1_fixture_with_v2_header_is_rejected_and_writer_does_not_publish_it(
+        self, tmp_path: Path
+    ) -> None:
+        from polisyos.core.artifacts.manifest import SchemaInfo
+        from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+        from polisyos.core.canon import CanonSpec
+
+        store = FileSystemCAS(tmp_path / "cas")
+        replay_store = ReplayStore(store)
+        fixture = _request_bound_fixture().to_dict()
+        fixture.pop("request_body_kind")
+        fixture.pop("request_body")
+        session = RecordSession(
+            session_id="relabelled-v1",
+            fixtures=[fixture],
+            connector_datasets=[{"connector_id": "test.conn", "dataset_id": "rows"}],
+            recorded_at=_CAPTURED_AT,
+        )
+        before = tuple(store.iter_artifact_ids())
+        with pytest.raises(ValueError, match="record_session_fixture_v2_shape_mismatch"):
+            replay_store.save_record_session(session)
+        assert tuple(store.iter_artifact_ids()) == before
+
+        forged_v2 = store.put_json(
+            session.to_dict(),
+            ArtifactWriteOptions(
+                kind="fabric.record_session",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.fabric.RecordSession", version="2.0"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        with pytest.raises(ValueError, match="record_session_fixture_v2_shape_mismatch"):
+            replay_store.load_record_session(forged_v2)
+
+    def test_missing_manifest_and_swapped_profile_fail_closed(self, tmp_path: Path) -> None:
+        from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+        from polisyos.core.canon import CanonSpec
+
+        store = FileSystemCAS(tmp_path / "cas")
+        replay_store = ReplayStore(store)
+        current = RecordSession(session_id="selected-wire", recorded_at=_CAPTURED_AT)
+        ref = replay_store.save_record_session(current)
+        swapped = ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "0" * 64})
+        with pytest.raises(ValueError, match="record_session_selected_profile_mismatch"):
+            replay_store.load_record_session(swapped)
+
+        missing_schema = store.put_json(
+            current.to_dict(),
+            ArtifactWriteOptions(kind="fabric.record_session", media_type="application/json"),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        with pytest.raises(ValueError, match="record_session_schema_unsupported"):
+            replay_store.load_record_session(missing_schema)
+
+        missing_ref = ArtifactRef(
+            artifact_id=ArtifactID.model_validate("sha256:" + "f" * 64),
+            kind=ref.kind,
+            media_type=ref.media_type,
+            manifest_profile_sha256=ref.manifest_profile_sha256,
+        )
+        with pytest.raises(ValueError, match="record_session_selected_profile_mismatch"):
+            replay_store.load_record_session(missing_ref)
 
     def test_accepts_protocol_backed_store_proxy(self, tmp_path: Path):
         cas_root = tmp_path / ".polisyos"
@@ -256,49 +366,34 @@ class TestReplayStore:
 
         replay_store = ReplayStore(_ProtocolStoreProxy(backing_store))
 
-        session = RecordSession(session_id="proxy_sess")
+        session = RecordSession(session_id="proxy_sess", recorded_at=_CAPTURED_AT)
         ref = replay_store.save_record_session(session)
-        loaded = replay_store.load_record_session(ref.artifact_id)
+        loaded = replay_store.load_record_session(ref)
 
         assert loaded.session_id == "proxy_sess"
 
     def test_build_replay_fixture_dir(self, tmp_path: Path):
-        cas_root = tmp_path / ".polisyos"
-        store = FileSystemCAS(cas_root)
-        replay_store = ReplayStore(store)
-
-        # Create a session with a fixture that SimulatorFixture can parse
-        fixture_dict = {
-            "connector_id": "test.conn",
-            "dataset_id": "ds1",
-            "request_hash": "hash123",
-            "url": "https://example.com/api",
-            "method": "GET",
-            "status_code": 200,
-            "headers": {"Content-Type": "application/json"},
-            "body_b64": "eyJvayI6IHRydWV9",
-        }
+        target = tmp_path / "replay_fixtures"
+        fixture = _request_bound_fixture(
+            connector_id="test.conn",
+            dataset_id="ds1",
+            url="https://example.com/api",
+            response_body=b'{"ok": true}',
+        )
         session = RecordSession(
             session_id="fixture_sess",
-            fixtures=[fixture_dict],
+            fixtures=[fixture.to_dict()],
+            connector_datasets=[{"connector_id": "test.conn", "dataset_id": "ds1"}],
+            recorded_at=_CAPTURED_AT,
         )
-
-        target = tmp_path / "replay_fixtures"
-        target.mkdir()
-
-        # Mock SimulatorFixture where it's actually imported (lazy import inside method)
-        with patch("polisyos.fabric.connectors.testing.simulator.SimulatorFixture") as MockFixture:
-            mock_instance = MagicMock()
-            mock_instance.connector_id = "test.conn"
-            mock_instance.dataset_id = "ds1"
-            mock_instance.request_hash = "hash123"
-            MockFixture.from_dict.return_value = mock_instance
-
-            result = replay_store.build_replay_fixture_dir(session, target)
-
+        result = ReplayStore(FileSystemCAS(tmp_path / "cas")).build_replay_fixture_dir(
+            session, target
+        )
         assert result == target
-        MockFixture.from_dict.assert_called_once_with(fixture_dict)
-        mock_instance.write.assert_called_once()
+        assert (
+            SimulatorFixture.read(target / "test.conn/ds1" / f"{fixture.request_hash}.json")
+            == fixture
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -599,6 +694,8 @@ def test_replay_dispatches_only_declared_unambiguous_request_namespaces(
                 request_hash=_request_hash("GET", url, "none", b""),
                 connector_id=connector_id,
                 dataset_id=fixture_dataset_id,
+                request_body_kind="none",
+                request_body="",
             ).to_dict()
         )
     if layout == "swapped_hashes":
@@ -662,9 +759,12 @@ def test_replay_dispatches_only_declared_unambiguous_request_namespaces(
     elif layout == "session_undeclared":
         declarations = pairs[:1]
     record_session = RecordSession(
-        session_id=f"namespaces-{layout}", fixtures=fixtures, connector_datasets=declarations
+        session_id=f"namespaces-{layout}",
+        fixtures=fixtures,
+        connector_datasets=declarations,
+        recorded_at=_CAPTURED_AT,
     )
-    if layout in {"legacy", "record_single_namespace"}:
+    if layout == "legacy":
         from polisyos.core.artifacts.manifest import SchemaInfo
         from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
         from polisyos.core.canon import CanonSpec
@@ -680,9 +780,20 @@ def test_replay_dispatches_only_declared_unambiguous_request_namespaces(
                 schema=SchemaInfo(name="polisyos.fabric.RecordSession", version="1.0"),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
         )
     else:
-        session_ref = replay_store.save_record_session(record_session)
+        from polisyos.core.artifacts import PutOptions, SchemaInfo
+
+        session_ref = FileSystemCAS(cas_root).put_json(
+            record_session.to_dict(),
+            PutOptions(
+                kind="fabric.record_session",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.fabric.RecordSession", version="2.0"),
+            ),
+            return_selected_profile=True,
+        )
     native_calls: list[str] = []
     ordinary_calls: list[bool] = []
 
@@ -740,7 +851,7 @@ def test_replay_dispatches_only_declared_unambiguous_request_namespaces(
                 source="agency",
                 license_name="MIT",
                 cas_root=cas_root,
-                replay_ref=str(session_ref.artifact_id),
+                replay_ref=session_ref,
                 connection_config=config,
                 produce_snapshot=False,
                 ingestion_dependencies=resolve_ingestion_dependencies(registry=registry),
@@ -765,7 +876,11 @@ def test_replay_dispatches_only_declared_unambiguous_request_namespaces(
                     ], "replay must preserve ordinary cache bytes, including after partial failure"
 
     try:
-        if layout in {"ambiguous", "ambiguous_equal_payload", "unknown", "session_undeclared"}:
+        if layout == "legacy":
+            with pytest.raises(ValueError, match="record_session_schema_unsupported"):
+                replay()
+            assert connector.fetches == [], "v1 must fail before connector consumption"
+        elif layout in {"ambiguous", "ambiguous_equal_payload", "unknown", "session_undeclared"}:
             with pytest.raises(ValueError, match="namespace"):
                 replay()
             assert connector.fetches == [], "namespace admission must precede ingestion"
@@ -883,6 +998,8 @@ async def test_replay_namespace_map_is_frozen_and_unknown_hash_has_no_default_fa
         request_hash=request_hash,
         connector_id="declared",
         dataset_id="rows",
+        request_body_kind="none",
+        request_body="",
     )
     fixture.write(tmp_path / "declared" / "rows" / f"{request_hash}.json")
     simulator = APISimulator(
@@ -916,12 +1033,18 @@ async def test_recorded_post_identity_reconciles_actual_canonical_body_and_sourc
     from aiohttp import web
 
     from polisyos.fabric.connectors import base as connector_base
+    from polisyos.fabric.connectors.testing.simulator import ReplayFixtureIdentityError
 
     observed: list[tuple[str, list[tuple[str, str]], object]] = []
+    first_request_started = asyncio.Event()
+    release_first_response = asyncio.Event()
 
     async def receive(request: web.Request) -> web.Response:
         body = await request.json()
         observed.append((request.method, list(request.query.items()), body))
+        if len(observed) == 1:
+            first_request_started.set()
+            await release_first_response.wait()
         return web.json_response({"received": body})
 
     app = web.Application()
@@ -939,13 +1062,44 @@ async def test_recorded_post_identity_reconciles_actual_canonical_body_and_sourc
         simulator = APISimulator(mode=SimulatorMode.RECORD, fixture_root=fixture_root)
         with connector_base._bind_fetch_source_namespace("actual-source", "actual-dataset"):
             async with simulator, aiohttp.ClientSession() as client:
-                async with client.post(url, json=body, params={"q": "one"}) as response:
+                first_request = asyncio.create_task(
+                    client.post(url, json=body, params={"q": "one"})
+                )
+                try:
+                    await asyncio.wait_for(first_request_started.wait(), timeout=2)
+                    with pytest.raises(
+                        ReplayFixtureIdentityError,
+                        match="record_request_duplicate_capture",
+                    ):
+                        await client.post(url, json=body, params={"q": "one"})
+                finally:
+                    release_first_response.set()
+                async with await first_request as response:
                     assert await response.json() == {"received": body}
         assert observed == [("POST", [("q", "one")], body)]
+
+        # A separate capture may reuse the established root for a distinct request key.
+        next_session = APISimulator(mode=SimulatorMode.RECORD, fixture_root=fixture_root)
+        with connector_base._bind_fetch_source_namespace("actual-source", "actual-dataset"):
+            async with next_session, aiohttp.ClientSession() as client:
+                async with client.post(url, json=body, params={"q": "two"}) as response:
+                    assert await response.json() == {"received": body}
+        assert observed == [
+            ("POST", [("q", "one")], body),
+            ("POST", [("q", "two")], body),
+        ]
         fixtures = collect_fixtures_from_dir(fixture_root)
-        assert len(fixtures) == 1
-        recorded = SimulatorFixture.from_dict(fixtures[0])
-        assert (recorded.connector_id, recorded.dataset_id) == ("actual-source", "actual-dataset")
+        assert len(fixtures) == 2
+        recorded = next(
+            SimulatorFixture.from_dict(fixture)
+            for fixture in fixtures
+            if fixture["request_hash"] == simulator.call_log[0]["hash"]
+        )
+        assert (recorded.connector_id, recorded.dataset_id) == (
+            "actual-source",
+            "actual-dataset",
+        )
+        assert json.loads(recorded.body_bytes) == {"received": body}
         assert recorded.request_body_kind == "json"
         assert base64.b64decode(recorded.request_body, validate=True) == b'{"a":"recorded","b":2}'
 
@@ -967,7 +1121,10 @@ async def test_recorded_post_identity_reconciles_actual_canonical_body_and_sourc
             with pytest.raises(MissingFixtureError):
                 async with client.post(url, json={"a": "changed", "b": 2}, params={"q": "one"}):
                     pytest.fail("changed request body consumed the recorded response")
-        assert observed == [("POST", [("q", "one")], body)]
+        assert observed == [
+            ("POST", [("q", "one")], body),
+            ("POST", [("q", "two")], body),
+        ]
         assert connector_base._get_fetch_source_namespace() is None
     finally:
         await runner.cleanup()
@@ -1125,7 +1282,7 @@ async def test_generic_rest_record_and_fresh_replay_scope_health_and_both_source
     monkeypatch.setattr(ReplayStore, "save_record_session", save_after_same_payload_legacy)
     try:
         record_registry, manifest = registry_and_manifest()
-        recorded, replay_ref = await asyncio.to_thread(
+        recorded = await asyncio.to_thread(
             run_record_mode,
             connector_manifest=manifest,
             source="agency",
@@ -1139,8 +1296,7 @@ async def test_generic_rest_record_and_fresh_replay_scope_health_and_both_source
         assert selected_session is not None
         assert selected_session.artifact_id == legacy_views[0].artifact_id
         assert selected_session.manifest_profile_sha256 != (legacy_views[0].manifest_profile_sha256)
-        assert replay_ref is None, "legacy ID alone selects v1, not this producer's v2 view"
-        assert recorded.record_session_ref is None
+        assert not hasattr(recorded, "record_session_ref")
         expected_calls = [
             ("left", []),
             ("left", [("page", "1"), ("per_page", "2")]),

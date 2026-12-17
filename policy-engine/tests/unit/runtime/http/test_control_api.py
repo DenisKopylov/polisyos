@@ -58,6 +58,15 @@ def _sha(char: str) -> str:
     return "sha256:" + char * 64
 
 
+def _selected_record_session_ref() -> ArtifactRef:
+    return ArtifactRef(
+        artifact_id=_sha("a"),
+        kind="fabric.record_session",
+        media_type="application/json",
+        manifest_profile_sha256=_sha("b"),
+    )
+
+
 def test_explicit_non_simulation_attempt_blocks_before_workspace_loop(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2818,7 +2827,8 @@ class TestIngestStreamingWindowed:
 
 
 class TestIngestRecordReplay:
-    def test_empty_replay_ref_refuses_before_batch_full_ingress(self, runtime_api_env):
+    @pytest.mark.parametrize("legacy_ref", ["", _sha("a")])
+    def test_id_only_replay_ref_is_rejected_before_ingress(self, runtime_api_env, legacy_ref):
         client, _cell_id, headers = _secure_control_client(
             runtime_api_env,
             role=PolicyOSRole.ANALYST,
@@ -2841,13 +2851,11 @@ class TestIngestRecordReplay:
                             "dataset_id": "ds1",
                         }
                     ],
-                    "replay_ref": "",
+                    "replay_ref": legacy_ref,
                 },
             )
         live_ingestion.assert_not_called()
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "failed"
-        assert resp.json()["mode_effective"] == "replay"
+        assert resp.status_code == 422
 
     def test_ingest_replay_reports_effective_mode_on_served_success(self, runtime_api_env):
         client, _cell_id, headers = _secure_control_client(
@@ -2855,6 +2863,7 @@ class TestIngestRecordReplay:
             role=PolicyOSRole.ANALYST,
             case_id="ingest-replay-effective-mode-success",
         )
+        selected_ref = _selected_record_session_ref()
         with (
             client,
             patch(
@@ -2872,10 +2881,11 @@ class TestIngestRecordReplay:
                             "dataset_id": "ds1",
                         }
                     ],
-                    "replay_ref": "sha256:" + "a" * 64,
+                    "replay_selected_ref": selected_ref.model_dump(mode="json"),
                 },
             )
         run_replay.assert_called_once()
+        assert run_replay.call_args.kwargs["replay_ref"] == selected_ref
         assert resp.status_code == 200
         assert resp.json()["status"] == "completed"
         assert resp.json()["mode_effective"] == "replay"
@@ -2886,6 +2896,7 @@ class TestIngestRecordReplay:
             role=PolicyOSRole.ANALYST,
             case_id="ingest-replay-effective-mode-failure",
         )
+        selected_ref = _selected_record_session_ref()
         with (
             client,
             patch(
@@ -2903,10 +2914,11 @@ class TestIngestRecordReplay:
                             "dataset_id": "ds1",
                         }
                     ],
-                    "replay_ref": "sha256:" + "a" * 64,
+                    "replay_selected_ref": selected_ref.model_dump(mode="json"),
                 },
             )
         run_replay.assert_called_once()
+        assert run_replay.call_args.kwargs["replay_ref"] == selected_ref
         assert resp.status_code == 200
         assert resp.json()["status"] == "failed"
         assert resp.json()["mode_effective"] == "replay"
@@ -2996,8 +3008,7 @@ class TestIngestRecordReplay:
             )
         assert resp.status_code == 200
         body = resp.json()
-        # New Phase 4+5 fields should be present in the response
-        assert "record_ref" in body
+        assert "record_ref" not in body
         assert "input_bindings_ref" in body
 
 

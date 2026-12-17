@@ -39,6 +39,7 @@ from polisyos.runtime.http.resource_binding import lineage_batch_from_bound_requ
 from polisyos.runtime.http.routes._export_replay import bind_export_replay_or_conflict
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
 from polisyos.runtime.http.services.lineage import LineageSurfaceAdmissionError
+from polisyos.runtime.http.services.migration_inspection import MigrationInspectionRefusedError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -112,6 +113,11 @@ if router is not None:
         )
         try:
             lineage = _build_runtime_lineage(ctx, lineage_id, temporal_scope=temporal_scope)
+        except MigrationInspectionRefusedError as exc:
+            raise conflict(
+                "Use the selected artifact lineage for a migration audit",
+                code="migration_selected_metadata_required",
+            ) from exc
         except LineageSurfaceAdmissionError as exc:
             raise _lineage_admission_conflict(exc, lineage_id=lineage_id) from exc
         record_data_access_audit(
@@ -206,6 +212,11 @@ if router is not None:
                 source_run_ids=source_run_ids,
                 temporal_scope=temporal_scope,
             )
+        except MigrationInspectionRefusedError as exc:
+            raise conflict(
+                "Use the selected artifact lineage for a migration audit",
+                code="migration_selected_metadata_required",
+            ) from exc
         except LineageSurfaceAdmissionError as exc:
             raise _lineage_admission_conflict(exc, lineage_id="lineage.batch") from exc
         except CanonicalProfileRefusalError as exc:
@@ -363,6 +374,11 @@ def _export_lineage(
             payload = ctx.scenarios.export_lineage(lineage_id, format_name=format_name)
         else:
             payload = ctx.lineage.export_runtime_lineage(lineage_id, format_name=format_name)
+    except MigrationInspectionRefusedError as exc:
+        raise conflict(
+            "Use the selected artifact lineage for a migration audit",
+            code="migration_selected_metadata_required",
+        ) from exc
     except ValueError as exc:
         raise bad_request(str(exc), code="unsupported_lineage_export") from exc
     except LineageSurfaceAdmissionError as exc:

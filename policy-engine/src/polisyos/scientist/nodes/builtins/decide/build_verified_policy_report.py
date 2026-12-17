@@ -35,9 +35,12 @@ from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
 from polisyos.scientist.validation.phase5_preflight import (
     Phase5ArtifactPreflightInput,
+    Phase5PublicationNode,
+    Phase5PublicationResult,
     Phase5ValidationBlocked,
     enforce_phase5_publication,
-    run_phase5_artifact_preflight,
+    reissue_phase5_artifact_preflight,
+    selected_phase5_validation_report_for_target,
 )
 from polisyos.scientist.validation.policy_verified import (
     load_policy_option_set,
@@ -49,6 +52,7 @@ from polisyos.scientist.validation.policy_verified.currentness import (
     VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS,
     resolve_current_verified_policy_report,
 )
+from polisyos.scientist.validation.policy_verified.models import VerifiedPolicyReport
 from polisyos.scientist.validation.policy_verified.service import (
     build_verified_policy_report,
 )
@@ -86,7 +90,7 @@ _SPEC = NodeSpec(
 
 
 @dataclass(frozen=True)
-class BuildVerifiedPolicyReportNode:
+class BuildVerifiedPolicyReportNode(Phase5PublicationNode):
     """Build verified policy report node implementation."""
 
     @property
@@ -94,6 +98,7 @@ class BuildVerifiedPolicyReportNode:
         return _SPEC
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+        phase5_prior_state = state
         state = project_policy_promotion_state(
             state,
             ctx=ctx,
@@ -104,8 +109,48 @@ class BuildVerifiedPolicyReportNode:
         )
         if existing_ref is not None:
             admission = resolve_current_verified_policy_report(ctx, state, existing_ref)
-            if admission.is_current:
-                return NodeOutcome(status="ok", state=state)
+            if admission.is_current and admission.report is not None:
+                publication = _reissue_verified_policy_report_phase5(
+                    ctx,
+                    state,
+                    existing_ref,
+                    admission.report,
+                    prior_state=phase5_prior_state,
+                )
+                try:
+                    enforce_phase5_publication(
+                        publication, ctx=ctx, state=state, target_ref=existing_ref
+                    )
+                except Phase5ValidationBlocked:
+                    return _phase5_blocked_outcome(
+                        state,
+                        publication,
+                        message="Phase 5 reissue blocked cached verified policy report",
+                    )
+                new_state = branch_state(
+                    state,
+                    write_paths=(
+                        f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}",
+                        f"artifacts_index.{ARTIFACT_JUDGE_VERDICT_REF}",
+                    ),
+                ).state
+                validation_ref = ArtifactRef.model_validate(dict(publication.validation_ref))
+                new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = validation_ref
+                if publication.judge_verdict_ref is not None:
+                    new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = (
+                        publication.judge_verdict_ref
+                    )
+                else:
+                    new_state.artifacts_index.pop(ARTIFACT_JUDGE_VERDICT_REF, None)
+                return NodeOutcome(
+                    status="ok",
+                    state=new_state,
+                    artifacts=[
+                        ref
+                        for ref in (existing_ref, validation_ref, publication.judge_verdict_ref)
+                        if ref is not None
+                    ],
+                )
             state = branch_state(state, write_paths=_SPEC.state_writes).state
             state.verified_policy_report_ref = None
             state.artifacts_index.pop(ARTIFACT_VERIFIED_POLICY_REPORT_REF, None)
@@ -134,57 +179,33 @@ class BuildVerifiedPolicyReportNode:
             ctx.store,
             payload,
             inputs=[
-                InputRef(artifact_id=request_ref.artifact_id, role="policy_request_frame"),
-                InputRef(artifact_id=option_ref.artifact_id, role="policy_option_set"),
-                InputRef(artifact_id=report_ref.artifact_id, role="source_verification_report"),
+                InputRef(
+                    artifact_id=request_ref.artifact_id,
+                    role="policy_request_frame",
+                    manifest_profile_sha256=request_ref.manifest_profile_sha256,
+                ),
+                InputRef(
+                    artifact_id=option_ref.artifact_id,
+                    role="policy_option_set",
+                    manifest_profile_sha256=option_ref.manifest_profile_sha256,
+                ),
+                InputRef(
+                    artifact_id=report_ref.artifact_id,
+                    role="source_verification_report",
+                    manifest_profile_sha256=report_ref.manifest_profile_sha256,
+                ),
             ],
         )
-        publication = run_phase5_artifact_preflight(
-            ctx,
-            state,
-            Phase5ArtifactPreflightInput(
-                artifact_ref=payload_ref,
-                artifact_kind="scientist.verified_policy_report",
-                artifact_payload=payload.model_dump(mode="json"),
-                generated_for="scientist.verified_policy_report",
-                analyst_facing=True,
-                base_readiness="ready",
-            ),
+        publication = _reissue_verified_policy_report_phase5(
+            ctx, state, payload_ref, payload, prior_state=phase5_prior_state
         )
         try:
-            enforce_phase5_publication(publication)
+            enforce_phase5_publication(publication, ctx=ctx, state=state, target_ref=payload_ref)
         except Phase5ValidationBlocked:
-            validation_ref = ArtifactRef.model_validate(dict(publication.validation_ref))
-            new_state = branch_state(
+            return _phase5_blocked_outcome(
                 state,
-                write_paths=(
-                    f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}",
-                    f"artifacts_index.{ARTIFACT_JUDGE_VERDICT_REF}",
-                ),
-            ).state
-            new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = validation_ref
-            if publication.judge_verdict_ref is not None:
-                new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = (
-                    publication.judge_verdict_ref
-                )
-            return NodeOutcome(
-                status="fail",
-                state=new_state,
-                artifacts=[
-                    artifact
-                    for artifact in (validation_ref, publication.judge_verdict_ref)
-                    if artifact is not None
-                ],
-                error=NodeError(
-                    code="phase5_validation_failed",
-                    message="Phase 5 validation blocked verified policy report publication",
-                    details={
-                        "validation_report_ref": str(publication.validation_ref.artifact_id),
-                        "verdict": publication.validation_report.verdict,
-                        "readiness": publication.validation_report.readiness,
-                        "gate_failures": list(publication.validation_report.gate_failures),
-                    },
-                ),
+                publication,
+                message="Phase 5 validation blocked verified policy report publication",
             )
         new_state = branch_state(state, write_paths=_SPEC.state_writes).state
         new_state.verified_policy_report_ref = payload_ref
@@ -212,6 +233,76 @@ class BuildVerifiedPolicyReportNode:
                 )
             ],
         )
+
+
+def _reissue_verified_policy_report_phase5(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    artifact_ref: ArtifactRef,
+    report: VerifiedPolicyReport,
+    *,
+    prior_state: ExperimentState,
+) -> Phase5PublicationResult:
+    """Recompute Phase-5 against the selected persisted VerifiedPolicyReport."""
+    previous_ref = selected_phase5_validation_report_for_target(ctx, prior_state, artifact_ref)
+    return reissue_phase5_artifact_preflight(
+        ctx,
+        state,
+        Phase5ArtifactPreflightInput(
+            artifact_ref=artifact_ref,
+            artifact_kind="scientist.verified_policy_report",
+            artifact_payload=report,
+            generated_for="scientist.verified_policy_report",
+            analyst_facing=True,
+            base_readiness="ready",
+        ),
+        previous_ref=previous_ref,
+    )
+
+
+def _phase5_blocked_outcome(
+    state: ExperimentState,
+    publication: Phase5PublicationResult,
+    *,
+    message: str,
+) -> NodeOutcome:
+    """Remove a previous positive report from state after a failed fresh Phase-5 result."""
+    validation_ref = ArtifactRef.model_validate(dict(publication.validation_ref))
+    new_state = branch_state(
+        state,
+        write_paths=(
+            "verified_policy_report_ref",
+            f"artifacts_index.{ARTIFACT_VERIFIED_POLICY_REPORT_REF}",
+            f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}",
+            f"artifacts_index.{ARTIFACT_JUDGE_VERDICT_REF}",
+        ),
+    ).state
+    new_state.verified_policy_report_ref = None
+    new_state.artifacts_index.pop(ARTIFACT_VERIFIED_POLICY_REPORT_REF, None)
+    new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = validation_ref
+    if publication.judge_verdict_ref is not None:
+        new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = publication.judge_verdict_ref
+    else:
+        new_state.artifacts_index.pop(ARTIFACT_JUDGE_VERDICT_REF, None)
+    return NodeOutcome(
+        status="fail",
+        state=new_state,
+        artifacts=[
+            ref for ref in (validation_ref, publication.judge_verdict_ref) if ref is not None
+        ],
+        error=NodeError(
+            code="phase5_validation_failed",
+            message=message,
+            details={
+                "validation_report_ref": str(publication.validation_ref.artifact_id),
+                "verdict": publication.validation_report.verdict,
+                "readiness": publication.validation_report.readiness,
+                "gate_failures": list(publication.validation_report.gate_failures),
+                "phase5_currentness": publication.currentness,
+                "phase5_reissue_comparison": publication.reissue_comparison,
+            },
+        ),
+    )
 
 
 __all__ = ["BuildVerifiedPolicyReportNode"]

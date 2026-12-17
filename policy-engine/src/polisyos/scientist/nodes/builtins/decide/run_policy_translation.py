@@ -43,16 +43,24 @@ from polisyos.scientist.orchestration.engine.protocol import (
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
-from polisyos.scientist.policy_design.output import PolicyArtifactBuilder, PolicyArtifactBuildInput
+from polisyos.scientist.policy_design.output import (
+    PolicyArtifactBuilder,
+    PolicyArtifactBuildInput,
+    PolicyBrief,
+    load_policy_brief,
+)
 from polisyos.scientist.policy_design.translator import (
     PolicyTranslatorWorker,
     TranslatorInputBundle,
 )
 from polisyos.scientist.validation.phase5_preflight import (
     Phase5ArtifactPreflightInput,
+    Phase5PublicationNode,
+    Phase5PublicationResult,
     Phase5ValidationBlocked,
     enforce_phase5_publication,
-    run_phase5_artifact_preflight,
+    reissue_phase5_artifact_preflight,
+    selected_phase5_validation_report_for_target,
 )
 
 _METADATA = ComponentMetadata(
@@ -83,6 +91,7 @@ _SPEC = NodeSpec(
         "params.reported_policy_promotion_history",
         f"artifacts_index.{ARTIFACT_DECISION_READINESS_CONTRACT_REF}",
         f"artifacts_index.{ARTIFACT_STRESS_TEST_REPORT_REF}",
+        f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}",
     ],
     state_writes=list(
         dict.fromkeys(
@@ -105,7 +114,7 @@ _SPEC = NodeSpec(
 
 
 @dataclass(frozen=True)
-class RunPolicyTranslationNode:
+class RunPolicyTranslationNode(Phase5PublicationNode):
     """Run policy translation node implementation."""
 
     @property
@@ -115,6 +124,7 @@ class RunPolicyTranslationNode:
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         if not _is_policy_mode(state):
             return NodeOutcome(status="skip", state=state)
+        phase5_prior_state = state
         state = _prepare_policy_candidate_state_for_direct_consumer(
             ctx, state, preserve_source_bound_candidate_bundle=True
         )
@@ -133,7 +143,71 @@ class RunPolicyTranslationNode:
             )
         existing = state.params.get("policy_brief")
         if isinstance(existing, dict) and state.policy_brief_ref is not None:
-            return NodeOutcome(status="ok", state=state)
+            brief = load_policy_brief(ctx.store, state.policy_brief_ref)
+            publication = _reissue_policy_brief_phase5(
+                ctx, state, state.policy_brief_ref, brief, prior_state=phase5_prior_state
+            )
+            try:
+                enforce_phase5_publication(
+                    publication, ctx=ctx, state=state, target_ref=state.policy_brief_ref
+                )
+            except Phase5ValidationBlocked:
+                new_state = branch_state(state, write_paths=_SPEC.state_writes).state
+                new_state.params.pop("policy_brief", None)
+                new_state.policy_brief_ref = None
+                new_state.artifacts_index.pop(ARTIFACT_POLICY_BRIEF_REF, None)
+                validation_ref = ArtifactRef.model_validate(dict(publication.validation_ref))
+                new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = validation_ref
+                if publication.judge_verdict_ref is not None:
+                    new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = (
+                        publication.judge_verdict_ref
+                    )
+                else:
+                    new_state.artifacts_index.pop(ARTIFACT_JUDGE_VERDICT_REF, None)
+                return NodeOutcome(
+                    status="fail",
+                    state=new_state,
+                    artifacts=[
+                        ref
+                        for ref in (validation_ref, publication.judge_verdict_ref)
+                        if ref is not None
+                    ],
+                    error=NodeError(
+                        code="phase5_validation_failed",
+                        message="Phase 5 validation blocked cached policy brief publication",
+                        details={
+                            "validation_report_ref": str(publication.validation_ref.artifact_id),
+                            "verdict": publication.validation_report.verdict,
+                            "readiness": publication.validation_report.readiness,
+                            "gate_failures": list(publication.validation_report.gate_failures),
+                            "phase5_currentness": publication.currentness,
+                            "phase5_reissue_comparison": publication.reissue_comparison,
+                        },
+                    ),
+                )
+            new_state = branch_state(state, write_paths=_SPEC.state_writes).state
+            new_state.params["policy_brief"] = brief.model_dump(mode="json")
+            new_state.policy_brief_ref = state.policy_brief_ref
+            new_state.artifacts_index[ARTIFACT_POLICY_BRIEF_REF] = state.policy_brief_ref
+            validation_ref = ArtifactRef.model_validate(dict(publication.validation_ref))
+            new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = validation_ref
+            if publication.judge_verdict_ref is not None:
+                new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = (
+                    publication.judge_verdict_ref
+                )
+            return NodeOutcome(
+                status="ok",
+                state=new_state,
+                artifacts=[
+                    ref
+                    for ref in (
+                        state.policy_brief_ref,
+                        validation_ref,
+                        publication.judge_verdict_ref,
+                    )
+                    if ref is not None
+                ],
+            )
 
         readiness_ref = state.artifacts_index.get(ARTIFACT_DECISION_READINESS_CONTRACT_REF)
         readiness = _resolve_readiness_contract(ctx, state, readiness_ref)
@@ -202,20 +276,11 @@ class RunPolicyTranslationNode:
         brief, brief_ref = PolicyTranslatorWorker().translate_and_persist(
             ctx.store, translator_bundle
         )
-        publication = run_phase5_artifact_preflight(
-            ctx,
-            state,
-            Phase5ArtifactPreflightInput(
-                artifact_ref=brief_ref,
-                artifact_kind="scientist.policy_brief",
-                artifact_payload=brief.model_dump(mode="json"),
-                generated_for="scientist.policy_brief",
-                analyst_facing=True,
-                base_readiness="ready",
-            ),
+        publication = _reissue_policy_brief_phase5(
+            ctx, state, brief_ref, brief, prior_state=phase5_prior_state
         )
         try:
-            enforce_phase5_publication(publication)
+            enforce_phase5_publication(publication, ctx=ctx, state=state, target_ref=brief_ref)
         except Phase5ValidationBlocked:
             validation_ref = ArtifactRef.model_validate(dict(publication.validation_ref))
             new_state = branch_state(
@@ -246,6 +311,8 @@ class RunPolicyTranslationNode:
                         "verdict": publication.validation_report.verdict,
                         "readiness": publication.validation_report.readiness,
                         "gate_failures": list(publication.validation_report.gate_failures),
+                        "phase5_currentness": publication.currentness,
+                        "phase5_reissue_comparison": publication.reissue_comparison,
                     },
                 ),
             )
@@ -274,6 +341,31 @@ class RunPolicyTranslationNode:
                 )
             ],
         )
+
+
+def _reissue_policy_brief_phase5(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    brief_ref: ArtifactRef,
+    brief: PolicyBrief,
+    *,
+    prior_state: ExperimentState,
+) -> Phase5PublicationResult:
+    """Recompute Phase-5 against the selected persisted PolicyBrief view."""
+    previous_ref = selected_phase5_validation_report_for_target(ctx, prior_state, brief_ref)
+    return reissue_phase5_artifact_preflight(
+        ctx,
+        state,
+        Phase5ArtifactPreflightInput(
+            artifact_ref=brief_ref,
+            artifact_kind="scientist.policy_brief",
+            artifact_payload=brief,
+            generated_for="scientist.policy_brief",
+            analyst_facing=True,
+            base_readiness="ready",
+        ),
+        previous_ref=previous_ref,
+    )
 
 
 def _brief_required(readiness: DecisionReadinessContract | None) -> bool:

@@ -49,10 +49,10 @@ class _ReplayStoreStub:
     ) -> ArtifactRef:
         return self._owner.save_record_session(session, evidence_ref=evidence_ref)
 
-    def resolve_record_session_ref(self, selector: ArtifactRef | str) -> ArtifactRef:
+    def resolve_record_session_ref(self, selector: ArtifactRef) -> ArtifactRef:
         return self._owner.resolve_record_session_ref(selector)
 
-    def load_record_session(self, artifact_id: ArtifactRef | str) -> RecordSession:
+    def load_record_session(self, artifact_id: ArtifactRef) -> RecordSession:
         return self._owner.load_record_session(artifact_id)
 
     def build_replay_fixture_dir(self, session: RecordSession, fixture_dir: Path) -> Path:
@@ -176,7 +176,7 @@ def test_all_mode_paths_forward_the_supplied_dependencies_and_store(
         ingestion_dependencies=dependencies,
         sidecar_scope=scope,
     )
-    record_result, _record_ref = modes_module.run_record_mode(
+    record_result = modes_module.run_record_mode(
         connector_manifest=_manifest(),
         source="test",
         license_name="MIT",

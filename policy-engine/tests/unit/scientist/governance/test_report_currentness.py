@@ -966,10 +966,8 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import logging
-    from unittest.mock import MagicMock
 
     import polisyos.scientist.nodes.builtins.decide.build_verified_policy_report as report_module
-    from polisyos.core.artifacts import PutOptions, SchemaInfo
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.core.components import ComponentId
     from polisyos.core.contracts.scientist import VerifiedPolicyReportRef
@@ -991,7 +989,6 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
     from polisyos.scientist.orchestration.engine.registry import NodeRegistry
     from polisyos.scientist.orchestration.engine.state import ExperimentState
     from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
-    from polisyos.scientist.validation.phase5_preflight import Phase5PublicationResult
     from polisyos.scientist.validation.policy_verified.currentness import (
         VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS,
         resolve_current_verified_policy_report,
@@ -1012,24 +1009,7 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
 
     store = FileSystemCAS(tmp_path / "cas")
     registry_ref = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
-    validation_ref = store.put_json(
-        {"verdict": "pass"},
-        PutOptions(
-            kind="scientist.validation_report",
-            media_type="application/json",
-            schema=SchemaInfo(name="test.ValidationReport", version="1.0"),
-        ),
-    )
-    monkeypatch.setattr(
-        report_module,
-        "run_phase5_artifact_preflight",
-        lambda *_args, **_kwargs: Phase5PublicationResult(
-            validation_report=MagicMock(),
-            validation_ref=validation_ref,
-            publishable=True,
-            readiness="ready",
-        ),
-    )
+    from tests.unit.foundry.validation.test_phase2_judge_stack import _phase5_judge_inputs
 
     node = BuildVerifiedPolicyReportNode()
     registry = NodeRegistry()
@@ -1080,6 +1060,11 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
         state = ExperimentState(
             run_id=run_id,
             inputs={"registry_bundle_ref": registry_ref},
+            params={
+                "phase5_judge_input_bundle": _phase5_judge_inputs(
+                    store, run_id, tmp_path / run_id, monkeypatch
+                )
+            },
             policy_request_ref=frame_ref,
             policy_option_set_ref=option_ref,
             source_verification_report_ref=source_ref,
@@ -1095,7 +1080,7 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
             lambda *_args, **_kwargs: report_to_emit,
         )
         result = WorkflowExecutor(ctx, registry).execute(workflow, state)
-        assert result.report.nodes[0].status == "ok"
+        assert result.report.nodes[0].status == "ok", result.report.nodes[0]
         assert result.state.verified_policy_report_ref is not None
         return run, ctx, result
 

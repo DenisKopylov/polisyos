@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from _helpers.runtime_http import _record_fixture_view_owner
+
+from polisyos.core.artifacts import artifact_manifest_profile_sha256, artifact_ref_for_manifest
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.fabric.provenance.lineage import FabricLineageTracker, trace_value_origin
@@ -68,8 +71,20 @@ def test_runtime_lineage_batch_preserves_order(runtime_api_env) -> None:
             cell_id=cell.cell_id,
             writer="tests.runtime_http.lineage_batch",
         )
+        _record_fixture_view_owner(
+            store,
+            artifact_id,
+            artifact_manifest_profile_sha256(store.get_manifest(artifact_id)),
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            writer="tests.runtime_http.lineage_batch",
+        )
     lineage_ids = [f"artifact:{artifact_id}" for artifact_id in artifact_ids]
 
+    selected = [
+        artifact_ref_for_manifest(store.get_manifest(artifact_id)).model_dump(mode="json")
+        for artifact_id in artifact_ids
+    ]
     with client:
         response = client.post(
             "/api/v1/lineage/batch",
@@ -78,14 +93,16 @@ def test_runtime_lineage_batch_preserves_order(runtime_api_env) -> None:
                 "X-Tenant-ID": runtime_api_env["tenant_a"],
             },
             params={"t": "2026-04-15T12:00:00Z"},
-            json={"lineage_ids": lineage_ids},
+            json={"lineage_ids": lineage_ids, "selected_artifact_refs": selected},
         )
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
 
     lineages = response.json()["lineages"]
     assert [item["id"] for item in lineages] == lineage_ids
     assert response.json()["temporal_scope"]["valid_at"] == "2026-04-15T12:00:00Z"
     assert all(item["status"] in {"verified", "disputed"} for item in lineages)
+    assert [item["selected_artifact_ref"] for item in lineages] == selected
+    assert all(item["profile_binding_status"] == "verified" for item in lineages)
     assert lineages[1]["trust_metadata"]["temporal_scope"]["valid_at"] == "2026-04-15T12:00:00Z"
 
 

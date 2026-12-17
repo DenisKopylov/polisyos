@@ -102,7 +102,6 @@ from polisyos.scientist.nodes.builtins.decide.decision_packet.validation import 
     _build_analysis_limits,
     _decision_packet_degraded,
     _missing_serious_decision_contracts,
-    _phase5_validation_summary,
     _record_decision_packet_degraded,
     _should_run_phase5_publication_preflight,
 )
@@ -161,9 +160,11 @@ from polisyos.scientist.validation.epoch_certificate_issuance import (
 )
 from polisyos.scientist.validation.phase5_preflight import (
     Phase5ArtifactPreflightInput,
+    Phase5PublicationNode,
     Phase5ValidationBlocked,
     enforce_phase5_publication,
-    run_phase5_artifact_preflight,
+    reissue_phase5_artifact_preflight,
+    selected_phase5_validation_report_for_target,
 )
 from polisyos.scientist.validation.policy_verified import (
     load_source_verification_report,
@@ -482,7 +483,7 @@ _SPEC = NodeSpec(
 
 
 @dataclass(frozen=True)
-class BuildDecisionPacketNode:
+class BuildDecisionPacketNode(Phase5PublicationNode):
     """Build a DecisionPacket from the engine state."""
 
     @property
@@ -490,6 +491,7 @@ class BuildDecisionPacketNode:
         return _SPEC
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+        phase5_prior_state = state
         state = _prepare_policy_candidate_state_for_direct_consumer(
             ctx,
             state,
@@ -571,10 +573,7 @@ class BuildDecisionPacketNode:
         inputs = _build_manifest_inputs(
             packet_payload,
             source_state=state,
-            source_artifact_refs=(
-                *claim_attachment.artifacts,
-                *(ref for ref in (validation_ref, judge_verdict_ref) if ref is not None),
-            ),
+            source_artifact_refs=claim_attachment.artifacts,
         )
 
         packet_ref_payload = ctx.store.put_json(
@@ -592,6 +591,87 @@ class BuildDecisionPacketNode:
             return_selected_profile=True,
         )
         packet_ref = DecisionPacketRef.model_validate(packet_ref_payload.model_dump(mode="json"))
+        if _should_run_phase5_publication_preflight(state):
+            previous_phase5_ref = selected_phase5_validation_report_for_target(
+                ctx, phase5_prior_state, packet_ref_payload
+            )
+            publication = reissue_phase5_artifact_preflight(
+                ctx,
+                state,
+                Phase5ArtifactPreflightInput(
+                    artifact_ref=packet_ref_payload,
+                    artifact_kind="scientist.decision_packet",
+                    artifact_payload=packet_payload,
+                    generated_for="scientist.decision_packet",
+                    analyst_facing=True,
+                    base_readiness="ready",
+                ),
+                previous_ref=previous_phase5_ref,
+            )
+            validation_report = publication.validation_report
+            validation_ref = ValidationReportRef.model_validate(dict(publication.validation_ref))
+            judge_verdict_ref = publication.judge_verdict_ref
+            try:
+                enforce_phase5_publication(
+                    publication, ctx=ctx, state=state, target_ref=packet_ref_payload
+                )
+            except Phase5ValidationBlocked:
+                write_paths = [
+                    f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}",
+                    f"artifacts_index.{ARTIFACT_CLAIMS_REF}",
+                ]
+                if claim_ledger_v2_ref is not None:
+                    write_paths.append(f"artifacts_index.{ARTIFACT_CLAIM_LEDGER_V2_REF}")
+                if judge_verdict_ref is not None:
+                    write_paths.append(f"artifacts_index.{ARTIFACT_JUDGE_VERDICT_REF}")
+                new_state = branch_state(state, write_paths=tuple(write_paths)).state
+                new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = validation_ref
+                claim_attachment.apply_to_state(new_state)
+                if judge_verdict_ref is not None:
+                    new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = judge_verdict_ref
+                return NodeOutcome(
+                    status="fail",
+                    state=new_state,
+                    events=[
+                        NodeEvent(
+                            level="error",
+                            message="Phase 5 validation blocked decision packet publication.",
+                            attrs={
+                                "validation_report_ref": str(validation_ref.artifact_id),
+                                "judge_verdict_ref": (
+                                    str(judge_verdict_ref.artifact_id)
+                                    if judge_verdict_ref is not None
+                                    else None
+                                ),
+                                "packet_candidate_ref": str(packet_ref.artifact_id),
+                                "phase5_currentness": publication.currentness,
+                                "phase5_reissue_comparison": publication.reissue_comparison,
+                            },
+                        )
+                    ],
+                    artifacts=[
+                        ref
+                        for ref in (
+                            validation_ref,
+                            judge_verdict_ref,
+                            *claim_attachment.artifacts,
+                        )
+                        if ref is not None
+                    ],
+                    error=NodeError(
+                        code="phase5_validation_failed",
+                        message="Phase 5 validation blocked analyst-facing publication",
+                        details={
+                            "validation_report_ref": str(validation_ref.artifact_id),
+                            "verdict": validation_report.verdict,
+                            "readiness": validation_report.readiness,
+                            "gate_failures": list(validation_report.gate_failures),
+                            "phase5_currentness": publication.currentness,
+                            "phase5_reissue_comparison": publication.reissue_comparison,
+                            "packet_candidate_ref": str(packet_ref.artifact_id),
+                        },
+                    ),
+                )
         if claim_attachment.authority_status == "prepared":
             if (
                 not isinstance(ctx, ClaimCapableExecutionContext)
@@ -1213,84 +1293,7 @@ def __run_publication_gates__(  # noqa: N807
             None,
         )
 
-    validation_ref: ValidationReportRef | None = None
-
-    judge_verdict_ref: ArtifactRef | None = None
-
-    if _should_run_phase5_publication_preflight(state):
-        publication = run_phase5_artifact_preflight(
-            ctx,
-            state,
-            Phase5ArtifactPreflightInput(
-                artifact_payload=packet_payload,
-                artifact_kind="scientist.decision_packet",
-                generated_for="scientist.decision_packet",
-                analyst_facing=True,
-                base_readiness="ready",
-            ),
-        )
-        validation_report = publication.validation_report
-        validation_ref = ValidationReportRef.model_validate(dict(publication.validation_ref))
-        judge_verdict_ref = publication.judge_verdict_ref
-        try:
-            enforce_phase5_publication(publication)
-        except Phase5ValidationBlocked:
-            write_paths = [
-                f"artifacts_index.{ARTIFACT_VALIDATION_REPORT_REF}",
-                f"artifacts_index.{ARTIFACT_CLAIMS_REF}",
-            ]
-            if claim_ledger_v2_ref is not None:
-                write_paths.append(f"artifacts_index.{ARTIFACT_CLAIM_LEDGER_V2_REF}")
-            if judge_verdict_ref is not None:
-                write_paths.append(f"artifacts_index.{ARTIFACT_JUDGE_VERDICT_REF}")
-            new_state = branch_state(
-                state,
-                write_paths=tuple(write_paths),
-            ).state
-            new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = validation_ref
-            claim_attachment.apply_to_state(new_state)
-            if judge_verdict_ref is not None:
-                new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = judge_verdict_ref
-            return (
-                NodeOutcome(
-                    status="fail",
-                    state=new_state,
-                    events=[
-                        NodeEvent(
-                            level="error",
-                            message="Phase 5 validation blocked decision packet publication.",
-                        )
-                    ],
-                    artifacts=[
-                        artifact
-                        for artifact in (
-                            validation_ref,
-                            judge_verdict_ref,
-                            *claim_attachment.artifacts,
-                        )
-                        if artifact is not None
-                    ],
-                    error=NodeError(
-                        code="phase5_validation_failed",
-                        message="Phase 5 validation blocked analyst-facing publication",
-                        details={
-                            "validation_report_ref": str(validation_ref.artifact_id),
-                            "verdict": validation_report.verdict,
-                            "readiness": validation_report.readiness,
-                            "gate_failures": list(validation_report.gate_failures),
-                        },
-                    ),
-                ),
-                claim_attachment,
-                validation_ref,
-                judge_verdict_ref,
-            )
-
-        packet_payload["validation_report_ref"] = validation_ref.model_dump(mode="json")
-        if judge_verdict_ref is not None:
-            packet_payload["judge_verdict_ref"] = judge_verdict_ref.model_dump(mode="json")
-        packet_payload["validation"] = _phase5_validation_summary(validation_report)
-    return None, claim_attachment, validation_ref, judge_verdict_ref
+    return None, claim_attachment, None, None
 
 
 def _build_decision_packet_request(

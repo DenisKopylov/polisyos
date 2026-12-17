@@ -101,9 +101,11 @@ from polisyos.scientist.policy_design.schema import (
 from polisyos.scientist.policy_design.translator import TranslatorComplianceResult
 from polisyos.scientist.validation.phase5_preflight import (
     Phase5ArtifactPreflightInput,
+    Phase5PublicationNode,
     Phase5ValidationBlocked,
     enforce_phase5_publication,
-    run_phase5_artifact_preflight,
+    reissue_phase5_artifact_preflight,
+    selected_phase5_validation_report_for_target,
 )
 
 _LOGGER = get_logger(__name__)
@@ -193,7 +195,7 @@ _SPEC = NodeSpec(
 
 
 @dataclass(frozen=True)
-class BuildPolicyOutputBundleNode:
+class BuildPolicyOutputBundleNode(Phase5PublicationNode):
     """Build policy output bundle node implementation."""
 
     @property
@@ -203,6 +205,7 @@ class BuildPolicyOutputBundleNode:
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         if not _is_policy_mode(state):
             return NodeOutcome(status="skip", state=state)
+        phase5_prior_state = state
         expected_frontier_loop_id = str(
             state.params.get("policy_loop_id") or f"{state.run_id}:policy_search"
         )
@@ -240,7 +243,25 @@ class BuildPolicyOutputBundleNode:
             and state.policy_output_bundle_ref is not None
             and ARTIFACT_POLICY_OUTPUT_BUNDLE_REF in state.artifacts_index
         ):
-            return NodeOutcome(status="ok", state=state)
+            return NodeOutcome(
+                status="ok",
+                state=state,
+                events=[
+                    NodeEvent(
+                        level="info",
+                        code="policy_output_bundle.candidate_only_reused",
+                        message=(
+                            "Reused a source-bound candidate-only bundle; no fresh Phase-5 "
+                            "publication assessment or promotion authority is carried forward."
+                        ),
+                        attrs={
+                            "publication_authorization": "not_established",
+                            "phase5_assessment": "not_run",
+                            "candidate_ledger_currentness": "not_established",
+                        },
+                    )
+                ],
+            )
 
         candidate, candidate_ref = _resolve_candidate(ctx, state)
         if candidate is None:
@@ -465,20 +486,33 @@ class BuildPolicyOutputBundleNode:
                 ),
             )
         bundle = load_policy_artifact_bundle(ctx.store, bundle_ref)
-        publication = run_phase5_artifact_preflight(
+        previous_phase5_ref = selected_phase5_validation_report_for_target(
+            ctx, phase5_prior_state, bundle_ref
+        )
+        publication = reissue_phase5_artifact_preflight(
             ctx,
             state,
             Phase5ArtifactPreflightInput(
                 artifact_ref=bundle_ref,
                 artifact_kind="scientist.policy_artifact_bundle",
-                artifact_payload=bundle.model_dump(mode="json"),
+                artifact_payload=bundle,
                 generated_for="scientist.policy_artifact_bundle",
                 analyst_facing=True,
                 base_readiness="ready",
             ),
+            previous_ref=previous_phase5_ref,
+        )
+        candidate_only = current_promotion_result is None and _candidate_only_bundle_matches_source(
+            ctx,
+            state,
+            bundle_ref,
+            candidate=candidate,
+            candidate_ref=candidate_ref,
+            run_local_frontier_ref=run_local_frontier_ref,
         )
         try:
-            enforce_phase5_publication(publication)
+            if not candidate_only:
+                enforce_phase5_publication(publication, ctx=ctx, state=state, target_ref=bundle_ref)
         except Phase5ValidationBlocked:
             new_state = branch_state(
                 state,
@@ -519,6 +553,8 @@ class BuildPolicyOutputBundleNode:
                         "verdict": publication.validation_report.verdict,
                         "readiness": publication.validation_report.readiness,
                         "gate_failures": list(publication.validation_report.gate_failures),
+                        "phase5_currentness": publication.currentness,
+                        "phase5_reissue_comparison": publication.reissue_comparison,
                     },
                 ),
             )
@@ -563,11 +599,37 @@ class BuildPolicyOutputBundleNode:
             new_state.artifacts_index[ARTIFACT_DECISION_READINESS_CONTRACT_REF] = (
                 bundle.decision_readiness_contract_ref
             )
-        new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = ArtifactRef.model_validate(
-            dict(publication.validation_ref)
-        )
-        if publication.judge_verdict_ref is not None:
-            new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = publication.judge_verdict_ref
+        candidate_events: list[NodeEvent] = []
+        if candidate_only:
+            new_state.artifacts_index.pop(ARTIFACT_VALIDATION_REPORT_REF, None)
+            new_state.artifacts_index.pop(ARTIFACT_JUDGE_VERDICT_REF, None)
+            candidate_events.append(
+                NodeEvent(
+                    level="warn",
+                    code="policy_output_bundle.candidate_only_not_published",
+                    message=(
+                        "Policy output bundle remains a candidate; current promotion and "
+                        "publication authority are not established."
+                    ),
+                    attrs={
+                        "publication_authorization": "not_established",
+                        "phase5_currentness": publication.currentness,
+                        "phase5_reissue_comparison": publication.reissue_comparison,
+                        "phase5_validation_report_ref": str(publication.validation_ref.artifact_id),
+                        "candidate_ledger_currentness": bundle.metadata.get(
+                            "claim_ledger_currentness", "not_established"
+                        ),
+                    },
+                )
+            )
+        else:
+            new_state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF] = ArtifactRef.model_validate(
+                dict(publication.validation_ref)
+            )
+            if publication.judge_verdict_ref is not None:
+                new_state.artifacts_index[ARTIFACT_JUDGE_VERDICT_REF] = (
+                    publication.judge_verdict_ref
+                )
 
         return NodeOutcome(
             status="ok",
@@ -577,13 +639,18 @@ class BuildPolicyOutputBundleNode:
                 for artifact in (
                     bundle_ref,
                     bundle.claims_ref,
-                    ArtifactRef.model_validate(dict(publication.validation_ref)),
-                    publication.judge_verdict_ref,
+                    (
+                        None
+                        if candidate_only
+                        else ArtifactRef.model_validate(dict(publication.validation_ref))
+                    ),
+                    None if candidate_only else publication.judge_verdict_ref,
                 )
                 if artifact is not None
             ],
             events=[
                 *degraded_events,
+                *candidate_events,
                 NodeEvent(
                     level="info",
                     message="Policy artifact bundle created.",

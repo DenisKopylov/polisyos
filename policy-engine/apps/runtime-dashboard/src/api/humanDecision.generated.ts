@@ -262,3 +262,45 @@ export const humanDecisionGateStructure = z
 
 export const humanDecisionReplaySelectorStructure =
   humanDecisionGateStructure.shape.continuation.unwrap().unwrap();
+
+// Generated from ArtifactManifestView.migration_history in the Runtime OpenAPI snapshot.
+
+export const artifactManifestMigrationHistorySchema = z
+  .object({
+    current_authority: z.literal("not_established"),
+    event_time: z.iso.datetime({ offset: true }),
+    family: z.string().min(1),
+    outcome: z.enum(["converted", "blocked", "error"]),
+    purpose: z.literal("migration_verification"),
+    reason: z.string().nullable(),
+    record_time: z.iso.datetime({ offset: true }),
+    rule_version: z.string().min(1),
+    source_ref: z
+      .object({
+        artifact_id: z.string(),
+        kind: z.string(),
+        manifest_profile_sha256: z
+          .string()
+          .regex(new RegExp("^sha256:[0-9a-f]{64}$"))
+          .nullable()
+          .optional(),
+        media_type: z.string(),
+      })
+      .strict(),
+    source_version: z.string().min(1),
+    target_ref: z
+      .object({
+        artifact_id: z.string(),
+        kind: z.string(),
+        manifest_profile_sha256: z
+          .string()
+          .regex(new RegExp("^sha256:[0-9a-f]{64}$"))
+          .nullable()
+          .optional(),
+        media_type: z.string(),
+      })
+      .strict()
+      .nullable(),
+    target_version: z.string().min(1),
+  })
+  .strict();

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import ClassVar, Literal
+import re
+from typing import ClassVar, Final, Literal
 
 from pydantic import Field
 
@@ -11,7 +12,7 @@ from polisyos.ir.governance.problem_frame import ProblemFrame
 from polisyos.ir.kernel.base import KernelModel
 from polisyos.ir.model_layer.model_spec import ModelSpec
 
-TRINITY_BUNDLE_SCHEMA_VERSION = "1.0"
+TRINITY_BUNDLE_SCHEMA_VERSION: Final[str] = "1.0"
 SCHEMA_VERSION_PATTERN = r"^\d+\.\d+$"
 
 
@@ -24,7 +25,8 @@ class TrinityBundle(KernelModel):
     ARTIFACT_MEDIA_TYPE: ClassVar[Literal["application/json"]] = "application/json"
 
     schema_version: str = Field(
-        default=TRINITY_BUNDLE_SCHEMA_VERSION, pattern=SCHEMA_VERSION_PATTERN
+        default=TRINITY_BUNDLE_SCHEMA_VERSION,
+        pattern=f"^{re.escape(TRINITY_BUNDLE_SCHEMA_VERSION)}$",
     )
     problem_frame: ProblemFrame
     policy_spec: PolicySpec

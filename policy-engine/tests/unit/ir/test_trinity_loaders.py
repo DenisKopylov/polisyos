@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -37,7 +38,7 @@ from polisyos.core.contracts.variable_binding import (
 from polisyos.ir.artifacts import put_json_artifact
 from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
 from polisyos.ir.model_layer.model_spec import ModelInputPortDeclarationRef, ModelSpec
-from polisyos.ir.trinity import TrinityBundle
+from polisyos.ir.trinity import TRINITY_BUNDLE_SCHEMA_VERSION, TrinityBundle
 from polisyos.ir.trinity.loaders import (
     TrinityLoadError,
     load_model_spec,
@@ -282,6 +283,22 @@ def test_load_model_spec_1_1_requires_explicit_target_schema_version() -> None:
     assert str(model.model_input_port_declaration_ref.artifact_id) == declaration_ref["artifact_id"]
     with pytest.raises(TrinityLoadError, match="Unsupported schema_version"):
         load_model_spec(data)
+
+
+def test_trinity_bundle_model_pins_current_schema_version() -> None:
+    bundle = TrinityBundle.model_validate(_minimal_trinity_payload())
+    assert bundle.schema_version == TRINITY_BUNDLE_SCHEMA_VERSION
+
+
+@pytest.mark.parametrize("schema_version", ["0.9", "2.0"])
+def test_trinity_bundle_model_rejects_old_and_future_schema_versions(
+    schema_version: str,
+) -> None:
+    payload = _minimal_trinity_payload()
+    payload["schema_version"] = schema_version
+
+    with pytest.raises(ValidationError):
+        TrinityBundle.model_validate(payload)
 
 
 def test_load_trinity_bundle_from_mapping() -> None:

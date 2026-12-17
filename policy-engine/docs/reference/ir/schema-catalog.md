@@ -12,7 +12,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1693`.
+- Total IR types: `1699`.
 - Public/root-or-package facade types: `707`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
@@ -33,7 +33,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | ------- | ---------- | ------------ | ---------------- |
 | `analytics` | 1045 | 359 | 46 |
 | `artifacts` | 30 | 3 | 0 |
-| `governance` | 99 | 27 | 8 |
+| `governance` | 105 | 27 | 8 |
 | `kernel` | 60 | 54 | 0 |
 | `linker` | 7 | 2 | 0 |
 | `migrations` | 13 | 0 | 0 |
@@ -25014,6 +25014,41 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `eventually` |
 | `always` |
 
+### `polisyos.ir.governance.validation.Phase5ArtifactIdentity` { #polisyos-ir-governance-validation-phase5artifactidentity }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Preserve a selected immutable artifact view in a Phase-5 basis.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `artifact_id` | `str` | `yes` | `—` | — |
+| `kind` | `str` | `yes` | `—` | — |
+| `manifest_profile_sha256` | `str` | `yes` | `—` | — |
+| `media_type` | `str` | `yes` | `—` | — |
+
+### `polisyos.ir.governance.validation.Phase5AuthorityBasis` { #polisyos-ir-governance-validation-phase5authoritybasis }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Bound the narrow technical purpose and limits of this assessment.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `authoritative_for` | `Literal[phase5_gate_assessment_for_bound_target_at_evaluation_time]` | `no` | `'phase5_gate_assessment_for_bound_target_at_evaluation_time'` | — |
+| `may_not_use_for` | `list[Literal[institutional_approval, legal_validity, source_truth, future_currentness, publication_without_consumer_recheck]]` | `no` | `—` | — |
+| `purpose` | `Literal[phase5.publication_preflight]` | `no` | `'phase5.publication_preflight'` | — |
+
 ### `polisyos.ir.governance.validation.Phase5GateComponent` { #polisyos-ir-governance-validation-phase5gatecomponent }
 
 - Kind: `pydantic_model`
@@ -25023,7 +25058,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
-- Summary: One Phase-5 gate component projected into the additive ValidationReport v2 surface.
+- Summary: One Phase-5 gate component projected into the additive ValidationReport v3 surface.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
@@ -25054,6 +25089,97 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `expires_at` | `str` | `yes` | `—` | — |
 | `reason` | `str` | `yes` | `—` | — |
 
+### `polisyos.ir.governance.validation.Phase5InvocationBasis` { #polisyos-ir-governance-validation-phase5invocationbasis }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.validation.Phase5SelectedInput`
+- Summary: Identify the exact live Engine invocation that produced a Phase-5 report.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `attempt_basis` | `polisyos.ir.governance.validation.Phase5SelectedInput` | `yes` | `—` | `polisyos.ir.governance.validation.Phase5SelectedInput` |
+| `attempt_id` | `str` | `yes` | `—` | — |
+| `component_id` | `str` | `yes` | `—` | — |
+| `input_state` | `polisyos.ir.governance.validation.Phase5SelectedInput` | `yes` | `—` | `polisyos.ir.governance.validation.Phase5SelectedInput` |
+| `node_alias` | `str` | `yes` | `—` | — |
+| `run_id` | `str` | `yes` | `—` | — |
+| `source_basis_id` | `str` | `yes` | `—` | — |
+| `workflow_spec` | `polisyos.ir.governance.validation.Phase5SelectedInput` | `yes` | `—` | `polisyos.ir.governance.validation.Phase5SelectedInput` |
+
+### `polisyos.ir.governance.validation.Phase5ReissueComparison` { #polisyos-ir-governance-validation-phase5reissuecomparison }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.validation.Phase5ArtifactIdentity`
+- Summary: Compare a fresh basis with an audit-only prior report without reusing its verdict.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `prior_report` | `polisyos.ir.governance.validation.Phase5ArtifactIdentity \| NoneType` | `no` | `—` | `polisyos.ir.governance.validation.Phase5ArtifactIdentity` |
+| `prior_rule_version` | `str \| NoneType` | `no` | `—` | — |
+| `prior_taxonomy_version` | `str \| NoneType` | `no` | `—` | — |
+| `status` | `Literal[not_requested, prior_basis_unestablished, prior_target_mismatch, rules_changed_same_inputs, same_rules_same_inputs, input_basis_changed, reissue_basis_not_established]` | `no` | `'not_requested'` | — |
+
+### `polisyos.ir.governance.validation.Phase5SelectedInput` { #polisyos-ir-governance-validation-phase5selectedinput }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.validation.Phase5ArtifactIdentity`
+- Summary: Bind one role, exact selected artifact view, content, and manifest time.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `artifact` | `polisyos.ir.governance.validation.Phase5ArtifactIdentity` | `yes` | `—` | `polisyos.ir.governance.validation.Phase5ArtifactIdentity` |
+| `manifest_created_at` | `str` | `yes` | `—` | — |
+| `payload_sha256` | `str` | `yes` | `—` | — |
+| `producer_component` | `str \| NoneType` | `no` | `—` | — |
+| `producer_version` | `str \| NoneType` | `no` | `—` | — |
+| `role` | `str` | `yes` | `—` | — |
+| `schema_name` | `str \| NoneType` | `no` | `—` | — |
+| `schema_version` | `str \| NoneType` | `no` | `—` | — |
+
+### `polisyos.ir.governance.validation.Phase5ValidationBasis` { #polisyos-ir-governance-validation-phase5validationbasis }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.validation.Phase5AuthorityBasis`, `polisyos.ir.governance.validation.Phase5InvocationBasis`, `polisyos.ir.governance.validation.Phase5SelectedInput`
+- Summary: Record the current rules, selected evidence, time, attempt, and authority limits.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `assessment` | `Literal[recomputed, not_established]` | `yes` | `—` | — |
+| `authority` | `polisyos.ir.governance.validation.Phase5AuthorityBasis` | `no` | `—` | `polisyos.ir.governance.validation.Phase5AuthorityBasis` |
+| `basis_version` | `Literal[phase5.validation_basis.v1]` | `no` | `'phase5.validation_basis.v1'` | — |
+| `candidate_target_payload_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `evaluated_at` | `str` | `yes` | `—` | — |
+| `evaluation_time_role` | `Literal[runtime_evaluation]` | `no` | `'runtime_evaluation'` | — |
+| `inline_target_payload_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `invocation` | `polisyos.ir.governance.validation.Phase5InvocationBasis \| NoneType` | `no` | `—` | `polisyos.ir.governance.validation.Phase5InvocationBasis` |
+| `limitation_codes` | `list[str]` | `no` | `—` | — |
+| `reason_code` | `str \| NoneType` | `no` | `—` | — |
+| `rule_version` | `str` | `yes` | `—` | — |
+| `selected_inputs` | `list[polisyos.ir.governance.validation.Phase5SelectedInput]` | `no` | `—` | `polisyos.ir.governance.validation.Phase5SelectedInput` |
+| `source_state_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `target` | `polisyos.ir.governance.validation.Phase5SelectedInput \| NoneType` | `no` | `—` | `polisyos.ir.governance.validation.Phase5SelectedInput` |
+| `taxonomy_version` | `str` | `yes` | `—` | — |
+
 ### `polisyos.ir.governance.validation.ValidationIssue` { #polisyos-ir-governance-validation-validationissue }
 
 - Kind: `pydantic_model`
@@ -25081,11 +25207,11 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 - Kind: `pydantic_model`
 - Public status: `internal`
-- Current version: `2.0`
+- Current version: `3.0`
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.governance.validation.Phase5GateComponent`, `polisyos.ir.governance.validation.Phase5GateWaiver`, `polisyos.ir.governance.validation.ValidationIssue`
+- References: `polisyos.ir.governance.validation.Phase5GateComponent`, `polisyos.ir.governance.validation.Phase5GateWaiver`, `polisyos.ir.governance.validation.Phase5ReissueComparison`, `polisyos.ir.governance.validation.Phase5ValidationBasis`, `polisyos.ir.governance.validation.ValidationIssue`
 - Summary: Bundle issue summaries, optional repair notes, and diffs for a failed validation pass.
 
 | Field | Type | Required | Default | IR refs |
@@ -25103,10 +25229,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `issues` | `list[polisyos.ir.governance.validation.ValidationIssue]` | `yes` | `—` | `polisyos.ir.governance.validation.ValidationIssue` |
 | `judge_verdict_ref` | `str \| NoneType` | `no` | `—` | — |
 | `normalized_payload` | `dict[str, Any] \| NoneType` | `no` | `—` | — |
+| `phase5_basis` | `polisyos.ir.governance.validation.Phase5ValidationBasis \| NoneType` | `no` | `—` | `polisyos.ir.governance.validation.Phase5ValidationBasis` |
 | `phase5_components` | `list[polisyos.ir.governance.validation.Phase5GateComponent]` | `no` | `—` | `polisyos.ir.governance.validation.Phase5GateComponent` |
+| `phase5_reissue` | `polisyos.ir.governance.validation.Phase5ReissueComparison \| NoneType` | `no` | `—` | `polisyos.ir.governance.validation.Phase5ReissueComparison` |
 | `readiness` | `Literal[ready, monitor, restricted, blocked]` | `no` | `'ready'` | — |
 | `repair_attempt` | `str \| NoneType` | `no` | `—` | — |
-| `schema_version` | `str` | `no` | `'2.0'` | — |
+| `schema_version` | `str` | `no` | `'3.0'` | — |
 | `verdict` | `Literal[pass, warn, fail, blocked]` | `no` | `'pass'` | — |
 | `waivers` | `list[polisyos.ir.governance.validation.Phase5GateWaiver]` | `no` | `—` | `polisyos.ir.governance.validation.Phase5GateWaiver` |
 
@@ -30868,7 +30996,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
-- Summary: Raise when a payload cannot be parsed or validated as a Trinity bundle.
+- Summary: Raise when a payload cannot be parsed or validated as a current Trinity bundle.
 
 ### `polisyos.ir.loading.migration_report.MigrationAction` { #polisyos-ir-loading-migration-report-migrationaction }
 

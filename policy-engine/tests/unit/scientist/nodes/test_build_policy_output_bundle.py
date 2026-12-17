@@ -84,6 +84,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_POLICY_BRIEF_REF,
     ARTIFACT_POLICY_FRONTIER_REPORT_REF,
     ARTIFACT_POLICY_OUTPUT_BUNDLE_REF,
+    ARTIFACT_VALIDATION_REPORT_REF,
     ARTIFACT_WELFARE_BUNDLE_REF,
     INPUT_DATA_SNAPSHOT_REF,
     INPUT_REGISTRY_BUNDLE_REF,
@@ -937,6 +938,12 @@ def test_build_policy_output_bundle_writes_refs(
     assert ARTIFACT_POLICY_OUTPUT_BUNDLE_REF in outcome.state.artifacts_index
     assert ARTIFACT_CLAIMS_REF in outcome.state.artifacts_index
     assert ARTIFACT_POLICY_BRIEF_REF in outcome.state.artifacts_index
+    assert ARTIFACT_VALIDATION_REPORT_REF not in outcome.state.artifacts_index
+    assert any(
+        event.code == "policy_output_bundle.candidate_only_not_published"
+        and event.attrs["publication_authorization"] == "not_established"
+        for event in outcome.events
+    )
     bundle = load_policy_artifact_bundle(
         cas_store,
         outcome.state.artifacts_index[ARTIFACT_POLICY_OUTPUT_BUNDLE_REF],
@@ -1060,15 +1067,45 @@ def test_build_policy_output_bundle_preserves_run_local_candidate_frontier(
 
 
 def test_build_policy_output_bundle_removal_probe_keeps_report_but_loses_candidate_rows(
-    execution_context,
-    minimal_state,
+    tmp_path,
     cas_store,
 ):
+    import logging
+
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.run.context import RunContext
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.workflow_spec import (
+        NodeInvocation,
+        WorkflowSpec,
+    )
+
+    registry_bundle_ref = build_default_registry_bundle(
+        cas_store, return_selected_profile=True
+    ).bundle_ref
+    run_id = "R_policy_output_frontier_removal"
+    run = RunContext.start(
+        store=cas_store,
+        registry_bundle=registry_bundle_ref,
+        run_id=run_id,
+        run_dir=tmp_path / "run",
+    )
+    ctx = ExecutionContext(
+        store=cas_store,
+        run=run,
+        logger=logging.getLogger("test.policy_output_frontier_removal"),
+    )
     known = _candidate()
     unknown = known.model_copy(update={"candidate_id": "candidate_without_evaluation"})
-    source_state = minimal_state.model_copy(deep=True)
+    source_state = ExperimentState(
+        run_id=run_id,
+        inputs={INPUT_REGISTRY_BUNDLE_REF: registry_bundle_ref},
+    )
     source_ref = _persist_frontier_report(
-        execution_context,
+        ctx,
         state=source_state,
         loop_id=f"{source_state.run_id}:policy_search",
         search_result=_hierarchical_search_result_with_unknown(known, unknown),
@@ -1077,7 +1114,7 @@ def test_build_policy_output_bundle_removal_probe_keeps_report_but_loses_candida
     assert source_report.candidate_frontier
 
     welfare_ref, ambiguity_ref = _phase3_ready_refs(cas_store)
-    state = minimal_state.model_copy(deep=True)
+    state = source_state.model_copy(deep=True)
     state.params.update(
         {
             "workflow_id": "scientist_policy_design",
@@ -1090,14 +1127,13 @@ def test_build_policy_output_bundle_removal_probe_keeps_report_but_loses_candida
             "judge_verdict": _passing_judge_verdict(),
         }
     )
-    # Keep the report, ref, and content markers in CAS and state. Remove only the
-    # validated handoff from the actual output node into the actual builder.
     state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF] = source_ref
     state.artifacts_index[ARTIFACT_WELFARE_BUNDLE_REF] = welfare_ref
     state.artifacts_index[ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF] = ambiguity_ref
 
     original_build = PolicyArtifactBuilder.build
     captured_build_input: PolicyArtifactBuildInput | None = None
+    captured_bundle_ref: ArtifactRef | None = None
 
     def _build_without_run_local_frontier_handoff(
         builder: PolicyArtifactBuilder,
@@ -1106,9 +1142,9 @@ def test_build_policy_output_bundle_removal_probe_keeps_report_but_loses_candida
         *,
         claim_owner: ClaimLedgerOwnerPort,
     ) -> ArtifactRef:
-        nonlocal captured_build_input
+        nonlocal captured_build_input, captured_bundle_ref
         captured_build_input = build_input
-        return original_build(
+        captured_bundle_ref = original_build(
             builder,
             store,
             build_input.model_copy(
@@ -1119,25 +1155,35 @@ def test_build_policy_output_bundle_removal_probe_keeps_report_but_loses_candida
             ),
             claim_owner=claim_owner,
         )
+        return captured_bundle_ref
 
+    node = BuildPolicyOutputBundleNode()
+    registry = NodeRegistry()
+    registry.register(node)
+    workflow = WorkflowSpec(
+        workflow_id="scientist_policy_design",
+        nodes=[NodeInvocation(alias="build_bundle", node_id=node.spec.metadata.component_id)],
+    )
     with patch.object(
         PolicyArtifactBuilder,
         "build",
         _build_without_run_local_frontier_handoff,
     ):
-        outcome = BuildPolicyOutputBundleNode().execute(
-            _claim_capable_context(execution_context), state
-        )
+        result = WorkflowExecutor(_claim_capable_context(ctx), registry).execute(workflow, state)
 
-    assert outcome.status == "ok"
+    record = result.report.nodes[0]
+    assert record.status == "fail"
+    assert record.error is not None
+    assert record.error.code == "phase5_validation_failed"
+    assert record.error.details["phase5_currentness"] == "recomputed"
+    assert any("six-judge" in item.lower() for item in record.error.details["gate_failures"])
     assert captured_build_input is not None
     assert captured_build_input.run_local_frontier_report_ref == source_ref
+    assert captured_bundle_ref is not None
+    assert ARTIFACT_POLICY_OUTPUT_BUNDLE_REF not in result.state.artifacts_index
     assert state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF] == source_ref
     assert load_policy_frontier_report(cas_store, source_ref).candidate_frontier
-    bundle = load_policy_artifact_bundle(
-        cas_store,
-        outcome.state.artifacts_index[ARTIFACT_POLICY_OUTPUT_BUNDLE_REF],
-    )
+    bundle = load_policy_artifact_bundle(cas_store, captured_bundle_ref)
     assert bundle.policy_frontier_report_ref != source_ref
     limited_report = load_policy_frontier_report(cas_store, bundle.policy_frontier_report_ref)
     assert limited_report.candidate_frontier == []
@@ -1755,21 +1801,32 @@ def test_decision_packet_not_mutated_when_policy_bundle_absent(tmp_path) -> None
     assert "policy_output_bundle" not in payload
 
 
-def test_decision_packet_records_degraded_path_for_invalid_policy_bundle(tmp_path) -> None:
+def test_decision_packet_records_degraded_path_for_invalid_policy_bundle(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import logging
 
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.core.registry import build_default_registry_bundle
     from polisyos.core.run.context import RunContext
+    from polisyos.scientist.nodes.builtins.state_keys import ARTIFACT_DECISION_PACKET_REF
     from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
     from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.workflow_spec import (
+        NodeInvocation,
+        WorkflowSpec,
+    )
+    from tests.unit.foundry.validation.test_phase2_judge_stack import _phase5_judge_inputs
 
     store = FileSystemCAS(tmp_path)
-    registry_bundle = build_default_registry_bundle(store).bundle_ref
+    registry_bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
     run = RunContext.start(
         store=store,
         registry_bundle=registry_bundle,
         run_id="R_packet_invalid_policy_bundle",
+        run_dir=tmp_path / "run",
     )
     ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger("test.packet.policy"))
 
@@ -1780,28 +1837,49 @@ def test_decision_packet_records_degraded_path_for_invalid_policy_bundle(tmp_pat
             media_type="application/json",
             schema=SchemaInfo(name="polisyos.ir.TrinityBundle", version="1.0"),
         ),
+        return_selected_profile=True,
     )
     data_snapshot_ref = store.put_json(
         {"data_ref": None},
         PutOptions(kind="fabric.data_snapshot", media_type="application/json"),
+        return_selected_profile=True,
     )
     invalid_policy_bundle_ref = store.put_json(
         ["invalid"],
         PutOptions(kind="scientist.policy_output_bundle", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    judge_inputs = _phase5_judge_inputs(
+        store, "R_packet_invalid_policy_bundle", tmp_path, monkeypatch
     )
     state = ExperimentState(
         run_id="R_packet_invalid_policy_bundle",
         inputs={
+            "policy_candidate_ref": ArtifactRef.model_validate(judge_inputs["candidate_ref"]),
+            "policy_evaluation_ref": ArtifactRef.model_validate(judge_inputs["evaluation_ref"]),
             INPUT_TRINITY_BUNDLE_REF: trinity_ref,
             INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
             INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
         },
         artifacts_index={ARTIFACT_POLICY_OUTPUT_BUNDLE_REF: invalid_policy_bundle_ref},
-        params={"random_seed": 1, "judge_verdict": _passing_judge_verdict()},
+        params={
+            "random_seed": 1,
+            "phase5_judge_input_bundle": judge_inputs,
+        },
+    )
+    node = BuildDecisionPacketNode()
+    registry = NodeRegistry()
+    registry.register(node)
+    workflow = WorkflowSpec(
+        workflow_id="decision_packet_invalid_policy_bundle_probe",
+        nodes=[NodeInvocation(alias="build_packet", node_id=node.spec.metadata.component_id)],
     )
 
-    outcome = BuildDecisionPacketNode().execute(ctx, state)
-    payload = from_canonical_bytes(store.get_bytes(outcome.artifacts[0].artifact_id))
+    result = WorkflowExecutor(ctx, registry).execute(workflow, state)
+    packet_record = result.report.nodes[0]
+    assert packet_record.status == "ok", packet_record.error
+    packet_ref = result.state.artifacts_index[ARTIFACT_DECISION_PACKET_REF]
+    payload = from_canonical_bytes(store.get_bytes(packet_ref))
     degraded_reasons = [item["reason"] for item in payload["degraded_paths"]]
 
     assert "policy_output_bundle" not in payload
@@ -2845,7 +2923,7 @@ def test_direct_policy_cache_and_packet_intake_reproject_stale_current_state(
         ARTIFACT_JUDGE_VERDICT_REF,
     )
     from polisyos.scientist.validation.phase5_preflight import (
-        run_phase5_artifact_preflight as real_phase5_preflight,
+        reissue_phase5_artifact_preflight as real_phase5_preflight,
     )
 
     candidate = _candidate()
@@ -2948,7 +3026,7 @@ def test_direct_policy_cache_and_packet_intake_reproject_stale_current_state(
     stale_state_bytes = cas_store.get_bytes(stale_readiness_ref.artifact_id)
     phase5_inputs: list[tuple[object, object, object]] = []
 
-    def _capture_phase5(ctx, state, request):
+    def _capture_phase5(ctx, state, request, *, previous_ref=None):
         phase5_inputs.append(
             (
                 dict(state.params),
@@ -2956,14 +3034,19 @@ def test_direct_policy_cache_and_packet_intake_reproject_stale_current_state(
                 request,
             )
         )
-        return real_phase5_preflight(ctx, state, request)
+        return real_phase5_preflight(ctx, state, request, previous_ref=previous_ref)
 
-    monkeypatch.setattr(_bundle_module, "run_phase5_artifact_preflight", _capture_phase5)
+    monkeypatch.setattr(_bundle_module, "reissue_phase5_artifact_preflight", _capture_phase5)
     rebuilt = BuildPolicyOutputBundleNode().execute(
         _claim_capable_context(execution_context), stale_state
     )
     assert rebuilt.status == "ok", rebuilt.error
     assert phase5_inputs == []
+    assert any(
+        event.code == "policy_output_bundle.candidate_only_reused"
+        and event.attrs["publication_authorization"] == "not_established"
+        for event in rebuilt.events
+    )
     assert rebuilt.state.artifacts_index[ARTIFACT_POLICY_OUTPUT_BUNDLE_REF] == cached_ref
     assert ARTIFACT_DECISION_READINESS_CONTRACT_REF not in rebuilt.state.artifacts_index
     assert rebuilt.state.params["policy_promotion_projection_status"]["status"] == ("reported_only")

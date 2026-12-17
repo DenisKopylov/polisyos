@@ -2019,7 +2019,6 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
     pytestconfig: pytest.Config,
 ) -> None:
     """Serve a replay from an explicitly selected, case-owned published catalog."""
-    from polisyos.core.artifacts.manifest import ArtifactID
     from polisyos.core.security.identity import PolicyOSRole
     from polisyos.core.security.tenant_context import tenant_scope
     from polisyos.fabric.data_plane.replay_store import ReplayStore
@@ -2076,11 +2075,15 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
             )
             store = container.runtime_api_context.store
             with tenant_scope(None, tenant_id=env["tenant_a"], cell_id=cell_id):
-                replay_ref, request_hash = b88._persist_session(
+                selected_ref, request_hash = b88._persist_session(
                     store,
                     response_body=fixture_body,
                 )
-            response = b88._post_ingest(client, headers, replay_ref=replay_ref)
+            response = b88._post_ingest(
+                client,
+                headers,
+                replay_selected_ref=selected_ref.model_dump(mode="json"),
+            )
 
             assert response.status_code == 200
             body = response.json()
@@ -2095,9 +2098,7 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
             assert ordinary_calls == []
 
             with tenant_scope(None, tenant_id=env["tenant_a"], cell_id=cell_id):
-                persisted = ReplayStore(store).load_record_session(
-                    ArtifactID.model_validate(replay_ref)
-                )
+                persisted = ReplayStore(store).load_record_session(selected_ref)
                 assert len(persisted.fixtures) == 1
                 assert persisted.fixtures[0]["request_hash"] == request_hash
                 assert b88.base64.b64decode(persisted.fixtures[0]["body"]) == fixture_body
@@ -2109,11 +2110,15 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
 
             for broken_body in (None, b"not-json"):
                 with tenant_scope(None, tenant_id=env["tenant_a"], cell_id=cell_id):
-                    broken_ref, _ = b88._persist_session(
+                    broken_selected_ref, _ = b88._persist_session(
                         store,
                         response_body=broken_body,
                     )
-                failed = b88._post_ingest(client, headers, replay_ref=broken_ref)
+                failed = b88._post_ingest(
+                    client,
+                    headers,
+                    replay_selected_ref=broken_selected_ref.model_dump(mode="json"),
+                )
                 assert failed.status_code == 200
                 failed_body = failed.json()
                 assert failed_body["status"] == "failed"

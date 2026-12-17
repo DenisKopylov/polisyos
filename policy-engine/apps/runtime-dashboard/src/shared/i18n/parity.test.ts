@@ -1142,7 +1142,46 @@ const R07_ACTIVE_LOCALE_ADDITIONS = new Set([
   "trust.unknownReasonCode",
 ]);
 
+const MIGRATION_HISTORY_LOCALE_ADDITIONS = new Set([
+  "pages.artifacts.metadataOnlyTemporaryRestricted",
+  "pages.artifacts.migrationHistory.currentAuthority",
+  "pages.artifacts.migrationHistory.eventTime",
+  "pages.artifacts.migrationHistory.exactProfileUnavailable",
+  "pages.artifacts.migrationHistory.family",
+  "pages.artifacts.migrationHistory.historyOnlyNotice",
+  "pages.artifacts.migrationHistory.notEstablished",
+  "pages.artifacts.migrationHistory.outcomes.blocked",
+  "pages.artifacts.migrationHistory.outcomes.converted",
+  "pages.artifacts.migrationHistory.outcomes.error",
+  "pages.artifacts.migrationHistory.purpose",
+  "pages.artifacts.migrationHistory.purposeValue",
+  "pages.artifacts.migrationHistory.reason",
+  "pages.artifacts.migrationHistory.recordTime",
+  "pages.artifacts.migrationHistory.ruleVersion",
+  "pages.artifacts.migrationHistory.source",
+  "pages.artifacts.migrationHistory.sourceVersion",
+  "pages.artifacts.migrationHistory.target",
+  "pages.artifacts.migrationHistory.targetVersion",
+  "pages.artifacts.migrationHistory.title",
+  "pages.artifacts.migrationHistory.unavailable",
+]);
+const MIGRATION_HISTORY_LOCALE_VALUE_SHA256 =
+  "4a63cb76b2a07f4e03e0c6c343ab6a432f2ce3a6b43d5ea9aacf3cae185a43b4";
+const MIGRATION_HISTORY_GOVERNANCE_KEYS = new Set([
+  "pages.artifacts.metadataOnlyTemporaryRestricted",
+  "pages.artifacts.migrationHistory.currentAuthority",
+  "pages.artifacts.migrationHistory.exactProfileUnavailable",
+  "pages.artifacts.migrationHistory.historyOnlyNotice",
+  "pages.artifacts.migrationHistory.notEstablished",
+  "pages.artifacts.migrationHistory.outcomes.blocked",
+  "pages.artifacts.migrationHistory.outcomes.converted",
+  "pages.artifacts.migrationHistory.outcomes.error",
+  "pages.artifacts.migrationHistory.purposeValue",
+  "pages.artifacts.migrationHistory.unavailable",
+]);
+
 const PRESENTATION_ADDITIONS = new Set([
+  ...MIGRATION_HISTORY_LOCALE_ADDITIONS,
   "causal.canvas.canvas2dAccessibleName",
   "causal.canvas.nodeList",
   "causal.canvas.selectNode",
@@ -3070,6 +3109,9 @@ describe("locale catalogs", () => {
       RU_E02_EXTENSION_ROOTS.length,
     );
     expect(ukKeys).toEqual(authoredKeys);
+    expect(
+      ruLeaves.filter(([path]) => MIGRATION_HISTORY_LOCALE_ADDITIONS.has(path)),
+    ).toEqual([]);
     expect(ruV32Leaves).toHaveLength(V32_RU_LOCALE_LEAF_COUNT);
     expect(
       crypto
@@ -4029,6 +4071,7 @@ describe("locale catalogs", () => {
     expect(Object.keys(governanceCopy).sort()).toEqual(
       [
         "pages.runs.report.humanDecision.review.title",
+        ...MIGRATION_HISTORY_GOVERNANCE_KEYS,
         ...Object.keys(en.panels.governance.blockerStatus).map(
           (key) => "panels.governance.blockerStatus." + key,
         ),
@@ -4237,6 +4280,24 @@ describe("locale catalogs", () => {
         .createHash("sha256")
         .update([...paths].sort(comparePaths).join("\n"))
         .digest("hex");
+    const migrationHistoryLeaves = [...MIGRATION_HISTORY_LOCALE_ADDITIONS]
+      .sort(comparePaths)
+      .map((path) => [path, getMessage(en, path), getMessage(uk, path)]);
+    expect(MIGRATION_HISTORY_LOCALE_ADDITIONS.size).toBe(21);
+    expect(hashPathSet(MIGRATION_HISTORY_LOCALE_ADDITIONS)).toBe(
+      "679f4f167d8d63c3510edfba97d62a98546efdbb4384852e148c480291692d13",
+    );
+    expect(
+      activeLocaleKeys.filter((path) =>
+        MIGRATION_HISTORY_LOCALE_ADDITIONS.has(path),
+      ),
+    ).toEqual([...MIGRATION_HISTORY_LOCALE_ADDITIONS].sort(comparePaths));
+    expect(
+      crypto
+        .createHash("sha256")
+        .update(JSON.stringify(migrationHistoryLeaves))
+        .digest("hex"),
+    ).toBe(MIGRATION_HISTORY_LOCALE_VALUE_SHA256);
     expect(
       activeLocaleKeys.filter((path) =>
         INTERVENING_BASE_ACTIVE_LOCALE_KEYS.has(path),
@@ -4258,7 +4319,7 @@ describe("locale catalogs", () => {
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
     expect(hashPathSet(PRESENTATION_ADDITIONS)).toBe(
-      "b88159901b83f061df1989c9617a6ad9ef47dc071d9abfc18e16d1a501e64931",
+      "6a1e907f38cb53ec4578b826f049c383040178b8335010fee9e5b11f81007cc7",
     );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
       "8cebdd80be727efff27ca937f5e9cd04fe3fb31a97e53b2519596cd0af477e60",

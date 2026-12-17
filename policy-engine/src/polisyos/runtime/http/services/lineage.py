@@ -10,7 +10,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
-from polisyos.core.artifacts import ArtifactRef, read_core_json_artifact
+from polisyos.core.artifacts import ArtifactRef, artifact_ref_for_manifest, read_core_json_artifact
 from polisyos.core.artifacts.graph import NodeStatus, resolve_dependency_graph
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import artifact_ref_identity_key
@@ -42,6 +42,11 @@ from polisyos.fabric.evidence.decision_data import (
     access_ref_from_source_field_policy,
     coverage_from_decision_data,
     from_runtime_quantities,
+)
+from polisyos.runtime.http.services.migration_inspection import (
+    MigrationInspectionRefusedError,
+    inspect_selected_migration,
+    migration_surface,
 )
 from polisyos.runtime.http.services.temporal import TemporalService
 from polisyos.runtime.quality.authority import (
@@ -111,8 +116,14 @@ class LineageService:
         max_nodes: int | None = None,
         timeout_seconds: float | None = None,
         enforce_missing_authority: bool = False,
+        migration_audit_ref: ArtifactRef | None = None,
     ) -> ArtifactLineageView:
         """Return a merged lineage graph for one or more root artifacts."""
+        if migration_audit_ref is not None and (
+            artifact_ids != [migration_audit_ref]
+            or migration_audit_ref.manifest_profile_sha256 is None
+        ):
+            raise MigrationInspectionRefusedError("selected_migration_lineage_required")
         if not artifact_ids:
             return ArtifactLineageView(root_artifact_ids=[])
 
@@ -154,6 +165,30 @@ class LineageService:
                 batch_size=self._traversal_batch_size,
                 preserve_manifest_profiles=preserve_profiles,
             )
+            # Check the actual manifest resolved by the graph. Even callers
+            # that permit incomplete ordinary lineage cannot turn a migration
+            # root into a current decision, impact or export.
+            for resolved in graph.nodes.values():
+                if resolved.depth != 0 or resolved.manifest is None:
+                    continue
+                if migration_surface(resolved.manifest):
+                    if (
+                        migration_audit_ref is None
+                        or artifact_ref_for_manifest(resolved.manifest) != migration_audit_ref
+                    ):
+                        raise MigrationInspectionRefusedError("selected_migration_lineage_required")
+                    inspect_selected_migration(self._store, resolved.manifest)
+                elif migration_audit_ref is not None:
+                    raise MigrationInspectionRefusedError("migration_lineage_root_mismatch")
+            if migration_audit_ref is not None and (
+                not graph.is_complete
+                or graph.timed_out
+                or not any(
+                    node.depth == 0 and node.manifest is not None and node.is_present
+                    for node in graph.nodes.values()
+                )
+            ):
+                raise MigrationInspectionRefusedError("incomplete_migration_lineage")
             if isinstance(root, ArtifactRef):
                 root_refs.append(root)
                 if root.manifest_profile_sha256 is None:

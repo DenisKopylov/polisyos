@@ -3,8 +3,7 @@
 `polisyos.common.migrations` owns the neutral local migration registry and
 shared traversal. The `dataset_manifest` schema and converter are owned by
 Fabric identity. Common defines no `dataset_manifest` callback and registers no
-fallback edge. Its deprecated `MANIFEST_CURRENT_VERSION` export remains only for
-legacy imports.
+fallback edge. Common exports no artifact-specific schema version or manifest loader alias.
 
 ## Role in System
 
@@ -30,8 +29,6 @@ legacy imports.
 - `migrate_artifact`
 - `LinearMigrationProfile` and `run_linear_migration` expose the shared traversal
   objects used by artifact-specific migration owners such as IR.
-- `MANIFEST_CURRENT_VERSION` remains as a deprecated compatibility constant; it
-  does not register or select a migration.
 
 ## Fabric-owned manifest route
 
@@ -39,8 +36,8 @@ The supported conversion edge remains `0.9 -> 1.0`.
 
 | Import or action | Effect |
 | --- | --- |
-| `polisyos.common.migrations` | Loads the neutral engine; does not import Fabric or register `dataset_manifest`. |
-| `polisyos.common.migrations.manifest` | Re-exports only the deprecated version constant; defines no converter and has no registration side effect. |
+| `polisyos.common.migrations` | Loads the neutral engine; exports no dataset-manifest version, does not import Fabric or register `dataset_manifest`. |
+| Former Common manifest alias | Not shipped; importing it raises `ModuleNotFoundError`. |
 | `polisyos.fabric.identity.migrations` | Defines the owner converter and explicit registration function; importing it alone does not register the edge. |
 | `polisyos.fabric.identity.migrations.register_manifest_migration()` | Explicitly installs the Fabric-owned converter in Common's generic registry. |
 | Operational artifact CLI | Resolves the contract-bound Fabric callable and supplies it per call through `selected_edges`; it does not mutate the process-global registry. |
@@ -63,4 +60,5 @@ and [callback configuration boundary](../../ir/migrations/README.md).
 
 - The supported format conversion is the Fabric-owned `dataset_manifest` `0.9 -> 1.0` edge.
 - Common has no default manifest migration or alternate callback.
+- Common exports no dataset-manifest version constant or compatibility alias.
 - The package does not export `POLICY_IR_CURRENT_VERSION`; IR migrations remain owned by `polisyos.ir.migrations`.

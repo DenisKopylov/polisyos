@@ -14,13 +14,7 @@ The converter is a format-only operation:
   fabricated.
 
 The generic Common migration engine remains Fabric-neutral and has no default
-`dataset_manifest` edge. The canonical CLI resolves the Fabric converter from
-the migration contract and supplies it through the per-call `selected_edges`
-argument. This leaves the process-global Common registry unchanged. Other
-compositions may explicitly call Fabric's `register_manifest_migration()`;
-merely importing Common or Fabric does not register a route. The legacy
-`polisyos.common.migrations.manifest` module re-exports only the deprecated
-version constant and contains no callback or fallback.
+`dataset_manifest` edge. The canonical CLI resolves the Fabric converter from the migration contract and supplies it through the per-call `selected_edges` argument. This leaves the process-global Common registry unchanged. Other compositions may explicitly call Fabric's `register_manifest_migration()`; merely importing Common or Fabric does not register a route. Common has no manifest-specific version constant or compatibility loader alias.
 
 This package characterizes the supported legacy profile and registration
 paths. It does not establish that every historical `0.9` payload satisfies

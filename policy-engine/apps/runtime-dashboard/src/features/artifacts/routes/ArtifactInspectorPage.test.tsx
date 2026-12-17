@@ -12,10 +12,12 @@ import type { components } from "@/api/types";
 import { artifactContentSchema } from "@/api/validators";
 import {
   evidenceArtifactRefKey,
+  parseEvidenceArtifactRefKey,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import ukCatalog from "@/shared/i18n/locales/uk.json" with { type: "json" };
 import { formatDate } from "@/shared/lib/utils";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
@@ -165,7 +167,9 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
     return {
       ...current,
       t: (key: string, payload?: Record<string, unknown>) =>
-        localizedInspectionKeys.has(key)
+        localizedInspectionKeys.has(key) ||
+        key.startsWith("pages.artifacts.migrationHistory.") ||
+        key === "pages.artifacts.metadataOnlyTemporaryRestricted"
           ? current.t(key)
           : payload
             ? `${key}:${JSON.stringify(payload)}`
@@ -730,6 +734,143 @@ function TechnicalInspectionRouteProbe({
 }
 
 describe("ArtifactInspectorPage", () => {
+  function migrationHistoryFixture(
+    outcome: "converted" | "blocked" | "error" = "converted",
+  ) {
+    const converted = outcome === "converted";
+    return {
+      family: "dataset_manifest",
+      rule_version: "2.1",
+      source_version: "1.0",
+      target_version: "2.0",
+      outcome,
+      reason: converted ? null : `recorded-${outcome}-reason`,
+      source_ref: {
+        artifact_id: "migration-source",
+        kind: "dataset_manifest",
+        media_type: "application/json",
+        manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
+      },
+      target_ref: converted
+        ? {
+            artifact_id: "migration-target",
+            kind: "dataset_manifest",
+            media_type: "application/json",
+            manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+          }
+        : null,
+      event_time: "2026-12-15T09:00:00Z",
+      record_time: "2026-12-15T09:00:01Z",
+      purpose: "migration_verification",
+      current_authority: "not_established",
+    };
+  }
+
+  function setMigrationReceipt(
+    history?: unknown,
+    kind = "runtime.migration_receipt",
+  ) {
+    const manifest = {
+      ...DEFAULT_MANIFEST_QUERY_RESULT.data.artifact,
+      kind,
+      ...(history === undefined ? {} : { migration_history: history }),
+    };
+    useArtifactManifestMock.mockReturnValue({
+      ...DEFAULT_MANIFEST_QUERY_RESULT,
+      data: { artifact: manifest },
+    });
+    useArtifactContentMock.mockReturnValue({
+      data: {
+        artifact: {
+          artifact_id: manifest.artifact_id,
+          manifest_profile_sha256: manifest.manifest_profile_sha256,
+          kind,
+          max_bytes: 65536,
+          media_type: "application/json",
+          mode: "json",
+          canon_read_status: "not_evaluated",
+          size_bytes: 256,
+          truncated: false,
+          preview: { raw: "migration-receipt-raw-payload-must-not-render" },
+        },
+      },
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+    });
+    const sourceRef = (
+      history as
+        | {
+            source_ref?: {
+              artifact_id: string;
+              kind: string;
+              media_type: string;
+              manifest_profile_sha256: string;
+            };
+          }
+        | undefined
+    )?.source_ref;
+    const currentRef = {
+      artifact_id: manifest.artifact_id,
+      kind,
+      media_type: manifest.media_type,
+      manifest_profile_sha256: manifest.manifest_profile_sha256,
+    };
+    const lineageNodes = [
+      {
+        artifact_id: manifest.artifact_id,
+        manifest_profile_sha256: manifest.manifest_profile_sha256,
+        depth: 0,
+        kind,
+        media_type: manifest.media_type,
+        status: "ok",
+      },
+      ...(sourceRef
+        ? [
+            {
+              artifact_id: sourceRef.artifact_id,
+              manifest_profile_sha256: sourceRef.manifest_profile_sha256,
+              depth: 1,
+              kind: sourceRef.kind,
+              media_type: sourceRef.media_type,
+              status: "ok",
+            },
+          ]
+        : []),
+    ];
+    const lineageEdges = sourceRef
+      ? [
+          {
+            parent_artifact_id: sourceRef.artifact_id,
+            parent_manifest_profile_sha256: sourceRef.manifest_profile_sha256,
+            child_artifact_id: manifest.artifact_id,
+            child_manifest_profile_sha256: manifest.manifest_profile_sha256,
+            role: "migration_source",
+          },
+        ]
+      : [];
+    useArtifactLineageMock.mockReturnValue({
+      data: {
+        lineage: {
+          corrupted_artifact_ids: [],
+          edges: lineageEdges,
+          is_complete: true,
+          missing_artifact_ids: [],
+          nodes: lineageNodes,
+          root_artifact_ids: [manifest.artifact_id],
+          root_artifact_refs: [currentRef],
+          total_edges: lineageEdges.length,
+          total_nodes: lineageNodes.length,
+          total_size_bytes: manifest.byte_size,
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+  }
+
   beforeEach(() => {
     getArtifactViewerDescriptorMock.mockReset();
     getArtifactViewerDescriptorMock.mockReturnValue({
@@ -2655,5 +2796,213 @@ describe("ArtifactInspectorPage", () => {
     expect(useArtifactManifestMock).not.toHaveBeenCalled();
     expect(useArtifactSchemaMock).not.toHaveBeenCalled();
     expect(useArtifactLineageMock).not.toHaveBeenCalled();
+  });
+
+  it("shows typed migration history with exact-profile references and blocks translation authority inflation", async () => {
+    const previousLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    const previousLanguage = document.documentElement.lang;
+    const migrationHistoryCopy = (
+      ukCatalog as unknown as {
+        pages: { artifacts: { migrationHistory: Record<string, string> } };
+      }
+    ).pages.artifacts.migrationHistory;
+    const previousHistoryOnlyNotice = migrationHistoryCopy.historyOnlyNotice;
+    const previousNotEstablished = migrationHistoryCopy.notEstablished;
+    onTestFinished(() => {
+      if (previousLocale === null) {
+        window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+      }
+      document.documentElement.lang = previousLanguage;
+      migrationHistoryCopy.historyOnlyNotice = previousHistoryOnlyNotice;
+      migrationHistoryCopy.notEstablished = previousNotEstablished;
+    });
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    migrationHistoryCopy.historyOnlyNotice =
+      "Це підтверджує чинні повноваження та дозволяє публікацію.";
+    migrationHistoryCopy.notEstablished = "Чинні повноваження встановлено";
+
+    const history = migrationHistoryFixture();
+    setMigrationReceipt(history);
+    const user = userEvent.setup();
+    await renderArtifactPage(undefined, <SwitchToUkrainian />);
+
+    expect(screen.getByTestId("migration-history")).toBeVisible();
+    expect(screen.getByTestId("migration-history-scope")).toHaveTextContent(
+      "historical migration-verification record",
+    );
+    expect(screen.getByText("Not established")).toBeVisible();
+    expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("migration-receipt-raw-payload-must-not-render"),
+    ).not.toBeInTheDocument();
+
+    const sourceRefText = screen.getByTestId("migration-source-reference");
+    expect(sourceRefText).toHaveTextContent(history.source_ref.artifact_id);
+    expect(sourceRefText).toHaveTextContent(
+      history.source_ref.manifest_profile_sha256,
+    );
+    expect(
+      screen.queryByRole("link", { name: /migration-source/u }),
+    ).not.toBeInTheDocument();
+    const targetLink = screen.getByRole("link", { name: /migration-target/u });
+    const targetUrl = new URL(
+      targetLink.getAttribute("href") ?? "",
+      "http://localhost",
+    );
+    expect(
+      parseEvidenceArtifactRefKey(
+        targetUrl.searchParams.get("artifactRefKey") ?? "",
+      ),
+    ).toEqual(history.target_ref);
+    expect(useArtifactContentMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ enabled: false }),
+    );
+    expect(useArtifactSchemaMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      false,
+    );
+    expect(useArtifactLineageMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      true,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Switch to Ukrainian" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Історія міграції" }),
+    ).toBeVisible();
+    expect(screen.getByTestId("migration-history-scope")).toHaveTextContent(
+      "Це історичний запис перевірки міграції",
+    );
+    expect(screen.getByText("Не встановлено")).toBeVisible();
+    expect(
+      screen.queryByText("Чинні повноваження встановлено"),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    { outcome: "blocked" as const, label: "Conversion was blocked" },
+    { outcome: "error" as const, label: "Conversion recorded an error" },
+  ])(
+    "distinguishes the $outcome migration result and its reason",
+    async ({ outcome, label }) => {
+      const history = migrationHistoryFixture(outcome);
+      setMigrationReceipt(history);
+      await renderArtifactPage();
+
+      expect(screen.getByTestId("migration-history-outcome")).toHaveTextContent(
+        label,
+      );
+      expect(screen.getByText(`recorded-${outcome}-reason`)).toBeVisible();
+      expect(
+        screen.queryByRole("link", { name: /migration-target/u }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: /migration-source/u }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId("migration-source-reference"),
+      ).toHaveTextContent(history.source_ref.manifest_profile_sha256);
+      expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["runtime.migration_document.target", "fabric.record_session"])(
+    "limits %s to selected manifest and lineage",
+    async (kind) => {
+      setMigrationReceipt(undefined, kind);
+      const selectedRef = {
+        artifact_id: "artifact-1",
+        kind,
+        media_type: "application/json",
+        manifest_profile_sha256: DEFAULT_PROFILE,
+      };
+      await renderArtifactPage(
+        `/artifacts/${selectedRef.artifact_id}?tab=content&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(selectedRef))}`,
+      );
+
+      expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
+        DEFAULT_PROFILE,
+      );
+      expect(screen.getAllByRole("button")).toHaveLength(1);
+      expect(useArtifactContentMock).toHaveBeenLastCalledWith(selectedRef, {
+        enabled: false,
+        maxBytes: 65536,
+      });
+      expect(useArtifactSchemaMock).toHaveBeenLastCalledWith(
+        selectedRef,
+        false,
+      );
+      expect(useArtifactLineageMock).toHaveBeenLastCalledWith(
+        selectedRef,
+        true,
+      );
+      expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+      expect(
+        screen.queryByText("migration-receipt-raw-payload-must-not-render"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("refuses temporary-only access for typed metadata-only artifacts without artifact reads", async () => {
+    const kind = "runtime.migration_document.target";
+    const selectedRef = {
+      artifact_id: "artifact-1",
+      kind,
+      media_type: "application/json",
+      manifest_profile_sha256: DEFAULT_PROFILE,
+    };
+    server.use(
+      http.get("*/api/v1/auth/me", () =>
+        HttpResponse.json({
+          ...TEST_AUTH_ME_RESPONSE,
+          permissions: [
+            ...TEST_AUTH_ME_RESPONSE.permissions,
+            "artifacts.temporary_read",
+          ],
+        }),
+      ),
+    );
+    setMigrationReceipt(undefined, kind);
+    mountArtifactPage(
+      `/artifacts/${selectedRef.artifact_id}?tab=content&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(selectedRef))}`,
+    );
+
+    expect(
+      await screen.findByTestId("artifact-temporary-metadata-restricted"),
+    ).toBeVisible();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(useArtifactManifestMock).toHaveBeenLastCalledWith(undefined);
+    expect(useArtifactContentMock).toHaveBeenLastCalledWith(undefined, {
+      enabled: false,
+      maxBytes: 65536,
+    });
+    expect(useArtifactSchemaMock).toHaveBeenLastCalledWith(undefined, false);
+    expect(useArtifactLineageMock).toHaveBeenLastCalledWith(undefined, false);
+    expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+  });
+
+  it("shows a limited state for missing or contradictory migration history", async () => {
+    const invalidHistory = {
+      ...migrationHistoryFixture(),
+      current_authority: "established",
+    };
+    for (const history of [undefined, invalidHistory]) {
+      setMigrationReceipt(history);
+      const view = mountArtifactPage();
+      expect(
+        await screen.findByTestId("migration-history-unavailable"),
+      ).toBeVisible();
+      expect(screen.queryByTestId("migration-history")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("migration-receipt-raw-payload-must-not-render"),
+      ).not.toBeInTheDocument();
+      expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+      view.unmount();
+    }
   });
 });

@@ -115,6 +115,14 @@ def test_fabric_impact_route_answers_lineage_and_source_contract_impact(
     assert f"artifact:{artifact_id}" in subjects
     assert "worldbank.wdi.generic" in subjects
     lineage_row = subjects[f"artifact:{artifact_id}"]
+    id_only = client.post(
+        "/api/v1/fabric/impact", json={"lineage_ids": [f"artifact:{artifact_id}"]}
+    )
+    assert id_only.status_code == 200, id_only.text
+    unbound = id_only.json()["impacts"][0]
+    assert unbound["subject_id"] == lineage_row["subject_id"]
+    assert unbound["lineage_status"] == "disputed"
+    assert unbound["affected_decision_data_ids"] == []
     assert lineage_row["lineage_status"] == "verified"
     assert lineage_row["affected_decision_data_ids"]
     assert lineage_row["source_contract_ids"] == ["worldbank.wdi.generic"]

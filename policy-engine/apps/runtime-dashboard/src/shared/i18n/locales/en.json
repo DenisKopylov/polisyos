@@ -2227,6 +2227,31 @@
         "legalBasisNoMap": "No intervention-to-law references are available in this preview. Whether the intervention is legally authorized remains unknown.",
         "legalVerificationScope": "Any counts shown here describe the verification report included in this packet. They do not establish that a cited provision authorizes this actor to take the intervention during the relevant period."
       },
+      "migrationHistory": {
+        "title": "Migration history",
+        "historyOnlyNotice": "This is a historical migration-verification record. It does not establish current authority or authorize admission, publication, or execution.",
+        "unavailable": "Migration history could not be verified. Current authority is not established.",
+        "outcomes": {
+          "converted": "Historical conversion recorded",
+          "blocked": "Conversion was blocked",
+          "error": "Conversion recorded an error"
+        },
+        "family": "Artifact family",
+        "ruleVersion": "Migration rule version",
+        "sourceVersion": "Source version",
+        "targetVersion": "Target version",
+        "purpose": "Purpose",
+        "purposeValue": "Migration verification",
+        "currentAuthority": "Current authority",
+        "notEstablished": "Not established",
+        "eventTime": "Event time",
+        "recordTime": "Record time",
+        "source": "Source artifact",
+        "target": "Target artifact",
+        "reason": "Recorded reason",
+        "exactProfileUnavailable": "The exact artifact profile is unavailable; no link was created."
+      },
+      "metadataOnlyTemporaryRestricted": "This artifact requires an authorized read of the selected profile. Temporary-only access cannot open its manifest, content, schema, or lineage, or download it.",
       "title": "Artifact Inspector",
       "subtitle": "Typed viewers for runtime artifacts and provenance surfaces.",
       "requiredArtifactId": "Artifact ID is required.",

@@ -517,13 +517,12 @@ def test_current_helper_matrix_preserves_identity_normalized_dump_and_tuple() ->
     assert normalized is not payload
 
 
-def test_shape_valid_later_version_loader_is_not_migration_admission() -> None:
-    """The general shape loader cannot authorize a prohibited migration version."""
+def test_shape_valid_later_version_loader_rejects_non_current_schema() -> None:
+    """The loader rejects future schema versions without invoking migration."""
     payload = _canonical_trinity_payload()
     payload["schema_version"] = "2.0"
-    bundle, report = load_trinity_bundle(payload)
-    assert bundle.schema_version == "2.0"
-    assert report is None
+    with pytest.raises(PolicyLoadError, match="Unsupported schema_version"):
+        load_trinity_bundle(payload)
     with pytest.raises(ValueError, match="Legacy non-Trinity payloads"):
         migrate_policy_ir(payload, "1.0")
 

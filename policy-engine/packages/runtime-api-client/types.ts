@@ -4101,6 +4101,7 @@ export interface components {
             manifest_profile_sha256?: string | null;
             /** Media Type */
             media_type: string;
+            migration_history?: components["schemas"]["MigrationHistoryView"] | null;
             /** Producer Component */
             producer_component?: string | null;
             /** Producer Version */
@@ -14981,8 +14982,6 @@ export interface components {
              * @default false
              */
             record_mode?: boolean;
-            /** Replay Ref */
-            replay_ref?: string | null;
             replay_selected_ref?: components["schemas"]["ArtifactRef-Input"] | null;
             /**
              * Source
@@ -15015,8 +15014,6 @@ export interface components {
             meta: components["schemas"]["ApiMeta"];
             /** Mode Effective */
             mode_effective?: string | null;
-            /** Record Ref */
-            record_ref?: string | null;
             record_session_selected_ref?: components["schemas"]["ArtifactRef-Output"] | null;
             /**
              * Status
@@ -16645,6 +16642,49 @@ export interface components {
              * @default application/json
              */
             media_type: string;
+        };
+        /**
+         * MigrationHistoryView
+         * @description Expose a verified receipt and byte binding without granting current authority.
+         */
+        MigrationHistoryView: {
+            /**
+             * Current Authority
+             * @constant
+             */
+            current_authority: "not_established";
+            /**
+             * Event Time
+             * Format: date-time
+             */
+            event_time: string;
+            /** Family */
+            family: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "converted" | "blocked" | "error";
+            /**
+             * Purpose
+             * @constant
+             */
+            purpose: "migration_verification";
+            /** Reason */
+            reason: string | null;
+            /**
+             * Record Time
+             * Format: date-time
+             */
+            record_time: string;
+            /** Rule Version */
+            rule_version: string;
+            source_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Source Version */
+            source_version: string;
+            target_ref: components["schemas"]["ArtifactRef-Output"] | null;
+            /** Target Version */
+            target_version: string;
         };
         /**
          * MobilityBoundsRequest

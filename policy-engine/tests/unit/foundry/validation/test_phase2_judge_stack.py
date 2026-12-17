@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 from decimal import Decimal
+from pathlib import Path
 
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.ir.analytics.causal import build_data_readiness_report
 from polisyos.scientist.methods.autotune.models import persist_benchmark_evaluation
 from polisyos.scientist.methods.autotune.registry import ChampionRegistry
 from polisyos.scientist.methods.search.judge_stack import (
+    JudgeInputBundle,
     JudgeName,
     JudgeStack,
     PolicyPromotionCoordinator,
@@ -34,24 +37,31 @@ def _phase2_bundle(
     artifact_family: str,
     estimator_name: str,
     query_type: str,
-):
-    store = FileSystemCAS(tmp_path / "cas")
-    registry = ChampionRegistry(root=tmp_path / "search_registry", store=store)
-    coordinator = PolicyPromotionCoordinator(champion_registry=registry, store=store)
+    store: FileSystemCAS | None = None,
+    run_id: str = "policy_promotion",
+) -> JudgeInputBundle:
+    selected_store = store if store is not None else FileSystemCAS(tmp_path / "cas")
+    registry = ChampionRegistry(root=tmp_path / "search_registry", store=selected_store)
+    coordinator = PolicyPromotionCoordinator(champion_registry=registry, store=selected_store)
 
     candidate = _candidate(evidence_depth="replicated")
-    candidate_ref = persist_policy_candidate_schema(store, candidate, return_selected_profile=True)
+    candidate_ref = persist_policy_candidate_schema(
+        selected_store, candidate, return_selected_profile=True
+    )
     selection_eval, hidden_holdout = _benchmark(candidate_ref, holdout_score=0.94)
     evaluation_ref = persist_benchmark_evaluation(
-        store, selection_eval, return_selected_profile=True
+        selected_store, selection_eval, return_selected_profile=True
     )
     replay_ref, replay_verification_ref = _persist_replay_support(
-        store,
+        selected_store,
         candidate_ref=candidate_ref,
         evaluation_ref=evaluation_ref,
         monkeypatch=monkeypatch,
+        run_id=run_id,
     )
-    replay_verification_report = load_replay_verification_report(store, replay_verification_ref)
+    replay_verification_report = load_replay_verification_report(
+        selected_store, replay_verification_ref
+    )
 
     return coordinator.build_input_bundle(
         candidate=candidate,
@@ -92,11 +102,50 @@ def _phase2_bundle(
             "pii_scan_results": {"max_severity": "none", "total_entities_found": 0},
             "audit_lineage_complete": True,
         },
+        run_id=run_id,
         compute_cost_usd=1.0,
         replay_cost_usd=0.5,
         expected_improvement=2.0,
         timeout_risk=0.1,
     )
+
+
+def _phase5_judge_inputs(
+    store: FileSystemCAS,
+    run_id: str,
+    tmp_path: Path,
+    monkeypatch,
+) -> dict[str, object]:
+    """Return a JSON-round-tripped, full-estimation judge bundle over selected CAS refs."""
+    from polisyos.scientist.orchestration.workflows import builder as workflow_builder
+
+    live_workflow = workflow_builder.run_selected_workflow
+    with monkeypatch.context() as patch:
+        bundle = _phase2_bundle(
+            tmp_path,
+            patch,
+            artifact_family="econometrics_frontier",
+            estimator_name="high_dimensional_post_selection_iv",
+            query_type="post_selection_inference",
+            store=store,
+            run_id=run_id,
+        )
+        measured_replay = workflow_builder.run_selected_workflow
+
+    # The verifier runs the controlled reference workload again on every
+    # read. Never replace the actual packet or report workflow.
+    def run_with_measured_replay(*args, **kwargs):
+        state = kwargs.get("initial_state")
+        if state is not None and state.params.get("replay_mode") is True:
+            return measured_replay(*args, **kwargs)
+        return live_workflow(*args, **kwargs)
+
+    monkeypatch.setattr(workflow_builder, "run_selected_workflow", run_with_measured_replay)
+    assert bundle.effective_claim_mode() == "estimation"
+    for ref in (bundle.candidate_ref, bundle.evaluation_ref, bundle.replay_bundle_ref):
+        assert ref is not None
+        assert ref.manifest_profile_sha256 is not None
+    return json.loads(bundle.model_dump_json())
 
 
 def test_phase2_econometrics_frontier_six_judge_promote(tmp_path, monkeypatch) -> None:
@@ -113,21 +162,23 @@ def test_phase2_econometrics_frontier_six_judge_promote(tmp_path, monkeypatch) -
     assert verdict.composite_decision == "promote"
 
 
-def test_phase5_preflight_evaluates_all_six_judges(tmp_path, monkeypatch) -> None:
-    verdict = JudgeStack(store=FileSystemCAS(tmp_path / "cas")).evaluate_phase5_preflight(
+def test_phase5_preflight_evaluates_and_passes_all_six_judges(tmp_path, monkeypatch) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    verdict = JudgeStack(store=store).evaluate_phase5_preflight(
         _phase2_bundle(
             tmp_path,
             monkeypatch,
             artifact_family="econometrics_frontier",
             estimator_name="high_dimensional_post_selection_iv",
             query_type="post_selection_inference",
+            store=store,
         )
     )
 
     assert set(verdict.per_judge) == {judge.value for judge in JudgeName}
-    assert all(
-        judge_status.violations != ["judge_inactive"] for judge_status in verdict.per_judge.values()
-    )
+    assert all(judge_status.passed for judge_status in verdict.per_judge.values())
+    assert verdict.composite_decision == "promote"
+    assert not verdict.blocking_failures
 
 
 def test_phase2_distributional_frontier_six_judge_promote(tmp_path, monkeypatch) -> None:

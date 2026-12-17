@@ -50,25 +50,6 @@ from polisyos.scientist.validation.policy_verified import (
 from polisyos.scientist.validation.policy_verified.models import LegalCandidatePack, LegalSourcePack
 
 
-def _passing_judge_verdict() -> dict[str, object]:
-    return {
-        "per_judge": {
-            name: {"judge_name": name, "passed": True, "is_fatal": True}
-            for name in (
-                "structural",
-                "statistical",
-                "robustness",
-                "governance",
-                "reproducibility",
-                "compute",
-            )
-        },
-        "composite_decision": "promote",
-        "blocking_failures": [],
-        "warnings": [],
-    }
-
-
 def _put_data_snapshot(
     store: FileSystemCAS, state_snapshot_ref: StateSnapshotRef
 ) -> DataSnapshotRef:
@@ -142,6 +123,8 @@ def _put_supplied_trinity(
 
 
 def test_policy_verified_workflow_keeps_unproven_facts_unresolved(monkeypatch, tmp_path) -> None:
+    from tests.unit.foundry.validation.test_phase2_judge_stack import _phase5_judge_inputs
+
     store = FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store, return_selected_profile=True)
     base_state = GlobalState.empty(n_agents=5, n_firms=2)
@@ -244,7 +227,9 @@ def test_policy_verified_workflow_keeps_unproven_facts_unresolved(monkeypatch, t
             "policy_question": "Як реформувати ліцензування перевізників?",
             "policy_request_domain": "transport",
             "initial_rate": Decimal("0.1"),
-            "judge_verdict": _passing_judge_verdict(),
+            "phase5_judge_input_bundle": _phase5_judge_inputs(
+                store, "R_policy_verified_e2e", tmp_path, monkeypatch
+            ),
         },
     )
 

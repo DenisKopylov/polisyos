@@ -918,10 +918,9 @@
         {
           "module": "polisyos.common.migrations",
           "facade_mode_observed": "eager_exports",
-          "export_count": 6,
-          "known_export_count": 6,
+          "export_count": 5,
+          "known_export_count": 5,
           "exports": [
-            "MANIFEST_CURRENT_VERSION",
             "ArtifactPayload",
             "LinearMigrationProfile",
             "migrate_artifact",
@@ -952,8 +951,8 @@
                 "path": "src/polisyos/common/migrations/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 586,
-                "sha256": "ec2daeb4da70819341721f887cc4669a443627cef426b324d7511c8066bd470f"
+                "bytes": 520,
+                "sha256": "8affc7d114ed96d9787d02c0b9630f4dc47bd44e6dfdb51f97fb779e569a6b9b"
               },
               {
                 "path": "src/polisyos/common/migrations",
@@ -981,12 +980,6 @@
               },
               {
                 "path": "src/polisyos/common/migrations/base.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/common/migrations/manifest.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -3775,6 +3768,12 @@
               },
               {
                 "path": "src/polisyos/core/contracts/method_input.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/migration.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -11347,6 +11346,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/fabric/connectors/_event_stream_rows.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/fabric/connectors/_http_date.py",
                 "operation": "is_file",
                 "status": "present",
@@ -11707,6 +11712,12 @@
               },
               {
                 "path": "src/polisyos/fabric/data_plane/quarantine.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/data_plane/record_session_migration.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -19706,6 +19717,12 @@
               {
                 "path": "src/polisyos/runtime/manifest_migrations.py",
                 "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/persistence",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },

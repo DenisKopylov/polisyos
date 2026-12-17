@@ -8,6 +8,7 @@ import { runN5InteractionEvidenceFixture as n5InteractionEvidenceFixture } from 
 import {
   artifactContentSchema,
   artifactInspectorIntakeSchema,
+  artifactManifestSchema,
   artifactSchemaSchema,
   distributionalHistogramPreviewSchema,
   humanDecisionGateResponseSchema,
@@ -5110,6 +5111,80 @@ const artifactSchemaApiResponseFixture = {
   },
 } satisfies components["schemas"]["ArtifactSchemaResponse"];
 
+function migrationArtifactManifestResponseFixture(
+  outcome: "converted" | "blocked" | "error" = "converted",
+) {
+  const sourceRef = {
+    artifact_id:
+      "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    kind: "fabric.record_session",
+    media_type: "application/json",
+    manifest_profile_sha256:
+      "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  };
+  const targetRef = {
+    artifact_id:
+      "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    kind: "fabric.record_session",
+    media_type: "application/json",
+    manifest_profile_sha256:
+      "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  };
+  const converted = outcome === "converted";
+  return {
+    meta: {
+      generated_at: "2026-12-17T12:00:00Z",
+      request_id: "req_migration_history",
+      source_kinds: [],
+    },
+    artifact: {
+      artifact_id:
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      manifest_profile_sha256:
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      kind: "runtime.migration_receipt",
+      media_type: "application/json",
+      byte_size: 512,
+      created_at: "2026-12-17T12:00:00Z",
+      schema_name: "polisyos.runtime.MigrationReceipt",
+      schema_version: "1.0",
+      producer_component: "polisyos.runtime.persistence.migration.converter",
+      producer_version: "request-identity/1",
+      inputs: [
+        {
+          artifact_id: sourceRef.artifact_id,
+          manifest_profile_sha256: sourceRef.manifest_profile_sha256,
+          role: "migration.source",
+        },
+        ...(converted
+          ? [
+              {
+                artifact_id: targetRef.artifact_id,
+                manifest_profile_sha256: targetRef.manifest_profile_sha256,
+                role: "migration.target",
+              },
+            ]
+          : []),
+      ],
+      migration_history: {
+        family: "record_session",
+        rule_version: "request-identity/1",
+        source_version: "1.0",
+        target_version: "2.0",
+        outcome,
+        reason: converted ? null : "source conversion was refused",
+        source_ref: sourceRef,
+        target_ref: converted ? targetRef : null,
+        event_time: "2026-12-17T11:00:00Z",
+        record_time: "2026-12-17T11:30:00Z",
+        purpose: "migration_verification",
+        current_authority: "not_established",
+      },
+      integrity_sha256: "a".repeat(64),
+    },
+  };
+}
+
 function artifactInspectorIntakeFixture() {
   return {
     manifest: {
@@ -5319,6 +5394,328 @@ describe("typed distributional histogram preview", () => {
         ),
       ).success,
     ).toBe(false);
+  });
+});
+
+describe("artifact migration history manifest binding", () => {
+  it.each(["converted", "blocked", "error"] as const)(
+    "accepts the exact parent lineage for a %s migration history",
+    (outcome) => {
+      const response = migrationArtifactManifestResponseFixture(outcome);
+      expect(artifactManifestSchema.safeParse(response).success).toBe(true);
+    },
+  );
+
+  it("rejects unbound receipts and accepts only selected current record sessions", () => {
+    const response = migrationArtifactManifestResponseFixture();
+    const manifest = mutableRecord(response.artifact);
+    delete manifest.migration_history;
+    expect(artifactManifestSchema.safeParse(response).success).toBe(false);
+    Object.assign(manifest, {
+      kind: "fabric.record_session",
+      schema_name: "polisyos.fabric.RecordSession",
+      schema_version: "2.0",
+      inputs: [],
+    });
+    expect(artifactManifestSchema.safeParse(response).success).toBe(true);
+    for (const mutation of [
+      { schema_version: "1.0" },
+      { schema_version: "3.0" },
+      { integrity_sha256: "b".repeat(64) },
+      { manifest_profile_sha256: null },
+      { kind: "unrelated" },
+    ]) {
+      expect(
+        artifactManifestSchema.safeParse({
+          ...response,
+          artifact: { ...manifest, ...mutation },
+        }).success,
+      ).toBe(false);
+    }
+    Object.assign(manifest, {
+      kind: "runtime.migration_document.target",
+      schema_name: "polisyos.runtime.MigrationDocument",
+      schema_version: "1.0",
+    });
+    expect(artifactManifestSchema.safeParse(response).success).toBe(true);
+    manifest.kind = "runtime.migration_document.source";
+    expect(artifactManifestSchema.safeParse(response).success).toBe(false);
+  });
+
+  it("rejects parent role, profile, selection, and rule mismatches", () => {
+    type Fixture = ReturnType<typeof migrationArtifactManifestResponseFixture>;
+    const mutations: Array<{
+      label: string;
+      apply: (value: Fixture) => void;
+    }> = [
+      {
+        label: "missing source input",
+        apply: (value) => {
+          mutableRecord(value.artifact).inputs = [];
+        },
+      },
+      {
+        label: "incorrect source role",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs[0].role = "migration.source_alias";
+        },
+      },
+      {
+        label: "source artifact mismatch",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs[0].artifact_id =
+            "sha256:9999999999999999999999999999999999999999999999999999999999999999";
+        },
+      },
+      {
+        label: "source profile mismatch",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs[0].manifest_profile_sha256 =
+            "sha256:9999999999999999999999999999999999999999999999999999999999999999";
+        },
+      },
+      {
+        label: "nested target profile mismatch",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const history = mutableRecord(artifact.migration_history);
+          mutableRecord(history.target_ref).manifest_profile_sha256 =
+            "sha256:9999999999999999999999999999999999999999999999999999999999999999";
+        },
+      },
+      {
+        label: "unselected nested target profile",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const history = mutableRecord(artifact.migration_history);
+          mutableRecord(history.target_ref).manifest_profile_sha256 = null;
+        },
+      },
+      {
+        label: "nested source profile mismatch",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const history = mutableRecord(artifact.migration_history);
+          const sourceRef = mutableRecord(history.source_ref);
+          sourceRef.manifest_profile_sha256 =
+            "sha256:9999999999999999999999999999999999999999999999999999999999999999";
+        },
+      },
+      {
+        label: "unselected nested source profile",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const history = mutableRecord(artifact.migration_history);
+          mutableRecord(history.source_ref).manifest_profile_sha256 = null;
+        },
+      },
+      {
+        label: "malformed nested source identity despite matching parent input",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const history = mutableRecord(artifact.migration_history);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          const invalidId = "not-a-sha256-artifact-id";
+          inputs[0].artifact_id = invalidId;
+          mutableRecord(history.source_ref).artifact_id = invalidId;
+        },
+      },
+      {
+        label: "duplicate source input",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs.unshift({ ...inputs[0] });
+        },
+      },
+      {
+        label: "reordered source and target inputs",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs.reverse();
+        },
+      },
+      {
+        label: "unselected parent profile",
+        apply: (value) => {
+          delete mutableRecord(value.artifact).manifest_profile_sha256;
+        },
+      },
+      {
+        label: "wrong parent kind",
+        apply: (value) => {
+          mutableRecord(value.artifact).kind = "runtime.other_artifact";
+        },
+      },
+      {
+        label: "wrong parent schema version",
+        apply: (value) => {
+          mutableRecord(value.artifact).schema_version = "2.0";
+        },
+      },
+      {
+        label: "producer and rule version mismatch",
+        apply: (value) => {
+          mutableRecord(value.artifact).producer_version = "different-rule/1";
+        },
+      },
+      {
+        label: "target role mismatch",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs[1].role = "migration.target_alias";
+        },
+      },
+      {
+        label: "target profile mismatch",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs[1].manifest_profile_sha256 =
+            "sha256:9999999999999999999999999999999999999999999999999999999999999999";
+        },
+      },
+      {
+        label: "extra parent input",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs.push({ ...inputs[0], role: "unrelated.input" });
+        },
+      },
+    ];
+
+    for (const mutation of mutations) {
+      const response = migrationArtifactManifestResponseFixture();
+      mutation.apply(response);
+      expect({
+        example: mutation.label,
+        accepted: artifactManifestSchema.safeParse(response).success,
+      }).toEqual({ example: mutation.label, accepted: false });
+    }
+  });
+
+  it("rejects contradictory refusal and conversion outcomes", () => {
+    type Fixture = ReturnType<typeof migrationArtifactManifestResponseFixture>;
+    const mutations: Array<{
+      label: string;
+      outcome: "converted" | "blocked" | "error";
+      apply: (value: Fixture) => void;
+    }> = [
+      {
+        label: "converted with a reason",
+        outcome: "converted",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).reason = "unexpected refusal reason";
+        },
+      },
+      {
+        label: "converted without a target",
+        outcome: "converted",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).target_ref = null;
+        },
+      },
+      {
+        label: "blocked with a target",
+        outcome: "blocked",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).target_ref = {
+            artifact_id:
+              "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            kind: "fabric.record_session",
+            media_type: "application/json",
+            manifest_profile_sha256:
+              "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          };
+        },
+      },
+      {
+        label: "blocked without a reason",
+        outcome: "blocked",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).reason = null;
+        },
+      },
+      {
+        label: "blocked with a parent target input",
+        outcome: "blocked",
+        apply: (value) => {
+          const artifact = mutableRecord(value.artifact);
+          const inputs = artifact.inputs as Array<Record<string, unknown>>;
+          inputs.push({
+            artifact_id:
+              "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            manifest_profile_sha256:
+              "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            role: "migration.target",
+          });
+        },
+      },
+      {
+        label: "error with a blank reason",
+        outcome: "error",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).reason = "  ";
+        },
+      },
+      {
+        label: "record time before event time",
+        outcome: "blocked",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).record_time = "2026-12-17T10:59:59Z";
+        },
+      },
+      {
+        label: "authority promotion",
+        outcome: "converted",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).current_authority = "publishable";
+        },
+      },
+      {
+        label: "wrong purpose",
+        outcome: "converted",
+        apply: (value) => {
+          mutableRecord(
+            mutableRecord(value.artifact).migration_history,
+          ).purpose = "execution";
+        },
+      },
+    ];
+
+    for (const mutation of mutations) {
+      const response = migrationArtifactManifestResponseFixture(
+        mutation.outcome,
+      );
+      mutation.apply(response);
+      expect({
+        example: mutation.label,
+        accepted: artifactManifestSchema.safeParse(response).success,
+      }).toEqual({ example: mutation.label, accepted: false });
+    }
   });
 });
 

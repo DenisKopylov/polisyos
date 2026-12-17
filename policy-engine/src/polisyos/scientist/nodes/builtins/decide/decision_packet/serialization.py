@@ -507,6 +507,11 @@ def _build_manifest_inputs(
             for existing in refs
         ):
             refs.append(ref)
+    # The run supplies the packet subject independently of any proposed
+    # judge bundle. Preserve both roles even when the content IDs coincide.
+    for role, ref in source_refs_by_role.items():
+        if role.split(".")[-1] in {"policy_candidate_ref", "policy_evaluation_ref"}:
+            _record_manifest_input(input_ref_from_artifact_ref(ref, role=role), role, collected)
     bundle_link = packet_payload.get("policy_output_bundle")
     bundle_role = f"artifact.{ARTIFACT_POLICY_OUTPUT_BUNDLE_REF}"
     selected_bundle = source_refs_by_role.get(bundle_role)

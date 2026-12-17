@@ -152,13 +152,7 @@ Run commands from the repository root `policy-engine/`.
 - Smoke-tested:
   `PYTHONPATH=src:. uv run python -c "import polisyos.common as common; print(sorted(common.__all__))"`
 
-- Smoke-tested:
-  `PYTHONPATH=src:. uv run python -c "from polisyos.common.migrations.manifest import MANIFEST_CURRENT_VERSION; print(MANIFEST_CURRENT_VERSION)"`
-
-The legacy manifest import above re-exports only the deprecated version
-constant; it defines no converter and registers no route. Use the Fabric-owned
-converter `polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0` for
-conversion. Generic Common migration imports stay Fabric-neutral.
+Dataset-manifest schema version and conversion belong to Fabric identity. Common exposes only the neutral migration engine; it has no manifest-specific version constant or compatibility loader alias. Use `polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0` for the offline conversion.
 
 ## Tests
 

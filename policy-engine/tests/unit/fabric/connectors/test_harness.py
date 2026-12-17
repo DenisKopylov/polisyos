@@ -8,6 +8,7 @@ machinery is sound before connector developers start using it.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
@@ -246,6 +247,8 @@ class TestAPISimulatorReplay:
             request_hash="placeholder",  # will be overwritten
             connector_id=connector_id,
             dataset_id=dataset_id,
+            request_body_kind="none",
+            request_body="",
         )
         canonical_url = _canonicalize_url("http://localhost/api", None)
         real_hash = _request_hash("GET", canonical_url, "none", b"")
@@ -269,6 +272,48 @@ class TestAPISimulatorReplay:
             body = await response.json()
             assert body == [{"id": 1}]
             assert response.status == 200
+
+    @pytest.mark.asyncio
+    async def test_replay_rejects_legacy_fixture_even_when_no_body_hash_matches(
+        self, tmp_path: Path
+    ) -> None:
+        from polisyos.fabric.connectors.testing.simulator import ReplayFixtureIdentityError
+
+        url = "http://localhost/api"
+        connector_id = "legacy_connector"
+        dataset_id = "rows"
+        request_hash = _request_hash("GET", _canonicalize_url(url, None), "none", b"")
+        fixture = SimulatorFixture(
+            status_code=200,
+            headers={"Content-Type": "application/json"},
+            body=__import__("base64").b64encode(b"[]").decode(),
+            captured_at="2024-01-01T00:00:00+00:00",
+            request_url=url,
+            request_method="GET",
+            request_hash=request_hash,
+            connector_id=connector_id,
+            dataset_id=dataset_id,
+        )
+        legacy = fixture.to_dict()
+        legacy.pop("request_body_kind")
+        legacy.pop("request_body")
+        path = tmp_path / connector_id / dataset_id / f"{request_hash}.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        with pytest.raises(ReplayFixtureIdentityError, match="replay_fixture_schema_unsupported"):
+            SimulatorFixture.read(path)
+        with pytest.raises(ReplayFixtureIdentityError):
+            fixture.write(path)
+        assert json.loads(path.read_text()) == legacy
+        simulator = APISimulator(
+            mode=SimulatorMode.REPLAY,
+            fixture_root=tmp_path,
+            connector_id=connector_id,
+            dataset_id=dataset_id,
+        )
+        async with simulator:
+            with pytest.raises(ReplayFixtureIdentityError, match="schema_unsupported"):
+                await simulator._handle_request("GET", url)
 
     @pytest.mark.asyncio
     async def test_replay_fails_on_missing_fixture(self, tmp_path: Path) -> None:
@@ -343,6 +388,8 @@ class TestAPISimulatorCallLog:
                 request_hash=h,
                 connector_id=connector_id,
                 dataset_id=dataset_id,
+                request_body_kind="none",
+                request_body="",
             )
             fixture.write(tmp_path / connector_id / dataset_id / f"{h}.json")
 
@@ -374,6 +421,8 @@ class TestAPISimulatorCallLog:
             request_hash=h,
             connector_id=connector_id,
             dataset_id=dataset_id,
+            request_body_kind="none",
+            request_body="",
         )
         fixture.write(tmp_path / connector_id / dataset_id / f"{h}.json")
 
@@ -773,7 +822,11 @@ class TestSimulatorFixtureSerialization:
             captured_at="2024-03-15T10:30:00+00:00",
             request_url="https://api.example.com/data",
             request_method="POST",
-            request_hash="abc123" * 10 + "abcd",
+            request_hash=_request_hash(
+                "POST", _canonicalize_url("https://api.example.com/data", None), "none", b""
+            ),
+            request_body_kind="none",
+            request_body="",
             connector_id="example.connector",
             dataset_id="example.dataset",
         )

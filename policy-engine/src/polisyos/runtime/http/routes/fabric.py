@@ -29,7 +29,9 @@ from polisyos.runtime.http.dependencies import (
     record_data_access_audit,
     set_authz_resource,
 )
+from polisyos.runtime.http.errors import conflict
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.services.migration_inspection import MigrationInspectionRefusedError
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, Depends, Query, Request, Response
@@ -310,12 +312,18 @@ def analyze_fabric_impact(
         kind="runtime.fabric_impact",
         artifact_id=run.run_id if run is not None else None,
     )
-    result = ctx.fabric.build_impact_response(
-        meta=build_meta(request, source_kinds=[run.source_kind] if run is not None else []),
-        request=body,
-        run=run,
-        temporal_scope=temporal_scope,
-    )
+    try:
+        result = ctx.fabric.build_impact_response(
+            meta=build_meta(request, source_kinds=[run.source_kind] if run is not None else []),
+            request=body,
+            run=run,
+            temporal_scope=temporal_scope,
+        )
+    except MigrationInspectionRefusedError as exc:
+        raise conflict(
+            "A migration audit cannot serve as impact evidence",
+            code="migration_selected_metadata_required",
+        ) from exc
     record_data_access_audit(
         request,
         resource_id=run.run_id if run is not None else "fabric.impact",

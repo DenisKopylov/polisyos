@@ -1,4 +1,44 @@
 {
+  "pages.artifacts.metadataOnlyTemporaryRestricted": {
+    "en": "This artifact requires an authorized read of the selected profile. Temporary-only access cannot open its manifest, content, schema, or lineage, or download it.",
+    "uk": "Для цього артефакту потрібне авторизоване читання вибраного профілю. Лише тимчасовий доступ не може відкрити маніфест, вміст, схему чи lineage або завантажити його."
+  },
+  "pages.artifacts.migrationHistory.currentAuthority": {
+    "en": "Current authority",
+    "uk": "Чинні повноваження"
+  },
+  "pages.artifacts.migrationHistory.exactProfileUnavailable": {
+    "en": "The exact artifact profile is unavailable; no link was created.",
+    "uk": "Точний профіль артефакту недоступний; посилання не створено."
+  },
+  "pages.artifacts.migrationHistory.historyOnlyNotice": {
+    "en": "This is a historical migration-verification record. It does not establish current authority or authorize admission, publication, or execution.",
+    "uk": "Це історичний запис перевірки міграції. Він не встановлює чинних повноважень і не дозволяє допуск, публікацію чи виконання."
+  },
+  "pages.artifacts.migrationHistory.notEstablished": {
+    "en": "Not established",
+    "uk": "Не встановлено"
+  },
+  "pages.artifacts.migrationHistory.outcomes.blocked": {
+    "en": "Conversion was blocked",
+    "uk": "Перетворення заблоковано"
+  },
+  "pages.artifacts.migrationHistory.outcomes.converted": {
+    "en": "Historical conversion recorded",
+    "uk": "Зафіксовано історичне перетворення"
+  },
+  "pages.artifacts.migrationHistory.outcomes.error": {
+    "en": "Conversion recorded an error",
+    "uk": "Зафіксовано помилку перетворення"
+  },
+  "pages.artifacts.migrationHistory.purposeValue": {
+    "en": "Migration verification",
+    "uk": "Перевірка міграції"
+  },
+  "pages.artifacts.migrationHistory.unavailable": {
+    "en": "Migration history could not be verified. Current authority is not established.",
+    "uk": "Не вдалося перевірити історію міграції. Чинні повноваження не встановлено."
+  },
   "pages.runs.report.humanDecision.review.title": {
     "en": "Review effectiveness",
     "uk": "Ефективність перевірки"

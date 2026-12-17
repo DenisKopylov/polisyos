@@ -39,9 +39,14 @@ remains consistent with the documented structure.
 from __future__ import annotations
 
 import base64
+import binascii
 import json
+import os
+import tempfile
+import threading
 import time
-from dataclasses import MISSING, dataclass
+from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum, auto
 from pathlib import Path
 from types import MappingProxyType
@@ -52,7 +57,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from polisyos.core.canon import content_hash
 from polisyos.fabric.connectors.base import _get_fetch_source_namespace
 from polisyos.fabric.connectors.http_limits import read_bounded_response_body
-from polisyos.fabric.io.atomic import atomic_write_text
+from polisyos.fabric.io.atomic import atomic_write_text, fsync_parent
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -77,6 +82,26 @@ class SimulatorMode(Enum):
 
 class ReplayFixtureIdentityError(ValueError):
     """Recorded request identity cannot be reconciled with the actual request."""
+
+
+_RECORDING_FIXTURE_RESERVATION_LOCK = threading.Lock()
+_RECORDING_FIXTURE_RESERVATIONS: set[Path] = set()
+
+
+def _reserve_recording_fixture(path: Path) -> Path:
+    """Claim one destination before RECORD mode performs network I/O."""
+    key = path.resolve()
+    with _RECORDING_FIXTURE_RESERVATION_LOCK:
+        if os.path.lexists(path) or key in _RECORDING_FIXTURE_RESERVATIONS:
+            raise ReplayFixtureIdentityError("record_request_duplicate_capture")
+        _RECORDING_FIXTURE_RESERVATIONS.add(key)
+    return key
+
+
+def _release_recording_fixture(key: Path) -> None:
+    """Release the in-process claim after a capture finishes or fails."""
+    with _RECORDING_FIXTURE_RESERVATION_LOCK:
+        _RECORDING_FIXTURE_RESERVATIONS.discard(key)
 
 
 def _fixture_path_for_namespace(
@@ -147,20 +172,20 @@ class SimulatorFixture:
         }
 
     def reconciled_request_hash(self) -> str:
-        """Recompute the recorded canonical request, refusing unbound legacy bodies."""
+        """Recompute request identity from explicit captured body bytes."""
         if not isinstance(self.request_method, str) or not self.request_method.strip():
             raise ReplayFixtureIdentityError("replay_request_method_invalid")
         if not isinstance(self.request_url, str) or not self.request_url:
             raise ReplayFixtureIdentityError("replay_request_url_invalid")
         body_kind = self.request_body_kind
-        if body_kind is None and self.request_body is None:
-            # A matching canonical digest establishes the legacy no-body case.
-            # Other legacy bodies cannot be reconstructed from response bytes.
-            body_kind, request_body = "none", b""
-        elif body_kind in {"none", "json", "data"} and isinstance(self.request_body, str):
+        if (
+            type(body_kind) is str
+            and body_kind in {"none", "json", "data"}
+            and isinstance(self.request_body, str)
+        ):
             try:
                 request_body = base64.b64decode(self.request_body, validate=True)
-            except (TypeError, ValueError) as exc:
+            except (binascii.Error, TypeError, ValueError) as exc:
                 raise ReplayFixtureIdentityError("replay_request_body_invalid") from exc
             if body_kind == "none" and request_body:
                 raise ReplayFixtureIdentityError("replay_request_body_invalid")
@@ -169,29 +194,88 @@ class SimulatorFixture:
         canonical_url = _canonicalize_url(self.request_url)
         expected_hash = _request_hash(self.request_method, canonical_url, body_kind, request_body)
         if expected_hash != self.request_hash:
-            raise ReplayFixtureIdentityError(
-                "replay_request_identity_mismatch_or_unbound_legacy_body"
-            )
+            raise ReplayFixtureIdentityError("replay_request_identity_mismatch")
         return expected_hash
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SimulatorFixture:
-        kwargs: dict[str, Any] = {}
-        for name, field in cls.__dataclass_fields__.items():
-            if name in data:
-                kwargs[name] = data[name]
-            elif field.default is not MISSING:
-                kwargs[name] = field.default
-            elif field.default_factory is not MISSING:
-                kwargs[name] = field.default_factory()
-            else:
-                raise KeyError(name)
-        return cls(**kwargs)
+        """Parse only the current complete fixture with request-bound body bytes."""
+        expected = {
+            "status_code",
+            "headers",
+            "body",
+            "captured_at",
+            "request_url",
+            "request_method",
+            "request_hash",
+            "connector_id",
+            "dataset_id",
+            "request_body_kind",
+            "request_body",
+        }
+        if type(data) is not dict or set(data) != expected:
+            raise ReplayFixtureIdentityError("replay_fixture_schema_unsupported")
+        status = data["status_code"]
+        if type(status) is not int or not 100 <= status <= 599:
+            raise ReplayFixtureIdentityError("replay_fixture_status_invalid")
+        headers = data["headers"]
+        if type(headers) is not dict or any(
+            type(name) is not str or type(value) is not str for name, value in headers.items()
+        ):
+            raise ReplayFixtureIdentityError("replay_fixture_headers_invalid")
+        for name in ("body", "request_body"):
+            if type(data[name]) is not str:
+                raise ReplayFixtureIdentityError("replay_fixture_body_invalid")
+            try:
+                base64.b64decode(data[name], validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ReplayFixtureIdentityError("replay_fixture_body_invalid") from exc
+        if type(data["request_body_kind"]) is not str or data["request_body_kind"] not in {
+            "none",
+            "json",
+            "data",
+        }:
+            raise ReplayFixtureIdentityError("replay_request_body_kind_invalid")
+        request_body = base64.b64decode(data["request_body"], validate=True)
+        if data["request_body_kind"] == "none" and request_body:
+            raise ReplayFixtureIdentityError("replay_request_body_invalid")
+        if data["request_body_kind"] == "json":
+            try:
+                json.loads(request_body)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ReplayFixtureIdentityError("replay_request_body_invalid") from exc
+        for name in (
+            "captured_at",
+            "request_url",
+            "request_method",
+            "request_hash",
+            "connector_id",
+            "dataset_id",
+        ):
+            value = data[name]
+            if type(value) is not str or not value.strip():
+                raise ReplayFixtureIdentityError(f"replay_fixture_{name}_invalid")
+        normalized = (
+            data["captured_at"][:-1] + "+00:00"
+            if data["captured_at"].endswith("Z")
+            else data["captured_at"]
+        )
+        try:
+            timestamp = datetime.fromisoformat(normalized)
+        except ValueError as exc:
+            raise ReplayFixtureIdentityError("replay_fixture_captured_at_invalid") from exc
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ReplayFixtureIdentityError("replay_fixture_captured_at_must_be_aware")
+        fixture = cls(**data)
+        fixture.reconciled_request_hash()
+        return fixture
 
     def write(self, path: Path) -> None:
         """Persist fixture to path (creates parent dirs)."""
+        payload = self.to_dict()
+        self.from_dict(payload)
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, json.dumps(self.to_dict(), indent=2))
+        atomic_write_text(path, json.dumps(payload, indent=2))
 
     @classmethod
     def read(cls, path: Path) -> SimulatorFixture:
@@ -211,6 +295,25 @@ class SimulatorFixture:
     def body_text(self) -> str:
         """Decode the body as UTF-8 text."""
         return self.body_bytes.decode("utf-8")
+
+
+def _write_record_fixture_exclusive(fixture: SimulatorFixture, path: Path) -> None:
+    """Publish a complete fixture only if its deterministic path is unused."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(json.dumps(fixture.to_dict(), indent=2).encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temp_path, path)
+        except FileExistsError as exc:
+            raise ReplayFixtureIdentityError("record_request_duplicate_capture") from exc
+    finally:
+        temp_path.unlink(missing_ok=True)
+    fsync_parent(path)
 
 
 # ---------------------------------------------------------------------------
@@ -427,29 +530,39 @@ class APISimulator:
             and _get_fetch_source_namespace() is None
         ):
             raise ReplayFixtureIdentityError("record_request_source_namespace_unavailable")
+        recording_path: Path | None = None
+        recording_key: Path | None = None
         if self.mode is SimulatorMode.RECORD:
-            self._fixture_path(req_hash)
+            recording_path = self._fixture_path(req_hash)
+            recording_key = _reserve_recording_fixture(recording_path)
 
-        self._call_log.append(
-            {
-                "method": method,
-                "url": canonical_url,
-                "hash": req_hash,
-                "timestamp": time.monotonic(),
-            }
-        )
-        if len(self._call_log) > self.max_call_log_entries:
-            del self._call_log[: len(self._call_log) - self.max_call_log_entries]
+        try:
+            self._call_log.append(
+                {
+                    "method": method,
+                    "url": canonical_url,
+                    "hash": req_hash,
+                    "timestamp": time.monotonic(),
+                }
+            )
+            if len(self._call_log) > self.max_call_log_entries:
+                del self._call_log[: len(self._call_log) - self.max_call_log_entries]
 
-        match self.mode:
-            case SimulatorMode.REPLAY:
-                return await self._replay(method, canonical_url, req_hash)
-            case SimulatorMode.RECORD:
-                return await self._record(method, canonical_url, req_hash, **kwargs)
-            case SimulatorMode.SYNTHETIC:
-                return self._synthetic(method, canonical_url, req_hash)
-            case _:  # pragma: no cover
-                raise ValueError(f"Unknown simulator mode: {self.mode}")
+            match self.mode:
+                case SimulatorMode.REPLAY:
+                    return await self._replay(method, canonical_url, req_hash)
+                case SimulatorMode.RECORD:
+                    assert recording_path is not None
+                    return await self._record(
+                        method, canonical_url, req_hash, recording_path, **kwargs
+                    )
+                case SimulatorMode.SYNTHETIC:
+                    return self._synthetic(method, canonical_url, req_hash)
+                case _:  # pragma: no cover
+                    raise ValueError(f"Unknown simulator mode: {self.mode}")
+        finally:
+            if recording_key is not None:
+                _release_recording_fixture(recording_key)
 
     # ------------------------------------------------------------------
     # REPLAY mode
@@ -491,7 +604,11 @@ class APISimulator:
                 f"  Run with --record-mode to capture this response."
             )
 
-        fixture = SimulatorFixture.read(path)
+        try:
+            fixture_data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ReplayFixtureIdentityError("replay_fixture_unreadable") from exc
+        fixture = SimulatorFixture.from_dict(fixture_data)
         if (
             fixture.reconciled_request_hash() != req_hash
             or fixture.request_method.upper() != method.upper()
@@ -514,7 +631,7 @@ class APISimulator:
     # ------------------------------------------------------------------
 
     async def _record(
-        self, method: str, url: str, req_hash: str, **kwargs: object
+        self, method: str, url: str, req_hash: str, fixture_path: Path, /, **kwargs: object
     ) -> _MockResponse:
         """
         Proxy the real request, capture the response, and write a fixture.
@@ -541,7 +658,9 @@ class APISimulator:
                     max_response_bytes=_MAX_RECORDED_FIXTURE_BYTES,
                     max_decompressed_bytes=_MAX_RECORDED_FIXTURE_BYTES,
                 )
-                headers = dict(resp.headers)
+                # aiohttp exposes case-insensitive istr keys. Persist plain JSON
+                # strings while retaining the original spelling and lookup semantics.
+                headers = {str(key): resp.headers[key] for key in resp.headers}
                 status = resp.status
 
         # Persist fixture
@@ -564,7 +683,7 @@ class APISimulator:
             request_body_kind=request_body_kind,
             request_body=base64.b64encode(request_body).decode("ascii"),
         )
-        fixture.write(self._fixture_path(req_hash))
+        _write_record_fixture_exclusive(fixture, fixture_path)
 
         return _MockResponse(status=status, headers=headers, body=body_bytes)
 

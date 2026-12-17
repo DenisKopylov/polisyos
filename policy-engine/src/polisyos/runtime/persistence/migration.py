@@ -13,6 +13,7 @@ from polisyos.core.artifacts import (
     EnvInfo,
     FileSystemCAS,
     ProducerInfo,
+    ReadOnlyFileSystemCAS,
     SchemaInfo,
     artifact_ref_for_manifest,
     input_ref_from_artifact_ref,
@@ -42,6 +43,9 @@ if TYPE_CHECKING:
     from datetime import datetime
 
 
+type _MigrationStore = FileSystemCAS | ReadOnlyFileSystemCAS
+
+
 @dataclass(frozen=True)
 class MigrationView:
     """One selected, verified JSON artifact with its original byte identity."""
@@ -52,12 +56,18 @@ class MigrationView:
     raw: bytes
 
 
-def _scope(store: FileSystemCAS, tenant_id: str, cell_id: str | None) -> None:
+def _scope(store: _MigrationStore, tenant_id: str, cell_id: str | None) -> None:
     if (
-        not tenant_id.strip()
-        or (cell_id is not None and not cell_id.strip())
-        or not FileSystemCAS.has_scoped_read_owner(store, tenant_id=tenant_id, cell_id=cell_id)
+        type(tenant_id) is not str
+        or not tenant_id.strip()
+        or (cell_id is not None and (type(cell_id) is not str or not cell_id.strip()))
     ):
+        raise ValueError("migration requires the expected tenant and cell")
+    if type(store) is FileSystemCAS or type(store) is ReadOnlyFileSystemCAS:
+        scoped_owner = store.has_scoped_read_owner(tenant_id=tenant_id, cell_id=cell_id)
+    else:
+        scoped_owner = False
+    if not scoped_owner:
         raise ValueError("migration requires the expected tenant and cell")
 
 
@@ -66,7 +76,7 @@ def _ref(ref: ArtifactRef) -> ArtifactRef:
 
 
 def read_migration_view(
-    store: FileSystemCAS, ref: ArtifactRef, *, tenant_id: str, cell_id: str | None = None
+    store: _MigrationStore, ref: ArtifactRef, *, tenant_id: str, cell_id: str | None = None
 ) -> MigrationView:
     """Resolve a selected view, validating its bytes, schema and effective ownership."""
     _scope(store, tenant_id, cell_id)
@@ -167,7 +177,7 @@ def _source_statuses(view: MigrationView) -> tuple[MigrationStatus, ...]:
     return record_session_statuses(view.value)
 
 
-def _selected_evidence(store: FileSystemCAS, source: MigrationView) -> ArtifactRef | None:
+def _selected_evidence(store: _MigrationStore, source: MigrationView) -> ArtifactRef | None:
     edges = source.manifest.inputs
     if not edges:
         return None
@@ -279,18 +289,27 @@ def _persist(store: FileSystemCAS, receipt: MigrationReceipt) -> ArtifactRef:
 
 
 def read_migration_history(
-    store: FileSystemCAS,
+    store: _MigrationStore,
     receipt_ref: ArtifactRef,
     *,
     tenant_id: str,
     cell_id: str | None = None,
 ) -> MigrationReceipt:
-    """Reopen the exact evidence for an audit. A past event cannot grant current use."""
+    """Reopen a selected migration audit without granting current use.
+
+    RecordSession receipts are replayed through their checked owner. Generic
+    document receipts establish only the exact source/target CAS views and the
+    restricted audit event recorded between them; current-rule applicability
+    still belongs to ``verify_document_migration``.
+    """
     view = read_migration_view(store, receipt_ref, tenant_id=tenant_id, cell_id=cell_id)
     receipt = MigrationReceipt.model_validate_json(view.raw)
     if receipt.tenant_id != tenant_id or receipt.cell_id != cell_id:
         raise ValueError("migration receipt scope mismatch")
     _check_receipt_manifest(view, receipt)
+    if receipt.rule.family != RECORD_SESSION_RULE.family:
+        _validate_document_migration_history(store, receipt, tenant_id=tenant_id)
+        return receipt
     if receipt.rule != RECORD_SESSION_RULE:
         raise ValueError("unrecognized migration rule or converter")
     source = read_migration_view(store, receipt.source.ref, tenant_id=tenant_id, cell_id=cell_id)
@@ -327,7 +346,7 @@ def read_migration_history(
 
 
 def verify_migration(
-    store: FileSystemCAS,
+    store: _MigrationStore,
     receipt_ref: ArtifactRef,
     *,
     tenant_id: str,
@@ -460,7 +479,7 @@ def _document_options(
 
 
 def _read_document_view(
-    store: FileSystemCAS,
+    store: _MigrationStore,
     ref: ArtifactRef,
     *,
     tenant_id: str,
@@ -503,10 +522,72 @@ def _read_document_view(
     return view
 
 
+def _validate_document_migration_history(
+    store: _MigrationStore,
+    receipt: MigrationReceipt,
+    *,
+    tenant_id: str,
+) -> None:
+    """Check historical document receipt facts against both selected CAS views.
+
+    This is deliberately not a current-rule replay. The generic document
+    writer records caller-validated bytes; the historical reader can establish
+    their selected identity and receipt restrictions, while a caller that needs
+    current applicability must use ``verify_document_migration``.
+    """
+    rule = _document_rule(receipt.rule)
+    if receipt.cell_id is not None:
+        raise ValueError("document migration receipt cannot carry a cell scope")
+    if (
+        not receipt.actor.strip()
+        or not receipt.origin.strip()
+        or receipt.event_time.tzinfo is None
+        or receipt.event_time.utcoffset() is None
+        or receipt.record_time.tzinfo is None
+        or receipt.record_time.utcoffset() is None
+        or receipt.record_time < receipt.event_time
+    ):
+        raise ValueError("document migration receipt audit metadata is invalid")
+    if (
+        receipt.audience != "migration_auditor"
+        or receipt.purpose != "migration_verification"
+        or receipt.may_not_use_for != _MIGRATION_DOCUMENT_USE_LIMITS
+        or receipt.source_statuses
+        or not isinstance(receipt.result, MigrationSuccess)
+    ):
+        raise ValueError("document migration receipt outcome or restrictions mismatch")
+    if (
+        receipt.source.schema_name != MIGRATION_DOCUMENT_SCHEMA
+        or receipt.result.target.schema_name != MIGRATION_DOCUMENT_SCHEMA
+        or receipt.source.schema_version != rule.source_version
+        or receipt.result.target.schema_version != rule.target_version
+    ):
+        raise ValueError("document migration receipt material schema mismatch")
+
+    source = _read_document_view(
+        store,
+        _ref(receipt.source.ref),
+        tenant_id=tenant_id,
+        rule=rule,
+        environment=receipt.environment,
+        role="source",
+    )
+    target = _read_document_view(
+        store,
+        _ref(receipt.result.target.ref),
+        tenant_id=tenant_id,
+        rule=rule,
+        environment=receipt.environment,
+        role="target",
+    )
+    if source.material != receipt.source or target.material != receipt.result.target:
+        raise ValueError("document migration receipt does not match selected profiles")
+
+
 def _read_document_receipt(
-    store: FileSystemCAS, receipt_ref: ArtifactRef, *, tenant_id: str
+    store: _MigrationStore, receipt_ref: ArtifactRef, *, tenant_id: str
 ) -> tuple[MigrationView, MigrationReceipt]:
-    """Read the generic receipt surface without broadening RecordSession history replay."""
+    """Read a generic document receipt before caller-supplied current verification."""
     view = read_migration_view(store, receipt_ref, tenant_id=tenant_id)
     if (
         view.material.ref.kind != MIGRATION_RECEIPT_KIND
@@ -616,7 +697,7 @@ def persist_document_migration(
 
 
 def verify_document_migration(
-    store: FileSystemCAS,
+    store: _MigrationStore,
     receipt_ref: ArtifactRef,
     *,
     expected_source: dict[str, Any],
@@ -631,8 +712,9 @@ def verify_document_migration(
 ) -> MigrationReceipt:
     """Verify one document receipt against caller-rerun owner payloads and selected CAS views.
 
-    ``current_rule`` is explicit caller-selected verification context. The
-    ordinary ``read_migration_history`` API remains RecordSession-only.
+    ``current_rule`` is explicit caller-selected verification context.
+    ``read_migration_history`` separately checks the historical selected views
+    without treating a recorded rule as current.
     """
     _scope(store, tenant_id, None)
     checked_rule, checked_environment, source_bytes, target_bytes = _document_preflight(

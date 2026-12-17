@@ -31,6 +31,7 @@ from polisyos.berl.contracts.explanation_bundle import (
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.validation.phase5_preflight import (
     Phase5ArtifactPreflightInput,
+    Phase5PublicationResult,
     build_phase5_validation_report,
     run_phase5_artifact_preflight,
 )
@@ -40,6 +41,15 @@ if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.context import ExecutionContext
 
 pytestmark = pytest.mark.integration
+
+
+def _assert_phase5_lacks_live_engine_currentness(result: Phase5PublicationResult) -> None:
+    basis = result.validation_report.phase5_basis
+    assert basis is not None
+    assert basis.assessment == "not_established"
+    assert "phase5_engine_attempt_not_established" in basis.limitation_codes
+    assert result.currentness == "not_established"
+    assert not result.publishable
 
 
 def test_scientist_preflight_uses_berl_validation_for_explanation_reliability() -> None:
@@ -332,6 +342,7 @@ def test_explanation_orchestrator_bundle_crosses_cas_into_existing_consumers(
             analyst_facing=False,
         ),
     )
+    _assert_phase5_lacks_live_engine_currentness(phase5_result)
     phase5_explanation = next(
         component
         for component in phase5_result.validation_report.phase5_components
@@ -354,7 +365,9 @@ def test_explanation_orchestrator_bundle_crosses_cas_into_existing_consumers(
         if component.name == "explanation"
     )
     phase5_manifest = phase5_store.get_manifest(phase5_result.validation_ref.artifact_id)
-    explanation_lineage = next(item for item in phase5_manifest.inputs if item.role == "artifact")
+    explanation_lineage = next(
+        item for item in phase5_manifest.inputs if item.role == "target_artifact"
+    )
 
     record = build_berl_warrant_reliability_record(
         reliability_id=f"berl-{feature_dependence_policy}",
@@ -477,18 +490,21 @@ def test_explanation_orchestrator_bundle_crosses_cas_into_existing_consumers(
             analyst_facing=False,
         ),
     )
+    _assert_phase5_lacks_live_engine_currentness(profileless_result)
+    failed_profileless_refs = profileless_result.validation_report.normalized_payload["phase5"][
+        "failed_evidence_refs"
+    ]
     if preexisting_view:
         assert any(
             "explanation_bundle_manifest_contract_mismatch" in str(item)
-            for item in profileless_result.validation_report.normalized_payload["phase5"][
-                "failed_evidence_refs"
-            ]
+            for item in failed_profileless_refs
         )
-        assert profileless_result.validation_report.verdict == "blocked"
     else:
-        assert (
-            profileless_result.validation_report.verdict == phase5_result.validation_report.verdict
+        assert any(
+            "phase5_selected_input_profile_not_established" in str(item)
+            for item in failed_profileless_refs
         )
+    assert profileless_result.validation_report.verdict == "blocked"
 
     wrong_profile_result = run_phase5_artifact_preflight(
         cast("ExecutionContext", SimpleNamespace(store=FileSystemCAS(store_root))),
@@ -499,6 +515,7 @@ def test_explanation_orchestrator_bundle_crosses_cas_into_existing_consumers(
             analyst_facing=False,
         ),
     )
+    _assert_phase5_lacks_live_engine_currentness(wrong_profile_result)
     assert any(
         "explanation_bundle_manifest_contract_mismatch" in str(item)
         for item in wrong_profile_result.validation_report.normalized_payload["phase5"][
@@ -751,6 +768,7 @@ def test_correlated_rho_08_source_bundle_keeps_conditional_refused_and_marginal_
                 analyst_facing=False,
             ),
         )
+        _assert_phase5_lacks_live_engine_currentness(phase5)
         phase5_explanation = next(
             component
             for component in phase5.validation_report.phase5_components

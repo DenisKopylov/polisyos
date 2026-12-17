@@ -40,8 +40,8 @@ is restored. Public helper lifecycle remains distinct:
 | `as_problem_policy_model_bundle(model)`, `load_policy(model)` | Preserve the ready model's identity. |
 | `migrate_policy_ir(mapping)` at `1.0` | Validate the complete Trinity bundle and return that same mapping. |
 | `migrate_policy_ir_identity(mapping)` | Validate, then return a normalized Python-mode model dump including defaults. |
-| `load_trinity_bundle(...)` | Return `(model, None)`; shape loading alone is not migration admission. |
-| Invalid mapping with `auto_migrate=True` / `False` | `PolicyLoadError` retains respectively `Payload is not a valid TrinityBundle.` / `Unsupported policy payload for TrinityBundle loader`. |
+| `load_trinity_bundle(...)` | Keep the `(model, None)` return shape and delegate top-level version admission to the canonical Trinity loader; current schema only, no migration. |
+| Invalid current-version shape with `auto_migrate=True` / `False` | `PolicyLoadError` retains respectively `Payload is not a valid TrinityBundle.` / `Unsupported policy payload for TrinityBundle loader`; old or future version mismatches fail in both modes. |
 | Malformed JSON/YAML and invalid UTF-8 samples | Explicit parser modes retain `JSONDecodeError` / YAML `ParserError`. The loader wraps undecodable bytes in `PolicyLoadError` with a `UnicodeDecodeError` cause; native CLI file decoding raises `UnicodeDecodeError`. |
 
 [MIG-01 tests](../../../tests/unit/remediation/test_mig_01.py),

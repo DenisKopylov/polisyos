@@ -1,4 +1,4 @@
-"""The legacy Common manifest module preserves only its version constant."""
+"""The obsolete Common manifest import alias is absent."""
 
 from __future__ import annotations
 
@@ -12,16 +12,25 @@ pytestmark = pytest.mark.unit
 PRODUCT_ROOT = Path(__file__).resolve().parents[4]
 
 
-def test_common_manifest_compatibility_import_has_no_converter_or_registration() -> None:
-    """A legacy import cannot create or expose a parallel Common-owned route."""
+def test_common_manifest_import_alias_is_removed() -> None:
+    """The former Common module cannot shadow Fabric's offline migration owner."""
     code = """
+import importlib
+import importlib.util
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path.cwd() / "src"))
-import polisyos.common.migrations.manifest as legacy
+name = "polisyos.common.migrations.manifest"
+assert importlib.util.find_spec(name) is None
+try:
+    importlib.import_module(name)
+except ModuleNotFoundError as exc:
+    assert exc.name == name
+else:
+    raise AssertionError("obsolete Common manifest alias remains importable")
+import polisyos.common.migrations as common
 import polisyos.common.migrations.base as common_base
-assert legacy.MANIFEST_CURRENT_VERSION == "1.0"
-assert not hasattr(legacy, "migrate_manifest_0_9_to_1_0")
+assert not hasattr(common, "MANIFEST_CURRENT_VERSION")
 assert "dataset_manifest" not in common_base._MIGRATIONS
 assert not any(name.startswith("polisyos.fabric") for name in sys.modules)
 """

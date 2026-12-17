@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from _helpers.runtime_http import _record_fixture_view_owner
+
+from polisyos.core.artifacts import artifact_manifest_profile_sha256
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.security.identity import PolicyOSRole
 from tests.unit.runtime.http.test_runtime_api_authz import (
@@ -33,6 +36,14 @@ def test_lineage_batch_lookup_uses_compact_batch_adapter(runtime_api_env) -> Non
     for artifact_id in (primary_id, secondary_id):
         store.record_artifact_owner(
             artifact_id,
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            writer="tests.runtime_http.lineage_batch",
+        )
+        _record_fixture_view_owner(
+            store,
+            artifact_id,
+            artifact_manifest_profile_sha256(store.get_manifest(artifact_id)),
             tenant_id=runtime_api_env["tenant_a"],
             cell_id=cell.cell_id,
             writer="tests.runtime_http.lineage_batch",

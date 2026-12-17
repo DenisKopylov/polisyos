@@ -10,6 +10,7 @@ import type {
 import {
   HumanDecisionAllowedDecisionStructure,
   HumanDecisionPA2ReplaySelectorStructure,
+  artifactManifestMigrationHistorySchema,
   humanDecisionGateStructure,
   humanDecisionReplaySelectorStructure,
 } from "./humanDecision.generated";
@@ -6920,6 +6921,10 @@ const lexSearchResultItemSchema = z.object({
   similarity: z.number(),
 });
 
+const MIGRATION_RECEIPT_KIND = "runtime.migration_receipt";
+const MIGRATION_RECEIPT_SCHEMA = "polisyos.runtime.MigrationReceipt";
+const MIGRATION_RECEIPT_VERSION = "1.0";
+
 const artifactManifestViewSchema = z.object({
   artifact_id: z.string(),
   manifest_profile_sha256: z
@@ -6948,8 +6953,168 @@ const artifactManifestViewSchema = z.object({
       }),
     )
     .optional(),
+  migration_history: artifactManifestMigrationHistorySchema
+    .nullable()
+    .optional(),
   integrity_sha256: z.string(),
 });
+
+const artifactManifestValidatedViewSchema =
+  artifactManifestViewSchema.superRefine((view, context) => {
+    const history = view.migration_history;
+    const reject = (path: Array<string | number>, message: string) =>
+      context.addIssue({ code: "custom", path, message });
+    const receipt =
+      view.kind === MIGRATION_RECEIPT_KIND ||
+      view.schema_name === MIGRATION_RECEIPT_SCHEMA;
+    const session =
+      view.kind === "fabric.record_session" ||
+      view.schema_name === "polisyos.fabric.RecordSession";
+    const carrier =
+      view.kind === "runtime.migration_document.target" ||
+      view.kind === "runtime.migration_document.source" ||
+      view.schema_name === "polisyos.runtime.MigrationDocument";
+    if (receipt || session || carrier) {
+      if (
+        !/^[a-f0-9]{64}$/u.test(view.integrity_sha256) ||
+        view.artifact_id !== `sha256:${view.integrity_sha256}`
+      ) {
+        reject(["integrity_sha256"], "migration_artifact_digest_mismatch");
+      }
+      if (
+        !view.manifest_profile_sha256 ||
+        view.media_type !== "application/json"
+      ) {
+        reject(["manifest_profile_sha256"], "migration_selected_json_required");
+      }
+      if (
+        session &&
+        (view.kind !== "fabric.record_session" ||
+          view.schema_name !== "polisyos.fabric.RecordSession" ||
+          view.schema_version !== "2.0")
+      ) {
+        reject(["schema_version"], "record_session_current_view_required");
+      }
+      if (
+        carrier &&
+        (view.kind !== "runtime.migration_document.target" ||
+          view.schema_name !== "polisyos.runtime.MigrationDocument" ||
+          view.schema_version !== "1.0")
+      ) {
+        reject(
+          ["schema_version"],
+          "migration_document_current_target_required",
+        );
+      }
+      if (receipt && history == null) {
+        reject(["migration_history"], "migration_receipt_history_required");
+      }
+    }
+    if (history == null) return;
+    if (
+      view.kind !== MIGRATION_RECEIPT_KIND ||
+      view.media_type !== "application/json" ||
+      view.schema_name !== MIGRATION_RECEIPT_SCHEMA ||
+      view.schema_version !== MIGRATION_RECEIPT_VERSION
+    ) {
+      reject(
+        ["migration_history"],
+        "migration_history_parent_contract_mismatch",
+      );
+    }
+    if (typeof view.manifest_profile_sha256 !== "string") {
+      reject(
+        ["manifest_profile_sha256"],
+        "migration_history_parent_selected_profile_required",
+      );
+    }
+    if (
+      !coreArtifactRefSchema.safeParse(history.source_ref).success ||
+      typeof history.source_ref.manifest_profile_sha256 !== "string"
+    ) {
+      reject(
+        ["migration_history", "source_ref"],
+        "migration_history_source_ref_not_selected",
+      );
+    }
+    if (
+      history.target_ref !== null &&
+      (!coreArtifactRefSchema.safeParse(history.target_ref).success ||
+        typeof history.target_ref.manifest_profile_sha256 !== "string")
+    ) {
+      reject(
+        ["migration_history", "target_ref"],
+        "migration_history_target_ref_not_selected",
+      );
+    }
+    if (view.producer_version !== history.rule_version) {
+      reject(["producer_version"], "migration_history_rule_version_mismatch");
+    }
+    if (!view.producer_component?.trim()) {
+      reject(
+        ["producer_component"],
+        "migration_history_parent_producer_required",
+      );
+    }
+
+    const converted = history.outcome === "converted";
+    if (converted) {
+      if (history.target_ref === null || history.reason !== null) {
+        reject(
+          ["migration_history"],
+          "migration_history_converted_outcome_mismatch",
+        );
+      }
+    } else if (
+      history.target_ref !== null ||
+      typeof history.reason !== "string" ||
+      !history.reason.trim()
+    ) {
+      reject(
+        ["migration_history"],
+        "migration_history_refusal_outcome_mismatch",
+      );
+    }
+    if (Date.parse(history.record_time) < Date.parse(history.event_time)) {
+      reject(
+        ["migration_history", "record_time"],
+        "migration_history_record_precedes_event",
+      );
+    }
+
+    const expectedInputCount = converted ? 2 : 1;
+    const inputs = view.inputs ?? [];
+    if (inputs.length !== expectedInputCount) {
+      reject(["inputs"], "migration_history_parent_input_set_mismatch");
+    }
+    const sourceInput = inputs[0];
+    if (
+      !sourceInput ||
+      sourceInput.role !== "migration.source" ||
+      sourceInput.artifact_id !== history.source_ref.artifact_id ||
+      typeof history.source_ref.manifest_profile_sha256 !== "string" ||
+      sourceInput.manifest_profile_sha256 !==
+        history.source_ref.manifest_profile_sha256
+    ) {
+      reject(["inputs", 0], "migration_history_source_input_profile_mismatch");
+    }
+    if (converted && history.target_ref !== null) {
+      const targetInput = inputs[1];
+      if (
+        !targetInput ||
+        targetInput.role !== "migration.target" ||
+        targetInput.artifact_id !== history.target_ref.artifact_id ||
+        typeof history.target_ref.manifest_profile_sha256 !== "string" ||
+        targetInput.manifest_profile_sha256 !==
+          history.target_ref.manifest_profile_sha256
+      ) {
+        reject(
+          ["inputs", 1],
+          "migration_history_target_input_profile_mismatch",
+        );
+      }
+    }
+  });
 
 const decisionPacketOutlineEntrySchema = z.object({
   section_id: z.string(),
@@ -8294,7 +8459,7 @@ export const runWorkflowSchema = z.object({
 
 export const artifactManifestSchema = z.object({
   meta: apiMetaSchema,
-  artifact: artifactManifestViewSchema,
+  artifact: artifactManifestValidatedViewSchema,
 });
 
 export const artifactContentSchema = z.object({

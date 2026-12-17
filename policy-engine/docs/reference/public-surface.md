@@ -130,7 +130,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.common.canonical_profile` | `src/polisyos/common/canonical_profile.py` | `eager_exports` | 9 |
 | `polisyos.common.producer_request` | `src/polisyos/common/producer_request.py` | `eager_exports` | 14 |
 | `polisyos.common.hashing` | `src/polisyos/common/hashing.py` | `eager_exports` | 5 |
-| `polisyos.common.migrations` | `src/polisyos/common/migrations/__init__.py` | `eager_exports` | 6 |
+| `polisyos.common.migrations` | `src/polisyos/common/migrations/__init__.py` | `eager_exports` | 5 |
 | `polisyos.common.numeric_reductions` | `src/polisyos/common/numeric_reductions/__init__.py` | `eager_exports` | 2 |
 
 #### `polisyos.common`
@@ -315,10 +315,9 @@ truncated_hash
 - Facade: `eager_exports`
 - Summary: Exports the artifact-migration registry used to upgrade stored payload schemas.
 
-<details><summary>Entrypoint exports (6)</summary>
+<details><summary>Entrypoint exports (5)</summary>
 
 ```text
-MANIFEST_CURRENT_VERSION
 ArtifactPayload
 LinearMigrationProfile
 migrate_artifact

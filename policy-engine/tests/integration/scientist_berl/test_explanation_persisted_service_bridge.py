@@ -58,7 +58,7 @@ def _phase5_result(store_root: Path, ref: ExplanationBundleRef, run_id: str):
         run_phase5_artifact_preflight,
     )
 
-    return run_phase5_artifact_preflight(
+    result = run_phase5_artifact_preflight(
         cast("ExecutionContext", SimpleNamespace(store=FileSystemCAS(store_root))),
         ExperimentState(run_id=run_id),
         Phase5ArtifactPreflightInput(
@@ -67,6 +67,13 @@ def _phase5_result(store_root: Path, ref: ExplanationBundleRef, run_id: str):
             analyst_facing=False,
         ),
     )
+    basis = result.validation_report.phase5_basis
+    assert basis is not None
+    assert basis.assessment == "not_established"
+    assert "phase5_engine_attempt_not_established" in basis.limitation_codes
+    assert result.currentness == "not_established"
+    assert not result.publishable
+    return result
 
 
 def test_explain_and_persist_persists_aliases_for_fresh_berl_phase5_and_runtime_readers(
@@ -312,7 +319,11 @@ def test_selected_kernel_prediction_baseline_reconstructs_independent_prediction
         bundle.prediction.raw_score
     )
     assert "prediction_baseline" not in gradient.params
-    assert _phase5_result(tmp_path, ref, "phase5-kernel-prediction-baseline").publishable
+    phase5 = _phase5_result(tmp_path, ref, "phase5-kernel-prediction-baseline")
+    explanation = next(
+        item for item in phase5.validation_report.phase5_components if item.name == "explanation"
+    )
+    assert explanation.status == "pass", explanation.blockers
 
     foreign_view = store.put_json(
         bundle.model_dump(mode="json", round_trip=True),
@@ -342,7 +353,13 @@ def test_selected_kernel_prediction_baseline_reconstructs_independent_prediction
     assert historical == legacy_bundle
     assert historical.methods[0].params["prediction_baseline"] == 99.0
     assert getattr(historical.methods[0], "prediction_baseline", None) is None
-    assert _phase5_result(tmp_path, legacy_ref, "phase5-kernel-legacy-baseline").publishable
+    phase5_legacy = _phase5_result(tmp_path, legacy_ref, "phase5-kernel-legacy-baseline")
+    explanation = next(
+        item
+        for item in phase5_legacy.validation_report.phase5_components
+        if item.name == "explanation"
+    )
+    assert explanation.status == "pass", explanation.blockers
 
 
 def test_selected_kernel_baseline_is_reserved_to_the_stock_adapter(tmp_path: Path) -> None:
@@ -486,7 +503,11 @@ def test_selected_wire_refusal_reaches_fresh_phase5_and_runtime(
         issue.code == "policy_design_warrant_berl_bundle_unresolved" for issue in failed.issues
     )
     assert load_explanation_bundle(FileSystemCAS(root), positive_ref) == original
-    assert _phase5_result(root, positive_ref, "phase5-berl-wire-restored").publishable
+    restored = _phase5_result(root, positive_ref, "phase5-berl-wire-restored")
+    explanation = next(
+        item for item in restored.validation_report.phase5_components if item.name == "explanation"
+    )
+    assert explanation.status == "pass", explanation.blockers
 
 
 def test_explanation_orchestrator_explain_keeps_its_in_memory_bundle_contract() -> None:

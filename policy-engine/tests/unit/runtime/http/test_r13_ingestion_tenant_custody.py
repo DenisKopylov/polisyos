@@ -11,7 +11,8 @@ from typing import Any, ClassVar
 
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactID
+from polisyos.core.artifacts.manifest import ArtifactID, ArtifactRef
+from polisyos.core.contracts.fabric import IngestionExecutionContext
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.connectors.base import (
@@ -200,6 +201,8 @@ def test_served_replay_reads_owner_session_and_denies_foreign_tenant(
                 request_url=request_url,
                 request_method="GET",
                 request_hash=request_hash,
+                request_body_kind="none",
+                request_body="",
                 connector_id=_CONNECTOR_ID,
                 dataset_id=_DATASET_ID,
             ).to_dict()
@@ -215,7 +218,7 @@ def test_served_replay_reads_owner_session_and_denies_foreign_tenant(
         assert container.control_service._artifact_store is store
         with tenant_scope(None, tenant_id=tenant_a, cell_id=cell.cell_id):
             session_ref = ReplayStore(store).save_record_session(session)
-        replay_ref = str(session_ref.artifact_id)
+        assert session_ref.manifest_profile_sha256 is not None
 
         def post(token: str, tenant_id: str):
             headers = _auth_headers(token, tenant_id, client=client)
@@ -228,7 +231,7 @@ def test_served_replay_reads_owner_session_and_denies_foreign_tenant(
                     "license_name": "MIT",
                     "execution_mode": "batch_full",
                     "produce_data_snapshot": False,
-                    "replay_ref": replay_ref,
+                    "replay_selected_ref": session_ref.model_dump(mode="json"),
                 },
             )
 
@@ -260,6 +263,43 @@ def _read_connector_cache_row(index_path: Path) -> tuple[str, str, str]:
         ).fetchall()
     assert len(rows) == 1
     return tuple(str(value) for value in rows[0])
+
+
+def _replay_execution_context_from_response(
+    store: Any,
+    body: dict[str, Any],
+    *,
+    tenant_id: str,
+    cell_id: str,
+    selected_session: RecordSession,
+) -> IngestionExecutionContext:
+    from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.core.contracts.fabric import EvidenceBundle
+
+    selected_ref = ArtifactRef.model_validate(body["record_session_selected_ref"])
+    assert body["record_session_selected_ref"] == selected_ref.model_dump(mode="json")
+    evidence_ref = ArtifactRef.model_validate(body["evidence_bundle_selected_ref"])
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        evidence = EvidenceBundle.model_validate(load_core_json_artifact(store, evidence_ref))
+    context = evidence.execution_context
+    assert context is not None and context.mode == "replay"
+    expected_context = IngestionExecutionContext(
+        mode="replay",
+        capture_session_id=selected_session.session_id,
+        selected_record_session_ref=selected_ref,
+    )
+    assert context == expected_context
+    return context
+
+
+def _replay_cache_index_path(
+    store_root: Path, tenant_id: str, execution_context: IngestionExecutionContext
+) -> Path:
+    from polisyos.core.canon import fingerprint
+
+    context_fingerprint = fingerprint(execution_context.model_dump(mode="json"))
+    namespace = f"connector_cache.execution.replay.{context_fingerprint}"
+    return store_root / "tenants" / tenant_id / namespace / "cache_index.sqlite3"
 
 
 def _read_connector_cache_marker(
@@ -334,7 +374,9 @@ def test_served_replay_keeps_connector_cache_sidecars_tenant_local(
     request_url = _canonicalize_url(_URL, None)
     request_hash = _request_hash("GET", request_url, "none", b"")
 
-    def persist_session(store: Any, *, tenant_id: str, marker: str) -> str:
+    def persist_session(
+        store: Any, *, tenant_id: str, marker: str
+    ) -> tuple[ArtifactRef, RecordSession]:
         response_body = json.dumps([{"value": 1, "marker": marker}], separators=(",", ":")).encode(
             "utf-8"
         )
@@ -349,6 +391,8 @@ def test_served_replay_keeps_connector_cache_sidecars_tenant_local(
                     request_url=request_url,
                     request_method="GET",
                     request_hash=request_hash,
+                    request_body_kind="none",
+                    request_body="",
                     connector_id=_CONNECTOR_ID,
                     dataset_id=_DATASET_ID,
                 ).to_dict()
@@ -358,9 +402,10 @@ def test_served_replay_keeps_connector_cache_sidecars_tenant_local(
         )
         with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
             ref = ReplayStore(store).save_record_session(session)
-        return str(ref.artifact_id)
+        assert ref.manifest_profile_sha256 is not None
+        return ref, session
 
-    def post(client: Any, token: str, tenant_id: str, replay_ref: str):
+    def post(client: Any, token: str, tenant_id: str, selected_ref: ArtifactRef):
         return client.post(
             "/api/v1/control/data/ingest",
             headers=_auth_headers(token, tenant_id, client=client),
@@ -370,7 +415,7 @@ def test_served_replay_keeps_connector_cache_sidecars_tenant_local(
                 "license_name": "MIT",
                 "execution_mode": "batch_full",
                 "produce_data_snapshot": False,
-                "replay_ref": replay_ref,
+                "replay_selected_ref": selected_ref.model_dump(mode="json"),
             },
         )
 
@@ -381,13 +426,29 @@ def test_served_replay_keeps_connector_cache_sidecars_tenant_local(
         assert container.control_service._artifact_store is store
         store_root = Path(store.root).resolve()
         assert store_root == Path(runtime_api_env["cas_root"]).resolve()
-        session_a_ref = persist_session(store, tenant_id=tenant_a, marker="tenant-a-cache-payload")
-        session_b_ref = persist_session(store, tenant_id=tenant_b, marker="tenant-b-cache-payload")
+        session_a_ref, session_a = persist_session(
+            store, tenant_id=tenant_a, marker="tenant-a-cache-payload"
+        )
+        session_b_ref, session_b = persist_session(
+            store, tenant_id=tenant_b, marker="tenant-b-cache-payload"
+        )
 
         response_a_first = post(client, token_a, tenant_a, session_a_ref)
         assert response_a_first.status_code == 200, response_a_first.text
-        assert response_a_first.json()["status"] == "completed"
-        index_a = store_root / "tenants" / tenant_a / "connector_cache" / "cache_index.sqlite3"
+        body_a_first = response_a_first.json()
+        assert body_a_first["status"] == "completed"
+        context_a = _replay_execution_context_from_response(
+            store,
+            body_a_first,
+            tenant_id=tenant_a,
+            cell_id=cell.cell_id,
+            selected_session=session_a,
+        )
+        assert context_a.capture_session_id == session_a.session_id
+        assert context_a.selected_record_session_ref == session_a_ref
+        index_a = _replay_cache_index_path(store_root, tenant_a, context_a)
+        assert index_a.is_relative_to(store_root / "tenants" / tenant_a)
+        assert index_a.parent.name.startswith("connector_cache.execution.replay.")
         row_a_first = _read_connector_cache_row(index_a)
         assert row_a_first[2] == _DATASET_ID
         assert (
@@ -401,7 +462,17 @@ def test_served_replay_keeps_connector_cache_sidecars_tenant_local(
         # one logical cache key still resolves to tenant A's own result.
         response_a_again = post(client, token_a, tenant_a, session_a_ref)
         assert response_a_again.status_code == 200, response_a_again.text
-        assert response_a_again.json()["status"] == "completed"
+        body_a_again = response_a_again.json()
+        assert body_a_again["status"] == "completed"
+        context_a_again = _replay_execution_context_from_response(
+            store,
+            body_a_again,
+            tenant_id=tenant_a,
+            cell_id=cell.cell_id,
+            selected_session=session_a,
+        )
+        assert context_a_again == context_a
+        assert _replay_cache_index_path(store_root, tenant_a, context_a_again) == index_a
         row_a_control = _read_connector_cache_row(index_a)
         assert row_a_control[0] == row_a_first[0]
         assert (
@@ -411,12 +482,25 @@ def test_served_replay_keeps_connector_cache_sidecars_tenant_local(
             == "tenant-a-cache-payload"
         )
 
-        # Tenant B makes the same connector request with its own authorized replay.
-        # If sidecar scope is removed, this same cache key overwrites A's row.
+        # Tenant B's response is bound to its own session and execution cache.
+        # Both tenant-qualified cache paths are asserted below; the companion
+        # custody test denies replay of tenant A's selected reference by tenant B.
         response_b = post(client, token_b, tenant_b, session_b_ref)
         assert response_b.status_code == 200, response_b.text
-        assert response_b.json()["status"] == "completed"
-        index_b = store_root / "tenants" / tenant_b / "connector_cache" / "cache_index.sqlite3"
+        body_b = response_b.json()
+        assert body_b["status"] == "completed"
+        context_b = _replay_execution_context_from_response(
+            store,
+            body_b,
+            tenant_id=tenant_b,
+            cell_id=cell.cell_id,
+            selected_session=session_b,
+        )
+        assert context_b.capture_session_id == session_b.session_id
+        assert context_b.selected_record_session_ref == session_b_ref
+        index_b = _replay_cache_index_path(store_root, tenant_b, context_b)
+        assert index_b.is_relative_to(store_root / "tenants" / tenant_b)
+        assert index_b.parent.name.startswith("connector_cache.execution.replay.")
         assert index_a != index_b
         row_a_after_b = _read_connector_cache_row(index_a)
         row_b = _read_connector_cache_row(index_b)

@@ -236,7 +236,9 @@ def _register_connector() -> ConnectorRegistry:
     return registry
 
 
-def _persist_session(store: ArtifactStore, *, response_body: bytes | None) -> tuple[str, str]:
+def _persist_session(
+    store: ArtifactStore, *, response_body: bytes | None
+) -> tuple[ArtifactRef, str]:
     request_url = _canonicalize_url(_URL, None)
     request_hash = _request_hash("GET", request_url, "none", b"")
     fixtures: list[dict[str, Any]] = []
@@ -249,6 +251,8 @@ def _persist_session(store: ArtifactStore, *, response_body: bytes | None) -> tu
             request_url=request_url,
             request_method="GET",
             request_hash=request_hash,
+            request_body_kind="none",
+            request_body="",
             connector_id=_CONNECTOR_ID,
             dataset_id=_DATASET_ID,
         )
@@ -261,7 +265,23 @@ def _persist_session(store: ArtifactStore, *, response_body: bytes | None) -> tu
             recorded_at="2026-09-28T00:00:00+00:00",
         )
     )
-    return str(ref.artifact_id), request_hash
+    return ref, request_hash
+
+
+def _persist_v1_session(store: ArtifactStore) -> ArtifactRef:
+    from polisyos.core.artifacts import ArtifactWriteOptions, SchemaInfo
+    from polisyos.core.canon import CanonSpec
+
+    return store.put_json(
+        RecordSession(session_id="b88-served-replay-v1").to_dict(),
+        ArtifactWriteOptions(
+            kind="fabric.record_session",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.fabric.RecordSession", version="1.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
 
 
 def _capture_replay(monkeypatch: pytest.MonkeyPatch):
@@ -292,7 +312,6 @@ def _post_ingest(
     client,
     headers,
     *,
-    replay_ref: str | None,
     record_mode: bool = False,
     replay_selected_ref: dict[str, Any] | None = None,
 ):
@@ -305,7 +324,6 @@ def _post_ingest(
             "license_name": "MIT",
             "execution_mode": "batch_full",
             "produce_data_snapshot": False,
-            "replay_ref": replay_ref,
             "record_mode": record_mode,
             **(
                 {"replay_selected_ref": replay_selected_ref}
@@ -367,8 +385,10 @@ def test_served_replay_loads_the_cas_session_and_binds_fixture_output_to_evidenc
     with client:
         store = client.app.state.runtime_container.runtime_api_context.store
         with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell_id):
-            replay_ref, request_hash = _persist_session(store, response_body=fixture_body)
-        response = _post_ingest(client, headers, replay_ref=replay_ref)
+            selected_ref, request_hash = _persist_session(store, response_body=fixture_body)
+        response = _post_ingest(
+            client, headers, replay_selected_ref=selected_ref.model_dump(mode="json")
+        )
 
         assert response.status_code == 200
         body = response.json()
@@ -385,7 +405,7 @@ def test_served_replay_loads_the_cas_session_and_binds_fixture_output_to_evidenc
         assert ordinary_calls == []
 
         with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell_id):
-            replayed = ReplayStore(store).load_record_session(ArtifactID.model_validate(replay_ref))
+            replayed = ReplayStore(store).load_record_session(selected_ref)
             assert len(replayed.fixtures) == 1
             assert replayed.fixtures[0]["request_hash"] == request_hash
             assert base64.b64decode(replayed.fixtures[0]["body"]) == fixture_body
@@ -430,8 +450,10 @@ def test_served_replay_fixture_failures_do_not_fall_back_to_ordinary_ingestion(
     with client:
         store = client.app.state.runtime_container.runtime_api_context.store
         with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell_id):
-            replay_ref, _request_hash = _persist_session(store, response_body=fixture_body)
-        response = _post_ingest(client, headers, replay_ref=replay_ref)
+            selected_ref, _request_hash = _persist_session(store, response_body=fixture_body)
+        response = _post_ingest(
+            client, headers, replay_selected_ref=selected_ref.model_dump(mode="json")
+        )
 
     assert len(simulators) == 1
     assert simulators[0].call_count == 1
@@ -474,7 +496,7 @@ class _FakeResponse:
 
 
 @pytest.mark.parametrize("collision_scope", ["none", "same_tenant", "foreign_tenant"])
-def test_served_record_ref_replays_its_exact_response_and_evidence(
+def test_served_record_selected_ref_replays_its_exact_response_and_evidence(
     ingestion_runtime_env,
     monkeypatch: pytest.MonkeyPatch,
     collision_scope: Literal["none", "same_tenant", "foreign_tenant"],
@@ -574,20 +596,19 @@ def test_served_record_ref_replays_its_exact_response_and_evidence(
         store = container.runtime_api_context.store
         assert container.control_service._artifact_store is store
 
-        recorded_response = _post_ingest(client, headers, replay_ref=None, record_mode=True)
+        recorded_response = _post_ingest(client, headers, record_mode=True)
         assert recorded_response.status_code == 200
         recorded = recorded_response.json()
         assert recorded["status"] == "completed"
         assert recorded["mode_effective"] == "record"
         assert recorded["datasets_fetched"] == 1
-        record_ref = recorded["record_ref"]
         selected_wire = recorded["record_session_selected_ref"]
         selected_ref = ArtifactRef.model_validate(selected_wire)
+        assert "record_ref" not in recorded
         assert selected_ref.manifest_profile_sha256 is not None
-        if legacy_collision:
-            assert record_ref is None
-        else:
-            assert record_ref == str(selected_ref.artifact_id)
+        assert selected_ref.kind == "fabric.record_session"
+        assert selected_ref.media_type == "application/json"
+        assert selected_wire == selected_ref.model_dump(mode="json")
         recorded_evidence = EvidenceBundleRef.model_validate(
             recorded["evidence_bundle_selected_ref"]
         )
@@ -605,17 +626,24 @@ def test_served_record_ref_replays_its_exact_response_and_evidence(
             assert base64.b64decode(fixture["body"]) == raw_body
 
         monkeypatch.setattr(aiohttp.ClientSession, "_request", forbid_replay_network)
-        conflict_response = _post_ingest(
+        wrong_profile = "sha256:" + "0" * 64
+        if wrong_profile == selected_ref.manifest_profile_sha256:
+            wrong_profile = "sha256:" + "1" * 64
+        wrong_wire = selected_ref.model_copy(
+            update={"manifest_profile_sha256": wrong_profile}
+        ).model_dump(mode="json")
+        wrong_profile_response = _post_ingest(
             client,
             headers,
-            replay_ref="sha256:" + "f" * 64,
-            replay_selected_ref=selected_wire,
+            replay_selected_ref=wrong_wire,
         )
-        assert conflict_response.status_code == 422
+        # No tenant owns the invented profile. Deny that selection before
+        # exposing whether the same bytes have a different accessible profile.
+        assert wrong_profile_response.status_code == 403, wrong_profile_response.text
+        assert wrong_profile_response.json()["code"] == "ingestion_artifact_ownership_denied"
+        assert selected_ref.manifest_profile_sha256 not in wrong_profile_response.text
         assert native_requests == [("GET", canonical_url)]
-        replay_response = _post_ingest(
-            client, headers, replay_ref=record_ref, replay_selected_ref=selected_wire
-        )
+        replay_response = _post_ingest(client, headers, replay_selected_ref=selected_wire)
         assert replay_response.status_code == 200
         replayed = replay_response.json()
         assert replayed["status"] == "completed"
@@ -627,6 +655,7 @@ def test_served_record_ref_replays_its_exact_response_and_evidence(
         assert replayed_evidence.manifest_profile_sha256 is not None
         assert (replayed["evidence_bundle_ref"] is None) is legacy_collision
         assert replayed["record_session_selected_ref"] == selected_wire
+        assert "record_ref" not in replayed
         assert native_requests == [("GET", canonical_url)]
         assert len(simulators) == 2
         assert simulators[1].call_count == 1
@@ -673,6 +702,70 @@ def test_served_record_ref_replays_its_exact_response_and_evidence(
             pytest.raises(ArtifactOwnershipError),
         ):
             ReplayStore(store).load_record_session(selected_ref)
+
+
+def test_served_replay_rejects_id_only_and_v1_selection_without_fallback(
+    ingestion_runtime_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _register_connector()
+    client, cell_id, headers = _secure_control_client(
+        ingestion_runtime_env,
+        role=PolicyOSRole.ANALYST,
+        case_id="b88-served-replay-rejects-legacy-selector",
+    )
+    simulators, native_requests = _capture_replay(monkeypatch)
+    ordinary_calls: list[bool] = []
+    import polisyos.fabric.data_plane.orchestrator as orchestrator_module
+
+    def forbidden_ordinary(**kwargs: Any):
+        del kwargs
+        ordinary_calls.append(True)
+        raise AssertionError("ordinary ingestion is forbidden for a replay selection")
+
+    monkeypatch.setattr(
+        orchestrator_module,
+        "run_orchestrated_ingestion",
+        forbidden_ordinary,
+    )
+    with client:
+        store = client.app.state.runtime_container.runtime_api_context.store
+        with tenant_scope(
+            None,
+            tenant_id=ingestion_runtime_env["tenant_a"],
+            cell_id=cell_id,
+        ):
+            legacy_ref = _persist_v1_session(store)
+
+        id_only = client.post(
+            "/api/v1/control/data/ingest",
+            headers=_with_fresh_step_up(client, headers),
+            json={
+                "datasets": [{"connector_id": _CONNECTOR_ID, "dataset_id": _DATASET_ID}],
+                "source": "test",
+                "license_name": "MIT",
+                "execution_mode": "batch_full",
+                "produce_data_snapshot": False,
+                "replay_ref": str(legacy_ref.artifact_id),
+                "record_mode": False,
+            },
+        )
+        assert id_only.status_code == 422
+
+        response = _post_ingest(
+            client,
+            headers,
+            replay_selected_ref=legacy_ref.model_dump(mode="json"),
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "failed"
+    assert body["mode_effective"] == "replay"
+    assert "record_session_schema_unsupported" in body["message"]
+    assert native_requests == []
+    assert ordinary_calls == []
+    assert simulators == []
 
 
 def test_served_ordinary_ingestion_remains_available_without_replay_reference(
@@ -722,7 +815,7 @@ def test_served_ordinary_ingestion_remains_available_without_replay_reference(
         observe_ordinary,
     )
     with client:
-        response = _post_ingest(client, headers, replay_ref=None)
+        response = _post_ingest(client, headers)
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "completed"
@@ -802,7 +895,7 @@ def test_served_snapshot_projection_preserves_selected_view_and_partial_withhold
             "polisyos.fabric.data_plane.orchestrator.run_orchestrated_ingestion",
             lambda **kwargs: result,
         )
-        response = _post_ingest(client, headers, replay_ref=None)
+        response = _post_ingest(client, headers)
         if case == "foreign_selected":
             assert response.status_code == 403
             return

@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event, Thread
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -77,6 +77,7 @@ from polisyos.runtime.http.services.source_retirement import (
     SourceRetirementService,
 )
 from polisyos.runtime.http.services.temporary_artifact_grants import (
+    ArtifactDeliveryReceipt,
     ArtifactGrantRecipient,
     LocalArtifactGrantStore,
     TemporaryArtifactGrant,
@@ -887,6 +888,39 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                 assert delivered.status_code == 200, delivered.text[:400]
                 delivered_sha = sha256(delivered.content).hexdigest()
                 assert f"sha256:{delivered_sha}" == str(output.artifact_id)
+                projection_delivery_id = delivered.headers["X-PolicyOS-Delivery-Id"]
+                projection_delivery_binding, projection_delivery_events = (
+                    temporary.read_delivery_history(projection_delivery_id)
+                )
+                assert projection_delivery_binding.grant == temp_grant
+                assert projection_delivery_binding.surface == "download"
+                assert projection_delivery_binding.payload_sha256 == delivered_sha
+                assert [event.phase for event in projection_delivery_events] == [
+                    "prepared",
+                    "possibly_started",
+                ]
+                delivery_receipt = ArtifactDeliveryReceipt(
+                    delivery_id=projection_delivery_id,
+                    payload_sha256=delivered_sha,
+                    observed_at=datetime.now(UTC),
+                    signature_hex="0" * 128,
+                )
+                signed_delivery_receipt = delivery_receipt.model_copy(
+                    update={
+                        "signature_hex": user_signer.sign(delivery_receipt.signable_bytes()).hex()
+                    }
+                )
+                temporary.reconcile_receipt(signed_delivery_receipt)
+                (
+                    projection_delivery_binding,
+                    projection_delivery_events,
+                ) = temporary.read_delivery_history(projection_delivery_id)
+                assert [event.phase for event in projection_delivery_events] == [
+                    "prepared",
+                    "possibly_started",
+                    "confirmed",
+                ]
+                assert projection_delivery_events[-1].receipt == signed_delivery_receipt
                 restored_control = resumed.state._control_service
                 for sibling in (
                     replace(user, tenant_id="other-organization"),
@@ -967,31 +1001,154 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
             assert waiting.status_code == 200, waiting.text
             late_job_id = waiting.json()["job_id"]
             late_revocations: list[str] = []
+            late_preflight_witness: list[dict[str, object]] = []
+            late_guard_attempts: list[dict[str, object]] = []
+            late_revocation_witness: dict[str, object] = {}
+            revocation_barrier = Barrier(2)
+            revocation_committed = Event()
+            revocation_thread_errors: list[BaseException] = []
+            revocation_thread: Thread | None = None
             original_guard = control._guard_nl_source_use
 
+            def compact_source_head(head: SourceRightsHead) -> dict[str, object]:
+                return {
+                    "status": head.status,
+                    "rights_revision": head.rights_revision,
+                    "grant_event_sha256": head.grant_event_sha256,
+                    "current_event_sha256": head.current_event_sha256,
+                }
+
+            def commit_revocation_after_preflight() -> None:
+                try:
+                    revocation_barrier.wait(timeout=30)
+                    before = journal.current_head(second_grant.grant_id)
+                    assert before.status == "current" and before.rights_revision == 1
+                    assert before.current_event_sha256 == second_event
+                    late_revocation_witness["before"] = compact_source_head(before)
+                    current = control._control_store.get_job(late_job_id)
+                    assert current is not None and current.state == "running"
+                    revocation_digest = journal.revoke(
+                        _signed_revocation(holder, second_grant, second_event)
+                    )
+                    late_revocations.append(revocation_digest)
+                    after = journal.current_head(second_grant.grant_id)
+                    assert after.status == "revoked" and after.rights_revision == 2
+                    assert after.current_event_sha256 == revocation_digest
+                    late_revocation_witness["committed"] = compact_source_head(after)
+                except BaseException as exc:
+                    revocation_thread_errors.append(exc)
+                finally:
+                    revocation_committed.set()
+
             @contextmanager
-            def revoke_before_commit(
+            def revoke_between_preflight_and_publication(
                 context: _ControlNLJobContext,
                 *,
                 for_model: bool,
                 selected_dependency_refs: tuple[ArtifactRef, ...] = (),
             ) -> Iterator[ArtifactRef | None]:
-                if not for_model and context.job.job_id == late_job_id and not late_revocations:
-                    current = control._control_store.get_job(late_job_id)
-                    assert current is not None and current.state == "running"
-                    late_revocations.append(
-                        journal.revoke(_signed_revocation(holder, second_grant, second_event))
+                nonlocal revocation_thread
+                is_late_job = context.job.job_id == late_job_id
+                is_first_model_preflight = is_late_job and for_model and not late_preflight_witness
+                if is_first_model_preflight:
+                    with original_guard(
+                        context,
+                        for_model=for_model,
+                        selected_dependency_refs=selected_dependency_refs,
+                    ) as selected:
+                        yield selected
+                    late_preflight_witness.append(
+                        {"for_model": True, "result": "passed", "before_revocation": True}
                     )
-                with original_guard(
-                    context,
-                    for_model=for_model,
-                    selected_dependency_refs=selected_dependency_refs,
-                ) as selected:
-                    yield selected
+                    return
+
+                if is_late_job and not for_model and revocation_thread is None:
+                    assert late_preflight_witness
+                    revocation_thread = Thread(
+                        target=commit_revocation_after_preflight,
+                        name="source-grant-revocation",
+                    )
+                    revocation_thread.start()
+                    revocation_barrier.wait(timeout=30)
+                    if not revocation_committed.wait(timeout=30):
+                        raise TimeoutError("source grant revocation did not commit")
+                    if revocation_thread_errors:
+                        raise AssertionError("source grant revocation failed") from (
+                            revocation_thread_errors[0]
+                        )
+                    reopened_head = SourceRightsJournal(
+                        journal_path, holder_keys=keys
+                    ).current_head(second_grant.grant_id)
+                    assert reopened_head.status == "revoked" and reopened_head.rights_revision == 2
+                    late_revocation_witness["reopened"] = compact_source_head(reopened_head)
+
+                try:
+                    with original_guard(
+                        context,
+                        for_model=for_model,
+                        selected_dependency_refs=selected_dependency_refs,
+                    ) as selected:
+                        yield selected
+                except Exception as exc:
+                    if is_late_job:
+                        late_guard_attempts.append(
+                            {
+                                "for_model": for_model,
+                                "revocation_visible": revocation_committed.is_set(),
+                                "result": "refused",
+                                "reason": (
+                                    "source_grant_revoked"
+                                    if "source_grant_revoked" in str(exc)
+                                    else getattr(exc, "code", type(exc).__name__)
+                                ),
+                            }
+                        )
+                    raise
+                else:
+                    if is_late_job:
+                        late_guard_attempts.append(
+                            {
+                                "for_model": for_model,
+                                "revocation_visible": revocation_committed.is_set(),
+                                "result": "passed",
+                            }
+                        )
 
             with monkeypatch.context() as patch:
-                patch.setattr(control, "_guard_nl_source_use", revoke_before_commit)
-                assert worker.dispatch_once()
+                patch.setattr(
+                    control,
+                    "_guard_nl_source_use",
+                    revoke_between_preflight_and_publication,
+                )
+                try:
+                    assert worker.dispatch_once()
+                finally:
+                    if revocation_thread is not None:
+                        revocation_thread.join(timeout=30)
+                        assert not revocation_thread.is_alive()
+            assert revocation_thread is not None
+            assert revocation_committed.is_set()
+            assert not revocation_thread_errors, revocation_thread_errors
+            late_transitions = queue.list_job_state_transitions(late_job_id)
+            assert late_transitions == ["pending", "running", "failed"]
+            assert not queue._fetchall(
+                "SELECT job_id FROM control_outbox_events WHERE topic=? AND job_id=?",
+                ("control.job.completed", late_job_id),
+            )
+            assert len(late_revocations) == 1
+            assert late_preflight_witness == [
+                {"for_model": True, "result": "passed", "before_revocation": True}
+            ]
+            reopened_trace = late_revocation_witness["reopened"]
+            assert isinstance(reopened_trace, dict)
+            assert reopened_trace["status"] == "revoked"
+            assert any(
+                not attempt["for_model"]
+                and attempt["revocation_visible"]
+                and attempt["result"] == "refused"
+                and attempt["reason"] == "source_grant_revoked"
+                for attempt in late_guard_attempts
+            ), late_guard_attempts
         finally:
             assert worker.stop()
         status = reader.get(f"/api/v1/control/jobs/{job_id}")
@@ -1009,6 +1166,14 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         withheld_output = result_download()
         assert withheld_output.status_code == 403, withheld_output.text[:240]
         assert delivered.content != withheld_output.content
+        assert "X-PolicyOS-Delivery-Id" not in withheld_output.headers
+        (
+            delivery_binding_after_revocation,
+            delivery_events_after_revocation,
+        ) = temporary.read_delivery_history(projection_delivery_id)
+        assert delivery_binding_after_revocation == projection_delivery_binding
+        assert delivery_events_after_revocation == projection_delivery_events
+        assert delivery_events_after_revocation[-1].receipt == signed_delivery_receipt
         late_result = reader.get(f"/api/v1/control/jobs/{late_job_id}")
         assert len(late_revocations) == 1
         assert late_result.status_code == 200, late_result.text
@@ -1093,6 +1258,23 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                     "job_id": late_job_id,
                     "state": late_result.json()["state"],
                     "revocation": late_revocations[0],
+                    "preflight": late_preflight_witness[0],
+                    "guard_attempts": late_guard_attempts,
+                    "authority_trace": late_revocation_witness,
+                },
+                "temporary_projection_delivery": {
+                    "delivery_id": projection_delivery_id,
+                    "phases_before_revocation": [
+                        event.phase for event in projection_delivery_events
+                    ],
+                    "phases_after_revocation": [
+                        event.phase for event in delivery_events_after_revocation
+                    ],
+                    "recipient_receipt_preserved": (
+                        delivery_events_after_revocation[-1].receipt == signed_delivery_receipt
+                    ),
+                    "new_download_status": withheld_output.status_code,
+                    "new_delivery_started": ("X-PolicyOS-Delivery-Id" in withheld_output.headers),
                 },
                 "stale_index_sha256": sha256(previous_index).hexdigest(),
                 "stale_index_ref": target_profile.model_dump(mode="json"),

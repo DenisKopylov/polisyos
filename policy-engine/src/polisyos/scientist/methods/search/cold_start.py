@@ -233,7 +233,16 @@ def persist_burn_in_report(
     *,
     inputs: list[InputRef] | None = None,
 ) -> ArtifactRef:
-    """Persist burn in report helper."""
+    """Persist a burn-in run report as a JSON artifact.
+
+    Args:
+        store: Content-addressed store that receives the report.
+        report: Burn-in report to persist.
+        inputs: Optional source artifacts to record as provenance.
+
+    Returns:
+        Reference to the persisted report artifact.
+    """
     return store.put_json(
         report,
         PutOptions(

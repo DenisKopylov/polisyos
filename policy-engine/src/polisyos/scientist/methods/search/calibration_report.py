@@ -230,7 +230,16 @@ def persist_funnel_calibration_report(
     *,
     inputs: list[InputRef] | None = None,
 ) -> ArtifactRef:
-    """Persist funnel calibration report helper."""
+    """Persist a funnel calibration report as a JSON artifact.
+
+    Args:
+        store: Content-addressed store that receives the report.
+        report: Calibration report to persist.
+        inputs: Optional source artifacts to record as provenance.
+
+    Returns:
+        Reference to the persisted report artifact.
+    """
     return store.put_json(
         report,
         PutOptions(

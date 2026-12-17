@@ -185,7 +185,8 @@ class ValidationReport(Layer2ReadinessModel):
     """Validation report with issue list and derived summary metrics."""
 
     status: ValidationStatus
-    issues: list[ValidationIssue] = Field(default_factory=list, max_length=500)
+    # A source census can require one independently addressable issue per import.
+    issues: list[ValidationIssue] = Field(default_factory=list)
     summary: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -614,10 +615,8 @@ class RuntimeQualityTouchpointInventory(Layer2ReadinessModel):
     """AST-scanned runtime/quality source touchpoint inventory."""
 
     scan_mode: str = SOURCE_TOUCHPOINT_SCAN_MODE
-    registrations: list[SourceTouchpointRegistration] = Field(
-        default_factory=list,
-        max_length=500,
-    )
+    # One record per source import. Truncating a growing tree would omit admission checks.
+    registrations: list[SourceTouchpointRegistration] = Field(default_factory=list)
     summary: dict[str, Any] = Field(default_factory=dict)
 
     def __iter__(self) -> Iterator[SourceTouchpointRegistration]:

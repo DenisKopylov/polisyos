@@ -317,6 +317,34 @@ def test_runtime_touchpoint_requires_registration_and_blocks_admission_without_c
     assert "layer3_g0_touchpoint_admission_without_contract" in _issue_codes(admission_report)
 
 
+def test_runtime_touchpoint_scan_checks_the_entire_source_tree(tmp_path: Path) -> None:
+    g0 = _g0()
+    source = tmp_path / "src/polisyos/runtime/quality/consumer.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "".join(f"from polisyos.foundry.part_{i} import model\n" for i in range(501)),
+        encoding="utf-8",
+    )
+
+    inventory = g0.build_runtime_quality_touchpoint_inventory(tmp_path)
+    assert inventory.summary["runtime_quality_touchpoint_count"] == 501
+    assert [row.line for row in inventory] == list(range(1, 502))
+    assert all(not row.admission_allowed for row in inventory)
+    payload = inventory.model_dump(mode="json")
+    payload["registrations"][-1]["admission_allowed"] = True
+    report = g0.validate_runtime_quality_touchpoint_inventory(payload)
+    assert "layer3_g0_touchpoint_admission_without_contract" in _issue_codes(report)
+    assert report.issues[0].path == "$.registrations[500].existing_source_truth_adapter_path_ref"
+
+    missing = g0.validate_runtime_quality_touchpoint_inventory(
+        {"discovered_touchpoints": payload["registrations"], "registrations": []}
+    )
+    assert missing.status == "fail"
+    assert missing.summary["runtime_quality_touchpoints_without_registration"] == 501
+    assert len(missing.issues) == 501
+    assert missing.issues[-1].path == "$.discovered_touchpoints[500]"
+
+
 def test_runtime_touchpoint_scan_includes_local_imports_in_producer_pipeline() -> None:
     g0 = _g0()
 

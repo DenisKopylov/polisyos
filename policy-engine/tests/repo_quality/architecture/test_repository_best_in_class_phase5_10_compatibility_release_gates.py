@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any, Literal, get_type_hints
 
 import pytest
+from packaging.markers import Marker, default_environment
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 from tools.devx.architecture.conditional_exports import SourceExportProfile
 from tools.devx.workspace._common import UV_SYNC_PROFILES
@@ -39,6 +41,72 @@ def test_release_markdown_parser_is_in_the_runtime_profile() -> None:
         and item.get("specifier") == ">=3.10.2"
         for item in locked_project["metadata"]["requires-dist"]
     )
+
+
+def test_zepid_and_spacy_optional_constraints_match_python_314_lock() -> None:
+    candidate_root = Path(os.environ.get("RELEASE_COMPANION_CANDIDATE_ROOT", REPO_ROOT))
+    pyproject = tomllib.loads((candidate_root / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    python_version = "3.14"
+    assert SpecifierSet(project["requires-python"]).contains(python_version)
+
+    lock = tomllib.loads((candidate_root / "uv.lock").read_text(encoding="utf-8"))
+    locked_project = next(item for item in lock["package"] if item["name"] == "policy-engine")
+    locked_packages = {item["name"]: item for item in lock["package"]}
+    marker_environment = default_environment()
+    marker_environment.update(
+        python_version=python_version,
+        python_full_version=f"{python_version}.0",
+    )
+
+    def assert_extra_requirement_is_locked(
+        extra: str,
+        package_name: str,
+        lock_edges: list[dict[str, Any]] | None = None,
+    ) -> Requirement:
+        requirements = [
+            dep
+            for dep in map(Requirement, project["optional-dependencies"][extra])
+            if dep.name.lower().replace("_", "-") == package_name
+        ]
+        assert len(requirements) == 1, f"{extra} must declare one {package_name} requirement"
+        requirement = requirements[0]
+        environment = {**marker_environment, "extra": extra}
+        assert requirement.marker is None or requirement.marker.evaluate(environment)
+
+        edges = locked_project["optional-dependencies"][extra] if lock_edges is None else lock_edges
+        assert package_name in {edge["name"] for edge in edges}, (
+            f"{extra} requires a direct lock edge for {package_name}"
+        )
+        locked_requirements = [
+            row
+            for row in locked_project["metadata"]["requires-dist"]
+            if row["name"] == package_name
+            and row.get("marker") is not None
+            and Marker(row["marker"]).evaluate(environment)
+        ]
+        assert len(locked_requirements) == 1
+        locked_specifier = SpecifierSet(locked_requirements[0]["specifier"])
+        assert locked_specifier == requirement.specifier
+
+        selected_version = locked_packages[package_name]["version"]
+        assert locked_specifier.contains(selected_version)
+        return requirement
+
+    for extra in ("causal-full", "causal-nuisance"):
+        assert_extra_requirement_is_locked(extra, "zepid")
+        setuptools = assert_extra_requirement_is_locked(extra, "setuptools")
+        assert not setuptools.specifier.contains("81.0.0")
+
+    nuisance_edges = locked_project["optional-dependencies"]["causal-nuisance"]
+    without_setuptools = [edge for edge in nuisance_edges if edge["name"] != "setuptools"]
+    with pytest.raises(
+        AssertionError, match="causal-nuisance requires a direct lock edge for setuptools"
+    ):
+        assert_extra_requirement_is_locked("causal-nuisance", "setuptools", without_setuptools)
+
+    spacy = assert_extra_requirement_is_locked("security", "spacy")
+    assert not spacy.specifier.contains("3.8.11")
 
 
 def _release_companion_fixture(tmp_path: Path) -> Path:

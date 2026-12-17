@@ -62,6 +62,15 @@ def test_inventory_reports_all_last_mile_findings_with_gate_fields() -> None:
         }
 
 
+def test_source_topology_primitives_keep_the_last_mile_import_surface() -> None:
+    last_mile = _module()
+    topology = importlib.import_module("tools.quality.validation.repository_source_topology")
+
+    assert last_mile._RepositoryCensus is topology._RepositoryCensus
+    assert last_mile._ACTIVE_CENSUS is topology._ACTIVE_CENSUS
+    assert last_mile._tracked_paths is topology._tracked_paths
+
+
 def test_inventory_captures_phase_0_1_last_mile_regressions() -> None:
     by_id = {finding["finding_id"]: finding for finding in _inventory()["findings"]}
 

@@ -4,6 +4,9 @@ import hashlib
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from tools.quality.validation import repository_pytest_attempt_inventory as attempt_inventory
 from tools.quality.validation import repository_verification_inventory as inventory
 
 
@@ -549,3 +552,19 @@ def test_pytest_inventory_marks_dynamic_path_outside_committed_selector(
         "selected_path_not_in_committed_tree"
         in by_path["tests/test_working_only.py"]["integrity_issues"]
     )
+
+
+def test_full_tree_attempt_inventory_requires_committed_candidate_evidence(
+    tmp_path: Path,
+) -> None:
+    collection = _collection(root=tmp_path, candidate_paths=[], collected=[])
+
+    with pytest.raises(ValueError, match="requires committed candidate paths"):
+        attempt_inventory.build_pytest_attempt_inventory_rows(
+            root=tmp_path,
+            attempt=_attempt(),
+            collection=collection,
+            phases=None,
+            test_file_pattern=inventory.TEST_FILE_RE,
+            full_tree=True,
+        )

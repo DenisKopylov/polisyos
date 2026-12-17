@@ -23,7 +23,16 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+from polisyos.core.artifacts import (
+    ArtifactGovernanceInfo,
+    ArtifactRef,
+    ArtifactTenantContextInfo,
+    ArtifactWriteOptions,
+    FileSystemCAS,
+    ProducerInfo,
+    SchemaInfo,
+)
+from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.security import (
     AccessScope,
     CellRegistry,
@@ -38,6 +47,7 @@ from polisyos.fabric.connectors.federation.holder_execution import (
     HolderComputeLease,
     HolderComputeMeasure,
     HolderComputeQuery,
+    HolderComputeReceipt,
     HolderComputeReceiver,
     HolderComputeService,
     HolderComputeUnknownError,
@@ -383,6 +393,64 @@ def test_native_holder_worker_and_verified_recipient(
         name: SignedHolderComputeReceipt.model_validate_json(json.dumps(received[name]))
         for name in admitted
     }
+    for signed in receipts.values():
+        assert signed.receipt.schema_version == "2.0"
+        assert signed.receipt.disclosure_query_sha256
+        assert signed.receipt.disclosure_policy in {
+            "protected_unit_membership.v1",
+            "single_snapshot_disjoint_inclusive_windows+protected_unit_membership.v1",
+        }
+        assert signed.receipt.disclosure_decision == (
+            "suppressed" if signed.receipt.result.state == "suppressed" else "admitted"
+        )
+    origin_receipt = receipts["origin"].receipt
+    legacy_payload = {
+        name: value
+        for name, value in origin_receipt.model_dump(mode="json").items()
+        if name
+        not in {
+            "disclosure_query_sha256",
+            "disclosure_policy",
+            "disclosure_decision",
+        }
+    }
+    legacy_payload["schema_version"] = "1.0"
+    legacy_receipt = HolderComputeReceipt.model_validate_json(json.dumps(legacy_payload))
+    assert set(legacy_receipt.model_dump(mode="json")) == {
+        "schema_version",
+        "query",
+        "originating_lease",
+        "holder",
+        "recipient",
+        "grant_event_sha256",
+        "observed_at",
+        "minimum_units",
+        "result",
+    }
+    legacy_signed = SignedHolderComputeReceipt(
+        receipt=legacy_receipt,
+        signature=holder_key.sign(legacy_receipt.signature_payload()).hex(),
+    )
+    # A previously enrolled receipt remains valid history, but cannot supply a new result.
+    legacy_ref = cas.put_json(
+        legacy_signed,
+        ArtifactWriteOptions(
+            kind="fabric.holder_compute_receipt",
+            media_type="application/json",
+            schema=SchemaInfo(name="fabric.SignedHolderComputeReceipt", version="1.0"),
+            producer=ProducerInfo(component="fabric.holder_compute", version="1"),
+            governance=ArtifactGovernanceInfo(classification="internal"),
+            tenant_context=ArtifactTenantContextInfo(tenant_id=_TENANT, cell_id=_SCOPE.cell_id),
+        ),
+        return_selected_profile=True,
+    )
+    consumer.rights.bind_artifacts(_SCOPE, requests["origin"], (legacy_ref,))
+    assert (
+        consumer.read(
+            _SCOPE, queries["origin"], legacy_ref, store=cas, require_disclosure_decision=False
+        )
+        == origin_receipt.result
+    )
     http, headers = _runtime_receiver(
         runtime_api_env, monkeypatch, root, consumer, requests["origin"]
     )
@@ -416,6 +484,20 @@ def test_native_holder_worker_and_verified_recipient(
             )
             assert received_ref.status_code == 200, received_ref.text
             refs[name] = ArtifactRef.model_validate(received_ref.json())
+            if name == "origin":
+                legacy_response = client.post(
+                    _RECEIVE,
+                    headers=headers(_RECIPIENT.subject, "legacy-v1"),
+                    json={
+                        "query": queries[name].model_dump(mode="json"),
+                        "receipt": legacy_signed.model_dump(mode="json"),
+                    },
+                )
+                assert legacy_response.status_code == 403, legacy_response.text
+                assert "observed_total" not in legacy_response.text
+                assert (
+                    "total" not in legacy_response.json() and "result" not in legacy_response.json()
+                )
             result = client.post(
                 _COMPARE,
                 headers=headers(_RECIPIENT.subject, f"calculate-{name}"),
@@ -424,6 +506,13 @@ def test_native_holder_worker_and_verified_recipient(
             assert result.status_code == 200, result.text
             observations[name] = result.json()
             assert _CANARY not in result.content
+        legacy_read = client.post(
+            _COMPARE,
+            headers=headers(_RECIPIENT.subject, "legacy-v1-comparison"),
+            json={**compare_body("origin"), "receipt_ref": legacy_ref.model_dump(mode="json")},
+        )
+        assert legacy_read.status_code == 403, legacy_read.text
+        assert "observed_total" not in legacy_read.text and "difference" not in legacy_read.text
         origin_body = compare_body("origin")
         origin_query = origin_body["query"]
         origin_use = origin_query["use"]
@@ -533,6 +622,39 @@ def test_native_holder_worker_and_verified_recipient(
     )
     with pytest.raises(SourceAccessRefusal, match="holder_compute_receipt_signature_invalid"):
         consumer.admit(_SCOPE, queries["origin"], tampered, store=cas)
+    current_head = consumer.rights.current_head(requests["origin"].grant_id)
+    assert consumer._verify(legacy_signed, queries["origin"], current_head) == origin_receipt.result
+    with pytest.raises(SourceAccessRefusal, match="holder_compute_disclosure_decision_missing"):
+        consumer.admit(_SCOPE, queries["origin"], legacy_signed, store=cas)
+
+    from polisyos.runtime.http.services.source_retirement import (
+        SourceDeliveryRefusedError,
+        SourceRetirementService,
+    )
+
+    retirement = SourceRetirementService(
+        cas=cas,
+        rights=consumer.rights,
+        served_scopes=frozenset({(_TENANT, _RECIPIENT.cell_id)}),
+        use_purpose=requests["origin"].purpose,
+        use_audience=requests["origin"].audience,
+        holder_receiver=consumer,
+    )
+    consumer.require_selected_release(_SCOPE, refs["origin"], store=cas)
+    with retirement.hold_current_delivery(refs["origin"], scope=_SCOPE) as fence:
+        fence.require_current_time()
+    without_receiver = replace(retirement, holder_receiver=None)
+    with (
+        pytest.raises(SourceDeliveryRefusedError),
+        without_receiver.hold_current_delivery(refs["origin"], scope=_SCOPE),
+    ):
+        pytest.fail("selected holder receipt released without its verifier")
+    with (
+        pytest.raises(SourceDeliveryRefusedError, match="holder_disclosure_decision_invalid"),
+        retirement.hold_current_delivery(legacy_ref, scope=_SCOPE),
+    ):
+        pytest.fail("historical receipt released without a disclosure decision")
+
     revoke = SourceUseRevocation(
         grant_id=requests["origin"].grant_id,
         grant_event_sha256=grants["origin"],
@@ -877,6 +999,15 @@ def test_jurisdiction_comparison_uses_two_independent_holders_and_current_lineag
 
     consumers = {peer: receiver(peer) for peer in holders}
     wires = {"left": left_run["results"], "right": right_run["results"]}
+    for peer in holders:
+        selected_receipt = wires[peer][peer]["receipt"]
+        assert selected_receipt["schema_version"] == "2.0"
+        assert selected_receipt["disclosure_decision"] == "admitted"
+        assert selected_receipt["disclosure_query_sha256"].startswith("sha256:")
+    assert (
+        wires["left"]["left"]["receipt"]["query"]["use"]["source_sha256"]
+        != wires["right"]["right"]["receipt"]["query"]["use"]["source_sha256"]
+    )
     selections = {}
     for peer, consumer in consumers.items():
         wire = wires[peer]
@@ -1144,6 +1275,7 @@ def _runtime_receiver(
             served_scopes=frozenset({(_TENANT, cell.cell_id)}),
             use_purpose=profile_use.purpose,
             use_audience=profile_use.audience,
+            holder_receiver=consumer,
         ),
         repo_root=config.repo_root,
         catalog_source_selection=config.catalog_source_selection,
@@ -1173,3 +1305,227 @@ if __name__ == "__main__":
     if sys.argv[1] == "--read-jurisdictions":
         raise SystemExit(_read_jurisdiction_release(Path(sys.argv[2])))
     raise SystemExit(_execute_holder(Path(sys.argv[1]), bytes.fromhex(sys.argv[2])))
+
+
+def _synthetic_membership_fixture(root: Path, groups: dict[str, tuple[str, ...]]) -> dict[str, Any]:
+    """Create holder-local synthetic slices on disjoint dates with linked unit IDs."""
+    approved = root / "approved"
+    approved.mkdir(parents=True)
+    lines = ["period,measure,protected_unit,restricted"]
+    months: dict[str, int] = {}
+    unit_names: set[str] = set()
+    for offset, (name, members) in enumerate(groups.items(), start=1):
+        months[name] = offset
+        for day, unit in enumerate(members, start=1):
+            unit_names.add(unit)
+            value = 90_000 + offset * 100 + day
+            lines.append(f"2024-{offset:02d}-{day:02d},{value},{unit},hidden-private-value")
+    payload = ("\n".join(lines) + "\n").encode()
+    source_path = approved / "approved.csv"
+    source_path.write_bytes(payload)
+    authority_key = Ed25519PrivateKey.generate()
+    holder_key = Ed25519PrivateKey.generate()
+    holder_public = holder_key.public_key().public_bytes_raw()
+    rights = SourceRightsJournal(
+        root / "rights.sqlite3",
+        holder_keys={_HOLDER: authority_key.public_key().public_bytes_raw()},
+    )
+    source = PrivateSourceService(
+        rights,
+        [
+            PrivateSourceLocation(
+                approved_folder=approved,
+                relative_file=Path("approved.csv"),
+                holder=_HOLDER,
+                source_id="closed-source",
+                storage_profile="holder-folder",
+                date_column="period",
+                value_column="measure",
+                protected_unit_column="protected_unit",
+            )
+        ],
+    )
+    digest = "sha256:" + sha256(payload).hexdigest()
+    queries: dict[str, HolderComputeQuery] = {}
+    for name, members in groups.items():
+        month = months[name]
+        use = SourceUseRequest(
+            grant_id=f"synthetic-grant-{name}",
+            source_id="closed-source",
+            source_sha256=digest,
+            purpose="bounded-analysis",
+            audience="team-a",
+            window=SourceDateWindow(
+                start=date(2024, month, 1), end=date(2024, month, len(members))
+            ),
+        )
+        rights.issue(_signed_grant(authority_key, use, holder=_HOLDER))
+        queries[name] = HolderComputeQuery(
+            use=use, execution_profile=_PROFILE, idempotency_key=f"synthetic-{name}"
+        )
+
+    state_path = root / "queries.sqlite3"
+
+    def open_service() -> HolderComputeService:
+        return HolderComputeService(
+            sources=source,
+            state_path=state_path,
+            signing_key=holder_key,
+            holder=_HOLDER,
+            execution_profile=_PROFILE,
+            minimum_units=3,
+            verify_lease=lambda _: True,
+        )
+
+    def execute(service: HolderComputeService, name: str) -> SignedHolderComputeReceipt:
+        lease = HolderComputeLease(
+            job_id=f"synthetic-job-{name}",
+            attempt=1,
+            lease_id="synthetic-worker",
+            expires_at=datetime.now(UTC) + timedelta(minutes=1),
+        )
+        return asyncio.run(service.execute(_SCOPE, queries[name], lease))
+
+    return {
+        "execute": execute,
+        "groups": groups,
+        "open_service": open_service,
+        "queries": queries,
+        "source_path": source_path,
+        "state_path": state_path,
+        "unit_names": unit_names,
+    }
+
+
+def test_holder_disclosure_membership_refuses_single_person_group_intersection(
+    tmp_path: Path,
+) -> None:
+    """Link disjoint-date totals by protected unit across grants and process restarts."""
+    groups = {
+        "january": ("person-raw-a", "person-raw-b", "person-raw-c"),
+        "february": ("person-raw-c", "person-raw-d", "person-raw-e"),
+        "independent": ("person-raw-x", "person-raw-y", "person-raw-z"),
+        "repeat": ("person-raw-a", "person-raw-b", "person-raw-c"),
+    }
+    fixture = _synthetic_membership_fixture(tmp_path, groups)
+    service = fixture["open_service"]()
+    january = fixture["execute"](service, "january")
+    repeated = fixture["execute"](service, "january")
+    assert repeated == january
+    assert january.receipt.result.state == "complete"
+    assert january.receipt.query.use.window.end < fixture["queries"]["february"].use.window.start
+
+    with pytest.raises(SourceAccessRefusal, match="holder_compute_single_participant_disclosure"):
+        fixture["execute"](service, "february")
+    independent = fixture["execute"](service, "independent")
+    assert independent.receipt.result.row_count == 3
+    repeat_group = fixture["execute"](service, "repeat")
+    assert repeat_group.receipt.result.row_count == 3
+
+    restarted = fixture["open_service"]()
+    with pytest.raises(SourceAccessRefusal, match="holder_compute_single_participant_disclosure"):
+        fixture["execute"](restarted, "february")
+
+    with closing(sqlite3.connect(fixture["state_path"])) as db:
+        audit = db.execute(
+            "SELECT request_key, query_sha256, decision, reason "
+            "FROM holder_disclosure_audit ORDER BY request_key"
+        ).fetchall()
+        member_digests = [
+            row[0]
+            for row in db.execute("SELECT unit_digest FROM holder_disclosed_units").fetchall()
+        ]
+        audit_columns = {row[1] for row in db.execute("PRAGMA table_info(holder_disclosure_audit)")}
+    expected = {
+        query.idempotency_key: "sha256:"
+        + sha256(to_canonical_bytes(query.model_dump(mode="json"))).hexdigest()
+        for query in fixture["queries"].values()
+        if query.idempotency_key != "synthetic-february"
+    }
+    assert {row[0]: row[1] for row in audit} == expected | {
+        "synthetic-february": "sha256:"
+        + sha256(
+            to_canonical_bytes(fixture["queries"]["february"].model_dump(mode="json"))
+        ).hexdigest()
+    }
+    decisions = {row[0]: (row[2], row[3]) for row in audit}
+    assert decisions == {
+        "synthetic-february": ("refused", "holder_compute_single_participant_disclosure"),
+        "synthetic-independent": ("admitted", ""),
+        "synthetic-january": ("admitted", ""),
+        "synthetic-repeat": ("admitted", ""),
+    }
+    assert audit_columns == {
+        "grant_id",
+        "request_key",
+        "query_sha256",
+        "decision",
+        "reason",
+        "unit_set_sha256",
+    }
+    assert member_digests and all(len(value) == 64 for value in member_digests)
+    database_bytes = fixture["state_path"].read_bytes()
+    for name in fixture["unit_names"]:
+        assert name.encode() not in database_bytes
+    assert b"hidden-private-value" not in database_bytes
+
+
+def test_holder_disclosure_membership_refuses_singleton_created_by_three_queries(
+    tmp_path: Path,
+) -> None:
+    """Use the full prior membership partition to block a triple-query singleton."""
+    groups = {
+        "first": ("unit-a", "unit-b", "unit-c", "unit-d", "unit-e", "unit-f"),
+        "second": ("unit-a", "unit-b", "unit-c", "unit-d", "unit-g", "unit-h"),
+        "third": ("unit-a", "unit-e", "unit-g", "unit-j", "unit-k", "unit-l"),
+    }
+    fixture = _synthetic_membership_fixture(tmp_path, groups)
+    service = fixture["open_service"]()
+    first = fixture["execute"](service, "first")
+    second = fixture["execute"](service, "second")
+    third_query = fixture["queries"]["third"]
+    assert first.receipt.query.use.window.end < second.receipt.query.use.window.start
+    assert second.receipt.query.use.window.end < third_query.use.window.start
+    assert len(set(groups["first"]) & set(groups["third"])) == 2
+    assert len(set(groups["second"]) & set(groups["third"])) == 2
+    with pytest.raises(SourceAccessRefusal, match="holder_compute_single_participant_disclosure"):
+        fixture["execute"](service, "third")
+    with closing(sqlite3.connect(fixture["state_path"])) as db:
+        rows = db.execute(
+            "SELECT request_key, query_sha256, decision, reason "
+            "FROM holder_disclosure_audit ORDER BY request_key"
+        ).fetchall()
+    assert [row[2:] for row in rows] == [
+        ("admitted", ""),
+        ("admitted", ""),
+        ("refused", "holder_compute_single_participant_disclosure"),
+    ]
+    assert all(row[1].startswith("sha256:") for row in rows)
+
+
+def test_holder_reconciles_the_full_prior_selection_before_another_release(tmp_path: Path) -> None:
+    """A replacement at fixed cardinality must not silently change the audience history."""
+    fixture = _synthetic_membership_fixture(
+        tmp_path,
+        {
+            "first": ("person-raw-a", "person-raw-b", "person-raw-c"),
+            "next": ("person-raw-d", "person-raw-e", "person-raw-f"),
+        },
+    )
+    first = fixture["execute"](fixture["open_service"](), "first")
+    assert first.receipt.result.row_count == 3
+    with closing(sqlite3.connect(fixture["state_path"])) as db, db:
+        updates = db.execute(
+            "UPDATE holder_disclosed_units SET unit_digest=? WHERE rowid="
+            "(SELECT MIN(rowid) FROM holder_disclosed_units)",
+            ("f" * 64,),
+        )
+        assert updates.rowcount == 1
+        assert db.execute("SELECT COUNT(*) FROM holder_disclosed_units").fetchone() == (3,)
+    with pytest.raises(SourceAccessRefusal, match="holder_compute_disclosure_history_unknown"):
+        fixture["execute"](fixture["open_service"](), "next")
+    with closing(sqlite3.connect(fixture["state_path"])) as db:
+        delivered = db.execute(
+            "SELECT request_key FROM holder_queries WHERE receipt IS NOT NULL"
+        ).fetchall()
+    assert delivered == [("synthetic-first",)]

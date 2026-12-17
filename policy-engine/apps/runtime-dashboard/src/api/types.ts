@@ -14785,6 +14785,17 @@ export interface components {
      * @description Record original query, exact assignment, signer, and output together.
      */
     HolderComputeReceipt: {
+      /** Disclosure Decision */
+      disclosure_decision?: ("admitted" | "suppressed") | null;
+      /** Disclosure Policy */
+      disclosure_policy?:
+        | (
+            | "protected_unit_membership.v1"
+            | "single_snapshot_disjoint_inclusive_windows+protected_unit_membership.v1"
+          )
+        | null;
+      /** Disclosure Query Sha256 */
+      disclosure_query_sha256?: string | null;
       /** Grant Event Sha256 */
       grant_event_sha256: string;
       holder: _RuntimeApiRequestView_53_6f_75_72_63_65_48_6f_6c_64_65_72;
@@ -14802,9 +14813,9 @@ export interface components {
       /**
        * Schema Version
        * @default 1.0
-       * @constant
+       * @enum {string}
        */
-      schema_version?: "1.0";
+      schema_version?: "1.0" | "2.0";
     };
     /**
      * HolderComputeReceiptRef
@@ -38500,6 +38511,12 @@ export interface operations {
       /** @description Successful Response */
       200: {
         headers: {
+          /** @description Private runtime response is not stored. */
+          "Cache-Control"?: "no-store";
+          /** @description Exact routed cell ID for a verified reader; omitted without a verified owner. */
+          "X-PolicyOS-Reader-Cell"?: string;
+          /** @description Current /auth/me authority revision for a verified reader; omitted without a verified owner. */
+          "X-PolicyOS-Reader-Revision"?: string;
           [name: string]: unknown;
         };
         content: {

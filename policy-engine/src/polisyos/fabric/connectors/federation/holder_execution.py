@@ -54,6 +54,10 @@ _HOLDER_PRODUCER = "fabric.holder_compute"
 _HOLDER_KIND = "fabric.holder_compute_receipt"
 _COMPARISON_KIND = "fabric.holder_jurisdiction_comparison"
 _OVERLAP_REFUSAL = "holder_compute_overlap_with_prior_release"
+_SINGLE_UNIT_DISCLOSURE_REFUSAL = "holder_compute_single_participant_disclosure"
+_MEMBERSHIP_RULE = "holder_protected_unit_membership.v1"
+_MEMBERSHIP_POLICY = "protected_unit_membership.v1"
+_SINGLE_SNAPSHOT_POLICY = "single_snapshot_disjoint_inclusive_windows+protected_unit_membership.v1"
 _COMPARISON_EFFECTS: tuple[SourceEffect, ...] = ("compute", "derive", "release")
 
 
@@ -77,6 +81,16 @@ class HolderComputeQuery(_HolderContract):
     execution_profile: _Identifier
     idempotency_key: _Identifier
     executable_version: _ExecutionVersion = _EXECUTE
+
+
+def _query_sha256(query: HolderComputeQuery) -> str:
+    """Hash the exact canonical holder query for disclosure audit and signed replay."""
+    return f"sha256:{sha256(to_canonical_bytes(query.model_dump(mode='json'))).hexdigest()}"
+
+
+def _unit_set_sha256(query_digest: str, units: set[str]) -> str:
+    """Bind one release to its exact holder-local protected unit set."""
+    return sha256(to_canonical_bytes([query_digest, *sorted(units)])).hexdigest()
 
 
 class HolderMetricDefinition(_HolderContract):
@@ -125,7 +139,7 @@ class HolderAggregate(_HolderContract):
 class HolderComputeReceipt(_HolderContract):
     """Record original query, exact assignment, signer, and output together."""
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0"] = "1.0"
     query: HolderComputeQuery
     originating_lease: HolderComputeLease
     holder: SourceHolder
@@ -134,6 +148,39 @@ class HolderComputeReceipt(_HolderContract):
     observed_at: AwareDatetime
     minimum_units: Annotated[int, Field(ge=3)]
     result: HolderAggregate
+    disclosure_query_sha256: _Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    disclosure_policy: (
+        Literal[
+            "protected_unit_membership.v1",
+            "single_snapshot_disjoint_inclusive_windows+protected_unit_membership.v1",
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    disclosure_decision: Literal["admitted", "suppressed"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _validate_disclosure_decision(self) -> HolderComputeReceipt:
+        fields = (
+            self.disclosure_query_sha256,
+            self.disclosure_policy,
+            self.disclosure_decision,
+        )
+        if self.schema_version == "1.0":
+            if any(value is not None for value in fields):
+                raise ValueError("holder_compute_legacy_disclosure_fields_forbidden")
+            return self
+        if any(value is None for value in fields):
+            raise ValueError("holder_compute_disclosure_decision_incomplete")
+        if self.disclosure_query_sha256 != _query_sha256(self.query):
+            raise ValueError("holder_compute_disclosure_query_digest_mismatch")
+        expected = "admitted" if self.result.state == "complete" else "suppressed"
+        if self.disclosure_decision != expected:
+            raise ValueError("holder_compute_disclosure_result_mismatch")
+        return self
 
     def signature_payload(self) -> bytes:
         """Return canonical receipt bytes within the holder execution signing domain."""
@@ -173,6 +220,11 @@ class HolderComputeService:
         self._sources = sources
         self._path = state_path
         self._key = signing_key
+        self._unit_digest_key = sha256(
+            b"polisyos.fabric.holder-compute.protected-unit-key.v1"
+            + bytes((0,))
+            + signing_key.private_bytes_raw()
+        ).digest()
         self._holder = holder
         self._profile = execution_profile
         self._minimum = minimum_units
@@ -201,35 +253,92 @@ class HolderComputeService:
         )
         prior = db.execute("SELECT basis FROM holder_disclosure_basis").fetchone()
         measure = self._single_snapshot_release
-        if measure is None and prior is None:
-            return
-        if measure is None:
+        if measure is None and prior is not None:
             raise ValueError("holder_compute_disclosure_basis_required")
-        if measure.definition is not None and self._profile != measure.jurisdiction_profile_id():
-            raise ValueError("holder_comparison_measure_profile_mismatch")
-        basis = to_canonical_bytes(
+        if measure is not None:
+            if (
+                measure.definition is not None
+                and self._profile != measure.jurisdiction_profile_id()
+            ):
+                raise ValueError("holder_comparison_measure_profile_mismatch")
+            basis = to_canonical_bytes(
+                {
+                    "measure": measure.model_dump(mode="json"),
+                    "holder": self._holder.model_dump(mode="json"),
+                    "signer": self._key.public_key().public_bytes_raw().hex(),
+                    "minimum_units": self._minimum,
+                    "execution_profile": self._profile,
+                    "rule": "single_snapshot_disjoint_inclusive_windows.v1",
+                }
+            )
+            if prior is None:
+                if db.execute("SELECT 1 FROM holder_queries LIMIT 1").fetchone() is not None:
+                    raise ValueError("holder_compute_disclosure_history_unknown")
+                db.execute("INSERT INTO holder_disclosure_basis VALUES (1, ?)", (basis,))
+            elif prior != (basis,):
+                raise ValueError("holder_compute_disclosure_basis_mismatch")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS holder_disclosed_windows ("
+                "first_day TEXT NOT NULL, last_day TEXT NOT NULL, "
+                "PRIMARY KEY(first_day, last_day))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS holder_disclosure_refusals ("
+                "grant_id TEXT NOT NULL, request_key TEXT NOT NULL, "
+                "PRIMARY KEY(grant_id, request_key))"
+            )
+
+        ledger_tables = {
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name IN ('holder_disclosed_units', 'holder_disclosure_audit')"
+            ).fetchall()
+        }
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS holder_membership_basis ("
+            "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), basis BLOB NOT NULL)"
+        )
+        membership_basis = to_canonical_bytes(
             {
-                "measure": measure.model_dump(mode="json"),
                 "holder": self._holder.model_dump(mode="json"),
                 "signer": self._key.public_key().public_bytes_raw().hex(),
                 "minimum_units": self._minimum,
                 "execution_profile": self._profile,
-                "rule": "single_snapshot_disjoint_inclusive_windows.v1",
+                "protected_unit_columns": self._sources._protected_unit_column_basis(),
+                "rule": _MEMBERSHIP_RULE,
+                "key_derivation": "sha256-ed25519-private-key-domain-separated.v1",
+                "unit_digest": "hmac-sha256.v1",
             }
         )
-        if prior is None:
+        prior_membership_basis = db.execute(
+            "SELECT basis FROM holder_membership_basis WHERE singleton = 1"
+        ).fetchone()
+        if prior_membership_basis is None:
             if db.execute("SELECT 1 FROM holder_queries LIMIT 1").fetchone() is not None:
                 raise ValueError("holder_compute_disclosure_history_unknown")
-            db.execute("INSERT INTO holder_disclosure_basis VALUES (1, ?)", (basis,))
-        elif prior != (basis,):
-            raise ValueError("holder_compute_disclosure_basis_mismatch")
+            if (
+                measure is not None
+                and db.execute("SELECT 1 FROM holder_disclosed_windows LIMIT 1").fetchone()
+                is not None
+            ):
+                raise ValueError("holder_compute_disclosure_history_unknown")
+            db.execute("INSERT INTO holder_membership_basis VALUES (1, ?)", (membership_basis,))
+        elif prior_membership_basis != (membership_basis,):
+            raise ValueError("holder_compute_membership_basis_mismatch")
+        elif ledger_tables != {"holder_disclosed_units", "holder_disclosure_audit"}:
+            raise ValueError("holder_compute_disclosure_history_unknown")
+
         db.execute(
-            "CREATE TABLE IF NOT EXISTS holder_disclosed_windows ("
-            "first_day TEXT NOT NULL, last_day TEXT NOT NULL, PRIMARY KEY(first_day, last_day))"
+            "CREATE TABLE IF NOT EXISTS holder_disclosed_units ("
+            "grant_id TEXT NOT NULL, request_key TEXT NOT NULL, unit_digest TEXT NOT NULL, "
+            "PRIMARY KEY(grant_id, request_key, unit_digest))"
         )
         db.execute(
-            "CREATE TABLE IF NOT EXISTS holder_disclosure_refusals ("
-            "grant_id TEXT NOT NULL, request_key TEXT NOT NULL, PRIMARY KEY(grant_id, request_key))"
+            "CREATE TABLE IF NOT EXISTS holder_disclosure_audit ("
+            "grant_id TEXT NOT NULL, request_key TEXT NOT NULL, query_sha256 TEXT NOT NULL, "
+            "decision TEXT NOT NULL CHECK(decision IN ('admitted', 'suppressed', 'refused')), "
+            "reason TEXT NOT NULL, unit_set_sha256 TEXT, PRIMARY KEY(grant_id, request_key))"
         )
 
     def _require_profile(self, query: HolderComputeQuery, head: SourceRightsHead) -> None:
@@ -262,6 +371,13 @@ class HolderComputeService:
             if prior[0] != intent:
                 raise SourceAccessRefusal("holder_compute_idempotency_conflict")
             if prior[1] is None:
+                decision = db.execute(
+                    "SELECT decision, reason FROM holder_disclosure_audit "
+                    "WHERE grant_id = ? AND request_key = ?",
+                    key,
+                ).fetchone()
+                if decision is not None and decision[0] == "refused":
+                    raise SourceAccessRefusal(decision[1])
                 if (
                     self._single_snapshot_release is not None
                     and db.execute(
@@ -285,6 +401,8 @@ class HolderComputeService:
                 or signed.receipt.originating_lease.job_id != lease.job_id
             ):
                 raise SourceAccessRefusal("holder_compute_receipt_binding_mismatch")
+            if signed.receipt.schema_version != "2.0":
+                raise SourceAccessRefusal("holder_compute_disclosure_decision_missing")
             return signed
 
     def receipt_for(
@@ -301,22 +419,116 @@ class HolderComputeService:
                 raise HolderComputeUnknownError("holder_compute_effect_not_observed")
             return receipt
 
-    def _reserve_disclosure(self, db: sqlite3.Connection, query: HolderComputeQuery) -> bool:
+    def _reserve_disclosure(
+        self,
+        db: sqlite3.Connection,
+        query: HolderComputeQuery,
+        protected_unit_digests: tuple[str, ...],
+        result: HolderAggregate,
+    ) -> str | None:
+        """Atomically admit one aggregate against prior holder-local unit membership."""
+        key = (query.use.grant_id, query.idempotency_key)
+        query_sha256 = _query_sha256(query)
+
+        def record(decision: str, reason: str, units: set[str] | None = None) -> None:
+            db.execute(
+                "INSERT INTO holder_disclosure_audit "
+                "(grant_id, request_key, query_sha256, decision, reason, unit_set_sha256) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    *key,
+                    query_sha256,
+                    decision,
+                    reason,
+                    _unit_set_sha256(query_sha256, units) if units is not None else None,
+                ),
+            )
+
+        if result.state == "suppressed":
+            record("suppressed", result.reason or "insufficient_protected_units")
+            return None
+
+        current_units = set(protected_unit_digests)
+        if len(current_units) != result.row_count or not current_units:
+            reason = "holder_compute_disclosure_membership_not_established"
+            record("refused", reason)
+            return reason
+
         window = query.use.window
         first, last = window.start.isoformat(), window.end.isoformat()
-        overlap = db.execute(
-            "SELECT 1 FROM holder_disclosed_windows WHERE first_day <= ? AND last_day >= ? "
-            "AND (first_day <> ? OR last_day <> ?) LIMIT 1",
-            (last, first, first, last),
-        ).fetchone()
-        if overlap is not None:
+        if self._single_snapshot_release is not None:
+            overlap = db.execute(
+                "SELECT 1 FROM holder_disclosed_windows WHERE first_day <= ? AND last_day >= ? "
+                "AND (first_day <> ? OR last_day <> ?) LIMIT 1",
+                (last, first, first, last),
+            ).fetchone()
+            if overlap is not None:
+                db.execute(
+                    "INSERT INTO holder_disclosure_refusals VALUES (?, ?)",
+                    key,
+                )
+                record("refused", _OVERLAP_REFUSAL)
+                return _OVERLAP_REFUSAL
+
+        prior_selections: dict[tuple[str, str], set[str]] = {}
+        for grant_id, request_key, unit_digest in db.execute(
+            "SELECT grant_id, request_key, unit_digest FROM holder_disclosed_units"
+        ).fetchall():
+            prior_selections.setdefault((grant_id, request_key), set()).add(unit_digest)
+        # Compare complete selection sets, including a fully missing prior group.
+        # Changing one participant while preserving a row count changes this partition.
+        membership: dict[str, set[tuple[str, str]]] = {}
+        for grant_id, request_key, receipt, digest, decision, expected in db.execute(
+            "SELECT q.grant_id,q.request_key,q.receipt,a.query_sha256,a.decision,a.unit_set_sha256 "
+            "FROM holder_queries q LEFT JOIN holder_disclosure_audit a "
+            "USING(grant_id, request_key) "
+            "WHERE q.receipt IS NOT NULL"
+        ):
+            signed = SignedHolderComputeReceipt.model_validate_json(receipt)
+            selected_key = (grant_id, request_key)
+            members = prior_selections.pop(selected_key, set())
+            if (
+                digest != signed.receipt.disclosure_query_sha256
+                or decision != signed.receipt.disclosure_decision
+                or len(members) != (signed.receipt.result.row_count or 0)
+                or expected != (_unit_set_sha256(digest, members) if members else None)
+            ):
+                reason = "holder_compute_disclosure_history_unknown"
+                record("refused", reason)
+                return reason
+            for unit_digest in members:
+                membership.setdefault(unit_digest, set()).add(selected_key)
+        if prior_selections:
+            reason = "holder_compute_disclosure_history_unknown"
+            record("refused", reason)
+            return reason
+        prior_classes: dict[frozenset[tuple[str, str]], set[str]] = {}
+        for unit_digest, pattern in membership.items():
+            prior_classes.setdefault(frozenset(pattern), set()).add(unit_digest)
+        new_units = current_units - membership.keys()
+        if len(new_units) == 1:
+            reason = _SINGLE_UNIT_DISCLOSURE_REFUSAL
+            record("refused", reason)
+            return reason
+        for class_units in prior_classes.values():
+            selected = class_units & current_units
+            unselected = class_units - current_units
+            if selected and unselected and (len(selected) == 1 or len(unselected) == 1):
+                reason = _SINGLE_UNIT_DISCLOSURE_REFUSAL
+                record("refused", reason)
+                return reason
+
+        if self._single_snapshot_release is not None:
             db.execute(
-                "INSERT INTO holder_disclosure_refusals VALUES (?, ?)",
-                (query.use.grant_id, query.idempotency_key),
+                "INSERT OR IGNORE INTO holder_disclosed_windows VALUES (?, ?)", (first, last)
             )
-            return False
-        db.execute("INSERT OR IGNORE INTO holder_disclosed_windows VALUES (?, ?)", (first, last))
-        return True
+        db.executemany(
+            "INSERT INTO holder_disclosed_units (grant_id, request_key, unit_digest) "
+            "VALUES (?, ?, ?)",
+            ((*key, unit_digest) for unit_digest in sorted(current_units)),
+        )
+        record("admitted", "", current_units)
+        return None
 
     async def execute(
         self, scope: AccessScope, query: HolderComputeQuery, lease: HolderComputeLease
@@ -330,9 +542,14 @@ class HolderComputeService:
             replay = self._select_intent(query, lease, reserve=True)
             if replay is not None:
                 return replay
-        basis, rows = await self._sources._read_slice(
-            scope, query.use, ("read", "compute", "derive"), require_distinct_units=True
+        selected = await self._sources._read_slice(
+            scope,
+            query.use,
+            ("read", "compute", "derive"),
+            require_distinct_units=True,
+            unit_digest_key=self._unit_digest_key,
         )
+        basis, rows = selected.basis, selected.rows
         result = (
             HolderAggregate(
                 state="complete",
@@ -347,14 +564,14 @@ class HolderComputeService:
             self._require_lease(lease)
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if (
-                    self._single_snapshot_release is not None
-                    and result.state == "complete"
-                    and not self._reserve_disclosure(db, query)
-                ):
+                refusal = self._reserve_disclosure(
+                    db, query, selected.protected_unit_digests, result
+                )
+                if refusal is not None:
                     db.commit()
-                    raise SourceAccessRefusal(_OVERLAP_REFUSAL)
+                    raise SourceAccessRefusal(refusal)
                 receipt = HolderComputeReceipt(
+                    schema_version="2.0",
                     query=query,
                     originating_lease=lease,
                     holder=self._holder,
@@ -363,6 +580,15 @@ class HolderComputeService:
                     observed_at=basis.observed_at,
                     minimum_units=self._minimum,
                     result=result,
+                    disclosure_query_sha256=_query_sha256(query),
+                    disclosure_policy=(
+                        _SINGLE_SNAPSHOT_POLICY
+                        if self._single_snapshot_release is not None
+                        else _MEMBERSHIP_POLICY
+                    ),
+                    disclosure_decision=(
+                        "admitted" if result.state == "complete" else "suppressed"
+                    ),
                 )
                 signed = SignedHolderComputeReceipt(
                     receipt=receipt, signature=self._key.sign(receipt.signature_payload()).hex()
@@ -413,6 +639,8 @@ class HolderComputeReceiver:
         signed: SignedHolderComputeReceipt,
         query: HolderComputeQuery,
         head: SourceRightsHead,
+        *,
+        require_disclosure_decision: bool = False,
     ) -> HolderAggregate:
         receipt = signed.receipt
         grant = head.grant
@@ -430,6 +658,25 @@ class HolderComputeReceiver:
             or (receipt.result.row_count is not None and receipt.result.row_count < self._minimum)
         ):
             raise SourceAccessRefusal("holder_compute_receipt_binding_mismatch")
+        if receipt.schema_version == "2.0":
+            expected_decision = "admitted" if receipt.result.state == "complete" else "suppressed"
+            if (
+                receipt.disclosure_query_sha256 != _query_sha256(query)
+                or receipt.disclosure_policy not in {_MEMBERSHIP_POLICY, _SINGLE_SNAPSHOT_POLICY}
+                or receipt.disclosure_decision != expected_decision
+            ):
+                raise SourceAccessRefusal("holder_compute_disclosure_decision_invalid")
+        elif require_disclosure_decision:
+            raise SourceAccessRefusal("holder_compute_disclosure_decision_missing")
+        elif any(
+            value is not None
+            for value in (
+                receipt.disclosure_query_sha256,
+                receipt.disclosure_policy,
+                receipt.disclosure_decision,
+            )
+        ):
+            raise SourceAccessRefusal("holder_compute_legacy_disclosure_fields_forbidden")
         try:
             self._key.verify(bytes.fromhex(signed.signature), receipt.signature_payload())
         except InvalidSignature as exc:
@@ -459,13 +706,16 @@ class HolderComputeReceiver:
         with self._rights.admit(
             scope, query.use, ("compute", "derive", "store", "release")
         ) as head:
-            self._verify(signed, query, head)
+            self._verify(signed, query, head, require_disclosure_decision=True)
             result_ref = store.put_json(
                 signed,
                 ArtifactWriteOptions(
                     kind=_HOLDER_KIND,
                     media_type="application/json",
-                    schema=SchemaInfo(name="fabric.SignedHolderComputeReceipt", version="1.0"),
+                    schema=SchemaInfo(
+                        name="fabric.SignedHolderComputeReceipt",
+                        version=signed.receipt.schema_version,
+                    ),
                     producer=ProducerInfo(component=_HOLDER_PRODUCER, version="1"),
                     governance=ArtifactGovernanceInfo(classification="internal"),
                     tenant_context=ArtifactTenantContextInfo(
@@ -484,8 +734,9 @@ class HolderComputeReceiver:
         ref: ArtifactRef,
         *,
         store: CoreJSONArtifactStore,
+        require_disclosure_decision: bool = True,
     ) -> HolderAggregate:
-        """Release one fresh verified result only under the current exact assignment."""
+        """Read one current result; opt in explicitly when verifying historical v1 data."""
         self._require_scope(scope, store)
         with self._rights.admit(scope, query.use, ("compute", "derive", "release")) as head:
             binding = self._rights.source_binding_for_ref(ref)
@@ -497,7 +748,38 @@ class HolderComputeReceiver:
                 raise SourceAccessRefusal("holder_compute_receipt_not_enrolled")
             payload = load_core_json_artifact(store, ref)
             signed = SignedHolderComputeReceipt.model_validate(payload)
-            return self._verify(signed, query, head)
+            return self._verify(
+                signed,
+                query,
+                head,
+                require_disclosure_decision=require_disclosure_decision,
+            )
+
+    def require_selected_release(
+        self,
+        scope: AccessScope,
+        ref: ArtifactRef,
+        *,
+        store: CoreJSONArtifactStore,
+    ) -> None:
+        """Verify an exact selected receipt and current grant before source-lineage release."""
+        self._require_scope(scope, store)
+        if ref.kind != _HOLDER_KIND or ref.manifest_profile_sha256 is None:
+            raise SourceAccessRefusal("holder_compute_exact_receipt_required")
+        binding = self._rights.source_binding_for_ref(ref)
+        if binding is None:
+            raise SourceAccessRefusal("holder_compute_receipt_not_enrolled")
+        payload = load_core_json_artifact(store, ref)
+        signed = SignedHolderComputeReceipt.model_validate(payload)
+        if signed.receipt.schema_version != "2.0":
+            raise SourceAccessRefusal("holder_compute_disclosure_decision_missing")
+        self.read(
+            scope,
+            signed.receipt.query,
+            ref,
+            store=store,
+            require_disclosure_decision=True,
+        )
 
     def read_for_comparison(
         self,

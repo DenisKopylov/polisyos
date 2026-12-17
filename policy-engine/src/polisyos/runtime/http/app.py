@@ -411,6 +411,14 @@ def create_runtime_api_app(
             raise RuntimeBootstrapError(
                 "Private sources and artifact currentness require the same source rights owner."
             )
+    if (
+        source_retirement is not None
+        and source_retirement.holder_receiver is not None
+        and source_retirement.holder_receiver is not holder_compute_receiver
+    ):
+        raise RuntimeBootstrapError(
+            "Holder release checks require the configured receipt receiver."
+        )
     if holder_compute_receiver is not None:
         from polisyos.fabric import HolderComputeReceiver
 
@@ -422,6 +430,7 @@ def create_runtime_api_app(
             raise RuntimeBootstrapError(
                 "Holder receipts and artifact currentness require the same source rights owner."
             )
+        source_retirement = replace(source_retirement, holder_receiver=holder_compute_receiver)
     local_grants_path = os.getenv("POLISYOS_LOCAL_ARTIFACT_GRANTS_DB")
     local_grants = None
     if local_grants_path is not None:

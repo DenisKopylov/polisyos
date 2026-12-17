@@ -27880,6 +27880,48 @@
         "additionalProperties": false,
         "description": "Record original query, exact assignment, signer, and output together.",
         "properties": {
+          "disclosure_decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "admitted",
+                  "suppressed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disclosure Decision"
+          },
+          "disclosure_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "protected_unit_membership.v1",
+                  "single_snapshot_disjoint_inclusive_windows+protected_unit_membership.v1"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disclosure Policy"
+          },
+          "disclosure_query_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disclosure Query Sha256"
+          },
           "grant_event_sha256": {
             "pattern": "^sha256:[0-9a-f]{64}$",
             "title": "Grant Event Sha256",
@@ -27911,8 +27953,11 @@
             "$ref": "#/components/schemas/HolderAggregate"
           },
           "schema_version": {
-            "const": "1.0",
             "default": "1.0",
+            "enum": [
+              "1.0",
+              "2.0"
+            ],
             "title": "Schema Version",
             "type": "string"
           }
@@ -88726,6 +88771,7 @@
                         "issue_summary": {
                           "blocker_count": 0,
                           "info_count": 0,
+                          "unknown_count": 0,
                           "warning_count": 0
                         },
                         "issues": [
@@ -88788,7 +88834,30 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "Cache-Control": {
+                "description": "Private runtime response is not stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-PolicyOS-Reader-Cell": {
+                "description": "Exact routed cell ID for a verified reader; omitted without a verified owner.",
+                "schema": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "X-PolicyOS-Reader-Revision": {
+                "description": "Current /auth/me authority revision for a verified reader; omitted without a verified owner.",
+                "schema": {
+                  "pattern": "^sha256:[0-9a-f]{64}$",
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {

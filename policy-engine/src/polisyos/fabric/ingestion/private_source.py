@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hmac
 import re
 from dataclasses import dataclass, field
 from datetime import date
+from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -150,6 +152,15 @@ class PrivateSourceRows(BaseModel):
     rows: tuple[PrivateSourceRow, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _PrivateSourceSlice:
+    """Keep selected rows in memory and return only keyed identities for disclosure."""
+
+    basis: PrivateSourceBasis
+    rows: PrivateSourceRows
+    protected_unit_digests: tuple[str, ...] = ()
+
+
 def _normal_row(day: object, value: object, request: SourceUseRequest) -> PrivateSourceRow | None:
     try:
         observed = date.fromisoformat(str(day))
@@ -180,6 +191,20 @@ class PrivateSourceService:
     def rights(self) -> SourceRightsJournal:
         """Share the canonical source authority with the downstream egress fence."""
         return self._rights
+
+    def _protected_unit_column_basis(self) -> tuple[tuple[str, str, str, str], ...]:
+        """Bind disclosure state to the deployment's row and unit columns."""
+        return tuple(
+            sorted(
+                (
+                    location.source_id,
+                    location.date_column,
+                    location.value_column,
+                    location.protected_unit_column or "",
+                )
+                for location in self._locations.values()
+            )
+        )
 
     def _location(self, head: SourceRightsHead) -> PrivateSourceLocation:
         grant = head.grant
@@ -232,7 +257,12 @@ class PrivateSourceService:
         effects: tuple[SourceEffect, ...],
         *,
         require_distinct_units: bool = False,
-    ) -> tuple[PrivateSourceBasis, PrivateSourceRows]:
+        unit_digest_key: bytes | None = None,
+    ) -> _PrivateSourceSlice:
+        if unit_digest_key is not None and (
+            type(unit_digest_key) is not bytes or len(unit_digest_key) < 32
+        ):
+            raise ValueError("private_source_protected_unit_digest_key_invalid")
         allowed, _ = classification_allowed(
             scope, DataClassification.CONFIDENTIAL, purpose_of_use=request.purpose
         )
@@ -277,6 +307,7 @@ class PrivateSourceService:
                 raise SourceAccessRefusal("private_source_schema_not_admitted")
             rows: list[PrivateSourceRow] = []
             units: set[str] = set()
+            unit_digests: list[str] = []
             for item in result.data[columns].itertuples(index=False, name=None):
                 row = _normal_row(item[0], item[1], request)
                 if row is None:
@@ -286,6 +317,10 @@ class PrivateSourceService:
                     if unit.casefold() in {"", "nan", "none", "<na>"} or unit in units:
                         raise SourceAccessRefusal("private_source_protected_unit_not_unique")
                     units.add(unit)
+                    if unit_digest_key is not None:
+                        unit_digests.append(
+                            hmac.new(unit_digest_key, unit.encode("utf-8"), sha256).hexdigest()
+                        )
                 rows.append(row)
             basis = PrivateSourceBasis(
                 description=self._description(request, location, head),
@@ -295,8 +330,12 @@ class PrivateSourceService:
                 observed_at=result.fetched_at,
                 row_count=len(rows),
             )
-            return basis, PrivateSourceRows(
-                grant_event_sha256=head.grant_event_sha256, rows=tuple(rows)
+            return _PrivateSourceSlice(
+                basis=basis,
+                rows=PrivateSourceRows(
+                    grant_event_sha256=head.grant_event_sha256, rows=tuple(rows)
+                ),
+                protected_unit_digests=tuple(unit_digests),
             )
 
     @staticmethod
@@ -314,7 +353,8 @@ class PrivateSourceService:
     ) -> ArtifactRef:
         """Return a selected DataSnapshot after its source dependencies are enrolled."""
         self._require_store(scope, store)
-        basis, rows = await self._read_slice(scope, request, ("read", "derive", "store", "release"))
+        selected = await self._read_slice(scope, request, ("read", "derive", "store", "release"))
+        basis, rows = selected.basis, selected.rows
         with self.rights.admit(scope, request, ("derive", "store", "release")):
             data_ref = self._write(
                 store, scope, rows, kind="fabric.private_source_rows", schema="PrivateSourceRows"

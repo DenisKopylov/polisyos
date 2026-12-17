@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import ArtifactManifest, FileSystemCAS
     from polisyos.core.security import AccessScope
-    from polisyos.fabric import SourceUseRequest
+    from polisyos.fabric import HolderComputeReceiver, SourceUseRequest
 
     _View = tuple[str, str | None]
 
@@ -126,6 +126,7 @@ class SourceRetirementService:
     served_scopes: frozenset[tuple[str, str]]
     use_purpose: str
     use_audience: str
+    holder_receiver: HolderComputeReceiver | None = None
 
     def __post_init__(self) -> None:
         """Require configured complete tenant and cell coordinates."""
@@ -248,6 +249,23 @@ class SourceRetirementService:
                 raise SourceDeliveryRefusedError(
                     "source_retirement_source_binding_unavailable"
                 ) from exc
+            is_holder = (
+                node.manifest.producer is not None
+                and node.manifest.producer.component == "fabric.holder_compute"
+            )
+            if is_holder or ref.kind == "fabric.holder_compute_receipt":
+                receiver = self.holder_receiver
+                if (
+                    not is_holder
+                    or binding is None
+                    or receiver is None
+                    or receiver.rights is not self.rights
+                ):
+                    raise SourceDeliveryRefusedError("holder_disclosure_decision_unavailable")
+                try:
+                    receiver.require_selected_release(scope, ref, store=store)
+                except (JournalError, LookupError, OSError, TypeError, ValueError) as exc:
+                    raise SourceDeliveryRefusedError("holder_disclosure_decision_invalid") from exc
             if binding is not None:
                 # The journal enrolled this exact view as the boundary of a governed
                 # materialization. Its upstream copy can belong to the holder's CAS.

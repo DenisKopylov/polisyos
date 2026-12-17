@@ -742,3 +742,6 @@ extend-exclude = ["policy-engine/docs/archive/**", "policy-engine/docs/research/
 # Atlas and E02 semantic-probe assertions are allowed only in genuine test modules.
 "policy-engine/architecture/atlas_surfaces/test_*.py" = ["S101"]
 "policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/**/test_*.py" = ["S101"]
+
+# Projected from workers/ruptures-1110/pyproject.toml nested Ruff config.
+"policy-engine/workers/ruptures-1110/tests/test_worker_protocol.py" = ["S101"]

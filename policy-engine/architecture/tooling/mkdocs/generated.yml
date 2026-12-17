@@ -250,7 +250,7 @@ nav:
   - Tutorials:
       - tutorials/index.md
       - Getting Started: tutorials/getting-started.md
-      - First Policy Analysis: tutorials/first-policy-analysis.md
+      - "First Policy Analysis: Demonstrations and Boundaries": tutorials/first-policy-analysis.md
       - Writing a Connector: tutorials/writing-a-connector.md
       - Creating a Governance Pass: tutorials/creating-governance-pass.md
 
@@ -280,7 +280,7 @@ nav:
       - Apply GitHub Governance: how-to/apply-github-governance.md
       - Onboarding Tracks:
           - how-to/onboarding/index.md
-          - Domain / Policy Reader: how-to/onboarding/domain-policy-reader.md
+          - Read a Policy Case in the Local Runtime: how-to/onboarding/domain-policy-reader.md
           - Backend Engineer: how-to/onboarding/backend-engineer.md
           - Frontend Engineer: how-to/onboarding/frontend-engineer.md
           - Platform / Ops Engineer: how-to/onboarding/platform-ops-engineer.md
@@ -412,8 +412,8 @@ nav:
           - Workspace Contract: reference/frontend/workspace-contract.md
       - Brand:
           - brand/README.md
-          - Atlas Design System: brand/ATLAS_DESIGN_SYSTEM.md
-          - Atlas v4 Adoption: brand/ATLAS_V4_ADOPTION.md
+          - Atlas v4 visual baseline, 29 April 2026: brand/ATLAS_DESIGN_SYSTEM.md
+          - Atlas v4 adoption record, 29 April 2026: brand/ATLAS_V4_ADOPTION.md
       - CLI: reference/cli.md
       - Tools: reference/tools.md
       - Schemas: reference/schemas.md
@@ -472,13 +472,13 @@ nav:
       - explanation/index.md
       - Historical ADR Reader Editions: explanation/adr-readings/index.md
       - Architecture: explanation/architecture.md
-      - End-to-End Data Flow: explanation/end-to-end-data-flow.md
+      - "Predictive Calibration for a Run: Submit and Read Back": explanation/end-to-end-data-flow.md
       - Identity and Custody Boundary (Ratified): system-design-decisions/policyos-identity-and-custody-boundary.md
       - North Star (Proposed): system-design-decisions/policy-design-causal-operating-system-north-star.md
       - Stage 0 Custody Ratification: system-design-decisions/stage0-custody-kernel-ratification.md
       - Trinity: explanation/trinity.md
       - Causal Engine: explanation/causal-engine.md
-      - BERL Method Identity: explanation/berl-method-identity.md
+      - Requested and Executed Explanation Methods (BERL): explanation/berl-method-identity.md
       - Governance Model: explanation/governance-model.md
       - Data Fabric: explanation/data-fabric.md
       - Lex Pipeline: explanation/lex-pipeline.md
@@ -527,7 +527,7 @@ nav:
       - Docs Publication Failure: runbooks/docs-publication-failure.md
       - Benchmark Regression Triage: runbooks/benchmark-regression-triage.md
       - Production Quality Canary: runbooks/production-quality-canary.md
-      - Cloud Production Debugging: runbooks/cloud-production-debugging.md
+      - Historical Cloud Debugging Log, 20 May 2026: runbooks/cloud-production-debugging.md
       - Production Quality Triage: runbooks/production-quality-triage.md
       - Honest Diagnostics Operator Triage: runbooks/honest-diagnostics.md
       - Policy Design Case Operator Triage: runbooks/policy-design-case-operator-triage.md

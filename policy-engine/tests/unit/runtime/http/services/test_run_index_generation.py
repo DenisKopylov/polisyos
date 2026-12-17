@@ -361,3 +361,111 @@ def test_interrupted_builder_keeps_last_good_generation_for_queued_contender(
             with pytest.raises(KeyError, match=stale_id):
                 reader.get_run(stale_id)
             assert reader.get_artifact_tenants(stale_artifact) == frozenset()
+
+
+def _persist_run_in_scope(
+    store: FileSystemCAS,
+    core_runs_root: Path,
+    *,
+    tenant_id: str,
+    cell_id: str,
+    run_id: str,
+) -> None:
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        registry_ref = store.put_json(
+            {"tenant_id": tenant_id, "cell_id": cell_id},
+            PutOptions(
+                kind="core.registry_bundle",
+                media_type="application/json",
+                schema=SchemaInfo(name="core.registry_bundle", version="1.0"),
+            ),
+            return_selected_profile=True,
+        )
+        root_ref = store.put_json(
+            {"run_id": run_id},
+            PutOptions(
+                kind="test.run_index.scope_root",
+                media_type="application/json",
+                schema=SchemaInfo(name="test.run_index.scope_root", version="1.0"),
+            ),
+            return_selected_profile=True,
+        )
+        run = RunContext.start(
+            store,
+            registry_ref,
+            producer=ProducerInfo(component="tests.run_index_scope", version="1.0"),
+            run_dir=core_runs_root / run_id,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        run.add_output(root_ref)
+        manifest_ref = run.finalize(status="completed")
+        store.record_artifact_owner(
+            manifest_ref.artifact_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            writer="test_run_index_generation_scope",
+        )
+
+
+def test_tenant_and_cell_filters_apply_before_run_pagination(tmp_path: Path) -> None:
+    cas_root = tmp_path / "cas"
+    core_runs_root = tmp_path / "runs"
+    core_runs_root.mkdir()
+    store = FileSystemCAS(cas_root).with_ambient_ownership_enforcement()
+    other_tenant = "tenant-run-index-other"
+    other_cell = "cell-run-index-other"
+    expected_ids = {"R_scope_a_cell_a_1", "R_scope_a_cell_a_2"}
+    for run_id, tenant_id, cell_id in (
+        ("R_scope_a_cell_a_1", TENANT_ID, CELL_ID),
+        ("R_scope_a_cell_b_1", TENANT_ID, other_cell),
+        ("R_scope_b_cell_a_1", other_tenant, CELL_ID),
+        ("R_scope_a_cell_a_2", TENANT_ID, CELL_ID),
+        ("R_scope_a_cell_b_2", TENANT_ID, other_cell),
+    ):
+        _persist_run_in_scope(
+            store,
+            core_runs_root,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            run_id=run_id,
+        )
+
+    index = RunIndexService(
+        store=FileSystemCAS(cas_root),
+        core_runs_root=core_runs_root,
+        refresh_ttl_seconds=600,
+    )
+    summaries, page = index.list_runs(tenant_id=TENANT_ID, cell_id=CELL_ID, limit=1)
+    assert page.total == len(expected_ids)
+    assert page.count == 1
+    observed_ids = {summary.run_id for summary in summaries}
+    cursor = page.next_cursor
+    while cursor is not None:
+        summaries, next_page = index.list_runs(
+            tenant_id=TENANT_ID,
+            cell_id=CELL_ID,
+            limit=1,
+            cursor=cursor,
+        )
+        assert next_page.total == len(expected_ids)
+        observed_ids.update(summary.run_id for summary in summaries)
+        cursor = next_page.next_cursor
+    assert observed_ids == expected_ids
+
+    same_cell_other_tenant, other_tenant_page = index.list_runs(
+        tenant_id=other_tenant,
+        cell_id=CELL_ID,
+    )
+    assert {summary.run_id for summary in same_cell_other_tenant} == {"R_scope_b_cell_a_1"}
+    assert other_tenant_page.total == 1
+    other_cell_summaries, other_cell_page = index.list_runs(
+        tenant_id=TENANT_ID,
+        cell_id=other_cell,
+    )
+    assert {summary.run_id for summary in other_cell_summaries} == {
+        "R_scope_a_cell_b_1",
+        "R_scope_a_cell_b_2",
+    }
+    assert other_cell_page.total == 2

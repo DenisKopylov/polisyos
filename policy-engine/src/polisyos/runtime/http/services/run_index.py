@@ -176,6 +176,7 @@ class RunIndexService:
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
         tenant_id: str | None = None,
+        cell_id: str | None = None,
     ) -> tuple[list[RunSummary], CursorPage]:
         """Return one cursor page of run summaries after applying filters.
 
@@ -190,6 +191,7 @@ class RunIndexService:
             to_ts: Optional inclusive upper bound on `started_at`.
             tenant_id: Optional tenant filter; runs without a tenant are omitted
                 when this filter is set.
+            cell_id: Optional exact cell filter applied before pagination.
 
         Returns:
             A `(summaries, page)` tuple where `page.next_cursor` carries the next
@@ -213,6 +215,7 @@ class RunIndexService:
                     entry.summary,
                     status=status_normalized,
                     tenant_id=tenant_id,
+                    cell_id=cell_id,
                     from_ts=normalized_from,
                     to_ts=normalized_to,
                     query=normalized_query,
@@ -680,6 +683,7 @@ def _matches_run_filters(
     *,
     status: str | None,
     tenant_id: str | None,
+    cell_id: str | None,
     from_ts: datetime | None,
     to_ts: datetime | None,
     query: str | None,
@@ -688,6 +692,8 @@ def _matches_run_filters(
     if status and summary.status.lower() != status:
         return False
     if tenant_id and summary.tenant_id != tenant_id:
+        return False
+    if cell_id is not None and summary.cell_id != cell_id:
         return False
     if from_ts and started and started < from_ts:
         return False

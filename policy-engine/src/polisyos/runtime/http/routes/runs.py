@@ -129,6 +129,7 @@ from polisyos.runtime.http.dependencies import (
     ensure_request_id,
     get_runtime_api_context,
     record_data_access_audit,
+    require_access_cell_id,
     require_access_scope,
     set_authz_resource,
 )
@@ -8507,7 +8508,8 @@ def _build_runs_live_payload(request: Request, ctx: RuntimeApiContext) -> RunsLi
         status=None,
         from_ts=None,
         to_ts=None,
-        tenant_id=scope.tenant_id if scope else None,
+        tenant_id=scope.tenant_id,
+        cell_id=require_access_cell_id(request, scope=scope),
     )
     status_counts = Counter((run.status or "unknown") for run in runs)
     now = datetime.now(UTC).replace(microsecond=0)
@@ -8783,7 +8785,8 @@ if router is not None:
             status=status,
             from_ts=from_ts,
             to_ts=to_ts,
-            tenant_id=scope.tenant_id if scope else None,
+            tenant_id=scope.tenant_id,
+            cell_id=require_access_cell_id(request, scope=scope),
         )
         source_kinds: list[SourceKind] = [_as_source_kind(run.source_kind) for run in runs]
         record_data_access_audit(
@@ -10747,6 +10750,7 @@ if router is not None:
         summaries, _page = ctx.run_index.list_runs(
             limit=100,
             tenant_id=run.details.tenant_id,
+            cell_id=run.details.cell_id,
         )
         candidates = []
         for summary in summaries:

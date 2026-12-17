@@ -390,6 +390,27 @@ def require_access_scope(request: Request) -> AccessScope:  # pragma: no cover
     return scope
 
 
+def require_access_cell_id(
+    request: Request, *, scope: AccessScope | None = None
+) -> str:  # pragma: no cover
+    """Return the server-routed or authenticated cell, failing closed if absent."""
+    resolved_scope = scope or require_access_scope(request)
+    routed_cell_id = getattr(request.state, "cell_id", None)
+    if isinstance(routed_cell_id, str) and routed_cell_id.strip():
+        if resolved_scope.cell_id and resolved_scope.cell_id != routed_cell_id:
+            raise forbidden(
+                "Authenticated access scope does not match the routed cell",
+                code="cell_binding_mismatch",
+            )
+        return routed_cell_id
+    if isinstance(resolved_scope.cell_id, str) and resolved_scope.cell_id.strip():
+        return resolved_scope.cell_id
+    raise forbidden(
+        "A trusted cell selection is required for this endpoint",
+        code="missing_cell_scope",
+    )
+
+
 def _record_tenant_ownership_denial(
     request: Request,
     *,
@@ -451,37 +472,61 @@ def enforce_run_tenant_access(
     ctx: RuntimeApiContext,
     run: IndexedRunRecord,
 ) -> None:  # pragma: no cover
-    """Deny cross-tenant run access and fail closed when tenant metadata is missing."""
+    """Deny run access unless its tenant and cell match trusted request scope."""
     scope = require_access_scope(request)
 
     # Core runs include tenant metadata and must match access scope.
-    if run.details.tenant_id:
-        if scope.tenant_id != run.details.tenant_id:
-            _record_tenant_ownership_denial(
-                request,
-                scope=scope,
-                resource_id=run.run_id,
-                resource_kind="runtime.run",
-                denial_reason="run_tenant_mismatch",
-                target_tenant_id=run.details.tenant_id,
-            )
-            raise forbidden(
-                "Run belongs to a different tenant",
-                code="run_tenant_mismatch",
-            )
-        return
+    if not run.details.tenant_id:
+        _record_tenant_ownership_denial(
+            request,
+            scope=scope,
+            resource_id=run.run_id,
+            resource_kind="runtime.run",
+            denial_reason="run_tenant_unscoped",
+        )
+        raise forbidden(
+            "Tenant metadata is missing for run; access denied by policy",
+            code="run_tenant_unscoped",
+        )
+    if scope.tenant_id != run.details.tenant_id:
+        _record_tenant_ownership_denial(
+            request,
+            scope=scope,
+            resource_id=run.run_id,
+            resource_kind="runtime.run",
+            denial_reason="run_tenant_mismatch",
+            target_tenant_id=run.details.tenant_id,
+        )
+        raise forbidden(
+            "Run belongs to a different tenant",
+            code="run_tenant_mismatch",
+        )
 
-    _record_tenant_ownership_denial(
-        request,
-        scope=scope,
-        resource_id=run.run_id,
-        resource_kind="runtime.run",
-        denial_reason="run_tenant_unscoped",
-    )
-    raise forbidden(
-        "Tenant metadata is missing for run; access denied by policy",
-        code="run_tenant_unscoped",
-    )
+    routed_cell_id = require_access_cell_id(request, scope=scope)
+    if not run.details.cell_id:
+        _record_tenant_ownership_denial(
+            request,
+            scope=scope,
+            resource_id=run.run_id,
+            resource_kind="runtime.run",
+            denial_reason="run_cell_unscoped",
+        )
+        raise forbidden(
+            "Cell metadata is missing for run; access denied by policy",
+            code="run_cell_unscoped",
+        )
+    if routed_cell_id != run.details.cell_id:
+        _record_tenant_ownership_denial(
+            request,
+            scope=scope,
+            resource_id=run.run_id,
+            resource_kind="runtime.run",
+            denial_reason="run_cell_mismatch",
+        )
+        raise forbidden(
+            "Run belongs to a different cell",
+            code="run_cell_mismatch",
+        )
 
 
 def enforce_artifact_tenant_access(

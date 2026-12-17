@@ -481,6 +481,8 @@ def test_two_fresh_resumes_execute_each_node_once(tmp_path: Path) -> None:
         control.join(timeout=60)
         assert control.exitcode == 0
         control_observed = control_queue.get(timeout=5)
+        control_events = (root / "control_invocations.txt").read_text(encoding="utf-8").splitlines()
+        assert control_events == events
         assert control_observed["status"] == observed["status"]
         assert control_observed["state"] == observed["state"]
         assert control_observed["registry_ref"] == observed["registry_ref"]

@@ -20,6 +20,9 @@ _KEY = "selected-workflow-origin"
 _PENDING_KEY = "selected-workflow-unresolved"
 _LATE_KEY = "selected-workflow-reply-withheld"
 _LEGACY_KEY = "selected-workflow-legacy"
+_RECIPIENT_B_KEY = "selected-workflow-recipient-b"
+_RECIPIENT_A = "synthetic-recipient-A"
+_RECIPIENT_B = "synthetic-recipient-B"
 _PATH = "/api/v1/control/runs"
 _TENANT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 _OTHER_TENANT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -52,6 +55,9 @@ def _snapshot(sqlite_path: Path) -> dict[str, Any]:
             ).fetchall(),
             "intent": connection.execute(
                 "SELECT run_id, state, event_id FROM runtime_operation_intents ORDER BY run_id"
+            ).fetchall(),
+            "diagnostics": connection.execute(
+                "SELECT job_id, event_type, event_id FROM control_diagnostic_events ORDER BY row_id"
             ).fetchall(),
             # Compare every owner column while retaining only digests of the full rows.
             "row_digests": {
@@ -109,6 +115,7 @@ def _exercise_worker(root: Path, phase: str) -> None:
     import pytest
 
     from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+    from polisyos.core.security import tenant_scope
     from polisyos.core.security.cell import CellSpec, CellTier
     from polisyos.core.security.identity import PolicyOSRole
     from tests.unit.runtime.http.test_runtime_api_authz import (
@@ -163,12 +170,22 @@ def _exercise_worker(root: Path, phase: str) -> None:
         artifact_id = str(ref.artifact_id)
         store.record_artifact_owner(artifact_id, tenant_id=_TENANT, cell_id=_CELL, writer="test")
         body_path.write_text(
-            json.dumps({"data_source": {"data_snapshot_ref": artifact_id}}), encoding="utf-8"
+            json.dumps(
+                {
+                    "data_source": {"data_snapshot_ref": artifact_id},
+                    "params": {"recipient": _RECIPIENT_A},
+                }
+            ),
+            encoding="utf-8",
         )
     body = json.loads(body_path.read_text(encoding="utf-8"))
     reply_path = root / "committed-before-reply.json"
     output_path = root / f"{phase}.json"
     changed_body = {**body, "params": {"local_label": "changed intent"}}
+    changed_recipient_body = {
+        **body,
+        "params": {**body["params"], "recipient": _RECIPIENT_B},
+    }
 
     def launch(key: str, request_body: dict[str, Any] | None = None):
         return client.post(
@@ -255,7 +272,9 @@ def _exercise_worker(root: Path, phase: str) -> None:
             recovered = launch(_LATE_KEY)
             assert recovered.status_code == 200, recovered.text
             assert recovered.headers.get("X-Idempotent-Replay") == "true"
-            assert recovered.json() == json.loads(reply_path.read_text(encoding="utf-8"))
+            original_late_response = json.loads(reply_path.read_text(encoding="utf-8"))
+            assert recovered.json() == original_late_response
+            assert recovered.json()["job_id"] == original_late_response["job_id"]
             changed = launch(_KEY, changed_body)
             assert changed.status_code == 409, changed.text
             assert changed.json()["code"] == "workflow_launch_intent_body_conflict"
@@ -272,11 +291,58 @@ def _exercise_worker(root: Path, phase: str) -> None:
                 },
             )
             assert dual.status_code == 422, dual.text
+
+            before_recipient_replay = _snapshot(db)
+            recipient_replay = launch(_LATE_KEY, changed_recipient_body)
+            assert recipient_replay.status_code == 409, recipient_replay.text
+            assert recipient_replay.json()["code"] == "workflow_launch_intent_body_conflict"
+            after_recipient_replay = _snapshot(db)
+            assert before == before_recipient_replay == after_recipient_replay
+
+            before_new_recipient = _snapshot(db)
+            recipient_b_response = launch(_RECIPIENT_B_KEY, changed_recipient_body)
+            assert recipient_b_response.status_code == 200, recipient_b_response.text
+            assert recipient_b_response.headers.get("X-Idempotent-Replay") is None
+            after_new_recipient = _snapshot(db)
+            new_job_id = recipient_b_response.json()["job_id"]
+            assert new_job_id not in {row[0] for row in before_new_recipient["jobs"]}
+            assert len(after_new_recipient["jobs"]) == len(before_new_recipient["jobs"]) + 1
+            assert len(after_new_recipient["creation"]) == (
+                len(before_new_recipient["creation"]) + 1
+            )
+            assert len(after_new_recipient["outbox"]) == (len(before_new_recipient["outbox"]) + 1)
+            assert len(after_new_recipient["intent"]) == (len(before_new_recipient["intent"]) + 1)
+
+            service = client.app.state._control_service
+
+            def queued_payload(job_id: str) -> dict[str, Any]:
+                job = service._control_store.get_job(job_id)
+                assert job is not None and job.payload_ref is not None
+                with tenant_scope(None, tenant_id=_TENANT, cell_id=cell.cell_id):
+                    return service._load_payload_ref(
+                        job.payload_ref, kind="runtime.control_job_payload.workflow_run"
+                    )
+
+            original_payload = queued_payload(recovered.json()["job_id"])
+            recipient_b_payload = queued_payload(new_job_id)
+            assert original_payload["run_id"] == recovered.json()["run_id"]
+            assert original_payload["state_payload"]["params"]["recipient"] == _RECIPIENT_A
+            assert recipient_b_payload["run_id"] == recipient_b_response.json()["run_id"]
+            assert recipient_b_payload["state_payload"]["params"]["recipient"] == _RECIPIENT_B
         output = {
             "pid": os.getpid(),
             "before": before,
             "response": response.json(),
             "legacy": legacy.json(),
+            "recipient_replay": {
+                "status_code": recipient_replay.status_code,
+                "code": recipient_replay.json()["code"],
+            },
+            "replayed": recovered.json(),
+            "after_replays": after_recipient_replay,
+            "original_recipient": original_payload["state_payload"]["params"]["recipient"],
+            "new_recipient": recipient_b_payload["state_payload"]["params"]["recipient"],
+            "recipient_b_response": recipient_b_response.json(),
             "owner": _snapshot(db),
         }
 
@@ -315,24 +381,57 @@ def test_ordinary_workflow_intent_reopens_in_a_second_runtime_process(tmp_path: 
     assert len({first["pid"], overlapping["pid"], fresh["pid"]}) == 3
     assert first["response"] == fresh["response"]
     assert first["legacy"] == fresh["legacy"]
-    assert fresh["before"] == fresh["owner"]
+    assert fresh["before"] == fresh["after_replays"]
+    assert fresh["recipient_replay"] == {
+        "status_code": 409,
+        "code": "workflow_launch_intent_body_conflict",
+    }
+    assert fresh["original_recipient"] == _RECIPIENT_A
+    assert fresh["new_recipient"] == _RECIPIENT_B
     owner = fresh["owner"]
     withheld = json.loads(stored[0])
-    expected = (fresh["response"], withheld, fresh["legacy"])
+    assert fresh["replayed"] == withheld
+    expected = (
+        fresh["response"],
+        withheld,
+        fresh["legacy"],
+        fresh["recipient_b_response"],
+    )
     assert owner["jobs"] == sorted([[item["job_id"], item["run_id"], 0] for item in expected])
     job_ids = sorted(item["job_id"] for item in expected)
     assert sorted(row[1] for row in owner["creation"]) == job_ids
     assert sorted(row[1] for row in owner["outbox"]) == job_ids
-    assert sorted(row[1] for row in owner["intent"]) == ["completed", "completed", "pending"]
+    assert sorted(row[1] for row in owner["intent"]) == [
+        "completed",
+        "completed",
+        "completed",
+        "pending",
+    ]
+    diagnostics = owner["diagnostics"]
+    assert {job_id for job_id, _, _ in diagnostics} == set(job_ids)
+    assert len({event_id for _, _, event_id in diagnostics}) == len(diagnostics)
+    diagnostic_kinds = {
+        tuple(kind for job_id, kind, _ in diagnostics if job_id == selected) for selected in job_ids
+    }
+    assert len(diagnostic_kinds) == 1
+    (per_launch,) = diagnostic_kinds
+    assert len(per_launch) == 3
     initial_rows = first["owner"]["row_digests"]
     for table, prior in pending["row_digests"].items():
         final = owner["row_digests"][table]
+        unchanged = fresh["after_replays"]["row_digests"][table]
+        assert set(unchanged) < set(final)
+        increment = len(per_launch) if table == "diagnostics" else 1
+        assert len(final) == len(unchanged) + increment, table
         if table == "intents":
             assert set(initial_rows[table]) < set(prior)
+            assert set(initial_rows[table]) < set(unchanged)
             assert set(initial_rows[table]) < set(final)
         else:
             assert prior == initial_rows[table]
-            assert len(final) == len(prior) + 1
+            assert len(unchanged) == len(prior) + increment, table
+            assert set(prior) < set(unchanged)
+            assert len(final) == len(prior) + 2 * increment, table
             assert set(prior) < set(final)
 
 

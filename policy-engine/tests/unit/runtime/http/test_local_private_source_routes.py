@@ -29,6 +29,7 @@ from polisyos.core.security import (
     CellRegistry,
     CellSpec,
     CellTier,
+    DelegationTokenManager,
     PIIAccessLevel,
     PolicyOSRole,
     SPIFFEIdentityProvider,
@@ -68,6 +69,7 @@ from polisyos.runtime.http.services.source_retirement import (
 )
 from polisyos.runtime.http.step_up import StepUpClass, StepUpVerificationContext
 from tests._helpers.runtime_http import _finalize_fixture_run
+from tests._helpers.service_identity import client_certificate, with_client_certificate
 from tests.unit.runtime.http.test_runtime_rego_authorization_parity import _opa_eval
 from tests.unit.runtime.http.test_runtime_step_up_authz import (
     _jwt_step_up_verifier,
@@ -81,7 +83,11 @@ _OPEN_BUDGET_SOURCE = "training-open-budget-summary"
 
 
 class _LocalPolicy:
+    def __init__(self) -> None:
+        self.inputs: list[AuthzInput] = []
+
     async def check(self, value: AuthzInput) -> AuthzResult:
+        self.inputs.append(value)
         allowed = _opa_eval("data.polisyos.authz.decision.allow", input_value=value.to_opa_input())
         return AuthzResult(
             decision=AuthzDecision.ALLOW if allowed else AuthzDecision.DENY,
@@ -97,7 +103,7 @@ def _signed_materialization(
     tenant_id: str,
     now: datetime,
     assertion_id: str,
-) -> tuple[bytes, str]:
+) -> tuple[bytes, str, str]:
     def canonical(value: object) -> bytes:
         return json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
 
@@ -144,7 +150,7 @@ def _signed_materialization(
         expires_at=int(now.timestamp()) + 120,
         assertion_id=assertion_id,
     )
-    return payload, assertion
+    return payload, assertion, context.resource_id
 
 
 def _open_budget_profile(
@@ -212,6 +218,12 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
     tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     second_tenant = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50)
+    service_spiffe_id = f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/runtime"
+    peer_spiffe_id = f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/analysis"
+    unknown_peer_spiffe_id = f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/unrecognized"
+    peer_certificate = client_certificate(peer_spiffe_id)
+    unknown_peer_certificate = client_certificate(unknown_peer_spiffe_id)
+    monkeypatch.setenv("POLISYOS_SERVICE_SPIFFE_ID", service_spiffe_id)
     registry = CellRegistry()
     registry.register_cell(cell)
     registry.register_tenant(
@@ -229,6 +241,7 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
         keycloak_jwks_uri=f"{issuer}/jwks",
         expected_audience=audience,
         allowed_jwt_kids=frozenset({kid}),
+        trusted_peer_certificates={peer_spiffe_id: peer_certificate},
     )
     monkeypatch.setattr(
         provider,
@@ -347,13 +360,20 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
         use_audience=grant.audience,
     )
     source = PrivateSourceService(rights, (location, second_location))
+    opa_policy = _LocalPolicy()
+    delegation_manager = DelegationTokenManager(
+        signing_key="local-private-source-service-delegation-test-key"
+    )
     app = create_runtime_api_app(
         cas_root=cas_root,
         core_runs_root=cas_root / "runs",
         enable_security_middlewares=True,
         identity_provider=provider,
         cell_registry=registry,
-        opa_client=_LocalPolicy(),
+        opa_client=opa_policy,
+        delegation_manager=delegation_manager,
+        trusted_delegators=frozenset({peer_spiffe_id}),
+        service_spiffe_id=service_spiffe_id,
         step_up_verifier=_jwt_step_up_verifier(now=int(now.timestamp())),
         private_source_service=source,
         source_retirement=retirement,
@@ -377,8 +397,9 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
             *,
             subject: str = "recipient",
             tenant_id: str = tenant,
+            delegated: bool = False,
         ):
-            content, assertion = _signed_materialization(
+            content, assertion, materialize_resource = _signed_materialization(
                 selection, subject=subject, tenant_id=tenant_id, now=now, assertion_id=suffix
             )
             request_headers = {
@@ -386,12 +407,171 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
                 "X-PolicyOS-Step-Up": assertion,
                 "Content-Type": "application/json",
             }
-            return client.post(f"{prefix}/materialize", content=content, headers=request_headers)
+            if not delegated:
+                return client.post(
+                    f"{prefix}/materialize", content=content, headers=request_headers
+                )
+            request_headers["l5d-client-id"] = peer_spiffe_id
+            request_headers["X-PolicyOS-Context"] = issue_service_context(
+                service_scope,
+                operation=f"POST {prefix}/materialize",
+                bound_resource_id=materialize_resource,
+                bound_grant=selection["grant_id"],
+            )
+            transport = TestClient(
+                with_client_certificate(app, peer_certificate), base_url="https://testserver"
+            )
+            try:
+                return transport.post(
+                    f"{prefix}/materialize", content=content, headers=request_headers
+                )
+            finally:
+                transport.close()
 
-        found = client.post(f"{prefix}/discover", json=body, headers=headers("recipient", "find"))
+        ordinary_headers = headers("recipient", "find")
+        assert "X-PolicyOS-Context" not in ordinary_headers
+        assert "l5d-client-id" not in {name.lower() for name in ordinary_headers}
+        found = client.post(f"{prefix}/discover", json=body, headers=ordinary_headers)
         assert found.status_code == 200, found.text
         assert found.json()["request"]["source_sha256"] == digest
         assert "holder-only" not in found.text and str(folder) not in found.text
+
+        ordinary_opa_input = opa_policy.inputs[-1]
+        assert ordinary_opa_input.request_method == "POST"
+        assert ordinary_opa_input.request_path == f"{prefix}/discover"
+        resource_id = ordinary_opa_input.resource_artifact_id
+        assert resource_id
+        assert ordinary_opa_input.identity_tenant_id == tenant
+        assert ordinary_opa_input.identity_cell_id == cell.cell_id
+        assert ordinary_opa_input.identity_sub == grant.recipient.subject
+
+        service_scope = AccessScope(
+            tenant_id=ordinary_opa_input.identity_tenant_id,
+            cell_id=ordinary_opa_input.identity_cell_id,
+            principal_type=ordinary_opa_input.identity_principal_type,
+            user_sub=ordinary_opa_input.identity_sub,
+            roles=frozenset(PolicyOSRole(role) for role in ordinary_opa_input.identity_roles),
+            max_pii_tier=PIIAccessLevel.HIGH,
+            mfa_verified=ordinary_opa_input.identity_mfa_verified,
+            spiffe_id=ordinary_opa_input.identity_spiffe_id,
+        )
+        assert service_scope.roles == frozenset({PolicyOSRole.ANALYST})
+
+        def issue_service_context(
+            scope: AccessScope,
+            *,
+            bound_resource_id: str = resource_id,
+            bound_purpose: str = grant.purpose,
+            bound_grant: str = grant.grant_id,
+            operation: str = f"POST {prefix}/discover",
+        ) -> str:
+            return delegation_manager.issue_token(
+                scope=scope,
+                issuer=peer_spiffe_id,
+                audience=service_spiffe_id,
+                operation=operation,
+                resource_id=bound_resource_id,
+                purpose=bound_purpose,
+                grant_id=bound_grant,
+            )
+
+        owner_calls: list[tuple[AccessScope, SourceUseRequest]] = []
+        original_inspect = source.inspect
+
+        async def record_owner_call(scope: AccessScope, selection: SourceUseRequest) -> Any:
+            owner_calls.append((scope, selection))
+            return await original_inspect(scope, selection)
+
+        monkeypatch.setattr(source, "inspect", record_owner_call)
+
+        def service_discover(
+            token: str | None,
+            *,
+            certificate_pem: str = peer_certificate,
+            tenant_header: str = tenant,
+        ):
+            transport = TestClient(
+                with_client_certificate(app, certificate_pem),
+                base_url="https://testserver",
+            )
+            service_headers = {
+                **headers("recipient", "delegated-discovery"),
+                "X-Tenant-ID": tenant_header,
+                "l5d-client-id": peer_spiffe_id,
+            }
+            if token is not None:
+                service_headers["X-PolicyOS-Context"] = token
+            try:
+                return transport.post(f"{prefix}/discover", json=body, headers=service_headers)
+            finally:
+                transport.close()
+
+        approved_token = issue_service_context(service_scope)
+        approved = service_discover(approved_token)
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["request"] == body
+        assert approved.json()["grant_event_sha256"] == event_sha256
+        assert len(owner_calls) == 1
+        assert owner_calls[0][1].grant_id == grant.grant_id
+
+        approved_opa_input = opa_policy.inputs[-1]
+        assert approved_opa_input.peer_spiffe_id == peer_spiffe_id
+        assert approved_opa_input.identity_tenant_id == tenant
+        assert approved_opa_input.identity_cell_id == cell.cell_id
+        assert approved_opa_input.identity_sub == grant.recipient.subject
+        assert approved_opa_input.identity_roles == ordinary_opa_input.identity_roles
+        assert approved_opa_input.resource_artifact_id == resource_id
+
+        unknown_certificate = service_discover(
+            approved_token, certificate_pem=unknown_peer_certificate
+        )
+        missing_delegation = service_discover(None)
+        wrong_tenant_scope = replace(service_scope, tenant_id=second_tenant)
+        wrong_tenant = service_discover(issue_service_context(wrong_tenant_scope))
+        changed_resource = service_discover(
+            issue_service_context(service_scope, bound_resource_id=f"{resource_id}:changed")
+        )
+        wrong_purpose = service_discover(
+            issue_service_context(service_scope, bound_purpose="different-purpose")
+        )
+        wrong_grant = service_discover(
+            issue_service_context(service_scope, bound_grant="not-this-grant")
+        )
+        wrong_operation = service_discover(
+            issue_service_context(service_scope, operation=f"POST {prefix}/materialize")
+        )
+        denied_service_cases = {
+            "wrong_grant": (wrong_grant, "delegation_scope_mismatch"),
+            "wrong_operation": (wrong_operation, "delegation_scope_mismatch"),
+            "unrecognized_certificate": (unknown_certificate, "service_identity_unverified"),
+            "missing_delegation": (missing_delegation, "missing_delegation"),
+            "wrong_tenant": (wrong_tenant, "delegation_tenant_mismatch"),
+            "changed_resource": (changed_resource, "delegation_scope_mismatch"),
+            "wrong_purpose": (wrong_purpose, "delegation_scope_mismatch"),
+        }
+        for response, expected_reason in denied_service_cases.values():
+            assert response.status_code in {401, 403}, response.text
+            assert response.json()["code"] == expected_reason, response.text
+            assert digest not in response.text and "holder-only" not in response.text
+        assert len(owner_calls) == 1, owner_calls
+        monkeypatch.setattr(source, "inspect", original_inspect)
+
+        service_observations = {
+            "approved": {
+                "status_code": approved.status_code,
+                "resource_id": resource_id,
+                "identity_tenant_id": approved_opa_input.identity_tenant_id,
+                "identity_cell_id": approved_opa_input.identity_cell_id,
+                "identity_subject": approved_opa_input.identity_sub,
+                "identity_roles": sorted(approved_opa_input.identity_roles),
+                "peer_spiffe_id": approved_opa_input.peer_spiffe_id,
+                "owner_calls": len(owner_calls),
+            },
+            **{
+                name: {"status_code": response.status_code, "reason": reason}
+                for name, (response, reason) in denied_service_cases.items()
+            },
+        }
         unconfirmed = client.post(
             f"{prefix}/materialize", json=body, headers=headers("recipient", "no-step-up")
         )
@@ -411,7 +591,12 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
         )
         assert wrong_actor.status_code == 403, wrong_actor.text
 
-        materialized = materialize(body, "materialize")
+        delegated_denied = materialize(
+            {**body, "grant_id": "discovery-only"}, "delegated-denied", delegated=True
+        )
+        assert delegated_denied.status_code == 403, delegated_denied.text
+        assert delegated_denied.json()["extensions"]["alternative_path"] == f"{prefix}/discover"
+        materialized = materialize(body, "materialize", delegated=True)
         assert materialized.status_code == 200, materialized.text
         ref = ArtifactRef.model_validate(materialized.json())
         assert ref.manifest_profile_sha256 is not None
@@ -651,6 +836,7 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
                         "open_alternative_ref": open_ref.model_dump(mode="json"),
                         "open_search_report": open_report_ref.model_dump(mode="json"),
                     },
+                    "service_observations": service_observations,
                     "denials": {
                         "discovery_only": only_discovery.status_code,
                         "changed_window": narrowed.status_code,

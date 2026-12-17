@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from cryptography import x509
 
 from polisyos.core.security.exceptions import (
     IdentityNotAvailableError,
@@ -16,6 +17,7 @@ from polisyos.core.security.identity import (
     map_roles_from_claims,
 )
 from polisyos.core.security.settings import SecuritySettings
+from tests._helpers.service_identity import client_certificate
 
 
 class _MetricsStub:
@@ -61,6 +63,35 @@ def test_parse_spiffe_id_valid() -> None:
 def test_parse_spiffe_id_rejects_invalid() -> None:
     with pytest.raises(IdentityVerificationError):
         SPIFFEIdentityProvider._parse_spiffe_id("invalid-spiffe")
+
+
+def test_verify_peer_certificate_pins_exact_client_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    peer_spiffe_id = "spiffe://polisyos.io/cell/cell-a/svc/worker-a"
+    own_spiffe_id = "spiffe://polisyos.io/cell/cell-a/svc/runtime"
+    trusted_pem = client_certificate(peer_spiffe_id)
+    other_pem = client_certificate(peer_spiffe_id)
+    monkeypatch.setenv("POLISYOS_SERVICE_SPIFFE_ID", own_spiffe_id)
+    provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url="https://issuer.example",
+        keycloak_jwks_uri="https://issuer.example/jwks",
+        expected_audience="polisyos-web",
+        trusted_peer_certificates={peer_spiffe_id: trusted_pem},
+    )
+
+    identity = provider.verify_peer_certificate(peer_spiffe_id, trusted_pem)
+    certificate = x509.load_pem_x509_certificate(trusted_pem.encode("ascii"))
+
+    assert identity.spiffe_id == peer_spiffe_id
+    assert identity.trust_domain == "polisyos.io"
+    assert identity.cell_id == "cell-a"
+    assert identity.service_name == "worker-a"
+    assert identity.certificate_serial == str(certificate.serial_number)
+    assert identity.issued_at == certificate.not_valid_before_utc.timestamp()
+    assert identity.expires_at == certificate.not_valid_after_utc.timestamp()
+    with pytest.raises(IdentityVerificationError, match="peer_certificate_not_trusted"):
+        provider.verify_peer_certificate(peer_spiffe_id, other_pem)
 
 
 def test_jwks_cache_is_thread_safe() -> None:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -17,8 +19,14 @@ from polisyos.common.logger import get_logger
 from polisyos.core.security import (
     AccessScope,
     AuthzInput,
+    CrossTenantAccessError,
+    DelegationContextClaims,
     DelegationVerificationError,
+    IdentityNotAvailableError,
+    IdentityVerificationError,
     OPAClient,
+    ServiceIdentityInfo,
+    SPIFFEIdentityProvider,
     get_current_access_scope_or_none,
     reset_current_access_scope,
     set_current_access_scope,
@@ -647,6 +655,7 @@ class AuthzMiddleware:
         mtls_spiffe_header: str = "l5d-client-id",
         trusted_delegators: frozenset[str] = frozenset(),
         service_spiffe_id: str | None = None,
+        peer_identity_provider: SPIFFEIdentityProvider | None = None,
     ) -> None:
         self._app = app
         self._runtime_app = runtime_app
@@ -658,6 +667,7 @@ class AuthzMiddleware:
         self._delegation_header = delegation_header.lower()
         self._mtls_spiffe_header = mtls_spiffe_header.lower()
         self._trusted_delegators = trusted_delegators
+        self._peer_identity_provider = peer_identity_provider
         self._service_spiffe_id = service_spiffe_id or os.getenv("POLISYOS_SERVICE_SPIFFE_ID", "")
         self._opa_timeout_seconds = max(
             float(os.getenv("POLISYOS_RUNTIME_OPA_TIMEOUT_SECONDS", "1.5")),
@@ -727,7 +737,21 @@ class AuthzMiddleware:
                     optional_action_dependency = get_route_optional_action_permission_dependency(
                         cast("Any", matched[0])
                     )
-        if not action_guarded and optional_action_dependency is None and self._opa is None:
+        tls = request.scope.get("extensions", {}).get("tls")
+        service_request = bool(
+            self._delegation_header in request.headers
+            or self._mtls_spiffe_header in request.headers
+            or (
+                isinstance(tls, Mapping)
+                and (tls.get("client_cert_chain") or tls.get("client_cert_error"))
+            )
+        )
+        if (
+            not action_guarded
+            and optional_action_dependency is None
+            and self._opa is None
+            and not service_request
+        ):
             await self._app(scope, receive, send)
             return
 
@@ -735,7 +759,8 @@ class AuthzMiddleware:
         effective_scope, provenance, denied = self._resolve_effective_scope(
             request,
             peer_spiffe_id=peer_spiffe_id,
-            unsafe=action_guarded,
+            unsafe=action_guarded or service_request,
+            service_request=service_request,
         )
         if denied is not None:
             await self._send_failure(
@@ -869,6 +894,26 @@ class AuthzMiddleware:
             finally:
                 reset_current_access_scope(binding_scope_token)
 
+        if service_request and not self._delegation_covers(
+            request, matched[0] if matched is not None else None, bound_resource
+        ):
+            await self._send_failure(
+                request,
+                _AuthorizationFailure(
+                    response=self._problem(
+                        request,
+                        status_code=403,
+                        code="delegation_scope_mismatch",
+                        detail="The assignment does not cover this operation",
+                    ),
+                    reason="delegation_scope_mismatch",
+                ),
+                scope=scope,
+                receive=downstream_receive,
+                send=send,
+                audit=action_guarded,
+            )
+            return
         shadow_deny = False
         if self._opa is not None:
             base_authz_input: AuthzInput | None = None
@@ -1491,16 +1536,84 @@ class AuthzMiddleware:
             and getattr(state, "authz_resource", None) == binding.to_opa_resource()
         )
 
+    def _verified_delegator(
+        self,
+        request: Request,
+        peer: str,
+        claims: DelegationContextClaims,
+    ) -> ServiceIdentityInfo:
+        """Resolve the service from the transport and the configured workload profile."""
+        provider = self._peer_identity_provider
+        tls = request.scope.get("extensions", {}).get("tls")
+        chain = tls.get("client_cert_chain") if isinstance(tls, Mapping) else None
+        if (
+            not isinstance(provider, SPIFFEIdentityProvider)
+            or request.scope.get("scheme") != "https"
+            or not isinstance(tls, Mapping)
+            or tls.get("client_cert_error")
+            or not isinstance(chain, (tuple, list))
+            or not chain
+            or type(chain[0]) is not str
+            or not peer
+            or peer != claims.iss
+            or peer not in self._trusted_delegators
+            or provider.get_own_identity().spiffe_id != self._service_spiffe_id
+        ):
+            raise IdentityVerificationError("Service identity not established")
+        identity = provider.verify_peer_certificate(peer, chain[0])
+        if type(identity) is not ServiceIdentityInfo or identity.spiffe_id != peer:
+            raise IdentityVerificationError("Service profile mismatch")
+        return identity
+
+    @staticmethod
+    def _delegation_covers(
+        request: Request,
+        route: RuntimeAPIRoute | None,
+        resource: BoundAuthorizationResource | None,
+    ) -> bool:
+        """Match the signed assignment to the resolved operation and source selection."""
+        grant = getattr(request.state, "authz_delegation", None)
+        if type(grant) is not DelegationContextClaims or route is None:
+            return False
+        if grant.operation != f"{request.method} {route.path}" or grant.exp <= time.time():
+            return False
+        if resource is None:
+            identifier = request.url.path
+            if request.url.query:
+                identifier += "?" + request.url.query
+            return (grant.resource_id, grant.purpose, grant.grant_id) == (identifier, "runtime", "")
+        if grant.resource_id != resource.resource_id:
+            return False
+        selectors = dict(resource.canonical_selectors)
+        if "grant_id" in selectors:
+            return bool(grant.grant_id) and (
+                json.loads(selectors["grant_id"]) == grant.grant_id
+                and json.loads(selectors.get("purpose", "null")) == grant.purpose
+            )
+        return grant.purpose == "runtime" and not grant.grant_id
+
     def _resolve_effective_scope(
         self,
         request: Request,
         *,
         peer_spiffe_id: str,
         unsafe: bool,
+        service_request: bool = False,
     ) -> tuple[AccessScope | None, str, _AuthorizationFailure | None]:
         scope = getattr(request.state, "access_scope", None)
         provenance = _scope_provenance(request, scope)
         delegation_token = request.headers.get(self._delegation_header, "")
+        if service_request and not delegation_token:
+            return (
+                scope,
+                provenance,
+                self._deny_or_shadow(
+                    request,
+                    reason="missing_delegation",
+                    detail="A service assignment is required",
+                    fail_closed=True,
+                ),
+            )
         if delegation_token:
             delegation_manager = self._delegation_manager
             checks = (
@@ -1562,6 +1675,58 @@ class AuthzMiddleware:
                         fail_closed=True,
                     ),
                 )
+            if type(claims) is not DelegationContextClaims:
+                return (
+                    scope,
+                    provenance,
+                    self._deny_or_shadow(
+                        request,
+                        reason="invalid_delegation",
+                        detail="Delegation token could not be verified",
+                        fail_closed=True,
+                    ),
+                )
+            try:
+                identity = self._verified_delegator(request, peer_spiffe_id, claims)
+            except (
+                IdentityNotAvailableError,
+                IdentityVerificationError,
+                CrossTenantAccessError,
+                ValueError,
+            ):
+                return (
+                    scope,
+                    provenance,
+                    self._deny_or_shadow(
+                        request,
+                        reason="service_identity_unverified",
+                        detail="Verified service identity required",
+                        fail_closed=True,
+                    ),
+                )
+            if identity.cell_id != claims.cell_id:
+                return (
+                    scope,
+                    provenance,
+                    self._deny_or_shadow(
+                        request,
+                        reason="cell_binding_mismatch",
+                        detail="Service cell differs from the assignment",
+                        fail_closed=True,
+                    ),
+                )
+            if isinstance(scope, AccessScope) and scope.tenant_id != claims.tenant_id:
+                return (
+                    scope,
+                    provenance,
+                    self._deny_or_shadow(
+                        request,
+                        reason="delegation_tenant_mismatch",
+                        detail="Assignment belongs to another organization",
+                        fail_closed=True,
+                    ),
+                )
+            request.state.authz_delegation = claims
             scope = claims.to_access_scope()
             request.state.access_scope = scope
             provenance = "delegation"

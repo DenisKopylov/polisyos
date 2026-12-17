@@ -5,11 +5,17 @@ from __future__ import annotations
 import os
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import Enum
 from importlib import import_module
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.x509.oid import ExtendedKeyUsageOID
 from pydantic import ConfigDict, Field
 
 from polisyos.common.logger import get_logger
@@ -250,6 +256,7 @@ class SPIFFEIdentityProvider:
         spiffe_endpoint_socket: str = "unix:///run/spire/sockets/agent.sock",
         trust_domain: str = "polisyos.io",
         allowed_cell_ids: frozenset[str] | None = None,
+        trusted_peer_certificates: Mapping[str, str] | None = None,
         required_mfa_roles: frozenset[PolicyOSRole] | None = None,
         allowed_jwt_kids: frozenset[str] | None = None,
         revoked_jwt_kids: frozenset[str] | None = None,
@@ -263,6 +270,7 @@ class SPIFFEIdentityProvider:
         self._spiffe_socket = spiffe_endpoint_socket
         self._trust_domain = trust_domain
         self._allowed_cells = allowed_cell_ids
+        self._trusted_peer_certificates = dict(trusted_peer_certificates or {})
         self._required_mfa_roles = required_mfa_roles or frozenset(
             {PolicyOSRole.ADMIN, PolicyOSRole.ANALYST}
         )
@@ -380,6 +388,127 @@ class SPIFFEIdentityProvider:
         ) as exc:  # pragma: no cover - runtime SPIRE dependency
             self._record_identity_failure(reason="spiffe_fetch_failed", provider="spiffe")
             raise IdentityNotAvailableError(str(exc)) from exc
+
+    @classmethod
+    def _is_canonical_service_spiffe_id(cls, spiffe_id: str) -> bool:
+        """Return whether an ID uses the exact PolicyOS service URI shape."""
+        if not isinstance(spiffe_id, str) or any(
+            character.isspace() or not character.isprintable() for character in spiffe_id
+        ):
+            return False
+        try:
+            parsed = urlsplit(spiffe_id)
+            port = parsed.port
+            parts = spiffe_id.removeprefix("spiffe://").split("/")
+            cls._parse_spiffe_id(spiffe_id)
+        except (AttributeError, ValueError):
+            return False
+        return (
+            spiffe_id.startswith("spiffe://")
+            and len(parts) == 5
+            and all(parts)
+            and parsed.scheme == "spiffe"
+            and parsed.netloc == parts[0]
+            and parsed.hostname == parts[0]
+            and parsed.username is None
+            and parsed.password is None
+            and port is None
+            and not parsed.query
+            and not parsed.fragment
+            and "?" not in spiffe_id
+            and "#" not in spiffe_id
+            and parsed.path == "/" + "/".join(parts[1:])
+        )
+
+    @staticmethod
+    def _load_single_pem_certificate(certificate_pem: str) -> x509.Certificate:
+        """Parse exactly one PEM certificate block without accepting a chain."""
+        if not isinstance(certificate_pem, str) or not certificate_pem.strip():
+            raise ValueError("certificate_pem_required")
+        encoded = certificate_pem.encode("ascii").strip()
+        begin = b"-----BEGIN CERTIFICATE-----"
+        end = b"-----END CERTIFICATE-----"
+        if (
+            encoded.count(begin) != 1
+            or encoded.count(end) != 1
+            or not encoded.startswith(begin)
+            or not encoded.endswith(end)
+        ):
+            raise ValueError("one_certificate_pem_block_required")
+        return x509.load_pem_x509_certificate(encoded)
+
+    def _reject_peer_certificate(self, reason: str, *, cause: Exception | None = None) -> NoReturn:
+        """Record and reject any peer certificate that is not established."""
+        self._record_identity_failure(reason=reason, provider="spiffe")
+        if cause is None:
+            raise IdentityVerificationError(reason)
+        raise IdentityVerificationError(reason) from cause
+
+    def verify_peer_certificate(
+        self, peer_spiffe_id: str, certificate_pem: str
+    ) -> ServiceIdentityInfo:
+        """Verify a configured exact client certificate and its canonical SPIFFE URI.
+
+        The configured PEM is a local certificate pin, not a CA or an internet
+        trust source. The peer must also satisfy the provider's current SPIFFE
+        trust-domain and cell policy.
+
+        Raises:
+            IdentityVerificationError: If the certificate pin, URI SAN, EKU, or
+                current validity interval cannot be established.
+            CrossTenantAccessError: If the peer cell is outside the configured
+                local/federation policy.
+            IdentityNotAvailableError: If local SPIFFE identity is unavailable.
+        """
+        if not self._is_canonical_service_spiffe_id(peer_spiffe_id):
+            self._reject_peer_certificate("peer_spiffe_id_not_canonical")
+        peer = self.verify_peer(peer_spiffe_id)
+        trusted_pem = self._trusted_peer_certificates.get(peer_spiffe_id)
+        if trusted_pem is None:
+            self._reject_peer_certificate("peer_certificate_not_trusted")
+        try:
+            certificate = self._load_single_pem_certificate(certificate_pem)
+            trusted_certificate = self._load_single_pem_certificate(trusted_pem)
+        except (TypeError, UnicodeError, ValueError) as exc:
+            self._reject_peer_certificate("peer_certificate_pem_invalid", cause=exc)
+        if certificate.public_bytes(serialization.Encoding.DER) != trusted_certificate.public_bytes(
+            serialization.Encoding.DER
+        ):
+            self._reject_peer_certificate("peer_certificate_not_trusted")
+        try:
+            uri_sans = certificate.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName
+            ).value.get_values_for_type(x509.UniformResourceIdentifier)
+        except (x509.ExtensionNotFound, ValueError) as exc:
+            self._reject_peer_certificate("peer_certificate_spiffe_san_unestablished", cause=exc)
+        if (
+            len(uri_sans) != 1
+            or uri_sans[0] != peer_spiffe_id
+            or not self._is_canonical_service_spiffe_id(uri_sans[0])
+        ):
+            self._reject_peer_certificate("peer_certificate_spiffe_san_mismatch")
+        try:
+            extended_key_usage = certificate.extensions.get_extension_for_class(
+                x509.ExtendedKeyUsage
+            ).value
+        except (x509.ExtensionNotFound, ValueError) as exc:
+            self._reject_peer_certificate("peer_certificate_client_auth_unestablished", cause=exc)
+        if ExtendedKeyUsageOID.CLIENT_AUTH not in extended_key_usage:
+            self._reject_peer_certificate("peer_certificate_client_auth_required")
+        issued_at = certificate.not_valid_before_utc
+        expires_at = certificate.not_valid_after_utc
+        now = datetime.now(UTC)
+        if not issued_at <= now < expires_at:
+            self._reject_peer_certificate("peer_certificate_outside_validity")
+        return ServiceIdentityInfo(
+            spiffe_id=peer.spiffe_id,
+            trust_domain=peer.trust_domain,
+            cell_id=peer.cell_id,
+            service_name=peer.service_name,
+            certificate_serial=str(certificate.serial_number),
+            issued_at=issued_at.timestamp(),
+            expires_at=expires_at.timestamp(),
+        )
 
     def verify_peer(self, peer_spiffe_id: str) -> ServiceIdentityInfo:
         """Validate a peer SPIFFE ID against trust-domain and same-cell/federation policy.

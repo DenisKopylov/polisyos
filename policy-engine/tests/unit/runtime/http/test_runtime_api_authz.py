@@ -1860,6 +1860,8 @@ def _build_secure_client(
     catalog_source_selection: CatalogServingSourceSelection | None = None,
     cell_spec: CellSpec | None = None,
     organization_authority: OrganizationAuthorityLedger | None = None,
+    identity_provider: Any | None = None,
+    client_certificate_pem: str | None = None,
 ):
     runtime_app = runtime_api_env.get("app")
     runtime_container = getattr(getattr(runtime_app, "state", None), "runtime_container", None)
@@ -1894,7 +1896,11 @@ def _build_secure_client(
             cell.cell_id,
         )
 
-    provider = _IdentityProvider(claims_by_token=claims_by_token)
+    provider = (
+        identity_provider
+        if identity_provider is not None
+        else _IdentityProvider(claims_by_token=claims_by_token)
+    )
     app = create_runtime_api_app(
         cas_root=runtime_api_env["cas_root"],
         core_runs_root=runtime_api_env["cas_root"] / "runs",
@@ -1914,7 +1920,18 @@ def _build_secure_client(
     )
     if app.state.runtime_container.config.catalog_source_selection is not selected_catalog_source:
         raise AssertionError("runtime_api_authz_secure_sibling_changed_catalog_selection")
-    return TestClient(app, raise_server_exceptions=raise_server_exceptions), cell, provider
+    if client_certificate_pem is None:
+        client = TestClient(app, raise_server_exceptions=raise_server_exceptions)
+    else:
+        from tests._helpers.service_identity import with_client_certificate
+
+        app.add_middleware(with_client_certificate, certificate_pem=client_certificate_pem)
+        client = TestClient(
+            app,
+            base_url="https://testserver",
+            raise_server_exceptions=raise_server_exceptions,
+        )
+    return client, cell, provider
 
 
 def _build_permissionless_client(runtime_api_env):
@@ -1941,19 +1958,29 @@ def test_unverifiable_delegation_is_refused_before_the_run_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from polisyos.core.security import delegation
+    from polisyos.core.security.identity import SPIFFEIdentityProvider
     from polisyos.runtime.http.authz_middleware import AuthzMiddleware
     from polisyos.runtime.http.cell_router_middleware import CellRouterMiddleware
     from polisyos.runtime.http.jwt_auth_middleware import JWTAuthMiddleware
+    from tests._helpers.service_identity import client_certificate, with_client_certificate
 
     manager = DelegationTokenManager(
         signing_key="local-http-delegation-test-key-32-bytes", clock_skew_seconds=0
     )
-    peer = "spiffe://polisyos.test/delegator"
-    audience = "spiffe://polisyos.test/runtime"
     bearer = _fixture_bearer("unverifiable-delegation")
     opa = _CaptureOPA()
     tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
+    peer = f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/delegator"
+    audience = f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/runtime-api"
+    monkeypatch.setenv("POLISYOS_SERVICE_SPIFFE_ID", audience)
+    certificate = client_certificate(peer)
+    peer_identity_provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url="https://idp.example/realms/polisyos",
+        keycloak_jwks_uri="https://idp.example/realms/polisyos/protocol/openid-connect/certs",
+        expected_audience="polisyos-web",
+        trusted_peer_certificates={peer: certificate},
+    )
     registry = CellRegistry()
     registry.register_cell(cell)
     registry.register_tenant(
@@ -1972,10 +1999,12 @@ def test_unverifiable_delegation_is_refused_before_the_run_read(
         delegation_manager=manager,
         trusted_delegators=frozenset({peer}),
         service_spiffe_id=audience,
+        peer_identity_provider=peer_identity_provider,
     )
     app.add_middleware(CellRouterMiddleware, registry=registry)
     app.add_middleware(JWTAuthMiddleware, identity_provider=provider)
     path = "/api/v1/runs/local-delegation-verifier"
+    operation = f"GET {path}"
     handler_reads = 0
 
     @app.get(path)
@@ -1998,23 +2027,65 @@ def test_unverifiable_delegation_is_refused_before_the_run_read(
         mfa_verified=True,
         jwt_jti="jwt-delegation-owner",
     )
-    current = manager.issue_token(scope=scope, issuer=peer, audience=audience)
+    grant = {
+        "operation": operation,
+        "resource_id": path,
+        "purpose": "runtime",
+    }
+    current = manager.issue_token(
+        scope=scope,
+        issuer=peer,
+        audience=audience,
+        **grant,
+    )
     earlier = datetime.now(UTC) - timedelta(minutes=5)
     with monkeypatch.context() as issue_time:
         issue_time.setattr(delegation, "datetime", SimpleNamespace(now=earlier.astimezone))
-        expired = manager.issue_token(scope=scope, issuer=peer, audience=audience)
+        expired = manager.issue_token(
+            scope=scope,
+            issuer=peer,
+            audience=audience,
+            **grant,
+        )
     wrong_issuer = manager.issue_token(
-        scope=scope, issuer="spiffe://polisyos.test/other-delegator", audience=audience
+        scope=scope,
+        issuer=f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/other-delegator",
+        audience=audience,
+        **grant,
     )
     wrong_cell = manager.issue_token(
-        scope=replace(scope, cell_id="other-cell"), issuer=peer, audience=audience
+        scope=replace(scope, cell_id="other-cell"),
+        issuer=peer,
+        audience=audience,
+        **grant,
     )
-    headers = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant, "l5d-client-id": peer}
+    plain_headers = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant}
+    service_headers = {**plain_headers, "l5d-client-id": peer}
 
-    with TestClient(app) as client:
-        assert client.get(path, headers=headers).status_code == 200
+    with (
+        TestClient(app) as plain_client,
+        TestClient(
+            with_client_certificate(app, certificate),
+            base_url="https://testserver",
+        ) as service_client,
+    ):
+        plain = plain_client.get(path, headers=plain_headers)
+        assert plain.status_code == 200, plain.json()
+        assert plain.json() == {"reader": "user-1", "roles": ["analyst"]}
         assert handler_reads == 1
-        admitted = client.get(path, headers={**headers, "X-PolicyOS-Context": current})
+        policy_calls = len(opa.inputs)
+        assert policy_calls > 0
+
+        missing_assignment = service_client.get(path, headers=service_headers)
+        assert missing_assignment.status_code == 403, missing_assignment.json()
+        assert missing_assignment.json()["code"] == "missing_delegation"
+        assert handler_reads == 1
+        assert len(opa.inputs) == policy_calls
+
+        admitted = service_client.get(
+            path,
+            headers={**service_headers, "X-PolicyOS-Context": current},
+        )
         assert admitted.status_code == 200, admitted.json()
         assert admitted.json() == {"reader": "delegated-run-reader", "roles": ["viewer"]}
         assert handler_reads == 2
@@ -2022,14 +2093,20 @@ def test_unverifiable_delegation_is_refused_before_the_run_read(
         assert policy_calls > 0
 
         for token in (expired, wrong_issuer):
-            response = client.get(path, headers={**headers, "X-PolicyOS-Context": token})
+            response = service_client.get(
+                path,
+                headers={**service_headers, "X-PolicyOS-Context": token},
+            )
             assert response.status_code == 403, response.json()
             problem = response.json()
             assert problem["code"] == "invalid_delegation"
             assert problem["detail"] == "Delegation token could not be verified"
             assert "reader" not in problem and "roles" not in problem
 
-        cell_refusal = client.get(path, headers={**headers, "X-PolicyOS-Context": wrong_cell})
+        cell_refusal = service_client.get(
+            path,
+            headers={**service_headers, "X-PolicyOS-Context": wrong_cell},
+        )
         assert cell_refusal.status_code == 403, cell_refusal.json()
         assert cell_refusal.json()["code"] == "cell_binding_mismatch"
         assert handler_reads == 2
@@ -4901,8 +4978,11 @@ def test_delegated_effective_scope_governs_binding_and_execution_policy(
     runtime_api_env,
 ) -> None:
     import polisyos.runtime.http.authz_middleware as authz_middleware_module
+    from polisyos.core.security.identity import SPIFFEIdentityProvider
     from polisyos.core.security.tenant_context import get_current_access_scope_or_none
     from polisyos.runtime.http.step_up import StepUpClass, require_step_up
+    from tests._helpers.organization_mandates import collection_action
+    from tests._helpers.service_identity import client_certificate
 
     class _ScopeCaptureOPA:
         def __init__(self) -> None:
@@ -4943,11 +5023,37 @@ def test_delegated_effective_scope_governs_binding_and_execution_policy(
         signing_key="ds20-delegation-secret-at-least-32-bytes",
         ttl_seconds=60,
     )
-    delegator = "spiffe://polisyos.test/delegator"
-    audience = "spiffe://polisyos.test/runtime-api"
+    registered_cell = runtime_api_env.get("test_registered_cell")
+    assert type(registered_cell) is CellSpec
+    cell = cast("CellSpec", registered_cell)
+    delegator = f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/delegator"
+    audience = f"spiffe://polisyos.io/cell/{cell.cell_id}/svc/runtime-api"
+    monkeypatch.setenv("POLISYOS_SERVICE_SPIFFE_ID", audience)
+    certificate = client_certificate(delegator)
     claims_bearer = _fixture_bearer("delegated-admin")
+    user_identity_provider = _IdentityProvider(
+        claims_by_token={
+            claims_bearer: _claims(
+                tenant_id=runtime_api_env["tenant_a"],
+                cell_id=cell.cell_id,
+                jti="jwt-original-admin",
+                roles=frozenset({PolicyOSRole.ADMIN}),
+            )
+        }
+    )
+    identity_provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url="https://idp.example/realms/polisyos",
+        keycloak_jwks_uri="https://idp.example/realms/polisyos/protocol/openid-connect/certs",
+        expected_audience="polisyos-web",
+        trusted_peer_certificates={delegator: certificate},
+    )
+    monkeypatch.setattr(
+        identity_provider,
+        "extract_user_claims",
+        user_identity_provider.extract_user_claims,
+    )
     opa = _ScopeCaptureOPA()
-    client, cell, provider = _build_secure_client(
+    client, cell, _provider = _build_secure_client(
         runtime_api_env,
         opa_client=opa,
         claims_by_token={},
@@ -4955,15 +5061,9 @@ def test_delegated_effective_scope_governs_binding_and_execution_policy(
         delegation_manager=manager,
         trusted_delegators=frozenset({delegator}),
         service_spiffe_id=audience,
-    )
-    provider.put_claim(
-        claims_bearer,
-        _claims(
-            tenant_id=runtime_api_env["tenant_a"],
-            cell_id=cell.cell_id,
-            jti="jwt-original-admin",
-            roles=frozenset({PolicyOSRole.ADMIN}),
-        ),
+        cell_spec=cell,
+        identity_provider=identity_provider,
+        client_certificate_pem=certificate,
     )
     delegated_scope = AccessScope(
         tenant_id=runtime_api_env["tenant_a"],
@@ -4975,17 +5075,65 @@ def test_delegated_effective_scope_governs_binding_and_execution_policy(
         mfa_verified=True,
         jwt_jti="jwt-delegated-analyst",
     )
-    delegation_token = manager.issue_token(
-        scope=delegated_scope,
-        issuer=delegator,
-        audience=audience,
+    binding_path = "/api/v1/ds20/delegation-binding-probe"
+    admin_path = "/api/v1/ds20/delegation-admin-only-probe"
+    execution_path = "/api/v1/control/runs/nl"
+    binding_body = b"{}"
+    admin_body = b"{}"
+    execution_body = json.dumps(
+        {
+            "request": "Verify delegated execution-policy authority",
+            "policy_flags": {"allow_mock_fallback": True},
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    binding_grant = collection_action(
+        permission=RuntimePermission.RUNS_LAUNCH,
+        tenant_id=runtime_api_env["tenant_a"],
+        resource_kind="runtime.ds20.delegation_probe",
+        body=binding_body,
     )
+    admin_grant = collection_action(
+        permission=RuntimePermission.RUNS_PRODUCTION_APPROVAL_CREATE,
+        tenant_id=runtime_api_env["tenant_a"],
+        resource_kind="runtime.ds20.delegation_admin_probe",
+        body=admin_body,
+    )
+    execution_grant = collection_action(
+        permission=RuntimePermission.RUNS_LAUNCH,
+        tenant_id=runtime_api_env["tenant_a"],
+        resource_kind="runtime.run_collection.nl",
+        body=execution_body,
+    )
+
+    def _assignment(path: str, resource_id: str) -> str:
+        return manager.issue_token(
+            scope=delegated_scope,
+            issuer=delegator,
+            audience=audience,
+            operation=f"POST {path}",
+            resource_id=resource_id,
+            purpose="runtime",
+        )
+
+    binding_assignment = _assignment(binding_path, binding_grant.resource_id)
+    admin_assignment = _assignment(admin_path, admin_grant.resource_id)
+    execution_assignment = _assignment(execution_path, execution_grant.resource_id)
     headers = {
         "Authorization": f"Bearer {claims_bearer}",
         "X-Tenant-ID": runtime_api_env["tenant_a"],
-        "X-PolicyOS-Context": delegation_token,
         "l5d-client-id": delegator,
     }
+
+    def _service_headers(assignment: str) -> dict[str, str]:
+        return {
+            **headers,
+            "X-PolicyOS-Context": assignment,
+            "Content-Type": "application/json",
+        }
+
     observed_binding_scopes: list[AccessScope | None] = []
     original_bind = authz_middleware_module.bind_authorization_resource
 
@@ -5002,14 +5150,14 @@ def test_delegated_effective_scope_governs_binding_and_execution_policy(
     admin_only_mutation = {"executed": False}
 
     @app.post(
-        "/api/v1/ds20/delegation-binding-probe",
+        binding_path,
         dependencies=[Depends(dependency)],
     )
     def _delegation_binding_probe() -> dict[str, bool]:
         return {"mutated": True}
 
     @app.post(
-        "/api/v1/ds20/delegation-admin-only-probe",
+        admin_path,
         dependencies=[Depends(admin_only_dependency), Depends(admin_only_step_up)],
     )
     def _delegation_admin_only_probe() -> dict[str, bool]:
@@ -5018,16 +5166,16 @@ def test_delegated_effective_scope_governs_binding_and_execution_policy(
 
     with client:
         binding_response = client.post(
-            "/api/v1/ds20/delegation-binding-probe",
-            headers=headers,
-            json={},
+            binding_path,
+            headers=_service_headers(binding_assignment),
+            content=binding_body,
         )
         binding_count = len(observed_binding_scopes)
         opa_count = len(opa.scopes)
         admin_only_response = client.post(
-            "/api/v1/ds20/delegation-admin-only-probe",
-            headers=headers,
-            json={},
+            admin_path,
+            headers=_service_headers(admin_assignment),
+            content=admin_body,
         )
         assert admin_only_response.status_code == 403, admin_only_response.json()
         assert admin_only_response.json()["code"] == "action_permission_denied"
@@ -5035,12 +5183,12 @@ def test_delegated_effective_scope_governs_binding_and_execution_policy(
         assert len(opa.scopes) == opa_count
         assert admin_only_mutation == {"executed": False}
         execution_response = client.post(
-            "/api/v1/control/runs/nl",
-            headers={**(headers), "Idempotency-Key": "test-r216-6a7d738f585141519bd4ea73f25cab0d"},
-            json={
-                "request": "Verify delegated execution-policy authority",
-                "policy_flags": {"allow_mock_fallback": True},
+            execution_path,
+            headers={
+                **_service_headers(execution_assignment),
+                "Idempotency-Key": "test-r216-6a7d738f585141519bd4ea73f25cab0d",
             },
+            content=execution_body,
         )
 
     assert binding_response.status_code == 200, binding_response.json()

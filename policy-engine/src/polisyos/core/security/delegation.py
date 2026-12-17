@@ -6,7 +6,7 @@ import secrets
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
 from polisyos.core.security.access_scope import AccessScope
 from polisyos.core.security.exceptions import DelegationError, DelegationVerificationError
@@ -37,6 +37,44 @@ class DelegationContextClaims(BaseModel):
     parent_delegation_jti: str = ""
     trace_id: str = ""
 
+    operation: StrictStr = Field(default="", exclude_if=lambda value: not value)
+    resource_id: StrictStr = Field(default="", exclude_if=lambda value: not value)
+    purpose: StrictStr = Field(default="", exclude_if=lambda value: not value)
+    grant_id: StrictStr = Field(default="", exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def _validate_operation_binding(self) -> DelegationContextClaims:
+        binding = (self.operation, self.resource_id, self.purpose)
+        if not any(binding):
+            if self.grant_id:
+                raise ValueError("delegation_grant_id_requires_operation_binding")
+            return self
+        if not all(binding):
+            raise ValueError("delegation_operation_binding_incomplete")
+
+        operation_parts = self.operation.split(" ")
+        if (
+            len(operation_parts) != 2
+            or operation_parts[0]
+            not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+            or not operation_parts[1].startswith("/")
+            or operation_parts[1].startswith("//")
+            or "?" in operation_parts[1]
+            or "#" in operation_parts[1]
+            or any(
+                not character.isprintable() or character.isspace()
+                for character in operation_parts[1]
+            )
+        ):
+            raise ValueError("delegation_operation_not_canonical")
+        if not _is_canonical_binding_value(self.resource_id):
+            raise ValueError("delegation_resource_id_not_canonical")
+        if not _is_canonical_binding_value(self.purpose):
+            raise ValueError("delegation_purpose_not_canonical")
+        if self.grant_id and not _is_canonical_binding_value(self.grant_id):
+            raise ValueError("delegation_grant_id_not_canonical")
+        return self
+
     def to_access_scope(self) -> AccessScope:
         parsed_roles = frozenset(PolicyOSRole(role) for role in self.roles) or frozenset(
             {PolicyOSRole.VIEWER}
@@ -53,6 +91,14 @@ class DelegationContextClaims(BaseModel):
             delegation_jti=self.jti,
             jwt_jti=self.jwt_jti,
         )
+
+
+def _is_canonical_binding_value(value: str) -> bool:
+    return (
+        bool(value)
+        and value == value.strip()
+        and all(character.isprintable() and not character.isspace() for character in value)
+    )
 
 
 class DelegationTokenManager:
@@ -84,15 +130,61 @@ class DelegationTokenManager:
         issuer: str,
         audience: str,
         trace_id: str = "",
+        operation: str = "",
+        resource_id: str = "",
+        purpose: str = "",
+        grant_id: str = "",
     ) -> str:
-        """Issue short-lived signed delegation token from an AccessScope."""
+        """Issue a short-lived signed token with optional purpose-bound operation context.
 
+        Args:
+            scope: Authenticated principal context propagated to the next service.
+            issuer: Trusted service identity issuing the delegation.
+            audience: Exact next service identity receiving the delegation.
+            trace_id: Optional trace identifier retained for diagnostics.
+            operation: Exact uppercase method and versioned route template.
+            resource_id: Exact resource identifier admitted for the operation.
+            purpose: Canonical nonblank reason for this scoped delegation.
+            grant_id: Optional exact grant reference carried with the context.
+
+        Returns:
+            The encoded signed delegation token.
+        """
+        return self._issue_token(
+            scope=scope,
+            issuer=issuer,
+            audience=audience,
+            trace_id=trace_id,
+            operation=operation,
+            resource_id=resource_id,
+            purpose=purpose,
+            grant_id=grant_id,
+            expiration_cap=None,
+        )
+
+    def _issue_token(
+        self,
+        *,
+        scope: AccessScope,
+        issuer: str,
+        audience: str,
+        trace_id: str,
+        operation: str,
+        resource_id: str,
+        purpose: str,
+        grant_id: str,
+        expiration_cap: int | None,
+    ) -> str:
+        """Encode one validated token, bounded by an optional earlier expiry."""
         now = datetime.now(UTC)
+        expires_at = int((now + timedelta(seconds=self._ttl)).timestamp())
+        if expiration_cap is not None:
+            expires_at = min(expires_at, expiration_cap)
         claims = DelegationContextClaims(
             iss=issuer,
             aud=audience,
             iat=int(now.timestamp()),
-            exp=int((now + timedelta(seconds=self._ttl)).timestamp()),
+            exp=expires_at,
             jti=f"dlg_{secrets.token_hex(8)}",
             tenant_id=scope.tenant_id,
             cell_id=scope.cell_id,
@@ -105,6 +197,10 @@ class DelegationTokenManager:
             jwt_jti=scope.jwt_jti,
             parent_delegation_jti=scope.delegation_jti,
             trace_id=trace_id,
+            operation=operation,
+            resource_id=resource_id,
+            purpose=purpose,
+            grant_id=grant_id,
         )
 
         try:
@@ -174,11 +270,16 @@ class DelegationTokenManager:
         )
         scope = claims.to_access_scope()
         scope = replace(scope, delegation_jti=claims.jti)
-        return self.issue_token(
+        return self._issue_token(
             scope=scope,
             issuer=new_issuer,
             audience=new_audience,
             trace_id=trace_id,
+            operation=claims.operation,
+            resource_id=claims.resource_id,
+            purpose=claims.purpose,
+            grant_id=claims.grant_id,
+            expiration_cap=claims.exp,
         )
 
 

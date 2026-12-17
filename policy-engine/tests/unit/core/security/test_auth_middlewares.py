@@ -132,7 +132,10 @@ def test_jwt_middleware_returns_403_when_mfa_required() -> None:
     assert response.json()["error"] == "mfa_required"
 
 
-def test_authz_middleware_allows_valid_delegation() -> None:
+def test_authz_middleware_allows_valid_delegation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from polisyos.core.security import SPIFFEIdentityProvider
+    from tests._helpers.service_identity import client_certificate, with_client_certificate
+
     app = FastAPI()
     manager = DelegationTokenManager(signing_key="test-secret", ttl_seconds=60)
     issuer = "spiffe://polisyos.io/cell/cell-a/svc/scientist"
@@ -148,10 +151,27 @@ def test_authz_middleware_allows_valid_delegation() -> None:
         mfa_verified=True,
         jwt_jti="jwt-1",
     )
-    token = manager.issue_token(scope=scope, issuer=issuer, audience=audience)
+    monkeypatch.setenv("POLISYOS_SERVICE_SPIFFE_ID", audience)
+    certificate = client_certificate(issuer)
+    provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url="https://issuer.test",
+        keycloak_jwks_uri="https://issuer.test/keys",
+        expected_audience="runtime",
+        trusted_peer_certificates={issuer: certificate},
+    )
+    token = manager.issue_token(
+        scope=scope,
+        issuer=issuer,
+        audience=audience,
+        operation="GET /internal/ping",
+        resource_id="/internal/ping",
+        purpose="runtime",
+    )
 
     app.add_middleware(
         AuthzMiddleware,
+        runtime_app=app,
+        peer_identity_provider=provider,
         opa_client=_AllowOPA(),
         enforce=True,
         delegation_manager=manager,
@@ -165,7 +185,7 @@ def test_authz_middleware_allows_valid_delegation() -> None:
     async def ping() -> dict[str, str]:
         return {"ok": "true"}
 
-    client = TestClient(app)
+    client = TestClient(with_client_certificate(app, certificate), base_url="https://testserver")
     response = client.get(
         "/internal/ping",
         headers={
@@ -178,7 +198,7 @@ def test_authz_middleware_allows_valid_delegation() -> None:
 
 def test_authz_middleware_rejects_deny_decision() -> None:
     app = FastAPI()
-    app.add_middleware(AuthzMiddleware, opa_client=_DenyOPA(), enforce=True)
+    app.add_middleware(AuthzMiddleware, runtime_app=app, opa_client=_DenyOPA(), enforce=True)
 
     @app.get("/secure")
     async def secure() -> dict[str, str]:
@@ -194,7 +214,9 @@ def test_authz_middleware_exposes_allowed_columns_on_request_state() -> None:
     app = FastAPI()
     # Starlette applies middlewares in reverse registration order.
     # JWT must run before Authz to populate request.state.access_scope.
-    app.add_middleware(AuthzMiddleware, opa_client=_AllowOPAWithColumns(), enforce=True)
+    app.add_middleware(
+        AuthzMiddleware, runtime_app=app, opa_client=_AllowOPAWithColumns(), enforce=True
+    )
     app.add_middleware(
         JWTAuthMiddleware,
         identity_provider=_FakeIdentityProvider(_claims()),

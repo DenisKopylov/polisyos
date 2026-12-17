@@ -35,6 +35,7 @@ AUTHORIZATION_STATE_FIELDS = (
     "authz_route_requirement",
     "authz_effective_scope",
     "authz_scope_provenance",
+    "authz_delegation",
     "authz_step_up_requirement",
     "organization_principal",
     "organization_membership",

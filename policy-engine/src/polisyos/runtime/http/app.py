@@ -662,6 +662,7 @@ def create_runtime_api_app(
             delegation_manager=delegation_manager,
             trusted_delegators=trusted_delegators,
             service_spiffe_id=service_spiffe_id,
+            peer_identity_provider=identity_provider,
         )
         app.add_middleware(
             CellRouterMiddleware,

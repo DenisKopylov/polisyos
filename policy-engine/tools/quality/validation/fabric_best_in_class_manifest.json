@@ -114,33 +114,49 @@
       "validator": "tools/quality/validation/fabric_product_integration.py"
     },
     "public_facade_exports": {
-      "export_count": 56,
+      "export_count": 72,
       "exports": [
+        "MANIFEST_CURRENT_VERSION",
         "AccessRef",
         "AuthoredText",
         "ConnectorRegistryLike",
         "ConnectorSchemaContract",
         "DataSchema",
+        "DatasetManifest",
+        "EntityRecord",
         "FabricDecisionData",
         "FabricDecisionDataCoverage",
         "FabricDecisionDataResponse",
         "FabricFetchReceipt",
+        "FastLaneResolutionPolicy",
         "FederatedFetchResult",
         "FederationFetchAudit",
         "FederationFetchRequest",
         "FederationFetchSource",
         "FederationSnapshotProjectionError",
         "FieldSpec",
+        "HolderComputeLease",
+        "HolderComputeMeasure",
+        "HolderComputeQuery",
+        "HolderComputeReceiver",
+        "HolderComputeService",
         "IngestionStoreBindingError",
         "LineageRef",
+        "PrivateSourceDescription",
+        "PrivateSourceService",
         "ProcessingGuarantee",
         "ProcessingGuaranteeContract",
         "QualityRef",
         "ReplayRef",
         "SchemaType",
+        "SignedHolderComputeReceipt",
         "SimulationDB",
+        "SourceAccessRefusal",
         "SourceContract",
         "SourceContractRef",
+        "SourceDateWindow",
+        "SourceEffect",
+        "SourceUseRequest",
         "TemporalRef",
         "TenantSidecarScope",
         "TypedGap",
@@ -484,12 +500,12 @@
         "status": "present"
       },
       {
-        "characters": 11472,
+        "characters": 12289,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "pyproject.toml",
         "status": "read",
-        "text_sha256": "a8a9c72dc77f277fe069d65d4fc5febaf861b764a316ae1312e679e41a174dbd"
+        "text_sha256": "4c71028aced557721345961dd6a8dc4ddd373a1b748ed3bf02fc899fe159ce16"
       },
       {
         "operation": "is_file",
@@ -524,12 +540,12 @@
         "status": "present"
       },
       {
-        "characters": 31638,
+        "characters": 31817,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/base.py",
         "status": "read",
-        "text_sha256": "22624851ab40a0439868e46a673f33793ede77f648350c0bf8f91bca07d46016"
+        "text_sha256": "aac8fb0da9f13d732d784e362971e3aa1a590f7ee4d2268d86716890a86bfbc2"
       },
       {
         "operation": "is_file",
@@ -596,12 +612,12 @@
         "status": "present"
       },
       {
-        "characters": 31017,
+        "characters": 32229,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/sources/http_base.py",
         "status": "read",
-        "text_sha256": "b31b3a9b5027d1a7d39a897482c4d7533dd898bd0a65b32a3526d2613f747732"
+        "text_sha256": "250ca5d464f7e69f63babe19a3de41458aef3eaa1fc720501a0acb5970e5ffd9"
       },
       {
         "operation": "is_file",
@@ -674,12 +690,12 @@
         "status": "present"
       },
       {
-        "characters": 9702,
+        "characters": 9465,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/sources/event_stream.py",
         "status": "read",
-        "text_sha256": "f375f47f2aeefaee47d501474692afb0e62c744838e1b471a06f2c96516ec176"
+        "text_sha256": "3d1499fca03e9454c376993bbf9ec498bcf9776dc97702b62b13d03255297423"
       },
       {
         "operation": "is_file",
@@ -700,12 +716,12 @@
         "status": "present"
       },
       {
-        "characters": 11735,
+        "characters": 11883,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/sources/file_tabular.py",
         "status": "read",
-        "text_sha256": "9d005f17ed1bf95fc9c18ea2718c718fe0809d77168a6cb5d74852584f037640"
+        "text_sha256": "6f00e3eb14e594654ecf057e69460629121868b106334d80c9957da964db3284"
       },
       {
         "operation": "is_file",
@@ -856,12 +872,12 @@
         "status": "present"
       },
       {
-        "characters": 29660,
+        "characters": 29223,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/reference/rest_json.py",
         "status": "read",
-        "text_sha256": "a5929e207e187e3366d7adfb0d247331e63b0dd88da3b1073dd2afa3ec21a6aa"
+        "text_sha256": "60e7b18dffee8e8f21fdcd698b15bf622c956465b26b0d903889b5b2ee6ec8e2"
       },
       {
         "operation": "is_file",
@@ -882,12 +898,12 @@
         "status": "present"
       },
       {
-        "characters": 36350,
+        "characters": 35990,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/sources/sdmx_source.py",
         "status": "read",
-        "text_sha256": "7ed7056fe2ca8b9a66ceb0613cec08f5691098554800749db0e8ef4173fc5e37"
+        "text_sha256": "ebecdd835603395c0046ec345e17f5d0703c7d0b70b738a903194ebb484168d5"
       },
       {
         "operation": "is_file",
@@ -1257,12 +1273,12 @@
         "status": "present"
       },
       {
-        "characters": 13830,
+        "characters": 16427,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/__init__.py",
         "status": "read",
-        "text_sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
+        "text_sha256": "9ea613e1e13ee3479dac8ae60aaa345b521ff5f8c23fbed8e70a5e20beb9cd8e"
       },
       {
         "operation": "is_file",
@@ -2027,26 +2043,12 @@
         "status": "present"
       },
       {
-        "characters": 11966,
+        "characters": 12361,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/runtime/http/routes/fabric.py",
         "status": "read",
-        "text_sha256": "7a981aa25b6bd8056e4dbcdee4a2fce302a353d9a798b207c4252952c81060a7"
-      },
-      {
-        "operation": "is_file",
-        "path": "src/polisyos/runtime/http/routes/fabric.py",
-        "result": true,
-        "status": "present"
-      },
-      {
-        "characters": 11966,
-        "encoding": "utf-8",
-        "operation": "read_text",
-        "path": "src/polisyos/runtime/http/routes/fabric.py",
-        "status": "read",
-        "text_sha256": "7a981aa25b6bd8056e4dbcdee4a2fce302a353d9a798b207c4252952c81060a7"
+        "text_sha256": "b421545afaec47505664cba9a72de2993736821ecc6ebaca8a524a186d810654"
       },
       {
         "operation": "is_file",
@@ -2055,26 +2057,12 @@
         "status": "present"
       },
       {
-        "characters": 11966,
+        "characters": 12361,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/runtime/http/routes/fabric.py",
         "status": "read",
-        "text_sha256": "7a981aa25b6bd8056e4dbcdee4a2fce302a353d9a798b207c4252952c81060a7"
-      },
-      {
-        "operation": "is_file",
-        "path": "src/polisyos/runtime/http/routes/fabric.py",
-        "result": true,
-        "status": "present"
-      },
-      {
-        "characters": 11966,
-        "encoding": "utf-8",
-        "operation": "read_text",
-        "path": "src/polisyos/runtime/http/routes/fabric.py",
-        "status": "read",
-        "text_sha256": "7a981aa25b6bd8056e4dbcdee4a2fce302a353d9a798b207c4252952c81060a7"
+        "text_sha256": "b421545afaec47505664cba9a72de2993736821ecc6ebaca8a524a186d810654"
       },
       {
         "operation": "is_file",
@@ -2083,12 +2071,40 @@
         "status": "present"
       },
       {
-        "characters": 11966,
+        "characters": 12361,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/runtime/http/routes/fabric.py",
         "status": "read",
-        "text_sha256": "7a981aa25b6bd8056e4dbcdee4a2fce302a353d9a798b207c4252952c81060a7"
+        "text_sha256": "b421545afaec47505664cba9a72de2993736821ecc6ebaca8a524a186d810654"
+      },
+      {
+        "operation": "is_file",
+        "path": "src/polisyos/runtime/http/routes/fabric.py",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 12361,
+        "encoding": "utf-8",
+        "operation": "read_text",
+        "path": "src/polisyos/runtime/http/routes/fabric.py",
+        "status": "read",
+        "text_sha256": "b421545afaec47505664cba9a72de2993736821ecc6ebaca8a524a186d810654"
+      },
+      {
+        "operation": "is_file",
+        "path": "src/polisyos/runtime/http/routes/fabric.py",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 12361,
+        "encoding": "utf-8",
+        "operation": "read_text",
+        "path": "src/polisyos/runtime/http/routes/fabric.py",
+        "status": "read",
+        "text_sha256": "b421545afaec47505664cba9a72de2993736821ecc6ebaca8a524a186d810654"
       },
       {
         "operation": "is_file",
@@ -2097,26 +2113,12 @@
         "status": "present"
       },
       {
-        "characters": 3749150,
+        "characters": 4363257,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "schemas/runtime_api_v1.openapi.json",
         "status": "read",
-        "text_sha256": "83ebfadd9adfb19d63beac0b562542c1a40ccdeda675a9c5275cc696989608d0"
-      },
-      {
-        "operation": "is_file",
-        "path": "schemas/runtime_api_v1.openapi.json",
-        "result": true,
-        "status": "present"
-      },
-      {
-        "characters": 3749150,
-        "encoding": "utf-8",
-        "operation": "read_text",
-        "path": "schemas/runtime_api_v1.openapi.json",
-        "status": "read",
-        "text_sha256": "83ebfadd9adfb19d63beac0b562542c1a40ccdeda675a9c5275cc696989608d0"
+        "text_sha256": "60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3"
       },
       {
         "operation": "is_file",
@@ -2125,26 +2127,12 @@
         "status": "present"
       },
       {
-        "characters": 3749150,
+        "characters": 4363257,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "schemas/runtime_api_v1.openapi.json",
         "status": "read",
-        "text_sha256": "83ebfadd9adfb19d63beac0b562542c1a40ccdeda675a9c5275cc696989608d0"
-      },
-      {
-        "operation": "is_file",
-        "path": "schemas/runtime_api_v1.openapi.json",
-        "result": true,
-        "status": "present"
-      },
-      {
-        "characters": 3749150,
-        "encoding": "utf-8",
-        "operation": "read_text",
-        "path": "schemas/runtime_api_v1.openapi.json",
-        "status": "read",
-        "text_sha256": "83ebfadd9adfb19d63beac0b562542c1a40ccdeda675a9c5275cc696989608d0"
+        "text_sha256": "60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3"
       },
       {
         "operation": "is_file",
@@ -2153,12 +2141,40 @@
         "status": "present"
       },
       {
-        "characters": 3749150,
+        "characters": 4363257,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "schemas/runtime_api_v1.openapi.json",
         "status": "read",
-        "text_sha256": "83ebfadd9adfb19d63beac0b562542c1a40ccdeda675a9c5275cc696989608d0"
+        "text_sha256": "60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3"
+      },
+      {
+        "operation": "is_file",
+        "path": "schemas/runtime_api_v1.openapi.json",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 4363257,
+        "encoding": "utf-8",
+        "operation": "read_text",
+        "path": "schemas/runtime_api_v1.openapi.json",
+        "status": "read",
+        "text_sha256": "60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3"
+      },
+      {
+        "operation": "is_file",
+        "path": "schemas/runtime_api_v1.openapi.json",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 4363257,
+        "encoding": "utf-8",
+        "operation": "read_text",
+        "path": "schemas/runtime_api_v1.openapi.json",
+        "status": "read",
+        "text_sha256": "60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3"
       },
       {
         "operation": "is_file",
@@ -2167,26 +2183,12 @@
         "status": "present"
       },
       {
-        "characters": 152151,
+        "characters": 176419,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
         "status": "read",
-        "text_sha256": "d67977f05ebc9a7db24aace7be2a8b91e9321ffb37d43a0d4d116980d7124cdb"
-      },
-      {
-        "operation": "is_file",
-        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-        "result": true,
-        "status": "present"
-      },
-      {
-        "characters": 152151,
-        "encoding": "utf-8",
-        "operation": "read_text",
-        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-        "status": "read",
-        "text_sha256": "d67977f05ebc9a7db24aace7be2a8b91e9321ffb37d43a0d4d116980d7124cdb"
+        "text_sha256": "a9a7e9467f74545389ce2769a4e9d92af4af8d0f6c4a87cd6312914b4385bda6"
       },
       {
         "operation": "is_file",
@@ -2195,26 +2197,12 @@
         "status": "present"
       },
       {
-        "characters": 152151,
+        "characters": 176419,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
         "status": "read",
-        "text_sha256": "d67977f05ebc9a7db24aace7be2a8b91e9321ffb37d43a0d4d116980d7124cdb"
-      },
-      {
-        "operation": "is_file",
-        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-        "result": true,
-        "status": "present"
-      },
-      {
-        "characters": 152151,
-        "encoding": "utf-8",
-        "operation": "read_text",
-        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-        "status": "read",
-        "text_sha256": "d67977f05ebc9a7db24aace7be2a8b91e9321ffb37d43a0d4d116980d7124cdb"
+        "text_sha256": "a9a7e9467f74545389ce2769a4e9d92af4af8d0f6c4a87cd6312914b4385bda6"
       },
       {
         "operation": "is_file",
@@ -2223,12 +2211,40 @@
         "status": "present"
       },
       {
-        "characters": 152151,
+        "characters": 176419,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
         "status": "read",
-        "text_sha256": "d67977f05ebc9a7db24aace7be2a8b91e9321ffb37d43a0d4d116980d7124cdb"
+        "text_sha256": "a9a7e9467f74545389ce2769a4e9d92af4af8d0f6c4a87cd6312914b4385bda6"
+      },
+      {
+        "operation": "is_file",
+        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 176419,
+        "encoding": "utf-8",
+        "operation": "read_text",
+        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+        "status": "read",
+        "text_sha256": "a9a7e9467f74545389ce2769a4e9d92af4af8d0f6c4a87cd6312914b4385bda6"
+      },
+      {
+        "operation": "is_file",
+        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 176419,
+        "encoding": "utf-8",
+        "operation": "read_text",
+        "path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+        "status": "read",
+        "text_sha256": "a9a7e9467f74545389ce2769a4e9d92af4af8d0f6c4a87cd6312914b4385bda6"
       },
       {
         "operation": "is_file",
@@ -2237,12 +2253,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2251,12 +2267,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2265,12 +2281,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2279,12 +2295,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2293,12 +2309,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2307,12 +2323,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2321,12 +2337,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2335,12 +2351,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2349,12 +2365,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2363,12 +2379,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2377,12 +2393,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2391,12 +2407,12 @@
         "status": "present"
       },
       {
-        "characters": 11818,
+        "characters": 12314,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/test/contracts/runtimeContractFixtures.ts",
         "status": "read",
-        "text_sha256": "9ea1d52eb9df0747906ea3d7e84d66923776073ccfe124e42cb01d45449237cf"
+        "text_sha256": "a69ece36b64e545249db4b7579c430fc6cf7b3a50b5a7fe5c48dd4f77f27bf59"
       },
       {
         "operation": "is_file",
@@ -2405,12 +2421,12 @@
         "status": "present"
       },
       {
-        "characters": 326008,
+        "characters": 330688,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "apps/runtime-dashboard/src/api/validators.ts",
         "status": "read",
-        "text_sha256": "54f50abe5f8b5feb10958b5dfefb0c880ab5555e871cf26086c3b3e38d89a1c3"
+        "text_sha256": "07ba94f9c9f0f1d4158c6c8842890711dc66a541306d19b18110ccf1498a3b95"
       },
       {
         "operation": "is_file",
@@ -2934,12 +2950,12 @@
         "status": "present"
       },
       {
-        "characters": 155498,
+        "characters": 155636,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/streaming.py",
         "status": "read",
-        "text_sha256": "54182dd13658139aef2459b8074d576e7d72c4e27c2a6ef1b5a88211ab950067"
+        "text_sha256": "ea85f2bf784ea738356ea034f460666bd7477accf551b435208e3572c4b2f62f"
       },
       {
         "operation": "is_file",
@@ -2948,12 +2964,12 @@
         "status": "present"
       },
       {
-        "characters": 155498,
+        "characters": 155636,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/streaming.py",
         "status": "read",
-        "text_sha256": "54182dd13658139aef2459b8074d576e7d72c4e27c2a6ef1b5a88211ab950067"
+        "text_sha256": "ea85f2bf784ea738356ea034f460666bd7477accf551b435208e3572c4b2f62f"
       },
       {
         "operation": "is_file",
@@ -2962,12 +2978,12 @@
         "status": "present"
       },
       {
-        "characters": 155498,
+        "characters": 155636,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/streaming.py",
         "status": "read",
-        "text_sha256": "54182dd13658139aef2459b8074d576e7d72c4e27c2a6ef1b5a88211ab950067"
+        "text_sha256": "ea85f2bf784ea738356ea034f460666bd7477accf551b435208e3572c4b2f62f"
       },
       {
         "operation": "is_file",
@@ -2976,12 +2992,12 @@
         "status": "present"
       },
       {
-        "characters": 155498,
+        "characters": 155636,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/streaming.py",
         "status": "read",
-        "text_sha256": "54182dd13658139aef2459b8074d576e7d72c4e27c2a6ef1b5a88211ab950067"
+        "text_sha256": "ea85f2bf784ea738356ea034f460666bd7477accf551b435208e3572c4b2f62f"
       },
       {
         "operation": "is_file",
@@ -2990,12 +3006,12 @@
         "status": "present"
       },
       {
-        "characters": 155498,
+        "characters": 155636,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/streaming.py",
         "status": "read",
-        "text_sha256": "54182dd13658139aef2459b8074d576e7d72c4e27c2a6ef1b5a88211ab950067"
+        "text_sha256": "ea85f2bf784ea738356ea034f460666bd7477accf551b435208e3572c4b2f62f"
       },
       {
         "operation": "is_file",
@@ -3004,12 +3020,12 @@
         "status": "present"
       },
       {
-        "characters": 155498,
+        "characters": 155636,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/streaming.py",
         "status": "read",
-        "text_sha256": "54182dd13658139aef2459b8074d576e7d72c4e27c2a6ef1b5a88211ab950067"
+        "text_sha256": "ea85f2bf784ea738356ea034f460666bd7477accf551b435208e3572c4b2f62f"
       },
       {
         "operation": "is_file",
@@ -3018,18 +3034,12 @@
         "status": "present"
       },
       {
-        "characters": 155498,
+        "characters": 155636,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/streaming.py",
         "status": "read",
-        "text_sha256": "54182dd13658139aef2459b8074d576e7d72c4e27c2a6ef1b5a88211ab950067"
-      },
-      {
-        "operation": "is_file",
-        "path": "src/polisyos/fabric/data_plane/orchestrator.py",
-        "result": true,
-        "status": "present"
+        "text_sha256": "ea85f2bf784ea738356ea034f460666bd7477accf551b435208e3572c4b2f62f"
       },
       {
         "operation": "is_file",
@@ -3038,12 +3048,18 @@
         "status": "present"
       },
       {
-        "characters": 42685,
+        "operation": "is_file",
+        "path": "src/polisyos/fabric/data_plane/orchestrator.py",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 48047,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/orchestrator.py",
         "status": "read",
-        "text_sha256": "4df5ccccd4a6faa6eb9880b16df5c8281ec3658ef1e57c553c025853a5091961"
+        "text_sha256": "3734928a97356197bc0df6dc298dcb9b76d784d5540dec66ee7add994598fd0d"
       },
       {
         "operation": "is_file",
@@ -3052,12 +3068,12 @@
         "status": "present"
       },
       {
-        "characters": 42685,
+        "characters": 48047,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/orchestrator.py",
         "status": "read",
-        "text_sha256": "4df5ccccd4a6faa6eb9880b16df5c8281ec3658ef1e57c553c025853a5091961"
+        "text_sha256": "3734928a97356197bc0df6dc298dcb9b76d784d5540dec66ee7add994598fd0d"
       },
       {
         "operation": "is_file",
@@ -3072,12 +3088,12 @@
         "status": "present"
       },
       {
-        "characters": 42685,
+        "characters": 48047,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/orchestrator.py",
         "status": "read",
-        "text_sha256": "4df5ccccd4a6faa6eb9880b16df5c8281ec3658ef1e57c553c025853a5091961"
+        "text_sha256": "3734928a97356197bc0df6dc298dcb9b76d784d5540dec66ee7add994598fd0d"
       },
       {
         "operation": "is_file",
@@ -3086,12 +3102,12 @@
         "status": "present"
       },
       {
-        "characters": 42685,
+        "characters": 48047,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/orchestrator.py",
         "status": "read",
-        "text_sha256": "4df5ccccd4a6faa6eb9880b16df5c8281ec3658ef1e57c553c025853a5091961"
+        "text_sha256": "3734928a97356197bc0df6dc298dcb9b76d784d5540dec66ee7add994598fd0d"
       },
       {
         "operation": "is_file",
@@ -3506,12 +3522,12 @@
         "status": "present"
       },
       {
-        "characters": 4600,
+        "characters": 4606,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/quality/evidence.py",
         "status": "read",
-        "text_sha256": "1e40720a9c370aad64c315c335c4b86dd2fbccae6d6c7610d969ea3297efe970"
+        "text_sha256": "e6e5290427fadc14351f1ff5e4c7c9d164855df25bc590fed9acf596735067d4"
       },
       {
         "operation": "is_file",
@@ -3602,12 +3618,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3616,12 +3632,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3630,12 +3646,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3644,12 +3660,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3670,12 +3686,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3698,12 +3714,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3712,12 +3728,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3726,12 +3742,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3740,12 +3756,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3754,12 +3770,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3768,12 +3784,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3794,12 +3810,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -3944,12 +3960,12 @@
         "status": "present"
       },
       {
-        "characters": 34640,
+        "characters": 38828,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/runtime/http/services/temporal.py",
         "status": "read",
-        "text_sha256": "c4c7bba57c18fa80b935f5b288f1b13c321de894bbddc613336cae6f935450ea"
+        "text_sha256": "6149f4c7fadb8f02871f9832ab79727dac9c25fec311b4d29eba86bafe6d1f0f"
       },
       {
         "operation": "is_file",
@@ -3988,12 +4004,12 @@
         "status": "present"
       },
       {
-        "characters": 34640,
+        "characters": 38828,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/runtime/http/services/temporal.py",
         "status": "read",
-        "text_sha256": "c4c7bba57c18fa80b935f5b288f1b13c321de894bbddc613336cae6f935450ea"
+        "text_sha256": "6149f4c7fadb8f02871f9832ab79727dac9c25fec311b4d29eba86bafe6d1f0f"
       },
       {
         "operation": "is_file",
@@ -4002,12 +4018,12 @@
         "status": "present"
       },
       {
-        "characters": 34640,
+        "characters": 38828,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/runtime/http/services/temporal.py",
         "status": "read",
-        "text_sha256": "c4c7bba57c18fa80b935f5b288f1b13c321de894bbddc613336cae6f935450ea"
+        "text_sha256": "6149f4c7fadb8f02871f9832ab79727dac9c25fec311b4d29eba86bafe6d1f0f"
       },
       {
         "operation": "is_file",
@@ -4016,12 +4032,12 @@
         "status": "present"
       },
       {
-        "characters": 34640,
+        "characters": 38828,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/runtime/http/services/temporal.py",
         "status": "read",
-        "text_sha256": "c4c7bba57c18fa80b935f5b288f1b13c321de894bbddc613336cae6f935450ea"
+        "text_sha256": "6149f4c7fadb8f02871f9832ab79727dac9c25fec311b4d29eba86bafe6d1f0f"
       },
       {
         "operation": "is_file",
@@ -4272,12 +4288,12 @@
         "status": "present"
       },
       {
-        "characters": 59766,
+        "characters": 68704,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/world/store/snapshots.py",
         "status": "read",
-        "text_sha256": "f9f9c39e0bbabebf514cab6ee154fe72d547f1bbded4a0144a457470583f4d88"
+        "text_sha256": "4bdc26aba34e3eecac39aabd8a5e07d798f41770de981f2517b9c83f2bcb8ac5"
       },
       {
         "operation": "is_file",
@@ -4352,12 +4368,12 @@
         "status": "present"
       },
       {
-        "characters": 54048,
+        "characters": 55624,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/core/observability/_metrics_registry_base.py",
         "status": "read",
-        "text_sha256": "70a2d9f38649cf310ec64c00a76caa7b723d24b7f25bbae203d12856152ab3d5"
+        "text_sha256": "e1d44721549abc9976bce0c91b9a007706969d876d71d8c8c9c042e96b886c9f"
       },
       {
         "operation": "is_file",
@@ -4366,12 +4382,12 @@
         "status": "present"
       },
       {
-        "characters": 54048,
+        "characters": 55624,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/core/observability/_metrics_registry_base.py",
         "status": "read",
-        "text_sha256": "70a2d9f38649cf310ec64c00a76caa7b723d24b7f25bbae203d12856152ab3d5"
+        "text_sha256": "e1d44721549abc9976bce0c91b9a007706969d876d71d8c8c9c042e96b886c9f"
       },
       {
         "operation": "is_file",
@@ -4448,12 +4464,12 @@
         "status": "present"
       },
       {
-        "characters": 34712,
+        "characters": 34716,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/contracts/source_contract.py",
         "status": "read",
-        "text_sha256": "6f501018a7f6a58eb62ef6b38ba6565dd3b25a8dd1feeebf2f5e9a8867326cc9"
+        "text_sha256": "57cddb96c1b2cf9322f108506e15b85169042d3795479135c12cfd1f7dabf408"
       },
       {
         "operation": "is_file",
@@ -4476,12 +4492,12 @@
         "status": "present"
       },
       {
-        "characters": 34712,
+        "characters": 34716,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/connectors/contracts/source_contract.py",
         "status": "read",
-        "text_sha256": "6f501018a7f6a58eb62ef6b38ba6565dd3b25a8dd1feeebf2f5e9a8867326cc9"
+        "text_sha256": "57cddb96c1b2cf9322f108506e15b85169042d3795479135c12cfd1f7dabf408"
       },
       {
         "operation": "is_file",
@@ -4674,12 +4690,12 @@
         "status": "present"
       },
       {
-        "characters": 3731,
+        "characters": 5781,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/models.py",
         "status": "read",
-        "text_sha256": "df5af3cb5913b6d1716edf1a6349d2f7087fa642c5b3b25df796295fc0e52b40"
+        "text_sha256": "1e45d965b266e2683f75f9097abad7273ca9025e0da754152738be40b0a12575"
       },
       {
         "operation": "is_file",
@@ -4688,12 +4704,12 @@
         "status": "present"
       },
       {
-        "characters": 3731,
+        "characters": 5781,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/models.py",
         "status": "read",
-        "text_sha256": "df5af3cb5913b6d1716edf1a6349d2f7087fa642c5b3b25df796295fc0e52b40"
+        "text_sha256": "1e45d965b266e2683f75f9097abad7273ca9025e0da754152738be40b0a12575"
       },
       {
         "operation": "is_file",
@@ -4702,12 +4718,12 @@
         "status": "present"
       },
       {
-        "characters": 8996,
+        "characters": 11958,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/store.py",
         "status": "read",
-        "text_sha256": "30130276f37598433504a84426af1710c8f858135e385cbafc35bde6a97ff640"
+        "text_sha256": "550c9593c767e72fe48455d62361ddd824b5748e34b374aca43178a90e9bfe9b"
       },
       {
         "operation": "is_file",
@@ -4716,26 +4732,12 @@
         "status": "present"
       },
       {
-        "characters": 8996,
+        "characters": 11958,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/store.py",
         "status": "read",
-        "text_sha256": "30130276f37598433504a84426af1710c8f858135e385cbafc35bde6a97ff640"
-      },
-      {
-        "operation": "is_file",
-        "path": "src/polisyos/fabric/entity_resolution/models.py",
-        "result": true,
-        "status": "present"
-      },
-      {
-        "characters": 3731,
-        "encoding": "utf-8",
-        "operation": "read_text",
-        "path": "src/polisyos/fabric/entity_resolution/models.py",
-        "status": "read",
-        "text_sha256": "df5af3cb5913b6d1716edf1a6349d2f7087fa642c5b3b25df796295fc0e52b40"
+        "text_sha256": "550c9593c767e72fe48455d62361ddd824b5748e34b374aca43178a90e9bfe9b"
       },
       {
         "operation": "is_file",
@@ -4744,12 +4746,26 @@
         "status": "present"
       },
       {
-        "characters": 3731,
+        "characters": 5781,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/models.py",
         "status": "read",
-        "text_sha256": "df5af3cb5913b6d1716edf1a6349d2f7087fa642c5b3b25df796295fc0e52b40"
+        "text_sha256": "1e45d965b266e2683f75f9097abad7273ca9025e0da754152738be40b0a12575"
+      },
+      {
+        "operation": "is_file",
+        "path": "src/polisyos/fabric/entity_resolution/models.py",
+        "result": true,
+        "status": "present"
+      },
+      {
+        "characters": 5781,
+        "encoding": "utf-8",
+        "operation": "read_text",
+        "path": "src/polisyos/fabric/entity_resolution/models.py",
+        "status": "read",
+        "text_sha256": "1e45d965b266e2683f75f9097abad7273ca9025e0da754152738be40b0a12575"
       },
       {
         "operation": "is_file",
@@ -4758,12 +4774,12 @@
         "status": "present"
       },
       {
-        "characters": 8996,
+        "characters": 11958,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/store.py",
         "status": "read",
-        "text_sha256": "30130276f37598433504a84426af1710c8f858135e385cbafc35bde6a97ff640"
+        "text_sha256": "550c9593c767e72fe48455d62361ddd824b5748e34b374aca43178a90e9bfe9b"
       },
       {
         "operation": "is_file",
@@ -4772,12 +4788,12 @@
         "status": "present"
       },
       {
-        "characters": 8996,
+        "characters": 11958,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/store.py",
         "status": "read",
-        "text_sha256": "30130276f37598433504a84426af1710c8f858135e385cbafc35bde6a97ff640"
+        "text_sha256": "550c9593c767e72fe48455d62361ddd824b5748e34b374aca43178a90e9bfe9b"
       },
       {
         "operation": "is_file",
@@ -5010,12 +5026,12 @@
         "status": "present"
       },
       {
-        "characters": 13830,
+        "characters": 16427,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/__init__.py",
         "status": "read",
-        "text_sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
+        "text_sha256": "9ea613e1e13ee3479dac8ae60aaa345b521ff5f8c23fbed8e70a5e20beb9cd8e"
       },
       {
         "operation": "is_file",
@@ -5132,12 +5148,12 @@
         "status": "present"
       },
       {
-        "characters": 42685,
+        "characters": 48047,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/data_plane/orchestrator.py",
         "status": "read",
-        "text_sha256": "4df5ccccd4a6faa6eb9880b16df5c8281ec3658ef1e57c553c025853a5091961"
+        "text_sha256": "3734928a97356197bc0df6dc298dcb9b76d784d5540dec66ee7add994598fd0d"
       },
       {
         "operation": "is_file",
@@ -5398,12 +5414,12 @@
         "status": "present"
       },
       {
-        "characters": 3731,
+        "characters": 5781,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/models.py",
         "status": "read",
-        "text_sha256": "df5af3cb5913b6d1716edf1a6349d2f7087fa642c5b3b25df796295fc0e52b40"
+        "text_sha256": "1e45d965b266e2683f75f9097abad7273ca9025e0da754152738be40b0a12575"
       },
       {
         "operation": "is_file",
@@ -5412,12 +5428,12 @@
         "status": "present"
       },
       {
-        "characters": 8996,
+        "characters": 11958,
         "encoding": "utf-8",
         "operation": "read_text",
         "path": "src/polisyos/fabric/entity_resolution/store.py",
         "status": "read",
-        "text_sha256": "30130276f37598433504a84426af1710c8f858135e385cbafc35bde6a97ff640"
+        "text_sha256": "550c9593c767e72fe48455d62361ddd824b5748e34b374aca43178a90e9bfe9b"
       },
       {
         "operation": "is_file",
@@ -7172,33 +7188,49 @@
         "docs/reference/fabric/index.md"
       ],
       "evidence": {
-        "export_count": 56,
+        "export_count": 72,
         "exports": [
+          "MANIFEST_CURRENT_VERSION",
           "AccessRef",
           "AuthoredText",
           "ConnectorRegistryLike",
           "ConnectorSchemaContract",
           "DataSchema",
+          "DatasetManifest",
+          "EntityRecord",
           "FabricDecisionData",
           "FabricDecisionDataCoverage",
           "FabricDecisionDataResponse",
           "FabricFetchReceipt",
+          "FastLaneResolutionPolicy",
           "FederatedFetchResult",
           "FederationFetchAudit",
           "FederationFetchRequest",
           "FederationFetchSource",
           "FederationSnapshotProjectionError",
           "FieldSpec",
+          "HolderComputeLease",
+          "HolderComputeMeasure",
+          "HolderComputeQuery",
+          "HolderComputeReceiver",
+          "HolderComputeService",
           "IngestionStoreBindingError",
           "LineageRef",
+          "PrivateSourceDescription",
+          "PrivateSourceService",
           "ProcessingGuarantee",
           "ProcessingGuaranteeContract",
           "QualityRef",
           "ReplayRef",
           "SchemaType",
+          "SignedHolderComputeReceipt",
           "SimulationDB",
+          "SourceAccessRefusal",
           "SourceContract",
           "SourceContractRef",
+          "SourceDateWindow",
+          "SourceEffect",
+          "SourceUseRequest",
           "TemporalRef",
           "TenantSidecarScope",
           "TypedGap",

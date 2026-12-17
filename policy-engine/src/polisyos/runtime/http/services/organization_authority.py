@@ -17,7 +17,7 @@ from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.security import PolicyOSRole
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     from polisyos.core.security import UserIdentityClaims
@@ -197,6 +197,7 @@ class OrganizationAuthorityLedger:
         *,
         membership_sources: tuple[OrganizationMembershipSource, ...] = (),
         mandate_trust: tuple[OrganizationMandateTrust, ...] = (),
+        _install_profiles: Callable[[OrganizationAuthorityLedger], None] | None = None,
     ) -> None:
         self._path = path.resolve()
         self._sources = {
@@ -209,9 +210,19 @@ class OrganizationAuthorityLedger:
             groups = {binding.group_id for binding in source.group_bindings}
             if len(groups) != len(source.group_bindings):
                 raise ValueError("organization membership group IDs must be unique")
+        from polisyos.runtime.http.services.organization_appointments import (
+            OrganizationAppointmentBook,
+        )
+
+        # The constructing ledger has not yet been published to the runtime. Its
+        # services must observe each other's provisional writes on this connection.
+        self._opening_connection: sqlite3.Connection | None = None
         try:
             with closing(sqlite3.connect(self._path, timeout=5)) as connection, connection:
                 connection.executescript(_SCHEMA)
+                OrganizationAppointmentBook.prepare_schema(connection)
+                connection.execute("BEGIN IMMEDIATE")
+                self._opening_connection = connection
                 connection.execute(
                     "INSERT OR IGNORE INTO organization_managed_scopes "
                     "SELECT tenant,cell FROM organization_owners"
@@ -220,17 +231,20 @@ class OrganizationAuthorityLedger:
                     "INSERT OR IGNORE INTO organization_managed_scopes VALUES(?,?)",
                     [(tenant_id, cell_id) for tenant_id, cell_id, *_ in self._sources],
                 )
+                self.appointments = OrganizationAppointmentBook(self, mandate_trust)
+                if _install_profiles is not None:
+                    _install_profiles(self)
         except sqlite3.Error as exc:
             raise OrganizationAuthorityUnavailable("organization_directory_unavailable") from exc
-        from polisyos.runtime.http.services.organization_appointments import (
-            OrganizationAppointmentBook,
-        )
-
-        self.appointments = OrganizationAppointmentBook(self, mandate_trust)
+        finally:
+            self._opening_connection = None
 
     @contextmanager
     def connection(self, *, locked: bool = False) -> Iterator[sqlite3.Connection]:
         """Open a current owner transaction and optionally exclude concurrent writers."""
+        if self._opening_connection is not None:
+            yield self._opening_connection
+            return
         try:
             with closing(
                 sqlite3.connect(

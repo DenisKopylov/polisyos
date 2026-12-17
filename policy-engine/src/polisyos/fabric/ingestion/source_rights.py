@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Literal
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -82,6 +84,46 @@ class SourceRecipient(_SourceContract):
         ) == (self.tenant_id, self.cell_id, self.subject)
 
 
+class SourceModelRecipient(_SourceContract):
+    """One exact external model endpoint approved to receive derived source input."""
+
+    provider: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=256)
+    url: str = Field(min_length=1, max_length=2048)
+
+    @field_validator("provider", "model")
+    @classmethod
+    def _opaque_route_identity(cls, value: str) -> str:
+        if value != value.strip() or any(
+            character.isspace() or not character.isprintable() for character in value
+        ):
+            raise ValueError("source_model_recipient_identity_invalid")
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def _physical_endpoint(cls, value: str) -> str:
+        if value != value.strip() or any(
+            character.isspace() or not character.isprintable() for character in value
+        ):
+            raise ValueError("source_model_recipient_url_invalid")
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("source_model_recipient_url_invalid") from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or "#" in value
+            or (port is not None and not 1 <= port <= 65535)
+        ):
+            raise ValueError("source_model_recipient_url_invalid")
+        return value
+
+
 class SourceUseRequest(_SourceContract):
     """Resolve one exact source version and intended use under a named grant."""
 
@@ -100,6 +142,10 @@ class SourceUseGrant(SourceUseRequest):
     holder: SourceHolder
     recipient: SourceRecipient
     effects: tuple[SourceEffect, ...] = Field(min_length=1)
+    # Keep the empty extension out of v1 signatures and existing event digests.
+    model_recipients: tuple[SourceModelRecipient, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     rights_revision: _PolicyRevision
     legal_profile: _Token
     storage_profile: _Token
@@ -111,6 +157,10 @@ class SourceUseGrant(SourceUseRequest):
     def _sequence(self) -> SourceUseGrant:
         if len(self.effects) != len(set(self.effects)):
             raise ValueError("source_grant_effects_repeat")
+        if len(self.model_recipients) != len(set(self.model_recipients)):
+            raise ValueError("source_grant_model_recipients_repeat")
+        if self.model_recipients and "model" not in self.effects:
+            raise ValueError("source_grant_model_effect_required")
         if not self.issued_at <= self.effective_at < self.expires_at:
             raise ValueError("source_grant_times_invalid")
         return self
@@ -201,6 +251,8 @@ class SourceRightsJournal:
 
     def __init__(self, path: Path, *, holder_keys: Mapping[SourceHolder, bytes]) -> None:
         self._path = path
+        self._installation_lock = threading.Lock()
+        self._source_limits: dict[tuple[str, str], frozenset[str]] | None = None
         self._keys = {
             holder: Ed25519PublicKey.from_public_bytes(key) for holder, key in holder_keys.items()
         }
@@ -215,6 +267,23 @@ class SourceRightsJournal:
                 "CREATE TABLE IF NOT EXISTS source_bindings ("
                 "identity TEXT PRIMARY KEY, binding BLOB NOT NULL)"
             )
+
+    @staticmethod
+    def model_recipient(*, provider: str, model: str, url: str) -> SourceModelRecipient:
+        """Validate the actual route observed at dispatch without importing model clients."""
+        return SourceModelRecipient(provider=provider, model=model, url=url)
+
+    @contextmanager
+    def installing_sources(
+        self, limits: Mapping[tuple[str, str], frozenset[str]]
+    ) -> Iterator[None]:
+        """Serialize local startup and publish the ceiling only on successful enrollment."""
+        selected = {key: frozenset(ids) for key, ids in limits.items()}
+        with self._installation_lock:
+            if self._source_limits is not None and self._source_limits != selected:
+                raise SourceAccessRefusal("source_organization_profile_conflict")
+            yield
+            self._source_limits = selected
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -373,6 +442,12 @@ class SourceRightsJournal:
         head = self._head(db, grant_id)
         if head.status != "current":
             raise SourceAccessRefusal(f"source_grant_{head.status}")
+        if self._source_limits is not None:
+            who = head.grant.recipient
+            if head.grant.source_id not in self._source_limits.get(
+                (who.tenant_id, who.cell_id), frozenset()
+            ):
+                raise SourceAccessRefusal("source_organization_profile_excludes_source")
         return head
 
     @contextmanager
@@ -384,8 +459,13 @@ class SourceRightsJournal:
         required_effects: tuple[SourceEffect, ...] = (),
         purpose: str | None = None,
         audience: str | None = None,
+        model_recipient: SourceModelRecipient | None = None,
     ) -> Iterator[None]:
-        """Hold the current rights of all selected grant dependencies through an effect."""
+        """Hold current source and exact model-recipient rights through one effect."""
+        if model_recipient is not None and not grant_ids:
+            raise SourceAccessRefusal("source_model_grant_required")
+        if model_recipient is not None and "model" not in required_effects:
+            raise SourceAccessRefusal("source_grant_effect_forbidden")
         with self._write() as db:
             for grant_id in dict.fromkeys(grant_ids):
                 head = self._require_current(db, grant_id)
@@ -398,6 +478,8 @@ class SourceRightsJournal:
                     audience is not None and audience != grant.audience
                 ):
                     raise SourceAccessRefusal("source_grant_request_mismatch")
+                if model_recipient is not None and model_recipient not in grant.model_recipients:
+                    raise SourceAccessRefusal("source_model_recipient_not_admitted")
             yield
 
     @contextmanager

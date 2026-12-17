@@ -42,6 +42,7 @@ from polisyos.fabric.ingestion.source_rights import (
     SignedSourceUseRevocation,
     SourceDateWindow,
     SourceHolder,
+    SourceModelRecipient,
     SourceRecipient,
     SourceRightsJournal,
     SourceUseGrant,
@@ -439,6 +440,13 @@ def test_model_candidate_reads_exact_rights_and_independent_calculation(
                         tenant_id=local.tenant, cell_id=local.cell, subject="evidence-reader"
                     ),
                     effects=("read", "model", "derive", "release"),
+                    model_recipients=(
+                        SourceModelRecipient(
+                            provider="training-gateway",
+                            model=model,
+                            url=base_url.rstrip("/"),
+                        ),
+                    ),
                     rights_revision=1,
                     legal_profile="training-profile",
                     storage_profile="restricted-archive",
@@ -493,7 +501,12 @@ def test_model_candidate_reads_exact_rights_and_independent_calculation(
         cell_id=local.cell,
         subject="evidence-reader",
         selection=selection,
-        gateway=GatewayLLMConfig(base_url=base_url, api_key="", timeout_s=20),
+        gateway=GatewayLLMConfig(
+            base_url=base_url,
+            api_key="",
+            timeout_s=20,
+            default_provider="training-gateway",
+        ),
         model=model,
     )
     wrong_case = ContextCandidateCase(

@@ -109,6 +109,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.organization_authority import (
         OrganizationAuthorityLedger,
     )
+    from polisyos.runtime.http.services.organization_installation import (
+        OrganizationInstallation,
+    )
     from polisyos.runtime.http.services.organization_onboarding import (
         OrganizationOnboardingProfile,
     )
@@ -179,6 +182,7 @@ def create_runtime_api_app(
     step_up_replay_store: StepUpReplayStore | None = None,
     organization_authority: OrganizationAuthorityLedger | None = None,
     local_organization_onboarding: OrganizationOnboardingProfile | None = None,
+    organization_installation: OrganizationInstallation | None = None,
     private_source_service: PrivateSourceService | None = None,
     holder_compute_receiver: HolderComputeReceiver | None = None,
     source_retirement: SourceRetirementService | None = None,
@@ -335,6 +339,7 @@ def create_runtime_api_app(
         for owner in (
             organization_authority,
             local_organization_onboarding,
+            organization_installation,
             private_source_service,
             holder_compute_receiver,
             source_retirement,
@@ -475,6 +480,36 @@ def create_runtime_api_app(
                 "The design workspace profile could not be loaded."
             ) from exc
         overrides = replace(overrides, run_design_workspace_profiles=(design_workspace_profile,))
+    installed_profiles = None
+    if organization_installation is not None:
+        from types import MappingProxyType
+
+        from polisyos.runtime.http.services.organization_installation import (
+            OrganizationInstallation,
+        )
+
+        if (
+            type(organization_installation) is not OrganizationInstallation
+            or organization_authority is not None
+            or local_organization_onboarding is not None
+            or overrides.control_service is not None
+            or cell_registry is None
+            or identity_provider is None
+        ):
+            raise RuntimeBootstrapError("Select only one local organization configuration.")
+        try:
+            organization_authority, profiles = organization_installation.install(
+                cell_registry,
+                identity_provider,
+                source_journals=tuple(
+                    service.rights
+                    for service in (source_retirement, context_candidates, source_claims)
+                    if service is not None
+                ),
+            )
+        except ValueError as exc:
+            raise RuntimeBootstrapError("Local organization installation refused.") from exc
+        installed_profiles = MappingProxyType(profiles)
     runtime_container = RuntimeServiceContainer.build(
         config=RuntimeContainerConfig(
             cas_root=normalized_cas_root,
@@ -561,6 +596,7 @@ def create_runtime_api_app(
     app.state.local_artifact_grants = local_grants
     app.state.runtime_organization_authority = organization_authority
     app.state.local_organization_onboarding = local_organization_onboarding
+    app.state.installed_organization_profiles = installed_profiles
     app.state.runtime_private_source_service = private_source_service
     app.state.runtime_holder_compute_receiver = holder_compute_receiver
     app.state.source_retirement = source_retirement

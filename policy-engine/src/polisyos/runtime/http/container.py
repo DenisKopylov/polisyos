@@ -976,7 +976,10 @@ class RuntimeServiceContainer:
                     ),
                 )
                 self.control_service = control_service
-            if getattr(app.state, "local_organization_onboarding", None) is not None:
+            if (
+                getattr(app.state, "local_organization_onboarding", None) is not None
+                or getattr(app.state, "installed_organization_profiles", None) is not None
+            ):
                 app.state.runtime_organization_trial_event_log = (
                     control_service._diagnostic_event_log
                 )

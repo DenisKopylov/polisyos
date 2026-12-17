@@ -209,7 +209,12 @@ class OrganizationOperatorTrialRequest(BaseModel):
 def _onboarding(request: Request) -> tuple[OrganizationOnboardingService, OrganizationPrincipal]:
     state = request.app.state
     directory = getattr(state, "runtime_organization_authority", None)
+    scope = require_access_scope(request)
+    installed = getattr(state, "installed_organization_profiles", None)
     profile = getattr(state, "local_organization_onboarding", None)
+    if installed is not None:
+        package = installed.get((scope.tenant_id, scope.cell_id))
+        profile = package.profile if package is not None else None
     if (
         type(directory) is not OrganizationAuthorityLedger
         or type(profile) is not OrganizationOnboardingProfile
@@ -219,7 +224,6 @@ def _onboarding(request: Request) -> tuple[OrganizationOnboardingService, Organi
         )
 
     claims = getattr(request.state, "user_claims", None)
-    scope = require_access_scope(request)
     if (
         type(claims) is not UserIdentityClaims
         or is_fixture_identity_claims(claims)

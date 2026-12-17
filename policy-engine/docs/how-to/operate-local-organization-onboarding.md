@@ -7,6 +7,51 @@ The data holder supplies a signed grant for the administrator's scope and purpos
 Independent verifiers check appointments for the intended actions. A document
 without its independent verification is shown as `review_required`.
 
+## Install approved profiles together
+
+Supply `organization_installation` to the local `create_runtime_api_app` factory.
+The deployment operator provides the approved SHA-256 values independently of
+the bytes being installed. Keep the signing keys with the directory, issuer
+and independent verifier. The runtime uses their public verification keys.
+A request cannot supply a package or select a verifier.
+
+```python
+from polisyos.runtime.http.services.organization_installation import (
+    ApprovedOrganizationPackage,
+    OrganizationInstallation,
+)
+
+installation = OrganizationInstallation(
+    ledger_path=directory_path,
+    packages=tuple(
+        ApprovedOrganizationPackage(payload=path.read_bytes(), sha256=approved_pin)
+        for path, approved_pin in approved_files
+    ),
+)
+app = create_runtime_api_app(organization_installation=installation, **local_runtime)
+```
+
+Use the same protected local configuration for `local_runtime` as for a single
+workspace. Omit the separate ledger and invitation arguments. Register each
+tenant and cell before startup. The configured identity provider must accept
+the package issuer and audience. The package pin covers the complete set of
+individually signed membership events, group bindings, finite freshness period,
+permitted source IDs, owner, standby, trial configuration and appointment evidence.
+Serialize each `OrganizationProfilePackage` once and keep those exact bytes.
+
+The signed owner document names the deputy, term, role and exact create
+resource. Its appointment must authorize both the empty create and read requests.
+The owner must already have the administrator role in the signed directory.
+A permitted source still needs a current holder grant for its specific use.
+The signed two-organization example is in
+[`test_organization_installation.py`](../../tests/unit/runtime/http/test_organization_installation.py).
+
+The ledger commits the selected profiles together. Check one
+`profile_installed` event per tenant and cell with the approved revision and
+fingerprint. A conflicting revision stops installation. Exact replay preserves
+later membership changes, revocations and ownership transfers. Use the current
+directory feed and handoff procedures for changes after enrollment.
+
 ## Activate and verify
 
 1. Sign in through the configured issuer. Send the bearer token and `X-Tenant-ID`

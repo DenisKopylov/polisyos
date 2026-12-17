@@ -479,7 +479,6 @@ class OrganizationAppointmentBook:
         if len(self._trust) != len(trusts):
             raise ValueError("duplicate organization appointment authority")
         with ledger.connection() as connection:
-            connection.executescript(_SCHEMA)
             connection.executemany(
                 "INSERT OR IGNORE INTO organization_appointment_governance VALUES (?,?,?)",
                 [
@@ -488,6 +487,11 @@ class OrganizationAppointmentBook:
                     for action in item.competent_actions
                 ],
             )
+
+    @staticmethod
+    def prepare_schema(connection: Connection) -> None:
+        """Install tables before the owning ledger opens its enrollment transaction."""
+        connection.executescript(_SCHEMA)
 
     def governed_actions(self, tenant_id: str, cell_id: str) -> frozenset[RuntimePermission]:
         """Resolve exact actions owned by this institutional appointment profile."""

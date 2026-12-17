@@ -3036,6 +3036,26 @@ def _build_bound_resource(
     )
 
 
+def empty_tenant_collection_identity(
+    *, tenant_id: str, permission: str, resource_kind: str
+) -> tuple[str, str]:
+    """Compute the exact route identity for a bodyless, queryless tenant collection."""
+    authority = BindingAuthority.TENANT_COLLECTION.value
+    digest = _digest_payload(
+        authorization_resource_digest_inputs(
+            permission=permission,
+            resource_kind=resource_kind,
+            authority=authority,
+            tenant_id=tenant_id,
+            body_sha256=_sha256(b""),
+            query_sha256=_sha256(b""),
+            selectors=(("tenant_id", _canonical_json(tenant_id)),),
+            resolved_context=None,
+        )
+    )
+    return f"{resource_kind}.{authority}", _binding_resource_urn(digest)
+
+
 def authorization_resource_digest_inputs(
     *,
     permission: str,
@@ -3226,6 +3246,7 @@ __all__ = [
     "BoundAuthorizationResource",
     "authorization_resource_digest_inputs",
     "bind_authorization_resource",
+    "empty_tenant_collection_identity",
     "get_bound_resource_context",
     "human_decision_create_from_bound_request",
     "human_decision_create_from_bound_resource",

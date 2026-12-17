@@ -41,14 +41,18 @@ from polisyos.runtime.quality.prompt_tool_ledger import (
     build_orchestration_authority_deltas,
     validate_compression_loss_receipt,
 )
-from polisyos.scientist import GatewayLLMConfig, create_traced_gateway_client
+from polisyos.scientist import (
+    GatewayDispatch,
+    GatewayLLMConfig,
+    create_traced_gateway_client,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
     from polisyos.core.security import AccessScope
     from polisyos.fabric.ingestion import SourceRightsJournal
-    from polisyos.scientist import GatewayDispatch, GatewayRouteBudget
+    from polisyos.scientist import GatewayRouteBudget
 
 CANDIDATE_KIND = "runtime.model_context.candidate"
 _RULE_VERSION = "context_candidate.v1"
@@ -509,6 +513,16 @@ async def produce_context_candidate(
         calc = None
 
     def gate(dispatch: GatewayDispatch) -> None:
+        if not isinstance(dispatch, GatewayDispatch) or dispatch.provider is None:
+            raise LLMSettlementOwnershipError("model_context_dispatch_identity_not_established")
+        try:
+            model_recipient = rights.model_recipient(
+                provider=dispatch.provider, model=dispatch.model, url=dispatch.url
+            )
+        except (TypeError, ValueError) as exc:
+            raise LLMSettlementOwnershipError(
+                "model_context_dispatch_recipient_not_established"
+            ) from exc
         try:
             with rights.hold_source_currentness(
                 grants,
@@ -516,6 +530,7 @@ async def produce_context_candidate(
                 required_effects=("read", "model", "derive"),
                 purpose=selection.task_role,
                 audience=selection.audience,
+                model_recipient=model_recipient,
             ):
                 if admit_route is not None:
                     admit_route(dispatch)

@@ -87,6 +87,11 @@ def _private_source_refusal() -> RuntimeHTTPError:
 def require_source_profile(request: Request, selection: SourceUseRequest) -> AccessScope:
     """Admit only deployments that fence this scope, purpose, and audience on readback."""
     scope = require_access_scope(request)
+    installed = getattr(request.app.state, "installed_organization_profiles", None)
+    if installed is not None:
+        package = installed.get((scope.tenant_id, scope.cell_id))
+        if package is None or selection.source_id not in package.permitted_source_ids:
+            raise _private_source_refusal()
     retirement = getattr(request.app.state, "source_retirement", None)
     if (
         type(retirement) is not SourceRetirementService

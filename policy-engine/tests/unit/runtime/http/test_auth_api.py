@@ -66,10 +66,10 @@ def test_auth_me_publishes_auth_session_revision(tmp_path, monkeypatch: pytest.M
     )
     ledger = OrganizationAuthorityLedger(
         tmp_path / "organizations.sqlite3",
-        membership_sources=(
+        membership_sources=tuple(
             OrganizationMembershipSource(
                 tenant_id=tenant_id,
-                cell_id=cell_id,
+                cell_id=managed_cell,
                 issuer=issuer,
                 audience=audience,
                 verification_key=membership_key.public_key().public_bytes_raw().hex(),
@@ -77,13 +77,14 @@ def test_auth_me_publishes_auth_session_revision(tmp_path, monkeypatch: pytest.M
                     MembershipGroupBinding(group_id="reviewers", role=PolicyOSRole.ANALYST),
                     MembershipGroupBinding(group_id="readers", role=PolicyOSRole.VIEWER),
                 ),
-            ),
+            )
+            for managed_cell in (cell_id, "another-cell")
         ),
     )
 
-    def change_membership(revision: int, group_id: str) -> None:
+    def change_membership(revision: int, group_id: str, *, cell: str = cell_id) -> None:
         event = OrganizationMembershipEvent(
-            principal=principal,
+            principal=principal.model_copy(update={"cell_id": cell}),
             revision=revision,
             state="active",
             group_ids=frozenset({group_id}),
@@ -116,6 +117,7 @@ def test_auth_me_publishes_auth_session_revision(tmp_path, monkeypatch: pytest.M
     app.state.runtime_organization_authority = ledger
     app.add_middleware(JWTAuthMiddleware, identity_provider=signer, organization_authority=ledger)
     change_membership(1, "reviewers")
+    change_membership(1, "readers", cell="another-cell")
     with TestClient(app) as client:
 
         def read_identity(bearer: str, request_id: str = "first-request") -> dict:
@@ -145,6 +147,19 @@ def test_auth_me_publishes_auth_session_revision(tmp_path, monkeypatch: pytest.M
         assert reduced["organization_authority"]["membership_revision"] == 2
         assert "runs.review" not in reduced["permissions"]
         assert reduced["auth_session_revision"] != revision
+
+        forged_profile = {
+            "groups": ["reviewers"],
+            "realm_access": {"roles": ["polisyos_admin"]},
+        }
+        current = read_identity(issue_bearer(**forged_profile))
+        assert current["roles"] == ["viewer"]
+        assert "runs.review" not in current["permissions"]
+        unknown = issue_bearer(cell_id="not-enrolled", **forged_profile)
+        wrong_cell = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {unknown}"})
+        assert wrong_cell.status_code == 403
+        assert wrong_cell.json()["code"] == "organization_membership_inactive"
+        assert "permissions" not in wrong_cell.json()
 
         no_jti = read_identity(issue_bearer())
         different_no_jti = read_identity(issue_bearer(email="changed@example.invalid"))

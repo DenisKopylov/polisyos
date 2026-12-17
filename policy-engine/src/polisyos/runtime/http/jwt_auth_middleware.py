@@ -270,9 +270,9 @@ class JWTAuthMiddleware(_BaseHTTPMiddleware):
         directory = self._organization_authority
         if directory is not None:
             try:
-                managed = await to_thread.run_sync(
-                    directory.applies_to, claims.tenant_id, claims.cell_id
-                )
+                # A tenant using the directory cannot regain bearer-only roles by
+                # selecting a cell without a feed. Resolve membership in the exact cell below.
+                managed = await to_thread.run_sync(directory.applies_to, claims.tenant_id, None)
                 if managed:
                     principal = OrganizationPrincipal.from_claims(claims)
                     membership = await to_thread.run_sync(

@@ -1,5 +1,5 @@
 {
-  "artifact_content_hash": "sha256:ced8739518360327c8511bbf24b95a2c768920be0b4498c36ce8118ead7dd3f6",
+  "artifact_content_hash": "sha256:30fce99ea7f344870d42cf185c8bd717989fd4824a8683657ffd7787b30f55ef",
   "authority_boundary": {
     "authoritative_for": [
       "dependency_environment_diagnosis"
@@ -25,20 +25,20 @@
   "produced_by": "tools.quality.validation.check_layer3_gy_value_gate_contract",
   "profile_discriminant": {
     "declaration_ref": {
-      "artifact_id": "sha256:69470b1bc6f2309d2b09f622eec694a1b785496c47b2d0bf73c241425e99622d",
+      "artifact_id": "sha256:d90f625ec3355be59fdfc8b118c5ace0ca069229bf1ffc305d94e9029ecaf6e2",
       "schema_version": "polisyos.foundry.dependency-profile.v1",
       "semantic_hash": {
         "domain": "dependency-profile-declaration",
-        "value": "sha256:68111652527fab3dbbbac34aa0a03a634edf6a644db4f28cc3c5592198fee9b5"
+        "value": "sha256:a5a581c786b9bd8c58ec2805437ca3c602f14cf8b801161d2099b729a26cd5e9"
       }
     },
     "discriminant_ref": {
       "domain": "dependency-discriminant",
-      "value": "sha256:80321a8ba4b85a42e59dceaa039a899a4323d79cbd59e87e56741f51b7826658"
+      "value": "sha256:e22f804e3a0eaa6fcb56a8909415d1fe2ca47806e96ec570dc11d54a30edabb9"
     },
     "distribution_set": {
       "domain": "distribution-set",
-      "value": "sha256:6d81450ea4049d23d93e8b45ee1534b8d687ce8751ce6513183b3b245cd733de"
+      "value": "sha256:b1a0a84300dace4c8bb455f7279544c53c123ceb795504780a94b7412e2a538a"
     },
     "extras": [
       "analytics",
@@ -49,7 +49,7 @@
     ],
     "lockfile_ref": {
       "domain": "uv-lock-blob",
-      "value": "sha256:58b9b930d1b9b0b9eb38e49bde7c5af1f363c5f4176e4ddfe46a583a70863b27"
+      "value": "sha256:6639d80cc3d444a5146686c65b5ffe0ded5e8c5dfa993e7fe29220116bb5f8d8"
     },
     "marker_environment": [
       [
@@ -72,7 +72,7 @@
     "profile_id": "n8-method-catalog-reconstruction-py314-uv0921-v1",
     "pyproject_ref": {
       "domain": "pyproject-blob",
-      "value": "sha256:baf32d20b223944a60e24e96833181586568eb90c5615f47bed321da4a7e0a9f"
+      "value": "sha256:8124861d95a7dec2895eb283bd1b7719068a33c94dc23c796575a5e895b30e3f"
     },
     "python_constraint": ">=3.14,<3.15",
     "resolved_distributions": [
@@ -107,10 +107,10 @@
         "name": "aiohttp",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:89ab3699b5ff871b6a58ba077adc3a1e582ea075b1ac75661ba5b705426fa8e1"
+          "value": "sha256:8b271eb0001aff61cfb4bf1d21fda19dc4c21d2da4e766b8caea9eb62ccaa203"
         },
         "source_kind": "registry",
-        "version": "3.13.3"
+        "version": "3.14.4"
       },
       {
         "name": "aiosignal",
@@ -143,10 +143,10 @@
         "name": "anyio",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:53761dde24cf56a7fd4b5644ede361335b87f1aa31c82b582f3c60a65e997064"
+          "value": "sha256:a60a5088f36c98b90e1a6e7760d46ee5fa5828da804fc6592e19f5dada8a9afa"
         },
         "source_kind": "registry",
-        "version": "4.12.0"
+        "version": "4.14.2"
       },
       {
         "name": "arch",
@@ -161,37 +161,37 @@
         "name": "arviz",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:03690ee50f79aa65db65a3363949dec1fd49b2d57fcf5998face87ab3dcfba12"
+          "value": "sha256:87c9b725537b3c3f2ca05442ac157cc5e04f381cd6794940ce4a542986c05a54"
         },
         "source_kind": "registry",
-        "version": "1.0.0"
+        "version": "1.3.0"
       },
       {
         "name": "arviz-base",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:004457a56973a8a9e8b19783b6433a42fc3afc2710cc11747788ae138979b58a"
+          "value": "sha256:a021a4057b9cf54deaa6007c18436450b81635399cec7e40931d0b6d9bc470ab"
         },
         "source_kind": "registry",
-        "version": "1.0.0"
+        "version": "1.3.1"
       },
       {
         "name": "arviz-plots",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:eac2c1ef806cee94675b643b24f132e816063134aac5d342216eed50a2b08952"
+          "value": "sha256:cccc2ed925e2d88f96659697a6c8d40f43710c956a0273ec7e2c64befc7e8dd8"
         },
         "source_kind": "registry",
-        "version": "1.0.0"
+        "version": "1.3.2"
       },
       {
         "name": "arviz-stats",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:12eaaf6a2d650f7a15a3e9e25575b02ba1697ce0c77742dc4e407653b0dc1c3a"
+          "value": "sha256:c495e68dd1c164c150c963659f9c19ca78c59fd0ce98006cc3c135f5046b4da2"
         },
         "source_kind": "registry",
-        "version": "1.0.0"
+        "version": "1.3.3"
       },
       {
         "name": "attrs",
@@ -224,10 +224,10 @@
         "name": "certifi",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:047476b3206d380188e1c76837f194051fba128af391114f8d7c9f93266cf4d8"
+          "value": "sha256:57461a67db3fd2e9438916e1014561be84eded0688ae9460505f6c6d4a75ff41"
         },
         "source_kind": "registry",
-        "version": "2025.11.12"
+        "version": "2026.10.23"
       },
       {
         "name": "cffi",
@@ -296,10 +296,10 @@
         "name": "cryptography",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:5225226c75145e056e296c510bf2e9368b0387e924ce4653530d080a17ea1c9f"
+          "value": "sha256:f8b7da60b5e705e53123982cb30eaf73d7a61db3c05465d344863ffd2c3fe7ff"
         },
         "source_kind": "registry",
-        "version": "46.0.4"
+        "version": "50.0.0"
       },
       {
         "name": "cvxpy",
@@ -491,15 +491,6 @@
         "version": "4.2.2"
       },
       {
-        "name": "importlib-metadata",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:342039fcc9cb45e3b03781cd28fd47b7abcfdc887fe9b4cee6b6e479294e02ea"
-        },
-        "source_kind": "registry",
-        "version": "8.7.1"
-      },
-      {
         "name": "interface-meta",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
@@ -563,24 +554,6 @@
         "version": "1.5.3"
       },
       {
-        "name": "jsonpatch",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:978da14479a5ae2f1b2750b584d6b2e974f52dc57973fec5e39cc88aac4abd2b"
-        },
-        "source_kind": "registry",
-        "version": "1.33"
-      },
-      {
-        "name": "jsonpointer",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:1fd50541dc425b6c2ecb4d2fc9c7b19ab0bdb73599711a3b09474085011eec0d"
-        },
-        "source_kind": "registry",
-        "version": "3.0.0"
-      },
-      {
         "name": "kiwisolver",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
@@ -590,67 +563,13 @@
         "version": "1.4.9"
       },
       {
-        "name": "langchain",
+        "name": "lazy-loader",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:ead67b89851fedb2ebc5375dd795cc612434a40ed184584655d06460488ae6b7"
+          "value": "sha256:921b6b7d7df89b61234a04c01bcf52c672513d825866d814015a12ecae3ae040"
         },
         "source_kind": "registry",
-        "version": "1.2.0"
-      },
-      {
-        "name": "langchain-core",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:b0cb195eae47bc7db6a444e19894ba4b29263b4af485d0f05c763c5d2b1a2993"
-        },
-        "source_kind": "registry",
-        "version": "1.2.6"
-      },
-      {
-        "name": "langgraph",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:3f4b457a5d27e89f1dcb0181a394dd8066eb8bc3e2f827701be2585a27a1eef5"
-        },
-        "source_kind": "registry",
-        "version": "1.0.5"
-      },
-      {
-        "name": "langgraph-checkpoint",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:7a067de4bb7a1995d8f8854bd5d4f4a5f1468687351a5dee095109c086b2b878"
-        },
-        "source_kind": "registry",
-        "version": "3.0.1"
-      },
-      {
-        "name": "langgraph-prebuilt",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:630fd642b8498342ad4d142fcf8d07fb194d500c7e81c417a17c2911acca5e6e"
-        },
-        "source_kind": "registry",
-        "version": "1.0.5"
-      },
-      {
-        "name": "langgraph-sdk",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:ea88b1bab4d897fcf9c7eb360bcf73b20b836889acec10c484fb2ec415434520"
-        },
-        "source_kind": "registry",
-        "version": "0.3.1"
-      },
-      {
-        "name": "langsmith",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:15684b6274bb533d777aa49417fe9b08f3b3154565921415f902920d83d4fd6d"
-        },
-        "source_kind": "registry",
-        "version": "0.6.0"
+        "version": "0.6"
       },
       {
         "name": "lifelines",
@@ -710,7 +629,7 @@
         "name": "matplotlib",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:a9515a1ec4ba8182e91b551d4a48c8d855b8a6e70a4935f22099458dc0440b43"
+          "value": "sha256:7c9f61c960763fcee91a1051fc972b71339e8ec10043aa556e4034b2c5163219"
         },
         "source_kind": "registry",
         "version": "3.10.8"
@@ -818,64 +737,73 @@
         "name": "opentelemetry-api",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:9cd02b991bbb239134846fb9dfd30b0e7b59af28e208e3c49b37e53224e67153"
+          "value": "sha256:723b32e6491bb009ae0f2f0e2e8746b0a9a5a6c93e9a45e03b1eda96e5d8e9dd"
         },
         "source_kind": "registry",
-        "version": "1.39.1"
+        "version": "1.46.1"
+      },
+      {
+        "name": "opentelemetry-exporter-otlp-common",
+        "selected_artifact": {
+          "domain": "selected-distribution-artifact",
+          "value": "sha256:02287567764c86df966296d74fccab98079ba0bd2677142205cc06cac7509496"
+        },
+        "source_kind": "registry",
+        "version": "0.67b1"
       },
       {
         "name": "opentelemetry-exporter-otlp-proto-common",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:c6140b354f8383bbcd078453c250ab35fda98222da879987b5afab02aefa987e"
+          "value": "sha256:f1e6da4cebf56a0db59bba047390cfb12ec93e4b17c5bb018b34f6698edf129d"
         },
         "source_kind": "registry",
-        "version": "1.39.1"
+        "version": "1.46.1"
       },
       {
         "name": "opentelemetry-exporter-otlp-proto-grpc",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:65dbd26a048e6a3b117c3c333da65413dc5e35a635240134c814b9c0d9deb279"
+          "value": "sha256:d3216718627426c20b0497aa7a50def7e33a3d19bd10f070b1b5f1414e83d77c"
         },
         "source_kind": "registry",
-        "version": "1.39.1"
+        "version": "1.46.1"
       },
       {
         "name": "opentelemetry-exporter-prometheus",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:52ca596d95a25957ea155adeeede6f06f4f0b6221671726a534ac0f80a326bfd"
+          "value": "sha256:f0a6ec00d1b42f9f132e8d001a03dbfbef508f2a8b412ce8f70b7ebb98a0c432"
         },
         "source_kind": "registry",
-        "version": "0.60b1"
+        "version": "0.67b1"
       },
       {
         "name": "opentelemetry-proto",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:e97eebcacfe19d3bda59f3458d725782810292e0f0151a7da4ddbc775ff7cc3c"
+          "value": "sha256:63237ff3f94ada66115750afbb52f9ae6ab1b898204d02eadb20323f168e5025"
         },
         "source_kind": "registry",
-        "version": "1.39.1"
+        "version": "1.46.1"
       },
       {
         "name": "opentelemetry-sdk",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:13c9795f519b4667dbf07513a89ae859dda9c5f8ae22e9e78b8553b4b0fefb9d"
+          "value": "sha256:d6973e36d9e653067de5fa2b561f1c8dc34545249e6772dbd69e7487645c9d8d"
         },
         "source_kind": "registry",
-        "version": "1.39.1"
+        "version": "1.46.1"
       },
       {
         "name": "opentelemetry-semantic-conventions",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:5685140cadb457502793fb2f9eb853a425a822708d3d9df5c1875f3dabd2e018"
+          "value": "sha256:f04d73f7ff5f9071fda3c364a4cb4639f8d25917fbbe249d11d6fc589270786f"
         },
         "source_kind": "registry",
-        "version": "0.60b1"
+        "version": "0.67b1"
       },
       {
         "name": "opt-einsum",
@@ -908,19 +836,10 @@
         "name": "orjson",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:eb5807f015025d1fe942d138c9d630a25be4a585e97e956b93e1567117919033"
+          "value": "sha256:01c74c28a77d39c2c45d2175e6db60b338fd78dcf5188c521487e1aeb6daaafd"
         },
         "source_kind": "registry",
-        "version": "3.11.5"
-      },
-      {
-        "name": "ormsgpack",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:d6124a8f563b46a4848e3a4dedf5fe1358b14285fba65c6688e563770bccb1bd"
-        },
-        "source_kind": "registry",
-        "version": "1.12.1"
+        "version": "3.11.6"
       },
       {
         "name": "ortools",
@@ -971,10 +890,10 @@
         "name": "pillow",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:e6f2e99105019c71a3c9ccb353f9a67b0e8afc61b3751c47e7e814b7e3a9d70d"
+          "value": "sha256:3fc3023c40abf8058a7f4b2535fae762ee36094d2d4beffe27fc8072d7bbc95a"
         },
         "source_kind": "registry",
-        "version": "12.3.0"
+        "version": "13.0.0"
       },
       {
         "name": "platformdirs",
@@ -989,7 +908,7 @@
         "name": "policy-engine",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:4f97993aa5a33188161ec2eef838411cb36e10ffefa7c6532aca4cd7270da5e9"
+          "value": "sha256:aeef4036be3e6af34d314cc8795df821f387a6d9c8847d90af3c9a4b7b7d0791"
         },
         "source_kind": "editable",
         "version": "0.1.0"
@@ -1016,10 +935,10 @@
         "name": "protobuf",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:a38295278a41e321bafdba75a0b8c629dc95bc04b629c5ccbcd7cc7708f027be"
+          "value": "sha256:f02a0756b7c764d0ce6b70b4370e5cfff9fa60eb9cc93292824b05e299e937ae"
         },
         "source_kind": "registry",
-        "version": "6.33.2"
+        "version": "6.33.6"
       },
       {
         "name": "pulp",
@@ -1034,10 +953,10 @@
         "name": "pyarrow",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:1ba583a5362097439b9de8ffdcc66de524ad7716bf78e0f73a4f14d4dae31a08"
+          "value": "sha256:630ec3c6a75dbdb416c0cb6feb7d883dbb6b4e335703316e991d2a7765b2e3db"
         },
         "source_kind": "registry",
-        "version": "22.0.0"
+        "version": "23.0.1"
       },
       {
         "name": "pycparser",
@@ -1106,10 +1025,10 @@
         "name": "pypdf",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:4c1a9b170a7a265a47b4d5abae2552719b994e01dd45ae4573aad9cdf56afe09"
+          "value": "sha256:93315ecfc3126ea1802dcff622d9a6e90d06c9d34a5f262b4cf88db6353b3f93"
         },
         "source_kind": "registry",
-        "version": "6.7.4"
+        "version": "6.21.4"
       },
       {
         "name": "python-dateutil",
@@ -1139,15 +1058,6 @@
         "version": "2025.2"
       },
       {
-        "name": "pyyaml",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:bf99e585bbdc96c8424e360ff542b27d3651d3db25289b7852dd1c3461df1b84"
-        },
-        "source_kind": "registry",
-        "version": "6.0.3"
-      },
-      {
         "name": "regex",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
@@ -1166,24 +1076,6 @@
         "version": "2.32.5"
       },
       {
-        "name": "requests-toolbelt",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:a9c55387a331472e4851176121ee7079764809e38109c7f885ec80406d42e690"
-        },
-        "source_kind": "registry",
-        "version": "1.0.0"
-      },
-      {
-        "name": "ruptures",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:256b04b4f568d6a0911599bcff522a314889d8b452d5ad533a8dffd8d8fcdc1d"
-        },
-        "source_kind": "registry",
-        "version": "1.1.10"
-      },
-      {
         "name": "scikit-learn",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
@@ -1196,10 +1088,10 @@
         "name": "scipy",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:b10503131f88bab5d12f54e9334cd1a9ca80423e28dffe2c94274098caf5f456"
+          "value": "sha256:5035340f6359ddf22b4834fc5ff1f7fd0eef1b6502cc4efae6a745184cacb63e"
         },
         "source_kind": "registry",
-        "version": "1.16.3"
+        "version": "1.18.1"
       },
       {
         "name": "scs",
@@ -1245,15 +1137,6 @@
         },
         "source_kind": "registry",
         "version": "0.14.6"
-      },
-      {
-        "name": "tenacity",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:318830b67eb8781388eac152c9e98e61a7c8da512210acb8e1a0e6a409296077"
-        },
-        "source_kind": "registry",
-        "version": "9.1.2"
       },
       {
         "name": "threadpoolctl",
@@ -1322,19 +1205,10 @@
         "name": "urllib3",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:4bd932f645615f5fd982326b537a9b19960897eae1669acfe0368fe4828e3a07"
+          "value": "sha256:d20eadfcfafc88aeb6c0fe5335239d59d5401059fe9a0ad83631360c893287cb"
         },
         "source_kind": "registry",
-        "version": "2.6.2"
-      },
-      {
-        "name": "uuid-utils",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:25590cb5c382b5f43a6fecb1ae3ef3bc130d125b2bc3353633f15d622b3b0ee6"
-        },
-        "source_kind": "registry",
-        "version": "0.12.0"
+        "version": "2.8.0"
       },
       {
         "name": "wadler-lindig",
@@ -1382,31 +1256,13 @@
         "version": "2.0.2"
       },
       {
-        "name": "xxhash",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:6780f73afd70feb05552fc8c4894cab2a22004732a4defdb511f603aa99ae73b"
-        },
-        "source_kind": "registry",
-        "version": "3.6.0"
-      },
-      {
         "name": "yarl",
         "selected_artifact": {
           "domain": "selected-distribution-artifact",
-          "value": "sha256:31bae71d910ac73456c1a976eebdf245fb43f1e3744e32197b7ab747ee3e89ba"
+          "value": "sha256:afe15ffaccd201a86270e98b4a1d09c9661c28f9c09dced87baf985b7b3e56b2"
         },
         "source_kind": "registry",
-        "version": "1.22.0"
-      },
-      {
-        "name": "zipp",
-        "selected_artifact": {
-          "domain": "selected-distribution-artifact",
-          "value": "sha256:47a070cc04b85f333237d104934467a706f84addb9f7ae254288276792837a0c"
-        },
-        "source_kind": "registry",
-        "version": "3.23.0"
+        "version": "1.25.1"
       },
       {
         "name": "zstandard",
@@ -1426,5 +1282,5 @@
   },
   "rule_version": "polisyos.foundry.dependency_discriminant.v1",
   "schema_version": "polisyos.foundry.n8_dependency_discriminant.v1",
-  "source_freeze": "32442a2fe41a3b8daa74b6350a256ac06f4239cf"
+  "source_freeze": "2e3e5fd6f9ebef3560648871c90123b04a528f0e"
 }

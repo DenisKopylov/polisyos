@@ -29,7 +29,7 @@ not an external-command usage census:
 | `policy_ir` | `polisyos.ir.migrations.migrate_policy_ir`; canonical Trinity baseline `1.0`, current-version validation and unchanged mapping identity. Legacy non-Trinity inputs remain refused. |
 | `dataset_manifest` | `polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0`; format-only `0.9 -> 1.0`, passed as a per-call `selected_edges` entry. Fabric DTO/registry admission is separate. |
 | `run_manifest` | `polisyos.runtime.manifest_migrations.migrate_run_manifest_paths`; path-only Runtime 1.0 normalization, no schema-version conversion or `--to`, separate output and unchanged source bytes. |
-| `duckdb_to_postgresql` | `tools.ops_runners.migrations.migrate_duckdb_to_pg`; the separate manual/operator DB runner. The artifact-helper native corpus does not qualify a production DB rollout. |
+| `duckdb_to_postgresql` | `tools.ops_runners.migrations.migrate_duckdb_to_pg`; the database owner, also called by generation mode. The artifact-helper native corpus does not qualify a production DB rollout. |
 
 `tools.cli` registers the artifact command; `tools.ops_runners.migrations.migrate`
 and `contracts.py` own dispatch and binding admission. No duplicate root `migrate.py`
@@ -92,6 +92,71 @@ Pass the family alone, without input, output or a target version. A missing
 generation verifier or incomplete evidence must return a failure. This command
 does not migrate records, authorize a release or activate a generation.
 
+## Inactive generations
+
+The four helpers above and two `[[owner_route]]` entries share one offline
+command. Use the dedicated source environment described below. Supply an
+event timestamp from the input and a fixed recording timestamp with UTC
+offsets. Keep the request, source, code, contract, profile and destination
+unchanged between invocations.
+
+```bash
+migrate_session() {
+  "$UV_PROJECT_ENVIRONMENT/bin/python" -EsB -m tools.cli migrations migrate \
+    record_session tests/_data/fabric/migrations/record_session_v1.json \
+    --generation "$next" --actor offline-operator --tenant-id synthetic-only \
+    --event-time 2026-10-16T09:00:01Z --record-time 2026-10-17T09:00:00Z "$@"
+}
+migrate_session --dry-run
+migrate_session --expected-plan "$plan_sha256"
+```
+
+Set `next` to a fresh directory name under a private existing parent. Take
+`plan_sha256` from the dry-run JSON. The same apply command verifies the
+completed output again or resumes the pinned plan. Dry run resolves the
+same input, validates the same converter output and does not initialize a
+destination. A changed document, referenced payload, step, environment or
+owner requires a new plan. Keep each in-progress directory exclusive to one
+operator. Retain the original inputs and their access controls separately.
+
+* `policy_ir`, `dataset_manifest` and `run_manifest` check current target
+  models. Run manifests retain version 1.0 and hash every local payload under
+  the declared root. Use the original working directory for relative roots.
+* `record_session` validates each legacy request and independently reopens
+  the selected source, target and receipt. A raw JSON import proves only the
+  supplied wire shape and bytes. It cannot attest an earlier storage profile.
+  For an existing store use the selected JSON ArtifactRef as input and pass
+  `--source-cas` with its existing root. The reader requires the exact tenant,
+  manifest profile, content digest and v1 schema before admitting that input.
+  An eligible view keeps its original manifest and optional signature bytes.
+  This copy does not establish the signer's authority. Sources with inputs,
+  governance constraints or warnings require reissue by their owner.
+* `data_forge_schema_graph` requires `--to`. A trusted application can supply
+  a per-call `SchemaMigrationRegistry` through `migrate.main(argv, graph_registry=...)`.
+  The standalone registry contains no production edges. Unregistered changes
+  stop before output. Callbacks must be deterministic and free of side effects.
+  Input files never select executable Python.
+* `duckdb_to_postgresql` takes a DuckDB source path, `--expected-database`,
+  `--pg-dsn-env` naming a private environment variable, a UUID tenant and
+  optional `--batch-size`. Provision a separate inactive database and apply
+  its schema and tenant policies beforehand. The copy transaction verifies
+  duplicate-sensitive typed rows. A tenant assignment supplied only by the
+  operator stays an assertion. Use a quiescent, immutable source and an isolated
+  target. The transaction rejects user triggers, rewrite rules and inheritance
+  on the selected tables. It binds the connected endpoint and, when available,
+  the PostgreSQL system identifier. Endpoint reuse alone cannot establish a
+  cluster's identity. The filesystem and PostgreSQL do not share an atomic
+  commit. A change detected after commit leaves the copy inactive and requires
+  reconciliation against the pinned source. The runner never selects a live database.
+
+`plan.json` pins the request. For documents, `target.json` gives the
+converted object and `selected-receipt.json` pins the restricted CAS receipt
+for recovery. A database plan instead binds the source, role and exact
+destination. Only a verified run writes `reconciled.json`. This evidence
+covers conversion only. No run changes an active pointer or grants
+publication authority. On interruption keep the existing generation active
+and rerun the original pinned request. Refuse unexplained partial state.
+
 ## Offline migration environment
 
 From the product root, set `UV_PROJECT_ENVIRONMENT` to a dedicated, empty
@@ -114,5 +179,5 @@ attest to a migration, a successful restore or production readiness.
 
 ## Known Limitations
 
-- YAML payloads still require `PyYAML`; the JSON migration path works without it.
+- The format-only JSON helper can run without PyYAML. Generation mode checks the complete offline profile for every family.
 - CI and contributor-facing workflows now use `polisyos-tools` as the canonical entry point.

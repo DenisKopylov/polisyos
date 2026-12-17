@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from tools.lib.imports import repo_root_from
@@ -15,6 +16,27 @@ CONTRACT_PATH = Path("ops/migrations/migration-contracts.toml")
 _REQUIRED_CLASSES = frozenset({"db", "runtime_state", "api_schemas", "ir"})
 _REQUIRED_BINDINGS = frozenset(
     {"policy_ir", "dataset_manifest", "run_manifest", "duckdb_to_postgresql"}
+)
+_REQUIRED_OWNER_ROUTES = frozenset({"record_session", "data_forge_schema_graph"})
+_OWNER_ROUTE_EXPECTATIONS = MappingProxyType(
+    {
+        "record_session": (
+            "team-fabric",
+            "owner_rule",
+            "polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2",
+            "selected_manifest.artifact_schema.version",
+            (("1.0", "2.0"),),
+            "owner_migration_function",
+        ),
+        "data_forge_schema_graph": (
+            "team-data-forge",
+            "per_call_graph",
+            "polisyos.data_forge.kernel.schemas.migrations.SchemaMigrationRegistry",
+            "payload.schema_version",
+            (),
+            "trusted_application_instance",
+        ),
+    }
 )
 _REQUIRED_PROMOTION_EVIDENCE = frozenset(
     {
@@ -82,6 +104,21 @@ class HelperBinding:
     target_system: str | None
     sequence_ref: str | None
     sequence_role: str | None
+
+
+@dataclass(frozen=True)
+class OwnerMigrationRoute:
+    """Owner-resolved route that is intentionally separate from helper CLI bindings."""
+
+    artifact: str
+    owner: str
+    version_owner: str
+    route_kind: str
+    implementation: str
+    version_source: str
+    version_pairs: tuple[tuple[str, str], ...]
+    registry_scope: str
+    default_registered_edges: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -176,6 +213,114 @@ def _binding_from_contract(artifact: str, contract: dict[str, Any]) -> HelperBin
         sequence_ref=optional_text["sequence_ref"],
         sequence_role=optional_text["sequence_role"],
     )
+
+
+def _owner_route_from_contract(artifact: str, contract: dict[str, Any]) -> OwnerMigrationRoute:
+    raw_routes = contract.get("owner_route")
+    if not isinstance(raw_routes, list):
+        raise ValueError("migration contract requires owner_route records")
+    matches = [
+        raw for raw in raw_routes if isinstance(raw, dict) and raw.get("artifact") == artifact
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one owner_route for migration artifact: {artifact}")
+    raw = matches[0]
+    label = f"owner_route for {artifact!r}"
+    allowed_fields = {
+        "artifact",
+        "owner",
+        "version_owner",
+        "route_kind",
+        "implementation",
+        "version_source",
+        "version_pairs",
+        "registry_scope",
+        "default_registered_edges",
+    }
+    if set(raw) != allowed_fields:
+        raise ValueError(f"{label} has missing or unsupported fields")
+    pairs_raw = raw.get("version_pairs", [])
+    if not isinstance(pairs_raw, list):
+        raise ValueError(f"{label} version_pairs must be a list")
+    pairs: list[tuple[str, str]] = []
+    for pair in pairs_raw:
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(not isinstance(value, str) or not value.strip() for value in pair)
+        ):
+            raise ValueError(f"{label} version_pairs must contain source/target string pairs")
+        pairs.append((pair[0], pair[1]))
+    edges = raw.get("default_registered_edges", [])
+    if not isinstance(edges, list) or any(not isinstance(value, str) for value in edges):
+        raise ValueError(f"{label} default_registered_edges must be a string list")
+    return OwnerMigrationRoute(
+        artifact=_required_text(raw, "artifact", label=label),
+        owner=_required_text(raw, "owner", label=label),
+        version_owner=_required_text(raw, "version_owner", label=label),
+        route_kind=_required_text(raw, "route_kind", label=label),
+        implementation=_required_text(raw, "implementation", label=label),
+        version_source=_required_text(raw, "version_source", label=label),
+        version_pairs=tuple(pairs),
+        registry_scope=_required_text(raw, "registry_scope", label=label),
+        default_registered_edges=tuple(edges),
+    )
+
+
+def _validate_owner_route(route: OwnerMigrationRoute) -> None:
+    expected = _OWNER_ROUTE_EXPECTATIONS.get(route.artifact)
+    if expected is None:
+        raise ValueError(f"owner route is not allowlisted: {route.artifact!r}")
+    owner, route_kind, implementation, version_source, version_pairs, registry_scope = expected
+    if route.owner != owner or route.version_owner != owner:
+        raise ValueError(f"{route.artifact} owner/version owner does not match its owner")
+    if (
+        route.route_kind != route_kind
+        or route.implementation != implementation
+        or route.version_source != version_source
+        or route.version_pairs != version_pairs
+        or route.registry_scope != registry_scope
+    ):
+        raise ValueError(f"{route.artifact} owner route differs from its registered contract")
+    if route.default_registered_edges:
+        raise ValueError(f"{route.artifact} must not declare default migration edges")
+
+
+def owner_route_for(artifact: str, repo_root: Path | None = None) -> OwnerMigrationRoute:
+    """Return one fixed, owner-resolved route outside the helper CLI registry."""
+    contract = load_contract(repo_root)
+    raw_routes = contract.get("owner_route")
+    if not isinstance(raw_routes, list):
+        raise ValueError("migration contract requires owner_route records")
+    artifacts = [raw.get("artifact") for raw in raw_routes if isinstance(raw, dict)]
+    if (
+        len(artifacts) != len(raw_routes)
+        or set(artifacts) != _REQUIRED_OWNER_ROUTES
+        or len(artifacts) != len(_REQUIRED_OWNER_ROUTES)
+    ):
+        raise ValueError("owner route census is incomplete or ambiguous")
+    route = _owner_route_from_contract(artifact, contract)
+    _validate_owner_route(route)
+    return route
+
+
+def resolve_owner_route_implementation(route: OwnerMigrationRoute) -> Any:
+    """Resolve only a route already matched to a fixed owner identity."""
+    _validate_owner_route(route)
+    module_name, separator, attribute_name = route.implementation.rpartition(".")
+    if not separator or not module_name or not attribute_name:
+        raise ValueError(f"Invalid owner migration implementation: {route.implementation!r}")
+    try:
+        implementation = getattr(import_module(module_name), attribute_name)
+    except (ImportError, AttributeError) as exc:
+        raise ValueError(
+            f"Cannot resolve owner migration implementation {route.implementation!r}"
+        ) from exc
+    if route.artifact == "record_session" and not callable(implementation):
+        raise ValueError("record_session migration implementation is not callable")
+    if route.artifact == "data_forge_schema_graph" and not isinstance(implementation, type):
+        raise ValueError("Data Forge schema registry implementation is not a class")
+    return implementation
 
 
 def _validate_publication_contract(contract: dict[str, Any]) -> dict[str, Any]:
@@ -323,7 +468,7 @@ def _validate_route(binding: HelperBinding, contract: dict[str, Any]) -> None:
 
 
 def _route_structure_blockers(contract: dict[str, Any]) -> tuple[str, ...]:
-    """Check all four helper identities before a release gate can be complete."""
+    """Check helper CLI identities and separate owner-resolved routes."""
     raw_bindings = contract.get("helper_binding")
     if not isinstance(raw_bindings, list):
         return ("helper_binding records are missing",)
@@ -348,6 +493,22 @@ def _route_structure_blockers(contract: dict[str, Any]) -> tuple[str, ...]:
                 raise ValueError("binding does not select exactly one migration class")
         except (KeyError, TypeError, ValueError) as exc:
             blockers.append(f"{artifact}: {exc}")
+    owner_routes = contract.get("owner_route")
+    if not isinstance(owner_routes, list):
+        blockers.append("owner_route records are missing")
+    else:
+        owner_artifacts = [item.get("artifact") for item in owner_routes if isinstance(item, dict)]
+        if (
+            len(owner_artifacts) != len(owner_routes)
+            or set(owner_artifacts) != _REQUIRED_OWNER_ROUTES
+            or len(owner_artifacts) != len(_REQUIRED_OWNER_ROUTES)
+        ):
+            blockers.append("owner migration route census is incomplete or ambiguous")
+        for artifact in sorted(_REQUIRED_OWNER_ROUTES):
+            try:
+                _validate_owner_route(_owner_route_from_contract(artifact, contract))
+            except (KeyError, TypeError, ValueError) as exc:
+                blockers.append(f"owner route {artifact}: {exc}")
     return tuple(blockers)
 
 
@@ -449,6 +610,30 @@ def validate_helper_binding(
     return binding
 
 
+def validate_migration_binding(
+    artifact: str,
+    repo_root: Path | None = None,
+    *,
+    require_promotion_ready: bool = False,
+) -> HelperBinding | OwnerMigrationRoute:
+    """Validate one CLI helper or fixed owner route without merging their registries."""
+    if artifact in _REQUIRED_BINDINGS:
+        return validate_helper_binding(
+            artifact, repo_root, require_promotion_ready=require_promotion_ready
+        )
+    if artifact not in _REQUIRED_OWNER_ROUTES:
+        raise ValueError(f"migration artifact has no registered owner route: {artifact!r}")
+    route = owner_route_for(artifact, repo_root)
+    if require_promotion_ready:
+        contract = load_contract(repo_root)
+        decision = evaluate_promotion_gate(contract)
+        if decision.status != "full":
+            raise ValueError(
+                f"migration promotion gate is {decision.status}: " + ", ".join(decision.blockers)
+            )
+    return route
+
+
 def decide_versioned_route(
     binding: HelperBinding,
     payload: Mapping[str, Any],
@@ -529,14 +714,18 @@ def resolve_helper_implementation(binding: HelperBinding) -> Callable[..., Any]:
 __all__ = [
     "CONTRACT_PATH",
     "HelperBinding",
+    "OwnerMigrationRoute",
     "PromotionDecision",
     "RouteDecision",
     "decide_versioned_route",
     "evaluate_promotion_gate",
     "helper_binding_for",
     "load_contract",
+    "owner_route_for",
     "resolve_contract_root",
     "resolve_helper_implementation",
+    "resolve_owner_route_implementation",
     "validate_helper_binding",
+    "validate_migration_binding",
     "versioned_target",
 ]

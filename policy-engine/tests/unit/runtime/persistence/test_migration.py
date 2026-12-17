@@ -15,16 +15,20 @@ import pytest
 
 from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, FileSystemCAS, SchemaInfo
 from polisyos.core.artifacts.manifest import WarningRecord
-from polisyos.core.canon import CanonSpec
+from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts.migration import (
     MigrationEnvironment,
+    MigrationReceipt,
+    MigrationRule,
     MigrationSuccess,
 )
 from polisyos.fabric.data_plane.replay_store import ReplayStore
 from polisyos.runtime.persistence.migration import (
     RECORD_SESSION_RULE,
     migrate_record_session,
+    persist_document_migration,
     read_migration_history,
+    verify_document_migration,
     verify_migration,
 )
 
@@ -329,3 +333,262 @@ def test_output_io_failure_has_no_result_edge(
     assert [edge.role for edge in writer.get_manifest(ref).inputs] == ["migration.source"]
     with pytest.raises(ValueError, match="did not produce"):
         _verify(_store(tmp_path), ref, source)
+
+
+DOCUMENT_RULE = MigrationRule(
+    family="offline_document_fixture",
+    owner="team-runtime",
+    converter="polisyos.runtime.persistence.test_migration.fixture_converter",
+    version="offline-document/1",
+    source_version="0.9",
+    target_version="1.0",
+)
+DOCUMENT_ACTOR = "fixture-operator"
+DOCUMENT_ORIGIN = "local-rehearsal"
+
+
+def _document_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
+    source = {
+        "schema_version": "0.9",
+        "dataset_name": "source-name",
+        "nested": {"ratio": 0.1, "__proto__": {"constructor": [1, 2]}},
+        "constructor": {"value": "source-safe"},
+    }
+    target = {
+        "schema_version": "1.0",
+        "dataset_name": "source-name",
+        "nested": {"ratio": 0.1, "__proto__": {"constructor": [1, 2]}},
+        "constructor": {"value": "target-safe"},
+    }
+    return source, target
+
+
+def _persist_document(
+    store: FileSystemCAS,
+    source: dict[str, Any],
+    target: dict[str, Any],
+) -> ArtifactRef:
+    return persist_document_migration(
+        store,
+        source=source,
+        target=target,
+        rule=DOCUMENT_RULE,
+        environment=_environment(),
+        tenant_id=TENANT,
+        actor=DOCUMENT_ACTOR,
+        origin=DOCUMENT_ORIGIN,
+        event_time=EVENT,
+        record_time=RECORDED,
+    )
+
+
+def _verify_document(
+    store: FileSystemCAS,
+    receipt_ref: ArtifactRef,
+    source: dict[str, Any],
+    target: dict[str, Any],
+    *,
+    rule: MigrationRule = DOCUMENT_RULE,
+    environment: MigrationEnvironment | None = None,
+    tenant_id: str = TENANT,
+    actor: str = DOCUMENT_ACTOR,
+    origin: str = DOCUMENT_ORIGIN,
+    event_time: datetime = EVENT,
+    record_time: datetime = RECORDED,
+) -> MigrationReceipt:
+    return verify_document_migration(
+        store,
+        receipt_ref,
+        expected_source=source,
+        expected_target=target,
+        current_rule=rule,
+        expected_environment=environment or _environment(),
+        tenant_id=tenant_id,
+        actor=actor,
+        origin=origin,
+        event_time=event_time,
+        record_time=record_time,
+    )
+
+
+def test_document_migration_canonical_receipt_roundtrip(tmp_path: Path) -> None:
+    """A fresh reader verifies nested floats, reserved keys and exact selected profiles."""
+    writer = _store(tmp_path)
+    source, target = _document_payloads()
+    receipt_ref = _persist_document(writer, source, target)
+    reader = _store(tmp_path)
+
+    receipt = _verify_document(reader, receipt_ref, source, target)
+    source_ref = ArtifactRef.model_validate_json(receipt.source.ref.model_dump_json())
+    target_ref = ArtifactRef.model_validate_json(receipt.result.target.ref.model_dump_json())
+    source_bytes = reader.get_bytes(source_ref)
+    target_bytes = reader.get_bytes(target_ref)
+    expected_spec = CanonSpec(forbid_floats=False)
+    assert source_bytes == to_canonical_bytes(source, spec=expected_spec)
+    assert target_bytes == to_canonical_bytes(target, spec=expected_spec)
+    assert receipt.source.payload_sha256 == "sha256:" + hashlib.sha256(source_bytes).hexdigest()
+    assert (
+        receipt.result.target.payload_sha256 == "sha256:" + hashlib.sha256(target_bytes).hexdigest()
+    )
+    assert receipt.source.ref.kind == "runtime.migration_document.source"
+    assert receipt.result.target.ref.kind == "runtime.migration_document.target"
+    assert (
+        receipt.source.schema_name
+        == receipt.result.target.schema_name
+        == ("polisyos.runtime.MigrationDocument")
+    )
+    assert receipt.source.schema_version == "0.9"
+    assert receipt.result.target.schema_version == "1.0"
+    assert receipt.source_statuses == ()
+    assert receipt.may_not_use_for == ("source_admission", "publication", "execution")
+    assert [edge.role for edge in reader.get_manifest(receipt_ref).inputs] == [
+        "migration.source",
+        "migration.target",
+    ]
+    assert _persist_document(writer, source, target) == receipt_ref
+    with pytest.raises(ValueError, match="unrecognized migration rule"):
+        read_migration_history(reader, receipt_ref, tenant_id=TENANT)
+
+
+def test_document_same_bytes_keep_distinct_selected_source_and_target_roles(
+    tmp_path: Path,
+) -> None:
+    """A no-op versioned document still has distinct selected CAS views by role."""
+    writer = _store(tmp_path)
+    document = {"schema_version": "1.0", "nested": {"__proto__": 0.1}}
+    rule = DOCUMENT_RULE.model_copy(update={"source_version": "1.0", "target_version": "1.0"})
+    receipt_ref = persist_document_migration(
+        writer,
+        source=document,
+        target=document,
+        rule=rule,
+        environment=_environment(),
+        tenant_id=TENANT,
+        actor=DOCUMENT_ACTOR,
+        origin=DOCUMENT_ORIGIN,
+        event_time=EVENT,
+        record_time=RECORDED,
+    )
+    receipt = MigrationReceipt.model_validate_json(writer.get_bytes(receipt_ref))
+    source_ref = receipt.source.ref
+    target_ref = receipt.result.target.ref
+    assert source_ref.artifact_id == target_ref.artifact_id
+    assert source_ref.kind != target_ref.kind
+    assert source_ref.manifest_profile_sha256 != target_ref.manifest_profile_sha256
+    assert (
+        verify_document_migration(
+            _store(tmp_path),
+            receipt_ref,
+            expected_source=document,
+            expected_target=document,
+            current_rule=rule,
+            expected_environment=_environment(),
+            tenant_id=TENANT,
+            actor=DOCUMENT_ACTOR,
+            origin=DOCUMENT_ORIGIN,
+            event_time=EVENT,
+            record_time=RECORDED,
+        )
+        == receipt
+    )
+
+
+def test_document_migration_refuses_missing_or_guessed_versions_before_writing(
+    tmp_path: Path,
+) -> None:
+    """Path-only and database-shaped payloads cannot acquire invented schema versions."""
+    writer = _store(tmp_path)
+    source, target = _document_payloads()
+    del source["schema_version"]
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()}
+    with pytest.raises(ValueError, match="source document schema version mismatch"):
+        _persist_document(writer, source, target)
+    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()} == before
+
+    versioned = {"schema_version": "1.0", "document": {"value": 1}}
+    for family, source_version, target_version in (
+        ("run_manifest", "1.0", "1.0"),
+        ("duckdb_to_postgresql", "duckdb", "postgresql"),
+    ):
+        special_rule = MigrationRule(
+            family=family,
+            owner="team-runtime",
+            converter="polisyos.runtime.persistence.test_migration.special_converter",
+            version="offline-document/1",
+            source_version=source_version,
+            target_version=target_version,
+        )
+        special_source = {**versioned, "schema_version": source_version}
+        special_target = {**versioned, "schema_version": target_version}
+        with pytest.raises(ValueError, match="path-only and database-copy"):
+            persist_document_migration(
+                writer,
+                source=special_source,
+                target=special_target,
+                rule=special_rule,
+                environment=_environment(),
+                tenant_id=TENANT,
+                actor=DOCUMENT_ACTOR,
+                origin=DOCUMENT_ORIGIN,
+                event_time=EVENT,
+                record_time=RECORDED,
+            )
+    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*") if path.is_file()} == before
+
+
+def test_document_receipt_checks_rule_environment_scope_and_owner_payloads(
+    tmp_path: Path,
+) -> None:
+    writer = _store(tmp_path)
+    source, target = _document_payloads()
+    receipt_ref = _persist_document(writer, source, target)
+    reader = _store(tmp_path)
+
+    with pytest.raises(ValueError, match="receipt facts"):
+        _verify_document(
+            reader,
+            receipt_ref,
+            source,
+            target,
+            rule=DOCUMENT_RULE.model_copy(update={"version": "changed/2"}),
+        )
+    with pytest.raises(ValueError, match="receipt facts"):
+        _verify_document(
+            reader,
+            receipt_ref,
+            source,
+            target,
+            environment=_environment().model_copy(update={"profile": "migrations"}),
+        )
+    with pytest.raises(ValueError, match="expected tenant and cell"):
+        _verify_document(reader, receipt_ref, source, target, tenant_id="another-tenant")
+    wrong_target = {**target, "constructor": {"value": "different"}}
+    with pytest.raises(ValueError, match="owner payloads"):
+        _verify_document(reader, receipt_ref, source, wrong_target)
+
+
+@pytest.mark.parametrize("member", ["source", "receipt", "target"])
+def test_document_migration_refuses_damaged_selected_bytes(tmp_path: Path, member: str) -> None:
+    writer = _store(tmp_path)
+    source, target = _document_payloads()
+    receipt_ref = _persist_document(writer, source, target)
+    receipt = MigrationReceipt.model_validate_json(writer.get_bytes(receipt_ref))
+    target_ref = ArtifactRef.model_validate_json(receipt.result.target.ref.model_dump_json())
+    victim = {
+        "source": ArtifactRef.model_validate_json(receipt.source.ref.model_dump_json()),
+        "receipt": receipt_ref,
+        "target": target_ref,
+    }[member]
+    blob, _ = writer._paths(victim.artifact_id)
+    raw = blob.read_bytes()
+    marker = (
+        b"source-safe"
+        if member == "source"
+        else b"target-safe"
+        if member == "target"
+        else b"fixture-operator"
+    )
+    assert marker in raw
+    blob.write_bytes(raw.replace(marker, b"tampered-data", 1))
+    with pytest.raises(ValueError):
+        _verify_document(_store(tmp_path), receipt_ref, source, target)

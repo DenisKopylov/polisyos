@@ -2,7 +2,7 @@
 version = 1
 owner = "team-platform"
 mode = "fail_closed"
-source_of_truth = "ops/migrations/db/*.sql, ops/migrations/*/README.md, Python migration helper bindings, and src/polisyos/core/security/db_backend.py"
+source_of_truth = "ops/migrations/db/*.sql, ops/migrations/*/README.md, Python migration helper and owner route bindings, and src/polisyos/core/security/db_backend.py"
 version_owner = "team-platform"
 deprecation_window = "none without an explicit bounded decision for published data"
 release_fragment_change_class = "runtime-state-format"
@@ -245,3 +245,27 @@ implementation = "tools.ops_runners.migrations.migrate_duckdb_to_pg"
 contract_path = "ops/migrations/db"
 release_gate = "ops/release/promotion-gates.toml#db_migration_review"
 operator_docs = ["ops/migrations/db/README.md", "docs/runbooks/migration-release-promotion.md"]
+
+
+# Owner-specific routes are kept separate from the four helper CLI contracts.
+[[owner_route]]
+artifact = "record_session"
+owner = "team-fabric"
+version_owner = "team-fabric"
+route_kind = "owner_rule"
+implementation = "polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2"
+version_source = "selected_manifest.artifact_schema.version"
+version_pairs = [["1.0", "2.0"]]
+registry_scope = "owner_migration_function"
+default_registered_edges = []
+
+[[owner_route]]
+artifact = "data_forge_schema_graph"
+owner = "team-data-forge"
+version_owner = "team-data-forge"
+route_kind = "per_call_graph"
+implementation = "polisyos.data_forge.kernel.schemas.migrations.SchemaMigrationRegistry"
+version_source = "payload.schema_version"
+version_pairs = []
+registry_scope = "trusted_application_instance"
+default_registered_edges = []

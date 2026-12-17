@@ -7,16 +7,22 @@ import argparse
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tools.lib.fs import atomic_write_text
 from tools.lib.imports import ensure_repo_import_roots
 from tools.ops_runners.migrations.contracts import (
+    OwnerMigrationRoute,
     resolve_contract_root,
     resolve_helper_implementation,
-    validate_helper_binding,
+    resolve_owner_route_implementation,
+    validate_migration_binding,
     versioned_target,
 )
+
+if TYPE_CHECKING:
+    from polisyos.data_forge.kernel.schemas.migrations import SchemaMigrationRegistry
+    from tools.ops_runners.migrations.contracts import HelperBinding
 
 
 def _resolve_migration_roots(module_path: str | Path) -> tuple[Path, Path]:
@@ -75,8 +81,8 @@ def _load_yaml_without_duplicates(raw: str) -> Any:
     return yaml.load(raw, Loader=UniqueKeySafeLoader)
 
 
-def _load(path: Path) -> tuple[dict[str, Any], str]:
-    raw = path.read_text(encoding="utf-8")
+def _decode(path: Path, raw_bytes: bytes) -> tuple[dict[str, Any], str]:
+    raw = raw_bytes.decode("utf-8")
     if path.suffix.lower() in {".yaml", ".yml"}:
         payload = _load_yaml_without_duplicates(raw)
         fmt = "yaml"
@@ -85,7 +91,14 @@ def _load(path: Path) -> tuple[dict[str, Any], str]:
         fmt = "json"
     if not isinstance(payload, dict):
         raise ValueError(f"migration input must be a JSON/YAML object: {path}")
+    # The CAS and the replay checker must see the same JSON tree as the decoder.
+    if json.loads(json.dumps(payload, allow_nan=False)) != payload:
+        raise ValueError("migration document contains non-JSON keys or values")
     return payload, fmt
+
+
+def _load(path: Path) -> tuple[dict[str, Any], str]:
+    return _decode(path, path.read_bytes())
 
 
 def _dump(path: Path, data: dict[str, Any], fmt: str) -> None:
@@ -162,9 +175,22 @@ def _assert_distinct_input_output(input_path: Path, output_path: Path) -> None:
         raise ValueError("cannot verify migration input and output file identity") from exc
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None, *, graph_registry: SchemaMigrationRegistry | None = None
+) -> int:
+    """Run a registered offline conversion or check its prerequisites."""
     parser = argparse.ArgumentParser(description="Migrate schema artifacts to target version.")
-    parser.add_argument("artifact", choices=["policy_ir", "dataset_manifest", "run_manifest"])
+    parser.add_argument(
+        "artifact",
+        choices=[
+            "policy_ir",
+            "dataset_manifest",
+            "run_manifest",
+            "record_session",
+            "data_forge_schema_graph",
+            "duckdb_to_postgresql",
+        ],
+    )
     parser.add_argument("input", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--to", dest="target_version")
@@ -179,28 +205,116 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="check required release evidence without reading or writing artifact data",
     )
+    generation = parser.add_argument_group("isolated, inactive generation")
+    generation.add_argument(
+        "--generation", type=Path, help="new directory, or the same directory to verify or resume"
+    )
+    generation.add_argument(
+        "--dry-run", action="store_true", help="validate and print the plan without writing"
+    )
+    generation.add_argument(
+        "--expected-plan", help="sha256:... returned by --dry-run; required to write"
+    )
+    generation.add_argument(
+        "--source-cas",
+        type=Path,
+        help="read a selected v1 record_session from this existing CAS; input is its JSON ArtifactRef",
+    )
+    generation.add_argument("--actor")
+    generation.add_argument("--tenant-id")
+    generation.add_argument("--event-time", help="original event time with UTC offset")
+    generation.add_argument("--record-time", help="migration record time with UTC offset")
+    generation.add_argument(
+        "--expected-database", help="separate PostgreSQL database for this generation"
+    )
+    generation.add_argument(
+        "--pg-dsn-env", help="environment variable containing the migration DSN"
+    )
+    generation.add_argument("--batch-size", type=int)
     args = parser.parse_args(argv)
+    scoped = any(
+        (
+            args.generation is not None,
+            args.dry_run,
+            *(
+                v is not None
+                for v in (
+                    args.expected_plan,
+                    args.source_cas,
+                    args.actor,
+                    args.tenant_id,
+                    args.event_time,
+                    args.record_time,
+                    args.expected_database,
+                    args.pg_dsn_env,
+                    args.batch_size,
+                )
+            ),
+        )
+    )
+    if scoped:
+        if (
+            args.check_environment
+            or args.require_promotion_ready
+            or args.input is None
+            or args.output is not None
+            or args.generation is None
+        ):
+            parser.error(
+                "generation mode requires input and --generation only, without output or checks"
+            )
+        if not args.dry_run and not args.expected_plan:
+            parser.error("apply requires --expected-plan from the dry run")
+        if args.source_cas is not None and args.artifact != "record_session":
+            parser.error("--source-cas requires record_session")
+        if args.artifact != "duckdb_to_postgresql" and any(
+            v is not None for v in (args.expected_database, args.pg_dsn_env, args.batch_size)
+        ):
+            parser.error("database options require duckdb_to_postgresql")
+        from tools.ops_runners.migrations.generation import run_generation
+
+        report = run_generation(
+            args,
+            root=REPO_ROOT,
+            decode=_decode,
+            convert=lambda data: _convert(args, data, graph_registry),
+        )
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
+        return 0
 
     if args.check_environment:
         if args.input is not None or args.output is not None or args.target_version is not None:
             parser.error("--check-environment accepts no input, output, or --to")
         from tools.ops_runners.migrations.environment import inspect_migration_environment
 
-        validate_helper_binding(args.artifact, REPO_ROOT)
+        validate_migration_binding(args.artifact, REPO_ROOT)
         print(inspect_migration_environment(REPO_ROOT).model_dump_json())
         return 0
     if args.require_promotion_ready:
         if args.input is not None or args.output is not None or args.target_version is not None:
             parser.error("--require-promotion-ready accepts no input, output, or --to")
-        validate_helper_binding(args.artifact, REPO_ROOT, require_promotion_ready=True)
+        validate_migration_binding(args.artifact, REPO_ROOT, require_promotion_ready=True)
         return 0
+    if args.artifact not in {"policy_ir", "dataset_manifest", "run_manifest"}:
+        parser.error("this owner requires a verified --generation")
     if args.input is None or args.output is None:
         parser.error("input and output are required unless --require-promotion-ready is used")
     _assert_distinct_input_output(args.input, args.output)
 
     data, fmt = _load(args.input)
+    _, migrated, _ = _convert(args, data, graph_registry)
+    _dump(args.output, migrated, fmt)
+    return 0
+
+
+def _convert(
+    args: argparse.Namespace,
+    data: dict[str, Any],
+    graph_registry: SchemaMigrationRegistry | None,
+) -> tuple[HelperBinding | OwnerMigrationRoute, dict[str, Any], tuple[str, ...]]:
+    """Dispatch exactly one owner; production edges are never installed per invocation."""
     try:
-        binding = validate_helper_binding(args.artifact, REPO_ROOT)
+        binding = validate_migration_binding(args.artifact, REPO_ROOT)
     except ValueError as exc:
         state = (
             "ambiguous" if "ambiguous" in str(exc) or "exactly one" in str(exc) else "incompatible"
@@ -209,6 +323,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{_contract_error_context(args.artifact, data, args.target_version)} {state}: {exc}"
         ) from exc
 
+    if args.artifact == "record_session":
+        if ("1.0", "2.0") not in binding.version_pairs or args.target_version not in (None, "2.0"):
+            raise ValueError("record_session requires its registered 1.0 to 2.0 route")
+        # The selected artifact declares the schema. The converter checks every v1 fixture.
+        if not isinstance(binding, OwnerMigrationRoute):
+            raise ValueError("record_session owner missing")
+        converter = resolve_owner_route_implementation(binding)
+        session = converter(data)
+        from polisyos.fabric.data_plane.replay_store import RecordSession
+
+        if not isinstance(session, RecordSession):
+            raise TypeError("record_session converter did not produce a RecordSession")
+        return binding, session.to_dict(), ()
+
+    if args.artifact == "data_forge_schema_graph":
+        if not args.target_version:
+            raise ValueError("data_forge requires an explicit --to")
+        from tools.ops_runners.migrations.data_forge import prepare_graph
+
+        graph = prepare_graph(data, target_version=args.target_version, registry=graph_registry)
+        return binding, graph.output, graph.steps
+
+    if isinstance(binding, OwnerMigrationRoute):
+        raise ValueError("owner route is not executable")
     if binding.route_kind == "versioned" and args.artifact in {"policy_ir", "dataset_manifest"}:
         declared_target = args.target_version or _declared_target(binding)
         source_version = data.get("schema_version", "<missing>")
@@ -265,8 +403,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             version_field=binding.source_version_field,
             target=target,
         )
-        _dump(args.output, output_data, fmt)
-        return 0
+        return binding, output_data, ()
 
     if binding.route_kind == "path_only" and args.artifact == "run_manifest":
         if args.target_version is not None:
@@ -283,8 +420,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "run_manifest path-only migration changed schema_version; "
                 "no version conversion is registered"
             )
-        _dump(args.output, migrated, fmt)
-        return 0
+        return binding, migrated, ()
 
     raise ValueError(
         f"{args.artifact} migration incompatible: unsupported route_kind "

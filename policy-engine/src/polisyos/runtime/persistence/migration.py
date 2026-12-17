@@ -116,8 +116,8 @@ def _options(receipt: MigrationReceipt) -> ArtifactWriteOptions:
     )
 
 
-def _requires_reissue(manifest: ArtifactManifest) -> bool:
-    # ReplayStore cannot issue a new authority or reinterpret an existing restriction.
+def requires_migration_reissue(manifest: ArtifactManifest) -> bool:
+    """Identify manifest restrictions that require a new issue from the original owner."""
     return (
         manifest.authority is not None
         or manifest.governance is not None
@@ -137,7 +137,7 @@ def _check_receipt_manifest(view: MigrationView, receipt: MigrationReceipt) -> N
         or manifest.env != opts.env
         or manifest.producer != opts.producer
         or manifest.tenant_context != opts.tenant_context
-        or _requires_reissue(manifest)
+        or requires_migration_reissue(manifest)
     ):
         raise ValueError("migration receipt manifest mismatch")
 
@@ -189,12 +189,15 @@ def _selected_evidence(store: FileSystemCAS, source: MigrationView) -> ArtifactR
 
 
 def _check_record_lineage(source: MigrationView, target: MigrationView) -> None:
-    if _requires_reissue(target.manifest) or target.manifest.inputs != source.manifest.inputs:
+    if (
+        requires_migration_reissue(target.manifest)
+        or target.manifest.inputs != source.manifest.inputs
+    ):
         raise ValueError("record session evidence lineage changed")
 
 
 def _reconstruct(source: MigrationView) -> RecordSession | MigrationRefusal:
-    if _requires_reissue(source.manifest):
+    if requires_migration_reissue(source.manifest):
         return MigrationRefusal(outcome="blocked", reason="record_session_owner_reissue_required")
     try:
         return migrate_record_session_1_to_2(source.value)
@@ -346,3 +349,349 @@ def verify_migration(
     if not isinstance(receipt.result, MigrationSuccess):
         raise ValueError("migration did not produce a verified output")
     return receipt.result.target
+
+
+# Generic offline document carriers are deliberately distinct from owner artifacts.
+# Their schema version is copied from the document itself and the selected MigrationRule.
+MIGRATION_DOCUMENT_SCHEMA = "polisyos.runtime.MigrationDocument"
+MIGRATION_DOCUMENT_SOURCE_KIND = "runtime.migration_document.source"
+MIGRATION_DOCUMENT_TARGET_KIND = "runtime.migration_document.target"
+_MIGRATION_DOCUMENT_PRODUCER = "polisyos.runtime.persistence.migration"
+_MIGRATION_DOCUMENT_PRODUCER_VERSION = "1.0"
+_MIGRATION_DOCUMENT_CANON = CanonSpec(forbid_floats=False)
+_MIGRATION_DOCUMENT_USE_LIMITS = ("source_admission", "publication", "execution")
+
+
+def _document_rule(rule: MigrationRule) -> MigrationRule:
+    """Revalidate a selected versioned-document rule and exclude special owner routes."""
+    checked = MigrationRule.model_validate(rule)
+    if checked.family == RECORD_SESSION_RULE.family:
+        raise ValueError("record_session migration must use its owner-specific path")
+    if checked.family == "duckdb_to_postgresql" or (
+        checked.family == "run_manifest"
+        and not (
+            checked.owner == "team-runtime"
+            and checked.converter
+            == "polisyos.runtime.manifest_migrations.migrate_run_manifest_paths"
+            and checked.source_version == checked.target_version == "1.0"
+        )
+    ):
+        raise ValueError("path-only and database-copy routes cannot claim a schema conversion")
+    return checked
+
+
+def _document_canonical_bytes(document: dict[str, Any]) -> bytes:
+    """Return the canonical JSON representation used for offline document CAS bytes."""
+    if type(document) is not dict:
+        raise ValueError("migration document must be a JSON object")
+    return to_canonical_bytes(document, spec=_MIGRATION_DOCUMENT_CANON)
+
+
+def _document_version(document: dict[str, Any], expected: str, *, role: str) -> None:
+    """Require the document's real declared schema version to match the selected rule."""
+    if type(document) is not dict:
+        raise ValueError(f"migration {role} document must be a JSON object")
+    observed = document.get("schema_version")
+    if not isinstance(observed, str) or not observed.strip() or observed != expected:
+        raise ValueError(f"migration {role} document schema version mismatch")
+
+
+def _document_preflight(
+    source: dict[str, Any],
+    target: dict[str, Any],
+    rule: MigrationRule,
+    environment: MigrationEnvironment,
+    *,
+    tenant_id: str,
+    actor: str,
+    origin: str,
+    event_time: datetime,
+    record_time: datetime,
+) -> tuple[MigrationRule, MigrationEnvironment, bytes, bytes]:
+    """Validate the non-CAS inputs before creating either document artifact."""
+    checked_rule = _document_rule(rule)
+    checked_environment = MigrationEnvironment.model_validate(environment)
+    if not tenant_id.strip() or not actor.strip() or not origin.strip():
+        raise ValueError("document migration requires tenant, actor and origin")
+    if event_time.tzinfo is None or event_time.utcoffset() is None:
+        raise ValueError("migration event_time must be timezone-aware")
+    if record_time.tzinfo is None or record_time.utcoffset() is None:
+        raise ValueError("migration record_time must be timezone-aware")
+    if record_time < event_time:
+        raise ValueError("migration record precedes event")
+    _document_version(source, checked_rule.source_version, role="source")
+    _document_version(target, checked_rule.target_version, role="target")
+    source_bytes = _document_canonical_bytes(source)
+    target_bytes = _document_canonical_bytes(target)
+    return checked_rule, checked_environment, source_bytes, target_bytes
+
+
+def _document_options(
+    environment: MigrationEnvironment,
+    *,
+    tenant_id: str,
+    version: str,
+    role: str,
+) -> ArtifactWriteOptions:
+    """Describe an offline carrier without assigning it source-admission authority."""
+    if role == "source":
+        kind = MIGRATION_DOCUMENT_SOURCE_KIND
+    elif role == "target":
+        kind = MIGRATION_DOCUMENT_TARGET_KIND
+    else:
+        raise ValueError("unknown migration document role")
+    # The carrier writer is the producer of these CAS representations. The
+    # transformation identity stays in MigrationRule and the receipt producer.
+    return ArtifactWriteOptions(
+        kind=kind,
+        media_type="application/json",
+        schema=SchemaInfo(name=MIGRATION_DOCUMENT_SCHEMA, version=version),
+        producer=ProducerInfo(
+            component=_MIGRATION_DOCUMENT_PRODUCER,
+            version=_MIGRATION_DOCUMENT_PRODUCER_VERSION,
+        ),
+        env=EnvInfo(
+            python=environment.python,
+            platform=environment.platform,
+            deps_lock_hash=environment.deps_lock_hash,
+        ),
+        tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=None),
+    )
+
+
+def _read_document_view(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    tenant_id: str,
+    rule: MigrationRule,
+    environment: MigrationEnvironment,
+    role: str,
+) -> MigrationView:
+    """Reopen one exact canonical document carrier and verify its declared profile."""
+    if role == "source":
+        version = rule.source_version
+        expected_kind = MIGRATION_DOCUMENT_SOURCE_KIND
+    elif role == "target":
+        version = rule.target_version
+        expected_kind = MIGRATION_DOCUMENT_TARGET_KIND
+    else:
+        raise ValueError("unknown migration document role")
+    view = read_migration_view(store, ref, tenant_id=tenant_id)
+    expected_options = _document_options(
+        environment, tenant_id=tenant_id, version=version, role=role
+    )
+    manifest = view.manifest
+    if (
+        view.material.ref.kind != expected_kind
+        or view.material.ref.media_type != "application/json"
+        or view.material.schema_name != MIGRATION_DOCUMENT_SCHEMA
+        or view.material.schema_version != version
+        or manifest.kind != expected_options.kind
+        or manifest.media_type != expected_options.media_type
+        or manifest.artifact_schema != expected_options.schema
+        or manifest.producer != expected_options.producer
+        or manifest.env != expected_options.env
+        or manifest.tenant_context != expected_options.tenant_context
+        or manifest.inputs
+        or requires_migration_reissue(manifest)
+    ):
+        raise ValueError(f"migration {role} document manifest mismatch")
+    _document_version(view.value, version, role=role)
+    if view.raw != _document_canonical_bytes(view.value):
+        raise ValueError(f"migration {role} document is not canonical JSON")
+    return view
+
+
+def _read_document_receipt(
+    store: FileSystemCAS, receipt_ref: ArtifactRef, *, tenant_id: str
+) -> tuple[MigrationView, MigrationReceipt]:
+    """Read the generic receipt surface without broadening RecordSession history replay."""
+    view = read_migration_view(store, receipt_ref, tenant_id=tenant_id)
+    if (
+        view.material.ref.kind != MIGRATION_RECEIPT_KIND
+        or view.material.ref.media_type != "application/json"
+        or view.material.schema_name != MIGRATION_RECEIPT_SCHEMA
+        or view.material.schema_version != "1.0"
+    ):
+        raise ValueError("unrecognized document migration receipt schema")
+    receipt = MigrationReceipt.model_validate_json(view.raw)
+    _check_receipt_manifest(view, receipt)
+    if receipt.rule.family == RECORD_SESSION_RULE.family:
+        raise ValueError("record_session migration must use its owner-specific reader")
+    return view, receipt
+
+
+def persist_document_migration(
+    store: FileSystemCAS,
+    *,
+    source: dict[str, Any],
+    target: dict[str, Any],
+    rule: MigrationRule,
+    environment: MigrationEnvironment,
+    tenant_id: str,
+    actor: str,
+    origin: str,
+    event_time: datetime,
+    record_time: datetime,
+) -> ArtifactRef:
+    """Persist caller-validated versioned JSON documents and their restricted receipt.
+
+    Source and target are copied as canonical JSON carriers. Their top-level
+    ``schema_version`` values must be the actual versions selected by ``rule``;
+    this function does not infer a version for path-only or database operations.
+    The receipt is evidence of offline conversion only and grants no document use.
+    """
+    _scope(store, tenant_id, None)
+    checked_rule, checked_environment, source_bytes, target_bytes = _document_preflight(
+        source,
+        target,
+        rule,
+        environment,
+        tenant_id=tenant_id,
+        actor=actor,
+        origin=origin,
+        event_time=event_time,
+        record_time=record_time,
+    )
+    source_ref = store.put_json(
+        source,
+        _document_options(
+            checked_environment,
+            tenant_id=tenant_id,
+            version=checked_rule.source_version,
+            role="source",
+        ),
+        canon_spec=_MIGRATION_DOCUMENT_CANON,
+        return_selected_profile=True,
+    )
+    source_view = _read_document_view(
+        store,
+        source_ref,
+        tenant_id=tenant_id,
+        rule=checked_rule,
+        environment=checked_environment,
+        role="source",
+    )
+    if source_view.raw != source_bytes:
+        raise ValueError("migration source document changed during canonical persistence")
+    target_ref = store.put_json(
+        target,
+        _document_options(
+            checked_environment,
+            tenant_id=tenant_id,
+            version=checked_rule.target_version,
+            role="target",
+        ),
+        canon_spec=_MIGRATION_DOCUMENT_CANON,
+        return_selected_profile=True,
+    )
+    target_view = _read_document_view(
+        store,
+        target_ref,
+        tenant_id=tenant_id,
+        rule=checked_rule,
+        environment=checked_environment,
+        role="target",
+    )
+    if target_view.raw != target_bytes:
+        raise ValueError("migration target document changed during canonical persistence")
+    receipt = MigrationReceipt(
+        schema_version="1.0",
+        source=source_view.material,
+        rule=checked_rule,
+        environment=checked_environment,
+        actor=actor,
+        origin=origin,
+        tenant_id=tenant_id,
+        audience="migration_auditor",
+        purpose="migration_verification",
+        may_not_use_for=_MIGRATION_DOCUMENT_USE_LIMITS,
+        event_time=event_time,
+        record_time=record_time,
+        source_statuses=(),
+        result=MigrationSuccess(outcome="converted", target=target_view.material),
+    )
+    return _persist(store, receipt)
+
+
+def verify_document_migration(
+    store: FileSystemCAS,
+    receipt_ref: ArtifactRef,
+    *,
+    expected_source: dict[str, Any],
+    expected_target: dict[str, Any],
+    current_rule: MigrationRule,
+    expected_environment: MigrationEnvironment,
+    tenant_id: str,
+    actor: str,
+    origin: str,
+    event_time: datetime,
+    record_time: datetime,
+) -> MigrationReceipt:
+    """Verify one document receipt against caller-rerun owner payloads and selected CAS views.
+
+    ``current_rule`` is explicit caller-selected verification context. The
+    ordinary ``read_migration_history`` API remains RecordSession-only.
+    """
+    _scope(store, tenant_id, None)
+    checked_rule, checked_environment, source_bytes, target_bytes = _document_preflight(
+        expected_source,
+        expected_target,
+        current_rule,
+        expected_environment,
+        tenant_id=tenant_id,
+        actor=actor,
+        origin=origin,
+        event_time=event_time,
+        record_time=record_time,
+    )
+    receipt_view, receipt = _read_document_receipt(store, receipt_ref, tenant_id=tenant_id)
+    del receipt_view  # Its selected manifest was checked by _read_document_receipt.
+    if (
+        receipt.rule != checked_rule
+        or receipt.environment != checked_environment
+        or receipt.tenant_id != tenant_id
+        or receipt.cell_id is not None
+        or receipt.actor != actor
+        or receipt.origin != origin
+        or receipt.audience != "migration_auditor"
+        or receipt.purpose != "migration_verification"
+        or receipt.may_not_use_for != _MIGRATION_DOCUMENT_USE_LIMITS
+        or receipt.event_time != event_time
+        or receipt.record_time != record_time
+        or receipt.source_statuses
+        or not isinstance(receipt.result, MigrationSuccess)
+    ):
+        raise ValueError("document migration receipt facts do not match the selected run")
+    if (
+        receipt.source.schema_name != MIGRATION_DOCUMENT_SCHEMA
+        or receipt.result.target.schema_name != MIGRATION_DOCUMENT_SCHEMA
+        or receipt.source.schema_version != checked_rule.source_version
+        or receipt.result.target.schema_version != checked_rule.target_version
+    ):
+        raise ValueError("document migration receipt material schema mismatch")
+    source_view = _read_document_view(
+        store,
+        _ref(receipt.source.ref),
+        tenant_id=tenant_id,
+        rule=checked_rule,
+        environment=checked_environment,
+        role="source",
+    )
+    target_view = _read_document_view(
+        store,
+        _ref(receipt.result.target.ref),
+        tenant_id=tenant_id,
+        rule=checked_rule,
+        environment=checked_environment,
+        role="target",
+    )
+    if (
+        source_view.material != receipt.source
+        or target_view.material != receipt.result.target
+        or source_view.raw != source_bytes
+        or target_view.raw != target_bytes
+    ):
+        raise ValueError("document migration receipt does not match the owner payloads")
+    return receipt

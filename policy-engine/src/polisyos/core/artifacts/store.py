@@ -1371,6 +1371,55 @@ class FileSystemCAS:
         store._coordinator.validate_existing_root_lock()
         return ReadOnlyFileSystemCAS(store, _token=_READ_ONLY_READER_TOKEN)
 
+    @classmethod
+    def open_existing_read_only_for_tenant(
+        cls,
+        root: Path,
+        *,
+        tenant_id: str,
+        cell_id: str | None = None,
+    ) -> ReadOnlyFileSystemCAS:
+        """Open an existing CAS through a stock, exact tenant-scoped reader.
+
+        Unlike the unscoped compatibility opener, this handle enforces the
+        caller-selected tenant and cell on every artifact read. It never
+        creates or repairs filesystem state.
+        """
+        if cls is not FileSystemCAS:
+            raise TypeError("scoped_read_only_opener_requires_stock_filesystem_cas")
+        if (
+            type(tenant_id) is not str
+            or not tenant_id.strip()
+            or _normal_tenant_id(tenant_id) != tenant_id
+            or (
+                cell_id is not None
+                and (
+                    type(cell_id) is not str
+                    or not cell_id.strip()
+                    or _normal_cell_id(cell_id) != cell_id
+                )
+            )
+        ):
+            raise ValueError("cas_tenant_scope_invalid")
+        store = cls.__new__(cls)
+        store._initialize(
+            root,
+            signing_config=None,
+            metrics=None,
+            tracer=None,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            ownership_enforced=True,
+            ownership_requires_scope=True,
+            ownership_index=None,
+            read_only=True,
+        )
+        store._coordinator.validate_existing_root_lock()
+        reader = ReadOnlyFileSystemCAS(store, _token=_READ_ONLY_READER_TOKEN)
+        if not reader.has_scoped_read_owner(tenant_id=tenant_id, cell_id=cell_id):
+            raise ArtifactReadOnlyUnavailableError("cas_scoped_read_owner_unavailable")
+        return reader
+
     def _initialize(
         self,
         root: Path,
@@ -7239,6 +7288,14 @@ class ReadOnlyFileSystemCAS(ArtifactReader):
         if _token is not _READ_ONLY_READER_TOKEN or not store._read_only:
             raise TypeError("read_only_filesystem_cas_must_use_existing_root_opener")
         self.__store = store
+
+    def has_scoped_read_owner(self, *, tenant_id: str, cell_id: str | None) -> bool:
+        """Check that this read-only facade carries stock scope enforcement."""
+        if type(self) is not ReadOnlyFileSystemCAS:
+            return False
+        return FileSystemCAS.has_scoped_read_owner(
+            self.__store, tenant_id=tenant_id, cell_id=cell_id
+        )
 
     def has(self, artifact_id: ArtifactID | ArtifactRef | str) -> bool:
         """Return whether the selected content-bound artifact view exists."""

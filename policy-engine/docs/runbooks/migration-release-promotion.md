@@ -70,12 +70,60 @@ Required promotion evidence in `ops/migrations/migration-contracts.toml`: `["sou
 
 ### Helper bindings in the current contract
 
-| Artifact | Owner | Route | Version pairs | Class | CLI |
-| --- | --- | --- | --- | --- | --- |
-| policy_ir | team-ir | versioned | [["1.0","1.0"]] | ir | polisyos-tools migrations migrate policy_ir |
-| dataset_manifest | team-fabric | versioned | [["0.9","1.0"],["1.0","1.0"]] | api_schemas | polisyos-tools migrations migrate dataset_manifest |
-| run_manifest | team-runtime | path_only | not declared | runtime_state | polisyos-tools migrations migrate run_manifest |
-| duckdb_to_postgresql | team-platform | database_copy | not declared | db | polisyos-tools migrations migrate-duckdb-to-pg |
+| Artifact | Owner | Route | Version pairs | Class | CLI | Implementation | Source file |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| policy_ir | team-ir | versioned | [["1.0","1.0"]] | ir | polisyos-tools migrations migrate policy_ir | polisyos.ir.migrations.migrate_policy_ir | src/polisyos/ir/migrations/__init__.py |
+| dataset_manifest | team-fabric | versioned | [["0.9","1.0"],["1.0","1.0"]] | api_schemas | polisyos-tools migrations migrate dataset_manifest | polisyos.fabric.identity.migrations.migrate_manifest_0_9_to_1_0 | src/polisyos/fabric/identity/migrations.py |
+| run_manifest | team-runtime | path_only | [] | runtime_state | polisyos-tools migrations migrate run_manifest | polisyos.runtime.manifest_migrations.migrate_run_manifest_paths | src/polisyos/runtime/manifest_migrations.py |
+| duckdb_to_postgresql | team-platform | database_copy | [] | db | polisyos-tools migrations migrate-duckdb-to-pg | tools.ops_runners.migrations.migrate_duckdb_to_pg | tools/ops_runners/migrations/migrate_duckdb_to_pg.py |
+
+### Registered owner routes outside helper bindings
+
+| Artifact | Owner | Version owner | Route | Implementation | Version source | Version pairs | Registry scope | Default edges | Source file |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| record_session | team-fabric | team-fabric | owner_rule | polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2 | selected_manifest.artifact_schema.version | [["1.0","2.0"]] | owner_migration_function | [] | src/polisyos/fabric/data_plane/record_session_migration.py |
+| data_forge_schema_graph | team-data-forge | team-data-forge | per_call_graph | polisyos.data_forge.kernel.schemas.migrations.SchemaMigrationRegistry | payload.schema_version | [] | trusted_application_instance | [] | src/polisyos/data_forge/kernel/schemas/migrations.py |
+
+`prepare_graph` follows the registered owner. Validate and dry-run one exact graph using a caller-owned registry instance.
+
+A missing registry creates an empty local instance; no default migration edges
+are installed. Registered callbacks must explicitly carry ``schema_id`` and
+``schema_version`` to each planned target version. The input is never mutated. The contract declares default edges `[]`. The standard CLI supplies no application registry. It has no production migration edge by default. A missing per-call path stops migration before writing.
+
+### Offline environment and inactive generations
+
+Environment preflight (`--check-environment`): Check the installed migrations extra against uv and report the running interpreter.
+
+This is a read-only preflight for a checkout with an external virtual
+environment. It never resolves an alternative lock or installs packages.
+Run the worker with isolated Python and a separately enforced network policy.
+
+| MigrationEnvironment field |
+| --- |
+| profile |
+| project_sha256 |
+| python |
+| platform |
+| deps_lock_hash |
+| components |
+
+| Environment input (raw bytes) | SHA-256 |
+| --- | --- |
+| pyproject.toml | 5fafec17f915257e0c4889eeb00c9ed006091e154823612a4113db3ff81bc22e |
+| uv.lock | 124a9789d2b1c1dfca1ea26fa2c38ce16da344ff804167234439421dafae97b0 |
+
+Generation options registered under the isolated generation group: `["--actor","--batch-size","--dry-run","--event-time","--expected-database","--expected-plan","--generation","--pg-dsn-env","--record-time","--source-cas","--tenant-id"]`. Other CLI options include environment preflight `["--check-environment"]`.
+
+Execute the dry-run plan, sealing only a fully reconciled inactive generation.
+
+The original plan remains the replay anchor across interrupts and repeats.
+A completed generation is verified from the source, current owners, selected
+artifacts and destination. No success marker, current pointer or target is
+synthesized by a dry run.
+
+The plan records activation as `not_requested` and ends in `reconciled_inactive` after reconciliation. The documentation generator does not execute the environment check or a migration.
+
+Promotion readiness is separately `blocked` with blockers `["source_provenance: no bound per-generation verifier is available","database_sequence_precondition: no bound per-generation verifier is available","deterministic_transform: no bound per-generation verifier is available","content_bound_receipt: no bound per-generation verifier is available","verified_copy: no bound per-generation verifier is available","dry_run: no bound per-generation verifier is available","reconciliation: no bound per-generation verifier is available","idempotent_repeat: no bound per-generation verifier is available","recovery: no bound per-generation verifier is available","restore: no bound per-generation verifier is available"]`; conversion and an inactive generation do not authorize activation or source admission.
 
 ### Selected local record-session rule and lifecycle
 
@@ -88,7 +136,9 @@ Required promotion evidence in `ops/migrations/migration-contracts.toml`: `["sou
 | target_version | 2.0 |
 | version | request-identity/1 |
 
-No helper_binding row names family `record_session` in this TOML snapshot. Use the direct persistence API for this rule.
+The selected `record_session` rule uses the registered owner route `polisyos.fabric.data_plane.record_session_migration.migrate_record_session_1_to_2`. Owner routes are a separate contract from the helper-binding CLI census; this route does not grant use of the source material.
+
+For an existing CAS source, `--source-cas` reads the exact selected RecordSession manifest and payload through the selected-session reader; the input ArtifactRef alone does not establish the source profile.
 
 The `polisyos.runtime.MigrationReceipt` receipt records an offline conversion. Only the owner may authorize use of the migrated material.
 
@@ -119,7 +169,7 @@ assertion in it still requires the evidence owner's current decision.
 
 ### Receipt schema
 
-Schema SHA-256 `c831f088b71eeb29c3072c36d02354cdfced095c8bdb074eac76b4d7f1954315`. Model owner SHA-256 `5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a`. Persistence source and syntax tree SHA-256 `c5d00b0364e3209e00b083ca9a47beda95549da35553f480cd64ae7729e3bb33` / `d12ccf3253e051b7e74fd7f8655854aa61d113c46e9301739ef1411105b778e3`. Migration contract SHA-256 `b53b1cee7a0f09a91e6850dde922bd199383ae07521c481fb54ff6910e90159c`.
+Schema SHA-256 `c831f088b71eeb29c3072c36d02354cdfced095c8bdb074eac76b4d7f1954315`. Model owner SHA-256 `5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a`. Persistence source and syntax tree SHA-256 `7bda930a832a424394a6521912c4b36be47cbe0ee3285b4a1fe95e1c1c3de24b` / `b4b96c9cac404ea0e24aa25afe271c95f0214c93a81331dd1b9877b7b85acfc2`. Migration contract SHA-256 `86999fc77b4c4d0e237268d152a077c993b7ad1caea6df1ae21963d02810d960`.
 
 ??? example "Complete receipt schema"
 
@@ -487,6 +537,8 @@ Schema SHA-256 `c831f088b71eeb29c3072c36d02354cdfced095c8bdb074eac76b4d7f1954315
     }
     ```
 
+MigrationEnvironment schema SHA-256 `fd2dcc5dbbb643955c8e8a4d22c90bf9a84511df5f123dbcd8c0ce3861afeb0b`. The source manifest below binds CLI, generation, environment, resolver, bridge and registered converter files; environment inputs are hashed from raw bytes.
+
 ### Selected input fingerprints
 
 | Owner input | SHA-256 |
@@ -498,10 +550,24 @@ Schema SHA-256 `c831f088b71eeb29c3072c36d02354cdfced095c8bdb074eac76b4d7f1954315
 | src/polisyos/core/contracts/owned_attempt_anchor.py | 8aac55d69983ad38e99a3bf6de3674a1f227f074d3e077a7734557ab64c30e1b |
 | src/polisyos/core/artifacts/manifest.py | cdcc887c965b2d7931306b74e5a88e39b761c82eb463c9438f61f43c6320e0bd |
 | src/polisyos/core/artifacts/ids.py | aa5afce546e366cee7a2c18e0d8a4045a001279f3ea8aa43e06bd72ffa2d7e59 |
-| src/polisyos/runtime/persistence/migration.py | c5d00b0364e3209e00b083ca9a47beda95549da35553f480cd64ae7729e3bb33 |
+| src/polisyos/runtime/persistence/migration.py | 7bda930a832a424394a6521912c4b36be47cbe0ee3285b4a1fe95e1c1c3de24b |
 | src/polisyos/fabric/data_plane/record_session_migration.py | c65ae3ce8073c3fed5f37ec5cd18c90789080244d63df46c8d43b9a0a674acb1 |
 | src/polisyos/fabric/data_plane/replay_store.py | eb3799a00970e875f1256eb44b1d614af098f909d4673be37aae3e540251dca3 |
-| ops/migrations/migration-contracts.toml | b53b1cee7a0f09a91e6850dde922bd199383ae07521c481fb54ff6910e90159c |
+| ops/migrations/migration-contracts.toml | 86999fc77b4c4d0e237268d152a077c993b7ad1caea6df1ae21963d02810d960 |
+| tools/ops_runners/migrations/contracts.py | 291b3acf73da14e75904296cf8810b485efeafe3c4eeffa6b0e408b4b82955ff |
+| tools/ops_runners/migrations/migrate.py | b0dd7969a43900c83aeb870fe1c0ee4f1ce2fbd0cc7423277f310736507a6aeb |
+| tools/ops_runners/migrations/generation.py | 7196bede0ddacda48eeeecbd79744c63066dbb9161944cec76e55db45f7a9bfb |
+| tools/ops_runners/migrations/environment.py | e8edb1b08196e057a26a389b417c4a302d5d07fda13e8005a987b8825b3a3289 |
+| tools/ops_runners/migrations/session.py | 0df14ee746ae922ccc295cf4c49a8adac9a4c1b65c5c5f959d00d35210115cdb |
+| tools/ops_runners/migrations/data_forge.py | 8571bf05641c8de7fa1e180dcacda54c34f87b2a3a913fd118781fe523d89d33 |
+| tools/ops_runners/migrations/references.py | e8746d2c21ac39e74f975038c5c5c26bcc5fb7f5f68bd225a3045709e16c3cac |
+| tools/ops_runners/migrations/selected_session.py | 65f5f4375abd95b2297dae7183290ce10540099323641ce5493f5cba9b5b9c12 |
+| src/polisyos/core/artifacts/store.py | 2246829de2da2fdee6c17ea30ccc88ebb4b1c011db138b481ab55cb43040b358 |
+| src/polisyos/data_forge/kernel/schemas/migrations.py | 51fc6ebacfdbe3c310ccc45ac152fd484c9d97fd13dd3e5c4f5107531051d4b2 |
+| src/polisyos/fabric/identity/migrations.py | daa6691ca7eb8f0248915bf73d5edf2e1639d42c9775bc7201922abbbdd78d97 |
+| src/polisyos/ir/migrations/__init__.py | 7f795fc339fac42dad5daa0180f41dcaa5c05fa1dc252725171dde8c8c9394a8 |
+| src/polisyos/runtime/manifest_migrations.py | 5271322b277c106141cb003a311672ec5d71242ea795f66190e3d57910ef256e |
+| tools/ops_runners/migrations/migrate_duckdb_to_pg.py | bec5eb5d66d31abf0bd51bda66dbe4d4764284b045185732eb045d96b39cbaa3 |
 
 Regenerate only these contract blocks with `uv run --offline python -m tools.quality.validation.check_docs_accuracy --write-contract-docs --repo-root .`. Migration execution and approval are separate operations.
 <!-- END POLICYOS GENERATED: migration-receipt-lifecycle -->

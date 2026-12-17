@@ -1259,6 +1259,7 @@ def test_stream_sanitizer_bound_presence_accepts_missing_optional_and_rejects_nu
                 "chunk_index": 0,
                 "row_index": 1,
                 "non_nullable_fields": ["note"],
+                "field_violations": {"/note": "schema_null_not_allowed"},
             },
         )
     ]
@@ -1351,6 +1352,7 @@ def test_stream_sanitizer_bound_presence_rejects_missing_required(
             "chunk_index": 2,
             "row_index": 0,
             "missing_required_fields": ["value"],
+            "field_violations": {"/value": "schema_missing_required"},
         }
     ]
 

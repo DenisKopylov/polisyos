@@ -34,6 +34,7 @@ from polisyos.fabric.data_plane.quarantine import (
     QuarantineRecord,
     persist_quarantine_record,
 )
+from polisyos.fabric.data_plane.schema_rows import row_schema_violations
 from polisyos.fabric.data_plane.tabular import payload_to_dataframe
 from polisyos.fabric.data_plane.temporal import parse_datetime_utc, utc_now
 from polisyos.fabric.evidence import (
@@ -73,11 +74,13 @@ if TYPE_CHECKING:
     from polisyos.fabric.connectors._registry_models import _ConnectorRegistrationBinding
     from polisyos.fabric.connectors.base import SourceConnectorInstance
     from polisyos.fabric.connectors.cache import CacheFetchReceipt
+    from polisyos.fabric.connectors.contracts import DataSchema
     from polisyos.fabric.connectors.transform.pipeline import (
         CompiledPipeline,
         TransformContext,
         TransformResult,
     )
+    from polisyos.fabric.data_plane.streaming import StreamSchemaBinding
     from polisyos.fabric.storage.tenant_cas import TenantSidecarScope
 
 logger = get_logger(__name__)
@@ -489,6 +492,7 @@ def _persist_quarantine_entry(
     downstream_impacts: tuple[str, ...],
     context: dict[str, Any],
     input_artifact_ids: list[str] | None = None,
+    validation_schema: DataSchema | None = None,
     execution_context: IngestionExecutionContext | None = None,
 ) -> str | None:
     if cas_store is None:
@@ -511,6 +515,7 @@ def _persist_quarantine_entry(
             context=context,
         ),
         raw_payload=raw_payload,
+        validation_schema=validation_schema,
         input_artifact_ids=input_artifact_ids or [],
         selected_inputs=(
             [
@@ -547,19 +552,6 @@ def _rows_to_payload(kind: str, rows: list[Any], columns: list[str] | None) -> o
     return rows
 
 
-def _non_finite_fields(row: dict[str, Any]) -> list[str]:
-    fields: list[str] = []
-    for key, value in row.items():
-        if isinstance(value, bool) or value is None:
-            continue
-        if not isinstance(value, (int, float)):
-            continue
-        numeric = float(value)
-        if not math.isfinite(numeric):
-            fields.append(str(key))
-    return fields
-
-
 def _sanitize_fetch_result(
     result: FetchResult[Any],
     *,
@@ -567,13 +559,17 @@ def _sanitize_fetch_result(
     dataset_id: str,
     cas_store: RootedArtifactStore | None = None,
     execution_context: IngestionExecutionContext | None = None,
+    schema_binding: StreamSchemaBinding | None = None,
 ) -> tuple[FetchResult[Any], list[str], int]:
     rows, payload_kind, columns = _rows_from_payload(result.data)
     if rows is None or payload_kind is None:
         return result, [], 0
 
+    schema = schema_binding.schema if schema_binding is not None else None
     signature_counts = Counter(
-        tuple(sorted(str(key) for key in row)) for row in rows if isinstance(row, dict)
+        tuple(sorted(str(key) for key in row))
+        for row in rows
+        if schema is None and isinstance(row, dict)
     )
     expected_keys = max(
         signature_counts,
@@ -588,18 +584,26 @@ def _sanitize_fetch_result(
         reason: str | None = None
         context: dict[str, Any] = {"row_index": index}
 
+        if schema_binding is not None:
+            context["schema_binding"] = schema_binding.snapshot()
         if not isinstance(row, dict):
             reason = "poison_row"
             context["message"] = "payload row is not a JSON object"
+            context["field_violations"] = {"": "schema_type_mismatch"}
         elif expected_keys and tuple(sorted(str(key) for key in row)) != expected_keys:
             reason = "invalid_schema_row"
             context["expected_fields"] = list(expected_keys)
             context["actual_fields"] = sorted(str(key) for key in row)
         else:
-            non_finite = _non_finite_fields(row)
-            if non_finite:
-                reason = "non_finite_metric"
-                context["fields"] = non_finite
+            violations = row_schema_violations(row, schema)
+            if violations:
+                context["field_violations"] = violations
+                invalid_numbers = sorted(
+                    path for path, code in violations.items() if code == "schema_non_finite"
+                )
+                reason = "non_finite_metric" if invalid_numbers else "invalid_schema_row"
+                if invalid_numbers:
+                    context["fields"] = invalid_numbers
 
         if reason is None:
             valid_rows.append(row)
@@ -614,7 +618,8 @@ def _sanitize_fetch_result(
             reason=reason,
             severity="error",
             raw_payload=row,
-            schema_version=result.schema_version,
+            schema_version=str(schema.version) if schema is not None else result.schema_version,
+            validation_schema=schema,
             traceback_class=None,
             trace_id=f"{connector_id}:{dataset_id}:row:{index}",
             downstream_impacts=(
@@ -1386,6 +1391,16 @@ def run_connectors_ingestion(
                 if not isinstance(request, FetchRequest) or request.dataset_id != dataset_id:
                     raise ValueError("ingestion_request_transform_changed_dataset")
 
+            from polisyos.fabric.data_plane.streaming import (
+                _assert_stream_schema_binding_current,
+                _resolve_stream_schema_binding,
+            )
+
+            schema_binding = _resolve_stream_schema_binding(
+                resolved_dependencies.registry,
+                connector_id=connector_id,
+                dataset_id=dataset_id,
+            )
             fetch_receipt: CacheFetchReceipt | None = None
             try:
                 if isinstance(connector, CachingConnectorProxy):
@@ -1436,6 +1451,19 @@ def run_connectors_ingestion(
             source_result = result
             if raw_result_sink is not None:
                 raw_result_sink(connector_id, dataset_id, request, source_result)
+            # Validate the source before a transform can erase a bad nested value.
+            # A transformed table need not share the original column layout.
+            source_quarantined = 0
+            source_warnings: list[str] = []
+            if schema_binding is not None:
+                result, source_warnings, source_quarantined = _sanitize_fetch_result(
+                    result,
+                    connector_id=connector_id,
+                    dataset_id=dataset_id,
+                    cas_store=cas_store,
+                    execution_context=execution_context,
+                    schema_binding=schema_binding,
+                )
             result, transform_graph, transform_warnings, transform_quarantined = (
                 _apply_transform_pipeline(
                     result,
@@ -1465,12 +1493,24 @@ def run_connectors_ingestion(
                         dataset_id,
                         exc,
                     )
-            result, quarantine_warnings, fetch_quarantined = _sanitize_fetch_result(
-                result,
+            if schema_binding is None or pipeline is not None:
+                result, quarantine_warnings, fetch_quarantined = _sanitize_fetch_result(
+                    result,
+                    connector_id=connector_id,
+                    dataset_id=dataset_id,
+                    cas_store=cas_store,
+                    execution_context=execution_context,
+                )
+                fetch_quarantined += source_quarantined
+                quarantine_warnings.extend(source_warnings)
+            else:
+                quarantine_warnings = source_warnings
+                fetch_quarantined = source_quarantined
+            _assert_stream_schema_binding_current(
+                resolved_dependencies.registry,
+                schema_binding,
                 connector_id=connector_id,
                 dataset_id=dataset_id,
-                cas_store=cas_store,
-                execution_context=execution_context,
             )
             if quarantine_warnings:
                 logger.warning(

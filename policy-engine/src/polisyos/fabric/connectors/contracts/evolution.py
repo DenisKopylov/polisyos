@@ -10,6 +10,7 @@ Handles:
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from polisyos.fabric.connectors.contracts._schema_core import _field_hash_payload
 from polisyos.fabric.quality.safety import validate_sql_identifier
 
 if TYPE_CHECKING:
@@ -62,6 +64,7 @@ class ChangeType(str, Enum):
     UNIT_CHANGED = "unit_changed"
     SEMANTIC_TYPE_CHANGED = "semantic_type_changed"
     ELEMENT_TYPE_CHANGED = "element_type_changed"
+    NESTED_SCHEMA_CHANGED = "nested_schema_changed"
     TIME_DIMENSION_CHANGED = "time_dimension_changed"
     TIME_GRANULARITY_CHANGED = "time_granularity_changed"
     GEO_DIMENSION_CHANGED = "geo_dimension_changed"
@@ -96,6 +99,7 @@ class ChangeType(str, Enum):
             ChangeType.UNIT_CHANGED,
             ChangeType.SEMANTIC_TYPE_CHANGED,
             ChangeType.ELEMENT_TYPE_CHANGED,
+            ChangeType.NESTED_SCHEMA_CHANGED,
             ChangeType.TIME_DIMENSION_CHANGED,
             ChangeType.TIME_GRANULARITY_CHANGED,
             ChangeType.GEO_DIMENSION_CHANGED,
@@ -197,6 +201,21 @@ class MigrationPlan(BaseModel):
             f"->{self.target_version}:{self.source_content_hash[:16]}"
             f":{self.target_content_hash[:16]}"
         )
+
+
+def _nested_constraint_payload(field: FieldSpec) -> dict[str, object]:
+    """Return the exact explicit recursive constraints of one field."""
+    return {
+        "element_spec": (
+            _field_hash_payload(field.element_spec) if field.element_spec is not None else None
+        ),
+        "object_fields": (
+            [_field_hash_payload(item) for item in field.object_fields]
+            if field.object_fields is not None
+            else None
+        ),
+        "max_properties": field.max_properties,
+    }
 
 
 class SchemaEvolution:
@@ -517,6 +536,21 @@ class SchemaEvolution:
                         f"Field '{name}' element type changed from {source.element_type} "
                         f"to {target.element_type}"
                     ),
+                )
+            )
+
+        source_nested = _nested_constraint_payload(source)
+        target_nested = _nested_constraint_payload(target)
+        if source_nested != target_nested:
+            old_nested = json.dumps(source_nested, sort_keys=True, separators=(",", ":"))
+            new_nested = json.dumps(target_nested, sort_keys=True, separators=(",", ":"))
+            changes.append(
+                SchemaChange(
+                    change_type=ChangeType.NESTED_SCHEMA_CHANGED,
+                    field_name=name,
+                    old_value=old_nested,
+                    new_value=new_nested,
+                    description=f"Field '{name}' recursive schema constraints changed",
                 )
             )
 

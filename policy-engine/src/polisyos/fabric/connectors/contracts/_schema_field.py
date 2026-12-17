@@ -13,6 +13,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -210,6 +211,17 @@ class FieldSpec(BaseModel):
         default=None,
         description="Element type for ARRAY fields",
     )
+    element_spec: FieldSpec | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Explicit recursive constraints for ARRAY elements",
+    )
+    object_fields: tuple[FieldSpec, ...] | None = Field(
+        default=None,
+        min_length=1,
+        exclude_if=lambda value: value is None,
+        description="Explicit constraints for named properties of JSON objects",
+    )
 
     # Units & semantics (integrates with ir/kernel/units.py)
     unit: UnitRef | None = Field(
@@ -252,7 +264,13 @@ class FieldSpec(BaseModel):
     max_length: int | None = Field(
         default=None,
         ge=1,
-        description="Maximum length for STRING/BINARY fields",
+        description="Maximum length for STRING/BINARY values or ARRAY item count",
+    )
+    max_properties: int | None = Field(
+        default=None,
+        ge=0,
+        exclude_if=lambda value: value is None,
+        description="Maximum number of properties in a JSON object",
     )
 
     # Decimal precision (for DECIMAL type)
@@ -307,8 +325,19 @@ class FieldSpec(BaseModel):
             return (None, None)
         if not isinstance(value, (list, tuple)) or len(value) != 2:
             raise ValueError("bounds must contain exactly two values")
-        min_val = finite_or_none(value[0], what="bounds min")
-        max_val = finite_or_none(value[1], what="bounds max")
+
+        def normalize_bound(bound: object, *, what: str) -> float | None:
+            normalized = finite_or_none(bound, what=what)
+            if (
+                isinstance(bound, Decimal)
+                and normalized is not None
+                and Decimal(str(normalized)) != bound
+            ):
+                raise ValueError(f"{what} cannot preserve Decimal precision as a float")
+            return normalized
+
+        min_val = normalize_bound(value[0], what="bounds min")
+        max_val = normalize_bound(value[1], what="bounds max")
         return (min_val, max_val)
 
     @field_validator("expected_completeness", mode="after")
@@ -323,6 +352,24 @@ class FieldSpec(BaseModel):
             raise ValueError("element_type is required for ARRAY fields")
         if self.data_type != SchemaType.ARRAY and self.element_type is not None:
             raise ValueError("element_type should only be set for ARRAY fields")
+        return self
+
+    @model_validator(mode="after")
+    def validate_nested_shape(self) -> FieldSpec:
+        """Keep recursive constraints attached only to compatible field types."""
+        if self.element_spec is not None:
+            if self.data_type != SchemaType.ARRAY:
+                raise ValueError("element_spec is only valid for ARRAY fields")
+            if self.element_type != self.element_spec.data_type:
+                raise ValueError("element_spec data_type must match element_type")
+        if self.object_fields is not None:
+            if self.data_type != SchemaType.JSON:
+                raise ValueError("object_fields are only valid for JSON fields")
+            names = [field.name for field in self.object_fields]
+            if len(names) != len(set(names)):
+                raise ValueError("object_fields must have unique names")
+        if self.max_properties is not None and self.data_type != SchemaType.JSON:
+            raise ValueError("max_properties is only valid for JSON fields")
         return self
 
     @model_validator(mode="after")
@@ -465,6 +512,15 @@ class FieldSpec(BaseModel):
                 f"{self.additivity} vs {other.additivity}"
             )
 
+        if self.data_type == SchemaType.ARRAY and self.element_type != other.element_type:
+            raise ValueError("Cannot widen arrays with conflicting element types")
+        if (
+            self.element_spec != other.element_spec
+            or self.object_fields != other.object_fields
+            or self.max_properties != other.max_properties
+        ):
+            raise ValueError("Cannot widen fields with conflicting nested schema constraints")
+
         if self.data_type.is_compatible_with(other.data_type):
             widened_type = other.data_type
         elif other.data_type.is_compatible_with(self.data_type):
@@ -489,6 +545,9 @@ class FieldSpec(BaseModel):
             name=self.name,
             data_type=widened_type,
             element_type=self.element_type or other.element_type,
+            element_spec=self.element_spec,
+            object_fields=self.object_fields,
+            max_properties=self.max_properties,
             unit=self.unit or other.unit,
             display_unit=self.display_unit or other.display_unit,
             semantic_type=self.semantic_type or other.semantic_type,

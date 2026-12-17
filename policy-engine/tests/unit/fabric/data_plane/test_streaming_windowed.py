@@ -713,7 +713,7 @@ class TestRunStreamingWindowed:
         assert records[0][1].context["schema_binding"]["schema_id"] == (
             "test.streaming_windowed.ds1"
         )
-        assert records[0][1].context["field_violations"] == {"x": "schema_type_mismatch"}
+        assert records[0][1].context["field_violations"] == {"/x": "schema_type_mismatch"}
         chunks = _artifact_payloads(cas_root, kind="fabric.stream_chunk")
         assert len(chunks) == 1
         assert chunks[0]["data"] == [rows[0], rows[2]]

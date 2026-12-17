@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
@@ -307,6 +308,25 @@ class TestFieldSpec:
         with pytest.raises(ValueError):
             FieldSpec(name="123_invalid", data_type=SchemaType.STRING)
 
+    def test_decimal_bounds_reject_lossy_float_normalization(self) -> None:
+        precise = FieldSpec(
+            name="amount",
+            data_type=SchemaType.DECIMAL,
+            precision=36,
+            scale=30,
+            bounds=(Decimal("0.2"), Decimal("0.3")),
+        )
+        assert precise.bounds == (0.2, 0.3)
+
+        with pytest.raises(ValueError, match="cannot preserve Decimal precision"):
+            FieldSpec(
+                name="amount",
+                data_type=SchemaType.DECIMAL,
+                precision=36,
+                scale=30,
+                bounds=(Decimal("1.234567890123456789"), None),
+            )
+
     def test_bounds_validation(self) -> None:
         """Test that invalid bounds are rejected."""
         with pytest.raises(ValueError, match="min.*max"):
@@ -356,6 +376,60 @@ class TestFieldSpec:
         """Test that ARRAY fields require element_type."""
         with pytest.raises(ValueError, match="element_type"):
             FieldSpec(name="items", data_type=SchemaType.ARRAY)
+
+    def test_recursive_constraints_roundtrip_and_preserve_legacy_dump_shape(self) -> None:
+        legacy = FieldSpec(name="label", data_type=SchemaType.STRING)
+        legacy_dump = legacy.model_dump(mode="json")
+        assert not {"element_spec", "object_fields", "max_properties"} & set(legacy_dump)
+
+        nested = FieldSpec(
+            name="records",
+            data_type=SchemaType.ARRAY,
+            element_type=SchemaType.JSON,
+            element_spec=FieldSpec(
+                name="record",
+                data_type=SchemaType.JSON,
+                object_fields=(
+                    FieldSpec(name="amount", data_type=SchemaType.DECIMAL, precision=36, scale=30),
+                ),
+                max_properties=1,
+            ),
+            max_length=3,
+        )
+        restored = FieldSpec.model_validate(nested.model_dump(mode="json"))
+
+        assert restored == nested
+        assert restored.element_spec is not None
+        assert restored.element_spec.object_fields is not None
+        assert restored.element_spec.max_properties == 1
+
+    def test_widen_to_refuses_conflicting_recursive_constraints(self) -> None:
+        first = FieldSpec(
+            name="records",
+            data_type=SchemaType.ARRAY,
+            element_type=SchemaType.JSON,
+            element_spec=FieldSpec(
+                name="record",
+                data_type=SchemaType.JSON,
+                object_fields=(FieldSpec(name="amount", data_type=SchemaType.DECIMAL),),
+            ),
+        )
+        changed_item = FieldSpec(
+            name="records",
+            data_type=SchemaType.ARRAY,
+            element_type=SchemaType.JSON,
+            element_spec=FieldSpec(
+                name="record",
+                data_type=SchemaType.JSON,
+                object_fields=(
+                    FieldSpec(name="amount", data_type=SchemaType.DECIMAL, precision=36, scale=30),
+                ),
+            ),
+        )
+
+        assert first.widen_to(first) == first
+        with pytest.raises(ValueError, match="nested schema constraints"):
+            first.widen_to(changed_item)
 
     def test_duckdb_column_def(self) -> None:
         """Test DuckDB column definition generation."""
@@ -440,6 +514,42 @@ class TestDataSchema:
         hash2 = sample_schema.content_hash
         assert hash1 == hash2
         assert hash1.startswith("sha256:")
+
+    def test_recursive_constraints_roundtrip_and_change_schema_identity(self) -> None:
+        source = DataSchema(
+            schema_id="test.recursive_schema",
+            version=SchemaVersion(1, 0, 0),
+            fields=(
+                FieldSpec(
+                    name="payload",
+                    data_type=SchemaType.JSON,
+                    object_fields=(FieldSpec(name="value", data_type=SchemaType.DECIMAL),),
+                ),
+            ),
+        )
+        target = DataSchema(
+            schema_id="test.recursive_schema",
+            version=SchemaVersion(1, 1, 0),
+            fields=(
+                FieldSpec(
+                    name="payload",
+                    data_type=SchemaType.JSON,
+                    object_fields=(
+                        FieldSpec(
+                            name="value",
+                            data_type=SchemaType.DECIMAL,
+                            precision=36,
+                            scale=30,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        restored = DataSchema.model_validate(source.model_dump(mode="json"))
+
+        assert restored == source
+        assert restored.content_hash == source.content_hash
+        assert target.content_hash != source.content_hash
 
     def test_content_hash_float_tags_preserve_identity_and_default_core_strictness(self) -> None:
         from polisyos.core.canon import CanonViolation, to_canonical_bytes
@@ -955,6 +1065,49 @@ class TestSchemaEvolution:
 
         assert not report.is_compatible
         assert any(c.change_type == ChangeType.TYPE_NARROWED for c in report.changes)
+
+    def test_nested_schema_change_is_reported_as_breaking(self, evolution: SchemaEvolution) -> None:
+        old = DataSchema(
+            schema_id="test.recursive_schema",
+            version=SchemaVersion(1, 0, 0),
+            fields=(
+                FieldSpec(
+                    name="payload",
+                    data_type=SchemaType.JSON,
+                    object_fields=(FieldSpec(name="value", data_type=SchemaType.DECIMAL),),
+                ),
+            ),
+        )
+        new = DataSchema(
+            schema_id="test.recursive_schema",
+            version=SchemaVersion(2, 0, 0),
+            fields=(
+                FieldSpec(
+                    name="payload",
+                    data_type=SchemaType.JSON,
+                    object_fields=(
+                        FieldSpec(
+                            name="value",
+                            data_type=SchemaType.DECIMAL,
+                            precision=36,
+                            scale=30,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        report = evolution.compare(old, new)
+        [nested] = [
+            change
+            for change in report.changes
+            if change.change_type == ChangeType.NESTED_SCHEMA_CHANGED
+        ]
+
+        assert not report.is_compatible
+        assert report.recommended_version_bump == "major"
+        assert nested.field_name == "payload"
+        assert nested.old_value != nested.new_value
 
     def test_detect_nullable_change(self, evolution: SchemaEvolution) -> None:
         """Test detecting nullability changes."""

@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from polisyos.fabric.connectors.registry import ConnectorRegistry
     from polisyos.fabric.connectors.registry_core_parts import _StreamOwnerStartup
     from polisyos.fabric.connectors.types import DataChunk
+    from polisyos.fabric.ingestion.ingestion_providers import _BatchConnectorRegistry
     from polisyos.fabric.ingestion.source_progress import (
         FiniteSourceProgressReader,
         ReconciledSourceFrame,
@@ -2228,7 +2229,7 @@ def _should_fail_closed_cdc_schema_change(
 
 
 def _resolve_stream_schema_binding(
-    registry: ConnectorRegistry | None,
+    registry: ConnectorRegistry | _BatchConnectorRegistry | None,
     *,
     connector_id: str,
     dataset_id: str,
@@ -2259,7 +2260,7 @@ def _stream_schema_fingerprint(
 
 
 def _assert_stream_schema_binding_current(
-    registry: ConnectorRegistry | None,
+    registry: ConnectorRegistry | _BatchConnectorRegistry | None,
     schema_binding: StreamSchemaBinding | None,
     *,
     connector_id: str,

@@ -55,6 +55,22 @@ requires the indexed-store protocol, including a filesystem `Path` root and the
 CAS operations used by quarantine records; stores without that capability are
 refused before report or replay starts.
 
+## Nested row admission and quarantine
+
+The registered source schema determines which fields are required, which may
+be null and which values can be represented. Batch ingestion checks original
+rows before transforming them. Windowed streams keep a fixed binding across
+chunks. Both use [the row validator](./schema_rows.py) and report JSON Pointer
+paths. In an array of objects, the second amount of the first item has path
+`/items/0/values/1`. A missing schema cannot establish type membership.
+Non-finite values are quarantined even in undeclared nested fields.
+
+Decimal precision and scale constrain representability without rounding a
+value to fit. A quarantined row retains its location, violations and selected
+references to the original input and validation schema. Replay resolves both
+references and applies the stored schema before invoking a handler. A changed
+or unavailable binding leaves the row in quarantine.
+
 ## Verified finite partition cuts
 
 `orchestrator.advance_bounded_source_partition()` reads a configured whole
@@ -321,3 +337,5 @@ B79/B80/B83 in `test_e02_c_streaming_oracle.py`, the two-process test in
 `test_orchestrator.py` and `test_regression.py`, and the authorized served tests in
 `tests/unit/runtime/http/test_source_progress_api.py`. Source review and schema
 export alone are not runtime evidence or G acceptance.
+
+A legacy stream identity alone does not recover validation constraints. Its row stays available for inspection but replay refuses it without the matching schema snapshot. A matching version number alone cannot replace the original schema hash.

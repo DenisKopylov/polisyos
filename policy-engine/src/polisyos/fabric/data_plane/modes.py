@@ -33,6 +33,7 @@ from polisyos.fabric.data_plane.quarantine import (
     QuarantineRecord,
     persist_quarantine_record,
 )
+from polisyos.fabric.data_plane.schema_rows import row_schema_violations
 from polisyos.fabric.data_plane.streaming import StreamRuntimeOptions
 from polisyos.fabric.ingestion import ConnectorManifestSpec
 from polisyos.fabric.ingestion.ingestion_providers import (
@@ -268,27 +269,6 @@ async def _persist_streaming_snapshot_async(
         ),
         canon_spec=CanonSpec(forbid_floats=False),
     )
-
-
-def _looks_metric_field(field_name: str) -> bool:
-    lowered = str(field_name).strip().lower()
-    if lowered in {"value", "metric", "score", "rate", "total", "count"}:
-        return True
-    return any(
-        marker in lowered
-        for marker in ("metric", "score", "value", "amount", "rate", "count", "total")
-    )
-
-
-def _non_finite_fields(row: Mapping[str, object]) -> list[str]:
-    fields: list[str] = []
-    for key, value in row.items():
-        if isinstance(value, bool) or value is None or not isinstance(value, (int, float)):
-            continue
-        numeric = float(value)
-        if math.isinf(numeric) or (math.isnan(numeric) and _looks_metric_field(str(key))):
-            fields.append(str(key))
-    return fields
 
 
 @dataclass(frozen=True)
@@ -1329,8 +1309,6 @@ def _sanitize_stream_rows(
                 "heterogeneous object rows retained for investigation"
             )
 
-    field_by_name = {field.name: field for field in schema.fields} if schema else {}
-    required_fields = set(schema.required_field_names()) if schema else set()
     schema_version = str(schema.version) if schema else "1.0"
     for row_index, row in enumerate(rows):
         reason: str | None = None
@@ -1338,54 +1316,34 @@ def _sanitize_stream_rows(
             "chunk_index": chunk_index,
             "row_index": row_index,
         }
+        if schema_binding is not None:
+            context["schema_binding"] = schema_binding.snapshot()
         if not isinstance(row, dict):
             reason = "poison_stream_message"
             context["message"] = "stream message is not a JSON object"
+            context["field_violations"] = {"": "schema_type_mismatch"}
         else:
-            if schema is not None:
-                actual_fields = set(row)
-                missing_required = sorted(required_fields - actual_fields)
-                if missing_required:
-                    reason = "poison_stream_message"
-                    context["missing_required_fields"] = missing_required
-                else:
-                    non_nullable = sorted(
-                        field_name
-                        for field_name, field in field_by_name.items()
-                        if field_name in row
-                        and row[field_name] is None
-                        and not field.nullable
-                        and field_name not in schema.allowed_null_fields
+            violations = row_schema_violations(row, schema)
+            if violations:
+                context["field_violations"] = violations
+                invalid_numbers = sorted(
+                    path for path, code in violations.items() if code == "schema_non_finite"
+                )
+                reason = "non_finite_metric" if invalid_numbers else "poison_stream_message"
+                if invalid_numbers:
+                    context["fields"] = invalid_numbers
+                # Keep the original top-level presence summaries for existing readers.
+                for code, key in (
+                    ("schema_missing_required", "missing_required_fields"),
+                    ("schema_null_not_allowed", "non_nullable_fields"),
+                ):
+                    names = sorted(
+                        path[1:].replace("~1", "/").replace("~0", "~")
+                        for path, violation in violations.items()
+                        if violation == code and path.count("/") == 1
                     )
-                    if non_nullable:
-                        reason = "poison_stream_message"
-                        context["non_nullable_fields"] = non_nullable
-
-            if reason is None and schema is not None:
-                from polisyos.fabric.data_plane.schema_rows import field_value_violation
-
-                violations = {
-                    name: violation
-                    for name, field in field_by_name.items()
-                    if name in row and row[name] is not None
-                    if (violation := field_value_violation(row[name], field)) is not None
-                }
-                if violations:
-                    reason = (
-                        "non_finite_metric"
-                        if "schema_non_finite" in violations.values()
-                        else "poison_stream_message"
-                    )
-                    context["field_violations"] = violations
-
-            if reason is None:
-                non_finite = _non_finite_fields(row)
-                if non_finite:
-                    reason = "non_finite_metric"
-                    context["fields"] = non_finite
-
-            if schema_binding is not None:
-                context["schema_binding"] = schema_binding.snapshot()
+                    if names:
+                        context[key] = names
 
         if reason is None:
             valid_rows.append(row)
@@ -1416,6 +1374,7 @@ def _sanitize_stream_rows(
                 context=context,
             ),
             raw_payload=row,
+            validation_schema=schema,
         )
 
     return valid_rows, warnings, quarantined

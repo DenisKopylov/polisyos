@@ -7,7 +7,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar, cast
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -18,10 +18,10 @@ from polisyos.fabric.connectors.types import SchemaError, ValidationResult
 from polisyos.fabric.data_plane.temporal import FutureTimestampError, ensure_aware_utc, utc_age
 from polisyos.ir.connectors import DataVersion
 
-from .inference import validate_dataframe_against_schema
+from ._inference_validation import _validate_dataframe_against_schema
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Mapping, Sequence
     from datetime import datetime
 
     from polisyos.fabric.connectors.base import (
@@ -260,7 +260,17 @@ class ContractValidatingProxy[DataT]:
         if frame_error:
             return [*errors, frame_error]
 
-        errors.extend(validate_dataframe_against_schema(frame, contract.schema, strict=False))
+        original_rows: Sequence[Mapping[str, object]] | None = None
+        if isinstance(result.data, list):
+            original_rows = cast("Sequence[Mapping[str, object]]", result.data)
+        errors.extend(
+            _validate_dataframe_against_schema(
+                frame,
+                contract.schema,
+                strict=False,
+                original_rows=original_rows,
+            )
+        )
         errors.extend(cls._validate_completeness(result, frame, contract))
         errors.extend(cls._validate_row_counts(result, contract))
         errors.extend(cls._validate_staleness(result, contract))

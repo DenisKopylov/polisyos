@@ -70,6 +70,12 @@ def _field_hash_payload(field: FieldSpec) -> dict[str, Any]:
         payload["presence"] = field.presence
     if field.field_id is not None:
         payload["field_id"] = field.field_id
+    if field.element_spec is not None:
+        payload["element_spec"] = _field_hash_payload(field.element_spec)
+    if field.object_fields is not None:
+        payload["object_fields"] = [_field_hash_payload(item) for item in field.object_fields]
+    if field.max_properties is not None:
+        payload["max_properties"] = field.max_properties
     return payload
 
 

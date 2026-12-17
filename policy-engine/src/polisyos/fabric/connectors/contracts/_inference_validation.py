@@ -23,7 +23,7 @@ from polisyos.fabric.connectors.contracts.schema import (
 from polisyos.fabric.numerics.finite import is_finite_number
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
     from pandas._libs.missing import NAType
 
@@ -86,22 +86,69 @@ def infer_schema(
     return result.schema
 
 
+def _validate_nested_frame_values(
+    df: pd.DataFrame,
+    schema: DataSchema,
+    *,
+    original_rows: Sequence[Mapping[str, object]] | None = None,
+) -> tuple[frozenset[str], list[str]]:
+    """Validate Decimal and recursive fields through Fabric's row-schema owner."""
+    nested_fields = tuple(
+        field
+        for field in schema.fields
+        if field.data_type in {SchemaType.DECIMAL, SchemaType.ARRAY, SchemaType.JSON}
+    )
+    if not nested_fields:
+        return frozenset(), []
+
+    # Defer this dependency until validation runs: schema_rows imports the public
+    # contracts facade, so a module-level import would create an initialization cycle.
+    from polisyos.fabric.data_plane.schema_rows import row_schema_violations
+
+    nested_names = frozenset(field.name for field in nested_fields)
+    nested_schema = schema.select_fields(tuple(field.name for field in nested_fields))
+    errors: list[str] = []
+    row_records = original_rows if original_rows is not None else df.to_dict(orient="records")
+    for row_number, record in enumerate(row_records, start=1):
+        row: dict[str, object] = {}
+        for field in nested_fields:
+            if field.name not in record:
+                continue
+            value = record[field.name]
+            if original_rows is None and (value is pd.NA or value is pd.NaT):
+                value = None
+            row[field.name] = value
+        for path, reason in sorted(row_schema_violations(row, nested_schema).items()):
+            errors.append(f"Row {row_number} {path or '/'}: {reason}")
+    return nested_names, errors
+
+
 def validate_dataframe_against_schema(
     df: pd.DataFrame,
     schema: DataSchema,
     strict: bool = False,
 ) -> list[str]:
-    """
-    Validate a DataFrame against a schema.
+    """Validate a DataFrame against a schema.
 
     Args:
-        df: DataFrame to validate
-        schema: Schema to validate against
-        strict: If True, fail on extra columns
+        df: DataFrame to validate.
+        schema: Schema to validate against.
+        strict: If True, fail on extra columns.
 
     Returns:
-        List of validation error messages (empty if valid)
+        List of validation error messages (empty if valid).
     """
+    return _validate_dataframe_against_schema(df, schema, strict)
+
+
+def _validate_dataframe_against_schema(
+    df: pd.DataFrame,
+    schema: DataSchema,
+    strict: bool = False,
+    *,
+    original_rows: Sequence[Mapping[str, object]] | None = None,
+) -> list[str]:
+    """Validate a frame, using original connector rows for recursive fields when present."""
     errors: list[str] = []
 
     schema_fields = {field.name for field in schema.fields}
@@ -117,6 +164,11 @@ def validate_dataframe_against_schema(
         if extra:
             errors.append(f"Extra columns not in schema: {extra}")
 
+    nested_field_names, nested_errors = _validate_nested_frame_values(
+        df, schema, original_rows=original_rows
+    )
+    errors.extend(nested_errors)
+
     for field in schema.fields:
         if field.name not in df.columns:
             continue
@@ -124,14 +176,17 @@ def validate_dataframe_against_schema(
         column_values = df[field.name]
 
         if (
-            not field.nullable
+            field.name not in nested_field_names
+            and not field.nullable
             and field.name not in schema.allowed_null_fields
             and column_values.isna().any()
         ):
             null_count = column_values.isna().sum()
             errors.append(f"Field '{field.name}' has {null_count} null values but is not nullable")
 
-        if field.data_type.is_numeric() or field.data_type == SchemaType.DECIMAL:
+        if field.name in nested_field_names:
+            numeric_col = None
+        elif field.data_type.is_numeric():
             numeric_col = pd.to_numeric(column_values, errors="coerce")
             finite_mask = numeric_col.map(is_finite_number)
             nonfinite = numeric_col.notna() & ~finite_mask

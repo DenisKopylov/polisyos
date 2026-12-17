@@ -1818,7 +1818,7 @@ async def test_b86_schema_validator_removal_admits_wrong_type_with_binding_marke
     stream_registry: ConnectorRegistry,
 ) -> None:
     """The semantic schema oracle rejects bad CAS data when type validation is removed."""
-    from polisyos.fabric.data_plane import schema_rows
+    from polisyos.fabric.data_plane import modes
     from polisyos.fabric.data_plane.modes import _bind_stream_sanitizer
 
     dataset_id = "schema-validator-removal"
@@ -1854,10 +1854,17 @@ async def test_b86_schema_validator_removal_admits_wrong_type_with_binding_marke
     registry.configure_contracts(contracts)
     binding = StreamSchemaBinding.from_contract(contract, registry_revision=contracts.revision)
 
-    def _remove_per_field_membership(_value: Any, _field: Any) -> None:
-        return None
+    original_validator = modes.row_schema_violations
+    removed: list[str] = []
 
-    monkeypatch.setattr(schema_rows, "field_value_violation", _remove_per_field_membership)
+    def _remove_type_membership(row: dict[str, object], schema: DataSchema) -> dict[str, str]:
+        violations = original_validator(row, schema)
+        if violations.get("/value") == "schema_type_mismatch":
+            removed.append(str(row["event_id"]))
+            del violations["/value"]
+        return violations
+
+    monkeypatch.setattr(modes, "row_schema_violations", _remove_type_membership)
     cas_root = tmp_path / f"{dataset_id}-cas"
     store = FileSystemCAS(cas_root)
     result = await process_stream_dataset(
@@ -1876,6 +1883,7 @@ async def test_b86_schema_validator_removal_admits_wrong_type_with_binding_marke
         schema_binding=binding,
     )
 
+    assert removed == ["wrong-type-row"]
     assert result.rows_emitted == 2
     assert result.quarantined_rows == 0
     assert len(result.chunk_refs) == 1
@@ -2008,42 +2016,25 @@ async def test_guarded_cas_runs_cdc_quarantine_on_exact_root_and_refuses_rootles
 def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pytestconfig: pytest.Config,
 ) -> None:
-    """The served replay path runs end to end against a tiny owned catalog."""
-    from dataclasses import replace
-
-    from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
-
+    """Serve a replay from an explicitly selected, case-owned published catalog."""
     from polisyos.core.artifacts.manifest import ArtifactID
     from polisyos.core.security.identity import PolicyOSRole
     from polisyos.core.security.tenant_context import tenant_scope
-    from polisyos.data_forge.read_api import catalog as catalog_api
     from polisyos.fabric.data_plane.replay_store import ReplayStore
-    from polisyos.runtime.http.services.control import run_lifecycle as control_lifecycle
-    from polisyos.runtime.quality import substrate_registry
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
     from tests.unit.runtime.http import test_b88_served_replay as b88
 
-    catalog_root = tmp_path / "fixture-catalog"
-    catalog_api.build_slice0_fixture_catalog_graph(catalog_root).close()
-    original_catalog_paths = substrate_registry.default_substrate_catalog_paths
-    # ControlPlaneService resolves its policy-engine root from the owner
-    # module, independently of pytest's current working directory.
-    runtime_root = Path(control_lifecycle.__file__).resolve().parents[6]
-    monkeypatch.setattr(
-        substrate_registry,
-        "default_substrate_catalog_paths",
-        lambda root: (
-            replace(
-                original_catalog_paths(root),
-                l1_dcat_path=catalog_root / "catalog.duckdb",
-            )
-            if Path(root).resolve() == runtime_root
-            else original_catalog_paths(root)
-        ),
-    )
-
     ConnectorRegistry.reset_instance()
-    env = build_runtime_api_env(tmp_path / "runtime", include_test_client=True)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path / "runtime",
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
     try:
         b88._register_connector()
         client, cell_id, headers = b88._secure_control_client(
@@ -2070,10 +2061,18 @@ def test_b88_served_replay_uses_owned_fixture_catalog_and_reads_back_evidence(
         fixture_body = b'[{"value":714,"marker":"b88-owned-catalog-replay"}]'
         with client:
             container = client.app.state.runtime_container
-            assert container.control_service is not None
-            assert container.control_service._retrieval_catalog is not None
-            assert container.control_service._retrieval_catalog._store._db_path == (
-                catalog_root / "catalog.duckdb"
+            service = container.control_service
+            assert service is not None
+            selection = container.config.catalog_source_selection
+            assert selection is env["app"].state.runtime_container.config.catalog_source_selection
+            assert selection is not None
+            snapshot = selection.snapshot_root.resolve(strict=True)
+            assert snapshot.is_relative_to(tmp_path.resolve(strict=True))
+            database = env["_runtime_http_catalog_fixture"].database_path.resolve(strict=True)
+            assert database.is_relative_to(snapshot)
+            assert service.catalog_serving_source.database_path.resolve(strict=True) == database
+            assert (
+                service._retrieval._dataset_catalog.database_path.resolve(strict=True) == database
             )
             store = container.runtime_api_context.store
             with tenant_scope(None, tenant_id=env["tenant_a"], cell_id=cell_id):

@@ -380,6 +380,10 @@ class SchemaInference:
 
         # String/object detection with pattern matching
         if series.dtype == object:
+            # Containers are JSON candidates. They have no scalar category or key
+            # cardinality, even when the first container appears outside the sample.
+            if any(isinstance(value, dict | list | tuple) for value in series):
+                return SchemaType.JSON, 0.5
             sample = series.dropna().head(100)
 
             if len(sample) == 0:
@@ -680,6 +684,8 @@ class SchemaInference:
         candidates: list[str] = []
 
         for field in fields:
+            if field.data_type in (SchemaType.JSON, SchemaType.ARRAY):
+                continue
             if (
                 field.name.endswith("_id")
                 or field.name.endswith("_key")

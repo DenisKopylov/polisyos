@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pandas as pd
@@ -126,3 +127,19 @@ def test_non_finite_nan_is_quarantined_even_when_field_is_not_metric_named(tmp_p
     assert quarantined == 1
     assert result.row_count == 1
     assert any("non_finite_metric" in warning for warning in warnings)
+
+
+def test_nested_numbers_use_the_same_guard_for_batch_fetch(tmp_path):
+    store = FileSystemCAS(tmp_path / "cas")
+    clean = {"items": [{"a/b~": [Decimal("1e1000")]}]}
+    rejected = {"items": [{"a/b~": [Decimal("NaN")]}]}
+    result, _, count = _sanitize_fetch_result(
+        _fetch_result([clean, rejected]),
+        connector_id="test.conn",
+        dataset_id="demo",
+        cas_store=store,
+    )
+    assert count == 1 and result.row_count == 1
+    assert result.data == [clean]
+    [(_, record)] = list_quarantine_records(store, source="connector.fetch:test.conn:demo")
+    assert record.context["field_violations"] == {"/items/0/a~1b~0/0": "schema_non_finite"}

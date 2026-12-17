@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 
 class _CaptureAudit:
     def __init__(self) -> None:
@@ -49,10 +51,11 @@ def test_producer_missing_gate_response_keeps_run_tenant_and_actor_in_access_aud
     assert event["resource_id"] == run_id
 
 
+@pytest.mark.parametrize("drop_response", [False, True], ids=["ordinary", "lost-response"])
 def test_http_create_response_loss_recovers_pending_and_committed_record(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, *, drop_response: bool
 ) -> None:
-    """Drive real creation, response loss, and reauthorized receipt recovery over HTTP."""
+    """Read back one decision with and without response loss through the same routes."""
     import hashlib
     import json
     import time
@@ -205,7 +208,8 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
             assert release.wait(20)
         return original_custody(owner, operation)
 
-    monkeypatch.setattr(type(sink), "run_custody_operation", pause_after_reservation)
+    if drop_response:
+        monkeypatch.setattr(type(sink), "run_custody_operation", pause_after_reservation)
 
     class _DropFirstCreateBody:
         """Drop a successful create response body after its handler has committed."""
@@ -239,7 +243,9 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
             await self._app(scope, receive, drop_body)
 
     response_loss = _DropFirstCreateBody(app)
-    with TestClient(response_loss, raise_server_exceptions=False) as client:
+    with TestClient(
+        response_loss if drop_response else app, raise_server_exceptions=False
+    ) as client:
         # Recovery accepts the same strict request body without consuming the
         # create step-up assertion. The exact body succeeds below.
         forged = client.post(
@@ -250,36 +256,62 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
         assert forged.status_code == 422, forged.text
         assert not create_receipts
         assert not cases._human_decision_record_ids(fixture.store)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            create_request = executor.submit(
-                client.post,
-                create_url,
-                content=request_body,
-                headers=create_headers,
-            )
-            try:
-                assert paused.wait(10), "create POST did not reach its reservation"
-                pending = client.post(
-                    recovery_url,
+        if drop_response:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                create_request = executor.submit(
+                    client.post,
+                    create_url,
                     content=request_body,
-                    headers=recovery_headers,
+                    headers=create_headers,
                 )
-                assert pending.status_code == 200, pending.text
-                pending_payload_before_restart = pending.json()
-                assert pending_payload_before_restart["status"] == "pending"
-                assert pending_payload_before_restart["reservation_version"] == 1
-                assert pending_payload_before_restart["operational_authority"] is False
-                assert not cases._human_decision_record_ids(fixture.store)
-            finally:
-                release.set()
-            lost_response = create_request.result(timeout=30)
+                try:
+                    assert paused.wait(10), "create POST did not reach its reservation"
+                    pending = client.post(
+                        recovery_url,
+                        content=request_body,
+                        headers=recovery_headers,
+                    )
+                    assert pending.status_code == 200, pending.text
+                    pending_payload_before_restart = pending.json()
+                    assert pending_payload_before_restart["status"] == "pending"
+                    assert pending_payload_before_restart["reservation_version"] == 1
+                    assert pending_payload_before_restart["operational_authority"] is False
+                    assert not cases._human_decision_record_ids(fixture.store)
+                finally:
+                    release.set()
+                creation = create_request.result(timeout=30)
 
-        assert lost_response.status_code == 201, lost_response.text
-        assert lost_response.content == b""
-        assert response_loss.dropped.is_set()
+            assert creation.status_code == 201, creation.text
+            assert creation.content == b""
+            assert response_loss.dropped.is_set()
+        else:
+            creation = client.post(create_url, content=request_body, headers=create_headers)
+            assert creation.status_code == 201, creation.text
+            assert not paused.is_set() and not response_loss.dropped.is_set()
         assert len(step_up_contexts) == 1
         assert len(create_receipts) == 1
         receipt = create_receipts[0]
+        if not drop_response:
+            created = creation.json()
+            creation_ids = {
+                key: created[key]
+                for key in (
+                    "run_id",
+                    "record_ref",
+                    "record_digest",
+                    "durable_event_id",
+                    "reservation_id",
+                    "reservation_version",
+                )
+            }
+            assert creation_ids == {
+                "run_id": run_id,
+                "record_ref": receipt.record_ref,
+                "record_digest": receipt.record_digest,
+                "durable_event_id": receipt.durable_event_id,
+                "reservation_id": receipt.reservation_id,
+                "reservation_version": 1,
+            }
         assert cases._human_decision_record_ids(fixture.store) == {receipt.record_ref}
         reservation_before_restart = sink.get_reservation(
             tenant_id=tenant_id,
@@ -299,7 +331,7 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
         }
 
     # Reopen persistent owners before recovery, mirroring a process restart.
-    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
     from polisyos.runtime.http.services.control.run_lifecycle import HumanDecisionAuthoritySink
     from polisyos.runtime.quality import HumanDecisionRecord
     from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
@@ -387,6 +419,17 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
         committed_payload_after_restart = committed.json()
         assert committed_payload_after_restart["status"] == "committed"
         assert committed_payload_after_restart["record_digest"] == receipt.record_ref
+        recovered_ref = ArtifactRef.model_validate(committed_payload_after_restart["record_ref"])
+        assert recovered_ref.manifest_profile_sha256
+        assert str(recovered_ref.artifact_id) == receipt.record_ref
+        recovered_digest = (
+            "sha256:" + hashlib.sha256(reopened_store.get_bytes(recovered_ref)).hexdigest()
+        )
+        assert recovered_digest == receipt.record_digest
+        assert (
+            committed_payload_after_restart["binding_sha256"]
+            == reservation_summary_before_restart["binding_sha256"]
+        )
         assert committed_payload_after_restart["durable_event_id"] == receipt.durable_event_id
         assert committed_payload_after_restart["reservation_id"] == receipt.reservation_id
         assert committed_payload_after_restart["reservation_version"] == 1
@@ -421,18 +464,58 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
         assert reservation_summary_after_restart["reservation_version"] == 1
         assert reservation_summary_after_restart["state"] == "committed"
 
-        changed_body = json.loads(request_body)
-        changed_body["accountability_statement"] = "A different request body."
-        changed_bytes = json.dumps(changed_body, ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
+        # An otherwise valid request differing by one byte cannot recover this receipt.
+        changed_bytes = request_body.replace(
+            b"I accept this exact action.", b"I accept this exact action!", 1
         )
+        assert sum(a != b for a, b in zip(request_body, changed_bytes, strict=True)) == 1
+        changed_digest = "sha256:" + hashlib.sha256(changed_bytes).hexdigest()
+        assert changed_digest != body_digest
         changed = restarted_client.post(
             recovery_url,
             content=changed_bytes,
             headers=recovery_headers,
         )
         assert changed.status_code == 200, changed.text
-        assert changed.json()["status"] == "not_established"
+        unestablished = changed.json()
+        assert unestablished["status"] == "not_established"
+        assert unestablished["operational_authority"] is False
+        assert not {
+            "record",
+            "record_ref",
+            "record_digest",
+            "reservation_id",
+            "durable_event_id",
+        }.intersection(unestablished)
+        assert receipt.record_ref not in changed.text
+        assert receipt.reservation_id not in changed.text
+        assert receipt.durable_event_id not in changed.text
+
+        # Inspect the whole isolated reservation table, including any new action key.
+        rows_after_recovery = [
+            tuple(row)
+            for row in reopened_control_store._fetchall(
+                "SELECT reservation_id, reservation_version, state, durable_event_id, record_ref, record_sha256 "
+                "FROM runtime_human_decision_reservations",
+                (),
+            )
+        ]
+        assert rows_after_recovery == [
+            (
+                receipt.reservation_id,
+                1,
+                "committed",
+                receipt.durable_event_id,
+                receipt.record_ref,
+                receipt.record_digest,
+            )
+        ]
+        assert cases._human_decision_record_ids(reopened_store) == {receipt.record_ref}
+        assert reopened_store.get_signature(receipt.record_ref) == record_signature_after_restart
+        assert (
+            reopened_event_log.list_events(event_id=receipt.durable_event_id, run_id=run_id)
+            == persisted_events_after_restart
+        )
 
         monkeypatch.setattr(
             dev_identity_middleware,

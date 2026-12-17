@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -111,6 +112,7 @@ def _boundary(*, authoritative_for: str, source: str) -> AuthorityBoundary:
 def _proof(
     permission: RuntimePermission = RuntimePermission.KNOWLEDGE_SEARCH,
     *,
+    tenant_id: str = "tenant-a",
     roles: frozenset[PolicyOSRole] = frozenset({PolicyOSRole.ANALYST}),
 ) -> BoundActionPermissionVerification:
     requirement = RouteAuthorizationRequirement(
@@ -123,7 +125,7 @@ def _proof(
     verification = ActionPermissionVerification(
         requirement=requirement,
         subject="user:agent-operator",
-        tenant_id="tenant-a",
+        tenant_id=tenant_id,
         jwt_id="jwt-gy-pa2",
         roles=roles,
         authorization_source="runtime.jwt+opa",
@@ -131,14 +133,14 @@ def _proof(
     )
     resource = BoundAuthorizationResource(
         requirement=requirement,
-        tenant_id="tenant-a",
+        tenant_id=tenant_id,
         resource_kind="runtime.agent_action.tenant_collection",
         resource_id=f"urn:polisyos:runtime-authorization-resource:v1:{DIGEST}",
         resource_digest=DIGEST,
         authority=BindingAuthority.TENANT_COLLECTION,
         body_sha256="sha256:" + "b" * 64,
         query_sha256="sha256:" + "c" * 64,
-        canonical_selectors=(("tenant_id", '"tenant-a"'),),
+        canonical_selectors=(("tenant_id", json.dumps(tenant_id)),),
     )
     return BoundActionPermissionVerification(
         verification=verification,
@@ -207,6 +209,7 @@ def _intent(
 
 def _envelope(
     *,
+    tenant_id: str = "tenant-a",
     action_kind: str = "search",
     operation_id: str = "agent.search",
     permission: RuntimePermission = RuntimePermission.KNOWLEDGE_SEARCH,
@@ -229,7 +232,7 @@ def _envelope(
         required_permission=permission,
         authorized_subject="user:agent-operator",
         authorized_runtime_roles=roles,
-        required_tenant_id="tenant-a",
+        required_tenant_id=tenant_id,
         required_resource_digest=DIGEST,
         valid_from=valid_from,
         valid_until=valid_until,
@@ -273,6 +276,10 @@ def _contract(*envelopes: object) -> DelegationContract:
 @dataclass
 class Harness:
     root: Path
+    tenant_id: str
+    cell_id: str
+    run_id: str
+    job_id: str
     store: FileSystemCAS
     control_store: ControlPlaneStore
     event_log: RuntimeDiagnosticEventLog
@@ -283,8 +290,15 @@ class Harness:
     admission_signer: Ed25519Signer
 
 
-def _harness(tmp_path: Path) -> Harness:
-    store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a", cell_id="cell-a")
+def _harness(
+    tmp_path: Path,
+    *,
+    tenant_id: str = "tenant-a",
+    cell_id: str = "cell-a",
+    run_id: str = "run-gy-pa2",
+    job_id: str = "job-gy-pa2",
+) -> Harness:
+    store = FileSystemCAS(tmp_path / "cas").for_tenant(tenant_id, cell_id=cell_id)
     control_store = ControlPlaneStore(
         backend="sqlite",
         sqlite_path=tmp_path / "control.sqlite3",
@@ -308,6 +322,10 @@ def _harness(tmp_path: Path) -> Harness:
     )
     return Harness(
         root=tmp_path,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        run_id=run_id,
+        job_id=job_id,
         store=store,
         control_store=control_store,
         event_log=event_log,
@@ -319,13 +337,19 @@ def _harness(tmp_path: Path) -> Harness:
     )
 
 
-def _write_context() -> object:
+def _write_context(
+    *,
+    tenant_id: str = "tenant-a",
+    cell_id: str = "cell-a",
+    run_id: str = "run-gy-pa2",
+    job_id: str = "job-gy-pa2",
+) -> object:
     authority = _authority_module()
     return authority.AgentActionAuthorityWriteContext(
-        tenant_id="tenant-a",
-        cell_id="cell-a",
-        run_id="run-gy-pa2",
-        job_id="job-gy-pa2",
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        run_id=run_id,
+        job_id=job_id,
         trace_id="trace-gy-pa2",
         span_id="span-gy-pa2",
         parent_span_id="span-parent",
@@ -380,10 +404,10 @@ def _persist_signed(
         owner=signer_identity,
         reader_contract="runtime_quality.agent_action_test.reader",
         reader_contract_version="1.0",
-        tenant_id="tenant-a",
-        cell_id="cell-a",
-        run_id="run-gy-pa2",
-        job_id="job-gy-pa2",
+        tenant_id=harness.tenant_id,
+        cell_id=harness.cell_id,
+        run_id=harness.run_id,
+        job_id=harness.job_id,
         trace_id="trace-gy-pa2",
         span_id="span-gy-pa2-source",
         parent_span_id="span-parent",
@@ -395,10 +419,10 @@ def _persist_signed(
         same_input_closure={
             "closure_id": "closure-gy-pa2-source",
             "status": "closed",
-            "run_id": "run-gy-pa2",
-            "job_id": "job-gy-pa2",
-            "tenant_id": "tenant-a",
-            "cell_id": "cell-a",
+            "run_id": harness.run_id,
+            "job_id": harness.job_id,
+            "tenant_id": harness.tenant_id,
+            "cell_id": harness.cell_id,
             "evidence_input_refs": [],
             "closure_sha256": "1" * 64,
         },
@@ -620,7 +644,7 @@ def _prepare_gateway(
     artifact_store_override: object | None = None,
 ) -> tuple[object, str, str | None]:
     authority = _authority_module()
-    owner_proof = bound_permission or _proof()
+    owner_proof = bound_permission or _proof(tenant_id=harness.tenant_id)
     contract_ref = contract_ref_override or _persist_signed(
         harness,
         contract,
@@ -697,7 +721,12 @@ def _prepare_gateway(
         artifact_verifier=harness.verifier,
         bound_permission=owner_proof,
         admission_producer_identity=ADMISSION_PRODUCER_IDENTITY,
-        write_context=_write_context(),
+        write_context=_write_context(
+            tenant_id=harness.tenant_id,
+            cell_id=harness.cell_id,
+            run_id=harness.run_id,
+            job_id=harness.job_id,
+        ),
         contract_refs_by_resource_digest={DIGEST: contract_ref},
         mandate_authority_evidence_refs_by_owner_ref=mandate_authority_mapping,
         admission_refs_by_invocation_hash=admission_mapping,

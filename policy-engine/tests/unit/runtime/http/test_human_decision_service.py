@@ -263,7 +263,17 @@ def _persist_unsigned_gate_model(
     )
 
 
-def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
+def _signed_current_gate_fixture(
+    tmp_path: Path,
+    *,
+    run_id: str = "run-gy-pa2",
+    tenant_id: str = "tenant-a",
+    job_id: str = "job-gy-pa2",
+    cell_id: str = "cell-a",
+    cas_root: Path | None = None,
+    reservation_store: Any | None = None,
+    worker_artifact_ref: Any | None = None,
+) -> _SignedGateFixture:
     contracts = _contracts()
     services = _service_module()
     authority = importlib.import_module("polisyos.runtime.quality.agent_action_authority")
@@ -312,7 +322,18 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
         _write_context,
     )
 
-    harness = _harness(tmp_path)
+    harness = _harness(tmp_path, tenant_id=tenant_id, cell_id=cell_id, run_id=run_id, job_id=job_id)
+    if cas_root is not None:
+        from polisyos.core.artifacts import FileSystemCAS
+
+        harness.store = FileSystemCAS(cas_root).for_tenant(tenant_id, cell_id=cell_id)
+    if reservation_store is not None:
+        from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
+
+        harness.control_store = reservation_store
+        harness.event_log = RuntimeDiagnosticEventLog(
+            store=reservation_store, artifact_store=harness.store
+        )
     producer_pairs = {
         "source": KeyPair.generate(),
         "production_basis": KeyPair.generate(),
@@ -458,8 +479,8 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
             or str(producer.component) != "polisyos.runtime.quality.agent_action_test_owner"
             or producer.version != "2026.08.19+gy-pa2-test"
             or tenant_context is None
-            or tenant_context.tenant_id != "tenant-a"
-            or tenant_context.cell_id != "cell-a"
+            or tenant_context.tenant_id != tenant_id
+            or tenant_context.cell_id != cell_id
         ):
             raise AssertionError("fixture artifact manifest profile does not match its owner")
 
@@ -515,6 +536,7 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
     binding = _binding(operation, effects)
     contract = _contract(
         _envelope(
+            tenant_id=tenant_id,
             valid_from=NOW - timedelta(minutes=5),
             valid_until=NOW + timedelta(hours=1),
         )
@@ -540,17 +562,43 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
         )
     request = source_decision.human_decision_request
     assert request is not None
+    worker_artifact_id = None
+    if worker_artifact_ref is not None:
+        from polisyos.core.artifacts import ArtifactRef
+
+        if type(worker_artifact_ref) is not ArtifactRef:
+            raise AssertionError("worker evidence must be a typed CAS artifact reference")
+        worker_artifact_id = str(worker_artifact_ref.artifact_id)
+        worker_payload = harness.store.get_bytes(worker_artifact_ref)
+        if not worker_payload or not worker_artifact_ref.manifest_profile_sha256:
+            raise AssertionError("worker result is not a readable manifest-bound CAS artifact")
     request = request.model_copy(
         update={
             "provenance_refs": list(
-                dict.fromkeys([*request.provenance_refs, contract_ref, evidence_ref])
+                dict.fromkeys(
+                    [
+                        *request.provenance_refs,
+                        contract_ref,
+                        evidence_ref,
+                        *([worker_artifact_id] if worker_artifact_id else []),
+                    ]
+                )
             ),
-            "disconfirming_evidence_refs": [evidence_ref],
+            "disconfirming_evidence_refs": [
+                evidence_ref,
+                *([worker_artifact_id] if worker_artifact_id else []),
+            ],
             "five_rights_binding": request.five_rights_binding.model_copy(
-                update={"required_information_refs": (evidence_ref,)}
+                update={
+                    "required_information_refs": (
+                        evidence_ref,
+                        *([worker_artifact_id] if worker_artifact_id else []),
+                    )
+                }
             ),
         }
     )
+    request = type(request).model_validate(request.model_dump(mode="json"))
     source_decision = source_decision.model_copy(update={"human_decision_request": request})
 
     def _persist_contract(current_contract: Any, sign: bool = True) -> str:
@@ -572,8 +620,8 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
     principal_payload: dict[str, object] = {
         "binding_id": "principal-binding-1",
         "binding_ref": "identity://bindings/principal-1",
-        "tenant_id": "tenant-a",
-        "run_id": "run-gy-pa2",
+        "tenant_id": tenant_id,
+        "run_id": run_id,
         "principal_issuer": producer_identities["principal"],
         "principal_audience": "polisyos-runtime",
         "principal_subject": "human-reviewer-1",
@@ -667,8 +715,8 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
         separation = contracts.ReviewerSeparationCredential(
             credential_id=f"separation-{current_digest[7:19]}",
             credential_ref=f"governance://separation/{current_digest[7:]}",
-            tenant_id="tenant-a",
-            run_id="run-gy-pa2",
+            tenant_id=tenant_id,
+            run_id=run_id,
             case_id=current_request.case_id,
             decision_request_ref=current_request.request_ref,
             decision_request_digest=current_digest,
@@ -694,11 +742,15 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
         presentation = contracts.HumanDecisionPresentationContract(
             contract_id=f"presentation-{current_digest[7:19]}",
             contract_ref=f"governance://presentation/{current_digest[7:]}",
-            tenant_id="tenant-a",
-            run_id="run-gy-pa2",
+            tenant_id=tenant_id,
+            run_id=run_id,
             decision_request_ref=current_request.request_ref,
             decision_request_digest=current_digest,
-            required_artifact_digests=(basis_ref, evidence_ref),
+            required_artifact_digests=(
+                basis_ref,
+                evidence_ref,
+                *([worker_artifact_id] if worker_artifact_id else []),
+            ),
             renderer_id="runtime-dashboard.human-decision-gate",
             renderer_version="1",
             channel="reviewer_console",
@@ -728,8 +780,8 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
         exposure_session = contracts.HumanDecisionExposureSession(
             session_id=f"session-{current_digest[7:19]}",
             session_ref=f"runtime://human-decision/exposure/{current_digest[7:]}",
-            tenant_id="tenant-a",
-            run_id="run-gy-pa2",
+            tenant_id=tenant_id,
+            run_id=run_id,
             principal_binding_ref=effective_principal_ref,
             principal_binding_digest=effective_principal_ref,
             principal_subject="human-reviewer-1",
@@ -737,7 +789,11 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
             decision_request_ref=current_request.request_ref,
             decision_request_digest=current_digest,
             basis_digest=basis_ref,
-            required_artifact_digests=(basis_ref, evidence_ref),
+            required_artifact_digests=(
+                basis_ref,
+                evidence_ref,
+                *([worker_artifact_id] if worker_artifact_id else []),
+            ),
             presentation_contract_ref=presentation_ref,
             presentation_contract_digest=presentation_ref,
             renderer_id=presentation.renderer_id,
@@ -765,16 +821,22 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
             sign=sign_session,
         )
         trail = RuntimeDataAccessAuditTrail(path=audit_path)
-        artifact_multiplicity = Counter(event_artifact_refs or (basis_ref, evidence_ref))
-        for index, artifact_ref in enumerate(event_artifact_refs or (basis_ref, evidence_ref)):
+        artifact_multiplicity = Counter(
+            event_artifact_refs
+            or (basis_ref, evidence_ref, *([worker_artifact_id] if worker_artifact_id else []))
+        )
+        for index, artifact_ref in enumerate(
+            event_artifact_refs
+            or (basis_ref, evidence_ref, *([worker_artifact_id] if worker_artifact_id else []))
+        ):
             event = contracts.HumanDecisionExposureAuditEvent(
                 timestamp=event_timestamp.timestamp(),
                 event_id=f"exposure-{current_digest[7:19]}-{index}",
                 event_ref=f"runtime://human-decision/exposure-events/{current_digest[7:]}-{index}",
                 event_receipt_ref=None,
-                tenant_id="tenant-a",
+                tenant_id=tenant_id,
                 actor_ref=MANDATE_OWNER_REF,
-                run_id="run-gy-pa2",
+                run_id=run_id,
                 request_ref=current_request.request_ref,
                 request_digest=current_digest,
                 basis_digest=basis_ref,
@@ -926,7 +988,7 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
     default_sink = HumanDecisionAuthoritySink(
         artifact_store=harness.store,
         event_log=harness.event_log,
-        reservation_store=reservation_store,
+        reservation_store=reservation_store or harness.control_store,
     )
 
     def _service_with_authority_sink(authority_sink: Any, path: Path) -> Any:
@@ -952,7 +1014,7 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
     verification = ActionPermissionVerification(
         requirement=requirement,
         subject="human-reviewer-1",
-        tenant_id="tenant-a",
+        tenant_id=tenant_id,
         jwt_id="jwt-human-reviewer-1",
         roles=frozenset({PolicyOSRole.ANALYST}),
         authorization_source="runtime.jwt+opa",
@@ -962,20 +1024,20 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
         verification=verification,
         bound_resource=BoundAuthorizationResource(
             requirement=requirement,
-            tenant_id="tenant-a",
+            tenant_id=tenant_id,
             resource_kind="runtime.run.human_decision.ownership_verified",
             resource_id=("urn:polisyos:runtime-authorization-resource:v1:sha256:" + "d" * 64),
             resource_digest="sha256:" + "d" * 64,
             authority=BindingAuthority.OWNERSHIP_VERIFIED,
             body_sha256="sha256:" + "b" * 64,
             query_sha256="sha256:" + "c" * 64,
-            canonical_selectors=(("run_id", '"run-gy-pa2"'),),
+            canonical_selectors=(("run_id", json.dumps(run_id)),),
         ),
         _seal=_BOUND_ACTION_PERMISSION_SEAL,
     )
     adapter_input = contracts.HumanDecisionPA2GateInput(
-        tenant_id="tenant-a",
-        run_id="run-gy-pa2",
+        tenant_id=tenant_id,
+        run_id=run_id,
         source_kind="agent_action_authority",
         action_kind="search",
         **bundle,
@@ -1021,7 +1083,9 @@ def _signed_current_gate_fixture(tmp_path: Path) -> _SignedGateFixture:
             sign_events=sign_events,
         )
 
-    agent_write_context = _write_context()
+    agent_write_context = _write_context(
+        run_id=run_id, job_id=job_id, tenant_id=tenant_id, cell_id=cell_id
+    )
     write_context = contracts.HumanDecisionWriteContext.model_validate(
         agent_write_context.model_dump(mode="json")
     )

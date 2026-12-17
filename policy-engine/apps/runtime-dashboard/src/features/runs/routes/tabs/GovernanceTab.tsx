@@ -1,5 +1,5 @@
-import { lazy, useEffect, useRef } from "react";
-import { useParams } from "react-router-dom";
+import { lazy, useEffect, useMemo, useRef } from "react";
+import { useLocation, useParams } from "react-router-dom";
 
 import { useSuspenseGovernanceDebug } from "@/api/hooks/useGovernanceDebug";
 import { useReviewCollaborationEnabled } from "@/app/authz/AuthzProvider";
@@ -8,7 +8,11 @@ import {
   ReviewLockNotice,
   ReviewPresenceSummary,
 } from "@/app/realtime/ReviewCollaborationIndicators";
-import { buildGovernanceReviewId } from "@/app/realtime/reviewIds";
+import {
+  buildGovernanceReviewId,
+  parseReviewResourceSelection,
+  type ReviewResourceSelection,
+} from "@/app/realtime/reviewIds";
 import { useReviewCollaborationSurface } from "@/app/realtime/useReviewCollaborationSurface";
 import { DisputeRegistryPanel } from "@/features/runs/components/DisputeRegistryPanel";
 import { PublicSectorReadinessPanel } from "@/features/runs/components/PublicSectorReadinessPanel";
@@ -25,15 +29,28 @@ const GovernanceReport = lazy(
   () => import("@/features/runs/components/GovernanceReport"),
 );
 
-function GovernanceTabContent({ runId }: { runId: string }) {
+function GovernanceTabContent({
+  reviewSelection,
+  runId,
+}: {
+  reviewSelection: ReviewResourceSelection;
+  runId: string;
+}) {
   const governanceQuery = useSuspenseGovernanceDebug(runId);
   const governanceIssues = normalizeGovernanceIssues(
     governanceQuery.data.debug.issues,
   );
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const collaborationEnabled = useReviewCollaborationEnabled();
+  const showCollaboration =
+    collaborationEnabled && reviewSelection.kind !== "invalid";
+  const resourceBinding =
+    reviewSelection.kind === "bound"
+      ? reviewSelection.resourceBinding
+      : undefined;
   const collaboration = useReviewCollaborationSurface({
-    enabled: collaborationEnabled,
+    enabled: showCollaboration,
+    resourceBinding,
     reviewId: buildGovernanceReviewId(runId),
     runId,
     surfaceRef,
@@ -56,7 +73,7 @@ function GovernanceTabContent({ runId }: { runId: string }) {
 
   return (
     <div ref={surfaceRef} className="relative space-y-3">
-      {collaborationEnabled ? (
+      {showCollaboration ? (
         <div className="space-y-2">
           <ReviewPresenceSummary
             connectionError={collaboration.connectionError}
@@ -77,6 +94,11 @@ function GovernanceTabContent({ runId }: { runId: string }) {
 export default function GovernanceTab() {
   const { t } = useI18n();
   const { runId } = useParams();
+  const { search } = useLocation();
+  const reviewSelection = useMemo(
+    () => parseReviewResourceSelection(new URLSearchParams(search)),
+    [search],
+  );
 
   if (!runId) {
     return null;
@@ -91,7 +113,7 @@ export default function GovernanceTab() {
         loading={<PanelSkeleton rows={6} />}
         resetKeys={[runId]}
       >
-        <GovernanceTabContent runId={runId} />
+        <GovernanceTabContent reviewSelection={reviewSelection} runId={runId} />
       </FeatureAsyncBoundary>
     </div>
   );

@@ -9,13 +9,19 @@ export type RealtimeEvent = MessageEvent<string>;
 
 export type RealtimeSubscription = {
   close: () => void;
-  send?: (payload: unknown) => void;
+  send?: (payload: ReviewRealtimeClientMessage) => void;
 };
 
 export type RealtimeParticipant = {
   accentColor?: string | null;
   displayName: string;
   participantId: string;
+};
+
+export type ReviewResourceBinding = {
+  audience: string;
+  grantId: string;
+  resourceId: string;
 };
 
 export type RealtimeSubscriptionHandlers = {
@@ -40,6 +46,7 @@ export type ReviewRealtimeSubscriptionRequest = RealtimeSubscriptionRequestBase<
   "review.cursor" | "review.lock" | "review.presence"
 > & {
   participant: RealtimeParticipant;
+  resourceBinding?: ReviewResourceBinding;
   reviewId: string;
   runId?: string;
 };
@@ -51,7 +58,17 @@ export type RealtimeSubscriptionRequest =
   | RunsRealtimeSubscriptionRequest
   | WebSocketRealtimeSubscriptionRequest;
 
-export type ReviewPresenceSnapshot = {
+export type ReviewRealtimeClientMessage =
+  | { type: "cursor.leave" }
+  | { type: "cursor.update"; x: number; y: number }
+  | { type: "lock.acquire" | "lock.release" | "lock.renew" }
+  | { type: "presence.heartbeat" };
+
+type ReviewSnapshotScope =
+  | { audience?: never; resource_id?: never; review_id: string }
+  | { audience: string; resource_id: string; review_id: string };
+
+export type ReviewPresenceSnapshot = ReviewSnapshotScope & {
   channel: "review.presence";
   participants: Array<{
     accent_color: string;
@@ -60,11 +77,10 @@ export type ReviewPresenceSnapshot = {
     participant_id: string;
     session_count: number;
   }>;
-  review_id: string;
   type: "presence.snapshot";
 };
 
-export type ReviewCursorSnapshot = {
+export type ReviewCursorSnapshot = ReviewSnapshotScope & {
   channel: "review.cursor";
   cursors: Array<{
     accent_color: string;
@@ -74,11 +90,10 @@ export type ReviewCursorSnapshot = {
     x: number;
     y: number;
   }>;
-  review_id: string;
   type: "cursor.snapshot";
 };
 
-export type ReviewLockSnapshot = {
+export type ReviewLockSnapshot = ReviewSnapshotScope & {
   channel: "review.lock";
   lock: {
     accent_color: string;
@@ -87,7 +102,6 @@ export type ReviewLockSnapshot = {
     expires_at: string;
     participant_id: string;
   } | null;
-  review_id: string;
   type: "lock.snapshot";
 };
 

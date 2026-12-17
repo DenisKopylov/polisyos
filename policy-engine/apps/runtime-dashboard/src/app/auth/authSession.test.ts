@@ -171,11 +171,17 @@ describe("auth session", () => {
         jsonResponse({ access_token: "recovered" }),
       );
       vi.stubGlobal("fetch", fetchMock);
-      const { readAuthSessionState, refreshAuthSession, setAuthAccessToken } =
-        await import("@/app/auth/authSession");
+      const {
+        readAuthSessionCredentialGeneration,
+        readAuthSessionState,
+        refreshAuthSession,
+        setAuthAccessToken,
+      } = await import("@/app/auth/authSession");
 
       setAuthAccessToken("stale-bearer");
+      const beforeFailure = readAuthSessionCredentialGeneration();
       await expect(refreshAuthSession({ reason: "manual" })).rejects.toThrow();
+      expect(readAuthSessionCredentialGeneration()).toBe(beforeFailure + 1);
       expect(readAuthSessionState()).toMatchObject({
         accessToken: null,
         lastError: "refresh_request_failed",

@@ -1,5 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 
+import {
+  readAuthSessionCredentialGeneration,
+  subscribeAuthSession,
+} from "@/app/auth/authSession";
 import { useAuthz } from "@/app/authz/AuthzProvider";
 import type {
   ReviewCollaborator,
@@ -13,6 +26,7 @@ import type {
   ReviewCursorSnapshot,
   ReviewLockSnapshot,
   ReviewPresenceSnapshot,
+  ReviewResourceBinding,
 } from "@/app/realtime/types";
 import {
   interactionControl,
@@ -21,6 +35,7 @@ import {
 
 type ReviewCollaborationSurfaceOptions = {
   enabled: boolean;
+  resourceBinding?: ReviewResourceBinding;
   reviewId?: string | null;
   runId?: string | null;
   surfaceRef?: RefObject<HTMLElement | null>;
@@ -35,6 +50,22 @@ type ReviewCollaborationSurfaceState = {
   status: ReviewConnectionStatus;
 };
 
+type ScopedReviewCollaborationState = {
+  identity: string;
+  value: ReviewCollaborationSurfaceState;
+};
+
+type ReviewCollaborationStateUpdate =
+  | ReviewCollaborationSurfaceState
+  | ((
+      current: ReviewCollaborationSurfaceState,
+    ) => ReviewCollaborationSurfaceState);
+
+type ReviewSnapshotChannel =
+  | "review.cursor"
+  | "review.lock"
+  | "review.presence";
+
 const INITIAL_STATE: ReviewCollaborationSurfaceState = {
   connectionError: false,
   cursors: [],
@@ -44,14 +75,14 @@ const INITIAL_STATE: ReviewCollaborationSurfaceState = {
   status: "disconnected",
 };
 
+const CURSOR_DELTA_EPSILON: InteractionControl = interactionControl(0.0025);
+
 type SurfaceRect = {
   height: number;
   left: number;
   top: number;
   width: number;
 };
-
-const CURSOR_DELTA_EPSILON: InteractionControl = interactionControl(0.0025);
 
 function parseSnapshot(rawValue: string): unknown {
   try {
@@ -61,13 +92,64 @@ function parseSnapshot(rawValue: string): unknown {
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasOwn(value: Record<string, unknown>, key: string) {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function matchesReviewSnapshotScope(
+  value: unknown,
+  channel: ReviewSnapshotChannel,
+  reviewId: string,
+  resourceBinding?: ReviewResourceBinding,
+): value is Record<string, unknown> {
+  if (
+    !isRecord(value) ||
+    value.channel !== channel ||
+    value.review_id !== reviewId ||
+    hasOwn(value, "grant_id") ||
+    hasOwn(value, "review_grant_id")
+  ) {
+    return false;
+  }
+
+  if (resourceBinding) {
+    return (
+      value.resource_id === resourceBinding.resourceId &&
+      value.audience === resourceBinding.audience
+    );
+  }
+
+  return value.resource_id === undefined && value.audience === undefined;
+}
+
+function clearCollaborationState(
+  connectionError: boolean,
+  status: ReviewConnectionStatus = "disconnected",
+): ReviewCollaborationSurfaceState {
+  return {
+    ...INITIAL_STATE,
+    connectionError,
+    status,
+  };
+}
+
 export function useReviewCollaborationSurface({
   enabled,
+  resourceBinding: resourceBindingInput,
   reviewId,
   runId,
   surfaceRef,
 }: ReviewCollaborationSurfaceOptions): ReviewCollaborationSurfaceState {
   const { user } = useAuthz();
+  const credentialGeneration = useSyncExternalStore(
+    subscribeAuthSession,
+    readAuthSessionCredentialGeneration,
+    readAuthSessionCredentialGeneration,
+  );
   const participant = useMemo(
     () => ({
       accentColor: null,
@@ -76,8 +158,64 @@ export function useReviewCollaborationSurface({
     }),
     [user?.display_name, user?.user_id],
   );
-  const [state, setState] =
-    useState<ReviewCollaborationSurfaceState>(INITIAL_STATE);
+  const resourceBinding = useMemo(
+    () =>
+      resourceBindingInput
+        ? {
+            audience: resourceBindingInput.audience,
+            grantId: resourceBindingInput.grantId,
+            resourceId: resourceBindingInput.resourceId,
+          }
+        : undefined,
+    [
+      resourceBindingInput?.audience,
+      resourceBindingInput?.grantId,
+      resourceBindingInput?.resourceId,
+    ],
+  );
+  const isEnabled =
+    enabled &&
+    Boolean(reviewId) &&
+    typeof WebSocket !== "undefined" &&
+    typeof window !== "undefined";
+  const scopeIdentity = JSON.stringify({
+    credentialGeneration,
+    enabled: isEnabled,
+    participant: {
+      accentColor: participant.accentColor,
+      displayName: participant.displayName,
+      participantId: participant.participantId,
+    },
+    resourceBinding: resourceBinding ?? null,
+    reviewId: reviewId ?? null,
+    runId: runId ?? null,
+  });
+  const [scopedState, setScopedState] =
+    useState<ScopedReviewCollaborationState>(() => ({
+      identity: "",
+      value: INITIAL_STATE,
+    }));
+  const activeScopeIdentityRef = useRef(scopeIdentity);
+  useLayoutEffect(() => {
+    activeScopeIdentityRef.current = scopeIdentity;
+  }, [scopeIdentity]);
+  const setStateForScope = useCallback(
+    (identity: string, update: ReviewCollaborationStateUpdate) => {
+      if (activeScopeIdentityRef.current !== identity) return;
+      setScopedState((current) => {
+        if (activeScopeIdentityRef.current !== identity) return current;
+        const currentValue =
+          current.identity === identity ? current.value : INITIAL_STATE;
+        return {
+          identity,
+          value: typeof update === "function" ? update(currentValue) : update,
+        };
+      });
+    },
+    [],
+  );
+  const state =
+    scopedState.identity === scopeIdentity ? scopedState.value : INITIAL_STATE;
   const presenceRef = useRef<RealtimeSubscription | undefined>(undefined);
   const cursorRef = useRef<RealtimeSubscription | undefined>(undefined);
   const lockRef = useRef<RealtimeSubscription | undefined>(undefined);
@@ -89,72 +227,70 @@ export function useReviewCollaborationSurface({
   const cursorFrameRef = useRef<number | null>(null);
   const lastCursorRef = useRef<{ x: number; y: number } | null>(null);
 
-  const isEnabled =
-    enabled &&
-    Boolean(reviewId) &&
-    typeof WebSocket !== "undefined" &&
-    typeof window !== "undefined";
-
   useEffect(() => {
     if (!isEnabled || !reviewId) {
-      setState(INITIAL_STATE);
+      setStateForScope(scopeIdentity, () => INITIAL_STATE);
       return;
     }
 
-    setState((current) => ({
-      ...current,
-      connectionError: false,
-      participants: null,
+    setStateForScope(scopeIdentity, () => ({
+      ...INITIAL_STATE,
       status: "connecting",
     }));
 
     const client = getRealtimeClient();
+    let acceptingMessages = true;
+    const baseRequest = {
+      participant,
+      reviewId,
+      runId: runId ?? undefined,
+      ...(resourceBinding ? { resourceBinding } : {}),
+    };
+    const handleError = () => {
+      if (!acceptingMessages) return;
+      acceptingMessages = false;
+      setStateForScope(scopeIdentity, () => clearCollaborationState(true));
+    };
+    const handleClose = () => {
+      if (!acceptingMessages) return;
+      acceptingMessages = false;
+      setStateForScope(scopeIdentity, (current) =>
+        clearCollaborationState(current.connectionError),
+      );
+    };
     const subscriptions = [
       client.subscribe(
         {
+          ...baseRequest,
           channel: "review.presence",
-          participant,
-          reviewId,
-          runId: runId ?? undefined,
         },
         {
           onOpen: () => {
-            setState((current) => ({
-              ...current,
-              connectionError: false,
-              participants: null,
+            if (!acceptingMessages) return;
+            setStateForScope(scopeIdentity, () => ({
+              ...INITIAL_STATE,
               status: "waiting",
             }));
           },
-          onError: () => {
-            setState((current) => ({
-              ...current,
-              connectionError: true,
-              participants: null,
-              status: "disconnected",
-            }));
-          },
-          onClose: () => {
-            setState((current) => ({
-              ...current,
-              participants: null,
-              status: "disconnected",
-            }));
-          },
+          onError: handleError,
+          onClose: handleClose,
           onMessage: (event) => {
-            const snapshot = parseSnapshot(
-              event.data,
-            ) as ReviewPresenceSnapshot | null;
+            const rawSnapshot = parseSnapshot(event.data);
             if (
-              !snapshot ||
-              snapshot.type !== "presence.snapshot" ||
-              snapshot.channel !== "review.presence" ||
-              snapshot.review_id !== reviewId ||
-              !Array.isArray(snapshot.participants)
+              !acceptingMessages ||
+              !matchesReviewSnapshotScope(
+                rawSnapshot,
+                "review.presence",
+                reviewId,
+                resourceBinding,
+              ) ||
+              rawSnapshot.type !== "presence.snapshot" ||
+              !Array.isArray(rawSnapshot.participants)
             ) {
               return;
             }
-            setState((current) => ({
+            const snapshot = rawSnapshot as unknown as ReviewPresenceSnapshot;
+            setStateForScope(scopeIdentity, (current) => ({
               ...current,
               connectionError: false,
               participants: snapshot.participants.map((item) => ({
@@ -172,26 +308,29 @@ export function useReviewCollaborationSurface({
       ),
       client.subscribe(
         {
+          ...baseRequest,
           channel: "review.cursor",
-          participant,
-          reviewId,
-          runId: runId ?? undefined,
         },
         {
-          onError: () => {
-            setState((current) => ({
-              ...current,
-              cursors: [],
-            }));
-          },
+          onError: handleError,
+          onClose: handleClose,
           onMessage: (event) => {
-            const snapshot = parseSnapshot(
-              event.data,
-            ) as ReviewCursorSnapshot | null;
-            if (!snapshot || snapshot.type !== "cursor.snapshot") {
+            const rawSnapshot = parseSnapshot(event.data);
+            if (
+              !acceptingMessages ||
+              !matchesReviewSnapshotScope(
+                rawSnapshot,
+                "review.cursor",
+                reviewId,
+                resourceBinding,
+              ) ||
+              rawSnapshot.type !== "cursor.snapshot" ||
+              !Array.isArray(rawSnapshot.cursors)
+            ) {
               return;
             }
-            setState((current) => ({
+            const snapshot = rawSnapshot as unknown as ReviewCursorSnapshot;
+            setStateForScope(scopeIdentity, (current) => ({
               ...current,
               cursors: snapshot.cursors
                 .filter(
@@ -211,26 +350,28 @@ export function useReviewCollaborationSurface({
       ),
       client.subscribe(
         {
+          ...baseRequest,
           channel: "review.lock",
-          participant,
-          reviewId,
-          runId: runId ?? undefined,
         },
         {
-          onError: () => {
-            setState((current) => ({
-              ...current,
-              isLockedByAnother: false,
-              lock: null,
-            }));
-          },
+          onError: handleError,
+          onClose: handleClose,
           onMessage: (event) => {
-            const snapshot = parseSnapshot(
-              event.data,
-            ) as ReviewLockSnapshot | null;
-            if (!snapshot || snapshot.type !== "lock.snapshot") {
+            const rawSnapshot = parseSnapshot(event.data);
+            if (
+              !acceptingMessages ||
+              !matchesReviewSnapshotScope(
+                rawSnapshot,
+                "review.lock",
+                reviewId,
+                resourceBinding,
+              ) ||
+              rawSnapshot.type !== "lock.snapshot" ||
+              (rawSnapshot.lock !== null && !isRecord(rawSnapshot.lock))
+            ) {
               return;
             }
+            const snapshot = rawSnapshot as unknown as ReviewLockSnapshot;
             const lock = snapshot.lock
               ? {
                   accentColor: snapshot.lock.accent_color,
@@ -243,7 +384,7 @@ export function useReviewCollaborationSurface({
                 }
               : null;
 
-            setState((current) => ({
+            setStateForScope(scopeIdentity, (current) => ({
               ...current,
               isLockedByAnother: Boolean(lock && !lock.isSelf),
               lock,
@@ -258,14 +399,24 @@ export function useReviewCollaborationSurface({
     lockRef.current = subscriptions[2];
 
     return () => {
+      acceptingMessages = false;
       engagedRef.current = false;
+      pendingPointerRef.current = null;
+      lastCursorRef.current = null;
       presenceRef.current = undefined;
       cursorRef.current = undefined;
       lockRef.current = undefined;
       subscriptions.forEach((subscription) => subscription.close());
-      setState(INITIAL_STATE);
     };
-  }, [isEnabled, participant, reviewId, runId]);
+  }, [
+    isEnabled,
+    participant,
+    resourceBinding,
+    reviewId,
+    runId,
+    scopeIdentity,
+    setStateForScope,
+  ]);
 
   useEffect(() => {
     const element = surfaceRef?.current;
@@ -273,6 +424,20 @@ export function useReviewCollaborationSurface({
       return;
     }
 
+    const updateRect = () => {
+      const nextRect = element.getBoundingClientRect();
+      if (nextRect.width <= 0 || nextRect.height <= 0) {
+        rectRef.current = null;
+        return null;
+      }
+      rectRef.current = {
+        height: nextRect.height,
+        left: nextRect.left,
+        top: nextRect.top,
+        width: nextRect.width,
+      };
+      return rectRef.current;
+    };
     const acquireLock = () => {
       engagedRef.current = true;
       updateRect();
@@ -288,20 +453,6 @@ export function useReviewCollaborationSurface({
       }
       cursorRef.current?.send?.({ type: "cursor.leave" });
       lockRef.current?.send?.({ type: "lock.release" });
-    };
-    const updateRect = () => {
-      const nextRect = element.getBoundingClientRect();
-      if (nextRect.width <= 0 || nextRect.height <= 0) {
-        rectRef.current = null;
-        return null;
-      }
-      rectRef.current = {
-        height: nextRect.height,
-        left: nextRect.left,
-        top: nextRect.top,
-        width: nextRect.width,
-      };
-      return rectRef.current;
     };
     const flushCursorUpdate = () => {
       cursorFrameRef.current = null;
@@ -410,7 +561,7 @@ export function useReviewCollaborationSurface({
       element.removeEventListener("focusout", handleFocusOut);
       releaseLock();
     };
-  }, [isEnabled, reviewId, surfaceRef]);
+  }, [isEnabled, reviewId, scopeIdentity, surfaceRef]);
 
   return state;
 }

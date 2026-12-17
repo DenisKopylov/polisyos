@@ -40,10 +40,10 @@ let sessionGeneration = 0;
 let credentialGeneration = 0;
 let refreshPromise: Promise<string | null> | null = null;
 
-function startNewSessionGeneration() {
+function replaceSession(nextState: Partial<AuthSessionState>) {
   sessionGeneration += 1;
-  credentialGeneration += 1;
   refreshPromise = null;
+  emitState(nextState, "replacement");
 }
 
 export class AuthSessionChangedError extends Error {
@@ -53,7 +53,17 @@ export class AuthSessionChangedError extends Error {
   }
 }
 
-function emitState(nextState: Partial<AuthSessionState>) {
+function emitState(
+  nextState: Partial<AuthSessionState>,
+  change: "replacement" | "refresh" = "refresh",
+) {
+  if (
+    change === "replacement" ||
+    (nextState.accessToken !== undefined &&
+      nextState.accessToken !== state.accessToken)
+  ) {
+    credentialGeneration += 1;
+  }
   state = {
     ...state,
     ...nextState,
@@ -236,7 +246,6 @@ async function performRefresh(context: RefreshContext, generation: number) {
     return null;
   }
 
-  if (accessToken !== state.accessToken) credentialGeneration += 1;
   emitState({
     accessToken,
     lastError: null,
@@ -276,8 +285,7 @@ export function subscribeAuthSession(listener: AuthSessionListener) {
 }
 
 export function setAuthAccessToken(accessToken: string | null) {
-  startNewSessionGeneration();
-  emitState({
+  replaceSession({
     accessToken,
     lastError: null,
     refreshedAt: accessToken ? Date.now() : null,
@@ -286,8 +294,7 @@ export function setAuthAccessToken(accessToken: string | null) {
 }
 
 export function clearAuthSession(reason?: string) {
-  startNewSessionGeneration();
-  emitState({
+  replaceSession({
     accessToken: null,
     lastError: reason ?? null,
     status: "expired",

@@ -108,6 +108,34 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Optional JSON output path.",
     )
+    parser.add_argument(
+        "--postgres-control-rehearsal",
+        action="store_true",
+        help="Run the isolated PostgreSQL 16 worker reply-loss rehearsal.",
+    )
+    parser.add_argument(
+        "--source-revision", help="Full source Git revision for the rehearsal manifest."
+    )
+    parser.add_argument(
+        "--runtime-manifest-digest",
+        help="SHA-256 digest from the 10.11 runtime workload manifest.",
+    )
+    parser.add_argument(
+        "--schema-profile", help="Explicit non-public disposable PostgreSQL schema."
+    )
+    parser.add_argument(
+        "--execution-profile",
+        choices=("dev", "research"),
+        default="dev",
+        help="Worker profile bound into operation IDs.",
+    )
+    parser.add_argument("--seed", type=int, default=1015, help="Stable operation identity seed.")
+    parser.add_argument("--run-identity", help="Explicit isolated rehearsal identity.")
+    parser.add_argument(
+        "--rehearsal-cas-root",
+        type=Path,
+        help="Optional new directory for retaining the PostgreSQL rehearsal CAS artifacts.",
+    )
     return parser
 
 
@@ -692,8 +720,138 @@ def write_json(path: Path, report: LongSoakReport) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _run_postgres_control_rehearsal(args: argparse.Namespace) -> dict[str, object]:
+    from tools.devx.workspace.core_runtime_control_rehearsal import (
+        build_control_rehearsal_manifest,
+        run_postgres_control_rehearsal,
+        validate_new_rehearsal_cas_root,
+    )
+
+    manifest = build_control_rehearsal_manifest(
+        source_revision=args.source_revision,
+        runtime_manifest_digest=args.runtime_manifest_digest,
+        schema_profile=args.schema_profile,
+        execution_profile=args.execution_profile,
+        seed=args.seed,
+        run_identity=args.run_identity,
+    )
+    if args.rehearsal_cas_root is not None:
+        cas_root = validate_new_rehearsal_cas_root(args.rehearsal_cas_root)
+        args.rehearsal_cas_root = cas_root
+        return run_postgres_control_rehearsal(manifest, cas_root=cas_root)
+    with tempfile.TemporaryDirectory(prefix="core-runtime-control-rehearsal-") as tmp_dir:
+        report = run_postgres_control_rehearsal(
+            manifest,
+            cas_root=Path(tmp_dir).resolve() / "cas",
+        )
+    cas_storage = report.get("cas_storage", {})
+    cas_storage = cas_storage if isinstance(cas_storage, dict) else {}
+    cas_readback = report.get("cas_readback", {})
+    cas_readback = cas_readback if isinstance(cas_readback, dict) else {}
+    report["cas_storage"] = {
+        "root": None,
+        "directory_created_by_rehearsal": bool(
+            cas_storage.get("directory_created_by_rehearsal", False)
+        ),
+        "checkpoint_readback": cas_storage.get("checkpoint_readback", cas_readback.get("status")),
+        "retained": False,
+    }
+    return report
+
+
+def _write_control_rehearsal_summary(path: Path, report: dict[str, object]) -> None:
+    manifest = report.get("manifest", {})
+    manifest = manifest if isinstance(manifest, dict) else {}
+    sql_counts = report.get("sql_table_counts", {})
+    cas_objects = report.get("cas_selected_objects", {})
+    unresolved = report.get("unresolved_by_construction", [])
+    inputs_read = report.get("inputs_read", [])
+    inputs_read = inputs_read if isinstance(inputs_read, list) else []
+    source_files = report.get("source_files", [])
+    source_files = source_files if isinstance(source_files, list) else []
+    lines = [
+        "# Core Runtime PostgreSQL Control Rehearsal",
+        "",
+        f"- Generated at: `{report.get('generated_at')}`",
+        f"- Status: `{report.get('status')}`",
+        f"- Error code: `{report.get('error_code')}`",
+        f"- Source revision: `{manifest.get('source_revision')}`",
+        "- Runtime workload digest (caller-declared external input; not verified by this runner): "
+        f"`{manifest.get('runtime_manifest_digest')}`",
+        f"- Schema profile: `{manifest.get('schema_profile')}`",
+        f"- Worker profile: `{manifest.get('execution_profile')}`",
+        f"- Run identity: `{manifest.get('run_identity')}`",
+        f"- Control rehearsal manifest digest: `{manifest.get('manifest_digest')}`",
+        f"- Enumerated operations: `{report.get('enumerated_denominator')}`",
+        f"- SQL rows before/after/delta: `{json.dumps(sql_counts, sort_keys=True)}`",
+        f"- Selected CAS object readbacks: `{json.dumps(cas_objects, sort_keys=True)}`",
+        f"- CAS storage: `{json.dumps(report.get('cas_storage', {}), sort_keys=True)}`",
+        f"- Worker witness: `{json.dumps(report.get('worker_process', {}), sort_keys=True)}`",
+        f"- Exclusions: `{json.dumps(report.get('exclusions', []), sort_keys=True)}`",
+        f"- Unresolved boundaries: `{json.dumps(unresolved, sort_keys=True)}`",
+    ]
+    lines.extend(["", "## Inputs read", ""])
+    for item in inputs_read:
+        if isinstance(item, dict):
+            lines.append(f"- `{json.dumps(item, ensure_ascii=False, sort_keys=True)}`")
+    lines.extend(["", "## Source file receipts", ""])
+    for item in source_files:
+        if isinstance(item, dict):
+            lines.append(f"- `{json.dumps(item, ensure_ascii=False, sort_keys=True)}`")
+    lines.append("")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    explicit_inputs = (
+        args.source_revision,
+        args.runtime_manifest_digest,
+        args.schema_profile,
+        args.run_identity,
+    )
+    if args.postgres_control_rehearsal:
+        if not all(explicit_inputs):
+            parser.error(
+                "PostgreSQL rehearsal requires source revision, runtime manifest digest, "
+                "schema profile, and run identity"
+            )
+        try:
+            control_report = _run_postgres_control_rehearsal(args)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        if args.rehearsal_cas_root is not None:
+            control_report.setdefault(
+                "cas_storage",
+                {
+                    "root": str(args.rehearsal_cas_root),
+                    "directory_created_by_rehearsal": False,
+                    "checkpoint_readback": "not_established",
+                },
+            )
+        print(
+            f"[{str(control_report.get('status', 'not_established')).upper()}] postgres_control_rehearsal"
+        )
+        if control_report.get("error_code"):
+            print(f"  - error: {control_report['error_code']}")
+        if args.summary:
+            _write_control_rehearsal_summary(args.summary.resolve(), control_report)
+        if args.json_output:
+            args.json_output.parent.mkdir(parents=True, exist_ok=True)
+            args.json_output.resolve().write_text(
+                json.dumps(control_report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+        return 0 if control_report.get("status") == "verified_after_reply_loss" else 1
+    if args.rehearsal_cas_root is not None:
+        parser.error("--rehearsal-cas-root requires --postgres-control-rehearsal")
+    if (
+        any(value is not None for value in explicit_inputs)
+        or args.seed != 1015
+        or args.execution_profile != "dev"
+    ):
+        parser.error("rehearsal identity inputs require --postgres-control-rehearsal")
     report = run_long_soak(
         iterations_run_index=max(args.iterations_run_index, 1),
         iterations_timeline=max(args.iterations_timeline, 1),

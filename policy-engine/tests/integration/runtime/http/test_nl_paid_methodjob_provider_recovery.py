@@ -80,13 +80,32 @@ def _open_runtime(
     from polisyos.runtime.http.container import RuntimeContainerOverrides
 
     provider = _provider(root, config)
+    if receipt_view == "expired":
+        provider = replace(provider, receipt_retention_ns=1_000_000)
     if receipt_view == "missing":
         provider = replace(provider, receipt_view="missing")
-    if receipt_view == "changed":
-        provider = replace(provider, receipt_view="changed")
+    if receipt_view in {"changed", "changed_digest"}:
+        provider = replace(provider, receipt_view=receipt_view)
     if credential is not None:
         provider = replace(provider, credential=credential)
     port = provider.port()
+    if receipt_view == "missing_digest":
+
+        def missing_digest(call: MethodJobProviderCall) -> SignedMethodJobProviderCharge | None:
+            database = root / "provider" / "account.sqlite3"
+            database_uri = f"{database.as_uri()}?mode=ro"
+            with closing(sqlite3.connect(database_uri, uri=True)) as db:
+                selected = db.execute(
+                    "SELECT receipt FROM charges WHERE account_id = ? AND event_id = ?",
+                    (provider.profile.account_id, call.event_id),
+                ).fetchone()
+            if selected is None:
+                return None
+            payload = json.loads(selected[0])
+            del payload["charge"]["call"]["request_digest"]
+            return SignedMethodJobProviderCharge.model_validate_json(json.dumps(payload))
+
+        port = replace(port, receipt_for=missing_digest)
     if receipt_view == "invalid_signature":
 
         def invalid_signature(
@@ -373,7 +392,18 @@ def _launch(client: TestClient, config: dict[str, Any]) -> str:
     return launched.json()["job_id"]
 
 
-@pytest.mark.parametrize("case", ["exact", "missing", "changed", "invalid_signature"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "exact",
+        "missing",
+        "expired",
+        "changed",
+        "changed_digest",
+        "invalid_signature",
+        "missing_digest",
+    ],
+)
 def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -428,12 +458,20 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
         ) == (event_id, reserved.request_digest, 1, _CHARGE)
         provider_profile = _provider(tmp_path, config).profile
         receipt.require_verified(provider_profile, call)
-        if case == "changed":
+        if case in {"changed", "changed_digest"}:
+            field = "attempt" if case == "changed" else "digest"
             changed = SignedMethodJobProviderCharge.model_validate_json(
-                (provider_dir / "wrong-attempt-receipt.json").read_bytes()
+                (provider_dir / f"wrong-{field}-receipt.json").read_bytes()
             )
             changed.require_verified(provider_profile, changed.charge.call)
-            assert changed.charge.call == call.model_copy(update={"control_job_attempt": 2})
+            if case == "changed":
+                assert changed.charge.call == call.model_copy(update={"control_job_attempt": 2})
+            else:
+                other_digest = changed.charge.call.request_digest
+                assert other_digest != call.request_digest
+                assert changed.charge.call == call.model_copy(
+                    update={"request_digest": other_digest}
+                )
             assert changed.charge == receipt.charge.model_copy(update={"call": changed.charge.call})
 
         def lease_expired() -> bool:
@@ -441,6 +479,12 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
             return bool(lease and datetime.fromisoformat(lease) <= datetime.now(UTC))
 
         wait_for_local_provider(lease_expired, what="original worker lease expiration")
+        if case == "expired":
+            # Only provider readback expires. The original charge remains in its account.
+            current = _provider(tmp_path, config)
+            assert current.receipt_for(call) == receipt
+            expired = replace(current, receipt_retention_ns=1_000_000)
+            assert expired.receipt_for(call) is None
         phase = f"worker-{case}"
         with _process(tmp_path, phase) as successor:
             assert successor.wait(timeout=130) == 0, (tmp_path / f"{phase}.log").read_text()
@@ -456,6 +500,7 @@ def test_ordinary_nl_worker_reconciles_independent_charge_after_sigkill(
     reconciled = ledger.resolve_compute(event_id)
     assert reconciled is not None and reconciled.provider_dispatch == reserved.provider_dispatch
     assert reconciled.request_limit_usd == reserved.request_limit_usd
+    assert reconciled.request_digest == reserved.request_digest
     ledger_state = ledger.snapshot()
     progress = visible["progress"]
     assert _job_row(tmp_path, job_id) == (2, None), visible

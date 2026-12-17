@@ -59,7 +59,9 @@ class FixtureMethodJobProvider:
     profile: LocalMethodJobProviderProfile
     credential: str = "test-key-1"
     connector: str = "local-calculator"
-    receipt_view: Literal["exact", "missing", "changed"] = "exact"
+    receipt_view: Literal["exact", "missing", "changed", "changed_digest"] = "exact"
+    # The provider can retain the charge after its readback window ends.
+    receipt_retention_ns: int | None = None
 
     def port(self) -> LocalMethodJobProvider:
         """Select the owned transport and receipt verifier for the configured runtime."""
@@ -95,15 +97,21 @@ class FixtureMethodJobProvider:
             sqlite3.connect(f"{(self.root / 'account.sqlite3').as_uri()}?mode=ro", uri=True)
         ) as conn:
             selected = conn.execute(
-                "SELECT receipt FROM charges WHERE account_id = ? AND event_id = ?",
+                "SELECT receipt, issued_ns FROM charges WHERE account_id = ? AND event_id = ?",
                 (self.profile.account_id, call.event_id),
             ).fetchone()
         if selected is None:
             return None
+        if (
+            self.receipt_retention_ns is not None
+            and time.time_ns() >= selected[1] + self.receipt_retention_ns
+        ):
+            return None
         receipt = SignedMethodJobProviderCharge.model_validate_json(selected[0])
-        if self.receipt_view == "changed":
+        if self.receipt_view in {"changed", "changed_digest"}:
+            field = "attempt" if self.receipt_view == "changed" else "digest"
             return SignedMethodJobProviderCharge.model_validate_json(
-                (self.root / "wrong-attempt-receipt.json").read_bytes()
+                (self.root / f"wrong-{field}-receipt.json").read_bytes()
             )
         return receipt
 
@@ -137,7 +145,7 @@ def serve_fixture_compute_account(
             CREATE TABLE account (id TEXT PRIMARY KEY, limit_usd TEXT NOT NULL);
             CREATE TABLE charges (
                 account_id TEXT NOT NULL, event_id TEXT NOT NULL,
-                amount_usd TEXT NOT NULL, receipt TEXT NOT NULL,
+                amount_usd TEXT NOT NULL, receipt TEXT NOT NULL, issued_ns INTEGER NOT NULL,
                 PRIMARY KEY(account_id, event_id)
             );
             CREATE TABLE executions (
@@ -235,12 +243,13 @@ def serve_fixture_compute_account(
                             charge=charge, signature=key.sign(charge.signature_payload()).hex()
                         )
                         conn.execute(
-                            "INSERT INTO charges VALUES (?, ?, ?, ?)",
+                            "INSERT INTO charges VALUES (?, ?, ?, ?, ?)",
                             (
                                 profile.account_id,
                                 call.event_id,
                                 str(call.charge_usd),
                                 signed.model_dump_json(),
+                                time.time_ns(),
                             ),
                         )
                         reply = {"receipt": signed.model_dump(mode="json")}
@@ -251,20 +260,22 @@ def serve_fixture_compute_account(
                     )
                 if hold_first_ack and outcome == "charged":
                     hold_first_ack = False
-                    wrong_attempt = charge.model_copy(
-                        update={
-                            "call": charge.call.model_copy(
-                                update={"control_job_attempt": charge.call.control_job_attempt + 1}
-                            )
-                        }
-                    )
-                    substitute = SignedMethodJobProviderCharge(
-                        charge=wrong_attempt,
-                        signature=key.sign(wrong_attempt.signature_payload()).hex(),
-                    )
-                    _write_json(
-                        root / "wrong-attempt-receipt.json", substitute.model_dump(mode="json")
-                    )
+                    digest = charge.call.request_digest
+                    other_digest = ("0" if digest[0] != "0" else "1") + digest[1:]
+                    for field, change in (
+                        ("attempt", {"control_job_attempt": charge.call.control_job_attempt + 1}),
+                        ("digest", {"request_digest": other_digest}),
+                    ):
+                        altered = charge.model_copy(
+                            update={"call": charge.call.model_copy(update=change)}
+                        )
+                        substitute = SignedMethodJobProviderCharge(
+                            charge=altered,
+                            signature=key.sign(altered.signature_payload()).hex(),
+                        )
+                        _write_json(
+                            root / f"wrong-{field}-receipt.json", substitute.model_dump(mode="json")
+                        )
                     _write_json(root / "committed-before-ack.json", {"event_id": call.event_id})
                     continue
                 _write_json(root / "replies" / file.name, reply)

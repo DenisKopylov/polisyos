@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from polisyos.core import (  # Runtime Pydantic type.
     artifacts as core_artifacts,
@@ -158,7 +158,20 @@ class ReviewLock(_StrictOutboundChannelModel):
     expires_at: AwareDatetime
 
 
-class ReviewPresenceSnapshot(_StrictOutboundChannelModel):
+class _ReviewSnapshotScope(_StrictOutboundChannelModel):
+    resource_id: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    audience: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _validate_review_scope(self) -> Self:
+        if (self.resource_id is None) != (self.audience is None):
+            raise ValueError("review snapshots require both resource and audience")
+        return self
+
+
+class ReviewPresenceSnapshot(_ReviewSnapshotScope):
     """Versioned presence snapshot for review collaboration."""
 
     contract_id: Literal["policyos.runtime.review_collaboration_envelope"] = (
@@ -173,7 +186,7 @@ class ReviewPresenceSnapshot(_StrictOutboundChannelModel):
     type: Literal["presence.snapshot"] = "presence.snapshot"
 
 
-class ReviewCursorSnapshot(_StrictOutboundChannelModel):
+class ReviewCursorSnapshot(_ReviewSnapshotScope):
     """Versioned cursor snapshot for review collaboration."""
 
     contract_id: Literal["policyos.runtime.review_collaboration_envelope"] = (
@@ -188,7 +201,7 @@ class ReviewCursorSnapshot(_StrictOutboundChannelModel):
     type: Literal["cursor.snapshot"] = "cursor.snapshot"
 
 
-class ReviewLockSnapshot(_StrictOutboundChannelModel):
+class ReviewLockSnapshot(_ReviewSnapshotScope):
     """Versioned lock snapshot for review collaboration."""
 
     contract_id: Literal["policyos.runtime.review_collaboration_envelope"] = (
@@ -233,3 +246,8 @@ def validate_review_snapshot(payload: object) -> ReviewSnapshot:
     """Validate one review snapshot at its final websocket emission boundary."""
 
     return _REVIEW_SNAPSHOT_ADAPTER.validate_python(payload)
+
+
+def validate_review_snapshot_json(payload: str) -> ReviewSnapshot:
+    """Check a serialized room projection including its wire-format timestamps."""
+    return _REVIEW_SNAPSHOT_ADAPTER.validate_json(payload)

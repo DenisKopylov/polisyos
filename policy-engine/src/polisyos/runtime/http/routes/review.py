@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
-from functools import partial
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from anyio import CancelScope, fail_after, to_thread
@@ -23,10 +24,12 @@ from polisyos.core.security import (
     TokenValidationError,
     resolve_routing,
 )
+from polisyos.runtime.http.access_audit import RuntimeAuthorizationAuditError
 from polisyos.runtime.http.authorization import ORGANIZATION_APPOINTMENT_AUTHORIZATION_SOURCE
 from polisyos.runtime.http.authz_middleware import RuntimePrincipalAuthzInput
 from polisyos.runtime.http.container import (
     resolve_review_collaboration_hub,
+    resolve_runtime_access_audit,
     resolve_runtime_api_context,
     resolve_runtime_rate_limiter,
     resolve_runtime_review_opa_guard,
@@ -40,6 +43,7 @@ from polisyos.runtime.http.deployment_security_attestation import (
 from polisyos.runtime.http.errors import (
     RuntimeDependencyTimeoutError,
     RuntimeDependencyUnavailableError,
+    RuntimeHTTPError,
 )
 from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
 from polisyos.runtime.http.security import (
@@ -47,15 +51,32 @@ from polisyos.runtime.http.security import (
     build_fixture_identity_claims,
     is_fixture_identity_claims,
 )
+from polisyos.runtime.http.services.channel_contracts import validate_review_snapshot_json
 from polisyos.runtime.http.services.organization_authority import (
     OrganizationAuthorityDenied,
     OrganizationAuthorityLedger,
     OrganizationAuthorityUnavailable,
     OrganizationPrincipal,
 )
+from polisyos.runtime.http.services.source_retirement import (
+    SourceDeliveryRefusedError,
+    prepare_source_delivery,
+    share_output_memberships,
+)
+from polisyos.runtime.http.services.temporary_artifact_grants import (
+    ArtifactGrantRecipient,
+    LocalArtifactGrantStore,
+    ReviewResourceBinding,
+    TemporaryArtifactGrant,
+    TemporaryArtifactGrantRefusedError,
+    TemporaryArtifactGrantUnavailableError,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
+
     from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+    from starlette.websockets import WebSocketState
 
     from polisyos.runtime.http.authz_middleware import OPAClient
     from polisyos.runtime.http.cell_router_middleware import CellRegistry
@@ -63,11 +84,11 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.review_collaboration import (
         ReviewChannel,
         ReviewCollaborationHub,
-        ReviewTransport,
     )
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+        from starlette.websockets import WebSocketState
     except ModuleNotFoundError:  # pragma: no cover
         APIRouter = cast("Any", None)
         Query = cast("Any", None)
@@ -117,60 +138,256 @@ def _require_review_permission(
         raise OrganizationAuthorityDenied("organization_review_permission_required")
 
 
+_REVIEW_REFUSALS = (
+    OrganizationAuthorityDenied,
+    OrganizationAuthorityUnavailable,
+    ValidationError,
+    TemporaryArtifactGrantRefusedError,
+    TemporaryArtifactGrantUnavailableError,
+    SourceDeliveryRefusedError,
+    RuntimeHTTPError,
+    RuntimeAuthorizationAuditError,
+    OSError,
+    TimeoutError,
+)
+
+
 class _OrganizationReviewSocket:
-    """Fence a single managed collaboration delivery with live membership and mandate."""
+    """Give each review transport one verified audience and one immutable view."""
 
     def __init__(
         self,
         websocket: WebSocket,
         context: _ReviewSocketSecurityContext,
+        channel: str,
         logical_review_id: str,
         run_id: str | None,
     ) -> None:
         self._websocket = websocket
         self._context = context
+        self._channel = channel
         self._review_id = logical_review_id
         self._run_id = run_id
+        self._grant: TemporaryArtifactGrant | None = None
+        self._store: LocalArtifactGrantStore | None = None
+        self._binding: ReviewResourceBinding | None = None
+        self._owner_loop = asyncio.get_running_loop()
+        self._send_lock = asyncio.Lock()
+        self._closed = False
+        websocket.state.user_claims = context.claims
+        websocket.state.access_scope = context.scope
 
-    def _prepare_delivery(self, stack: ExitStack) -> None:
+    def bind(self) -> None:
+        """Match the complete client selection to a grant supplied by its owner."""
+        context = self._context
+        query = self._websocket.query_params
+        selectors = ("review_grant_id", "resource_id", "audience")
+        if any(
+            len(query.getlist(key)) > 1 for key in (*selectors, "channel", "review_id", "run_id")
+        ):
+            raise OrganizationAuthorityDenied("review_selector_ambiguous")
+        if not any(key in query for key in selectors):
+            return
+        if not all(query.get(key) for key in selectors):
+            raise OrganizationAuthorityDenied("review_selector_incomplete")
+        binding = ReviewResourceBinding(
+            review_id=self._review_id,
+            run_id=self._run_id,
+            resource_id=query["resource_id"],
+            audience=query["audience"],
+        )
+        self._binding = binding
+        store = getattr(self._websocket.app.state, "local_artifact_grants", None)
+        if (
+            type(store) is not LocalArtifactGrantStore
+            or not context.cell_id
+            or is_fixture_identity_claims(context.claims)
+            or context.scope.cell_id != context.cell_id
+            or context.scope.tenant_id != context.tenant_id
+        ):
+            raise OrganizationAuthorityDenied("review_identity_unqualified")
+        principal = context.organization_principal
+        recipient = ArtifactGrantRecipient(
+            issuer=context.claims.iss,
+            audience=context.claims.aud,
+            subject=principal.subject if principal else context.scope.user_sub,
+            tenant_id=context.tenant_id,
+            cell_id=context.cell_id,
+        )
+        grant = store.require_current(query["review_grant_id"])
+        if grant.review != binding or grant.recipient != recipient:
+            raise OrganizationAuthorityDenied("review_grant_not_applicable")
+        self._store, self._grant = store, grant
+
+    @property
+    def room(self) -> str:
+        """Share signals only between readers admitted to the very same edition."""
+        grant = self._grant
+        view = (
+            (
+                self._binding.resource_id,
+                self._binding.audience,
+                grant.purpose,
+                str(grant.artifact_ref.artifact_id),
+                grant.artifact_ref.manifest_profile_sha256,
+            )
+            if grant and self._binding
+            else None
+        )
+        key = json.dumps(
+            (self._context.tenant_id, self._context.cell_id, self._review_id, self._run_id, view)
+        )
+        return f"org-review:{hashlib.sha256(key.encode()).hexdigest()}"
+
+    @property
+    def artifact_id(self) -> str | None:
+        """Return the owner-selected artifact for the existing action decision."""
+        return str(self._grant.artifact_ref.artifact_id) if self._grant else None
+
+    def matches(self, payload: dict[str, Any]) -> bool:
+        """Refuse rebinding through messages on either kind of connection."""
+        if "review_grant_id" in payload or payload.get("run_id", self._run_id) != self._run_id:
+            return False
+        if self._binding is None:
+            return (
+                payload.get("review_id", self._review_id) == self._review_id
+                and "resource_id" not in payload
+                and "audience" not in payload
+            )
+        return all(
+            payload.get(key) == value
+            for key, value in self._binding.model_dump(exclude={"run_id"}).items()
+        )
+
+    def _audit(self, operation: str, outcome: str) -> None:
+        if self._binding is None:
+            return
+        audit = resolve_runtime_access_audit(self._websocket)
+        if audit is None:
+            raise OrganizationAuthorityDenied("review_audit_unavailable")
+        audit.append(
+            {
+                "event_type": "runtime.review.resource.v1",
+                "ts": datetime.now(UTC).isoformat(),
+                "actor": self._context.scope.user_sub,
+                "tenant_id": self._context.tenant_id,
+                "cell_id": self._context.cell_id,
+                **self._binding.model_dump(mode="json"),
+                "channel": self._channel,
+                "operation": operation,
+                "outcome": outcome,
+                "artifact_id": self.artifact_id,
+                "manifest_profile_sha256": self._grant.artifact_ref.manifest_profile_sha256
+                if self._grant
+                else None,
+                "purpose": self._grant.purpose if self._grant else None,
+            }
+        )
+
+    def _prepare_delivery(self, stack: ExitStack, operation: str) -> Callable[[], None]:
         context = self._context
         directory = context.organization_authority
-        if context.claims.is_expired:
-            raise OrganizationAuthorityDenied("organization_identity_expired")
-        if directory is None or not directory.applies_to(context.tenant_id, context.cell_id):
-            return
-        who = context.organization_principal
-        if who is None:
-            raise OrganizationAuthorityDenied("organization_review_identity_unqualified")
-        membership = stack.enter_context(
-            directory.hold_active_subject(who.tenant_id, who.cell_id, who.effective_subject)
-        )
-        if PolicyOSRole.ADMIN in membership.roles and not context.claims.mfa_verified:
-            raise OrganizationAuthorityDenied("organization_admin_mfa_required")
-        _require_review_permission(directory, who, membership.roles, self._run_id)
+        grant = self._grant
+        check_source = None
+        with share_output_memberships(
+            self._websocket, stack, context.scope, required=grant is not None
+        ):
+            if directory is not None and directory.applies_to(context.tenant_id, context.cell_id):
+                who = context.organization_principal
+                if who is None:
+                    raise OrganizationAuthorityDenied("organization_review_identity_unqualified")
+                membership = stack.enter_context(
+                    directory.hold_active_subject(who.tenant_id, who.cell_id, who.effective_subject)
+                )
+                if membership.principal != who or (
+                    PolicyOSRole.ADMIN in membership.roles and not context.claims.mfa_verified
+                ):
+                    raise OrganizationAuthorityDenied("organization_review_identity_changed")
+                _require_review_permission(directory, who, membership.roles, self._run_id)
+                self._websocket.state.organization_membership = membership
+            if grant is not None:
+                if self._store is None or self._binding is None:
+                    raise OrganizationAuthorityDenied("review_grant_unavailable")
+                marker = prepare_source_delivery(
+                    self._websocket,
+                    grant.artifact_ref,
+                    purpose=grant.purpose,
+                    recheck_recipient=True,
+                    review_audience=self._binding.audience,
+                )
+                if marker is None:
+                    raise OrganizationAuthorityDenied("review_source_unavailable")
+                stack.enter_context(self._store.admit_egress(grant))
+                check_source = marker.admit_egress(stack)
+
+        def check_time() -> None:
+            if context.claims.is_expired or (grant and grant.expires_at <= datetime.now(UTC)):
+                raise OrganizationAuthorityDenied("review_identity_or_grant_expired")
+            if check_source is not None:
+                check_source()
+
+        check_time()
+        self._audit(operation, "admitted")
+        return check_time
+
+    @asynccontextmanager
+    async def admitted(self, operation: str) -> AsyncIterator[None]:
+        """Hold approvals through one registration, state change or send."""
+        stack = ExitStack()
+        try:
+            check = await to_thread.run_sync(self._prepare_delivery, stack, operation)
+            check()
+            with fail_after(2):
+                yield
+        finally:
+            with CancelScope(shield=True):
+                await to_thread.run_sync(stack.close)
+
+    async def refuse(self, operation: str) -> None:
+        """Keep a denial separate from the message contents and close once."""
+        with suppress(*_REVIEW_REFUSALS):
+            await to_thread.run_sync(self._audit, operation, "denied")
+        await self.close(code=4403, reason="Review access is no longer current")
 
     async def send_json(self, data: dict[str, Any]) -> None:
-        """Check current rights at the last send and preserve the external review ID."""
+        """Deliver on the receiver's loop even if a different participant triggered it."""
+        if asyncio.get_running_loop() is self._owner_loop:
+            await self._send_on_owner(data)
+            return
+        if self._owner_loop.is_closed():
+            raise OrganizationAuthorityDenied("review_transport_closed")
+        sent = asyncio.run_coroutine_threadsafe(self._send_on_owner(data), self._owner_loop)
+        await asyncio.wrap_future(sent)
+
+    async def _send_on_owner(self, data: dict[str, Any]) -> None:
+        async with self._send_lock:
+            await self._send_snapshot(data)
+
+    async def _send_snapshot(self, data: dict[str, Any]) -> None:
         try:
-            stack = ExitStack()
-            try:
-                await to_thread.run_sync(partial(self._prepare_delivery, stack))
-                if self._context.claims.is_expired:
-                    raise OrganizationAuthorityDenied("organization_identity_expired")
-                with fail_after(2):
-                    await self._websocket.send_json({**data, "review_id": self._review_id})
-            finally:
-                with CancelScope(shield=True):
-                    await to_thread.run_sync(stack.close)
-        except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable, TimeoutError) as exc:
-            await self.close(
-                code=4403, reason="Organization collaboration access is no longer current"
-            )
+            if (
+                self._closed
+                or data.get("review_id") != self.room
+                or data.get("channel") != self._channel
+                or "resource_id" in data
+                or "audience" in data
+            ):
+                raise OrganizationAuthorityDenied("review_room_changed")
+            payload = {**data, "review_id": self._review_id}
+            if self._binding is not None:
+                payload.update(self._binding.model_dump(exclude={"run_id"}))
+            payload = validate_review_snapshot_json(json.dumps(payload)).model_dump(mode="json")
+            async with self.admitted("websocket.send"):
+                await self._websocket.send_json(payload)
+        except _REVIEW_REFUSALS as exc:
+            await self.refuse("websocket.send")
             raise OrganizationAuthorityDenied("organization_review_delivery_refused") from exc
 
     async def close(self, code: int = 1000, reason: str | None = None) -> None:
         """Close the underlying connection."""
-        await self._websocket.close(code=code, reason=reason)
+        if not self._closed:
+            self._closed = True
+            await self._websocket.close(code=code, reason=reason)
 
 
 def _get_review_collaboration_hub(websocket: WebSocket) -> ReviewCollaborationHub:
@@ -349,6 +566,7 @@ async def _authorize_review_action(
     review_id: str,
     run_id: str | None,
     action: str,
+    artifact_id: str | None = None,
 ) -> bool:
     try:
         require_installed_deployment_security(websocket)
@@ -437,7 +655,8 @@ async def _authorize_review_action(
         scope=scope,
         resource_tenant_id=resource_tenant_id,
         resource_kind=f"runtime.review.{channel}.{action}",
-        resource_artifact_id=(resolved_run_id or "") if principal is not None else "",
+        resource_artifact_id=artifact_id
+        or ((resolved_run_id or "") if principal is not None else ""),
     )
     if principal is not None:
         authz_input = RuntimePrincipalAuthzInput.from_verified_principal(
@@ -506,69 +725,46 @@ if router is not None:
                 return
         else:
             acquired = False
-        if not await _authorize_review_action(
-            websocket,
-            security_ctx=security_ctx,
-            channel=channel,
-            review_id=review_id,
-            run_id=run_id,
-            action="connect",
-        ):
-            if acquired and rate_limiter is not None:
-                rate_limiter.release_live_stream(
-                    tenant_id=security_ctx.tenant_id,
-                    path="/api/v1/review/live",
-                )
-            return
-        if not await _authorize_review_action(
-            websocket,
-            security_ctx=security_ctx,
-            channel=channel,
-            review_id=review_id,
-            run_id=run_id,
-            action="subscribe",
-        ):
-            if acquired and rate_limiter is not None:
-                rate_limiter.release_live_stream(
-                    tenant_id=security_ctx.tenant_id,
-                    path="/api/v1/review/live",
-                )
-            return
-
-        await websocket.accept()
+        transport = _OrganizationReviewSocket(
+            websocket, security_ctx, channel, review_id, _resolve_run_id(review_id, run_id)
+        )
+        session = None
         hub = _get_review_collaboration_hub(websocket)
-        transport: ReviewTransport = websocket
-        internal_review_id = review_id
-        if security_ctx.organization_authority is not None:
-            room = json.dumps(
-                (
-                    security_ctx.tenant_id,
-                    security_ctx.cell_id,
-                    review_id,
-                    _resolve_run_id(review_id, run_id),
-                )
-            )
-            internal_review_id = f"org-review:{hashlib.sha256(room.encode()).hexdigest()}"
-            transport = _OrganizationReviewSocket(
-                websocket, security_ctx, review_id, _resolve_run_id(review_id, run_id)
-            )
-        participant_value = (
-            participant_id
-            if is_fixture_identity_claims(security_ctx.claims) and participant_id
-            else security_ctx.claims.sub
-        )
-        session = hub.build_session(
-            channel=cast("ReviewChannel", channel),
-            display_name=display_name or security_ctx.claims.email or security_ctx.claims.sub,
-            participant_id=participant_value,
-            review_id=internal_review_id,
-            run_id=_resolve_run_id(review_id, run_id),
-            accent_color=accent_color,
-        )
-        await hub.dispatch(await hub.register(transport, session))
-
+        operation = "websocket.connect"
         try:
-            while True:
+            await to_thread.run_sync(transport.bind)
+            for action in ("connect", "subscribe"):
+                if not await _authorize_review_action(
+                    websocket,
+                    security_ctx=security_ctx,
+                    channel=channel,
+                    review_id=review_id,
+                    run_id=run_id,
+                    action=action,
+                    artifact_id=transport.artifact_id,
+                ):
+                    return
+            participant_value = (
+                participant_id
+                if is_fixture_identity_claims(security_ctx.claims) and participant_id
+                else security_ctx.claims.sub
+            )
+            async with transport.admitted(operation):
+                await websocket.accept()
+                session = hub.build_session(
+                    channel=cast("ReviewChannel", channel),
+                    display_name=display_name
+                    or security_ctx.claims.email
+                    or security_ctx.claims.sub,
+                    participant_id=participant_value,
+                    review_id=transport.room,
+                    run_id=_resolve_run_id(review_id, run_id),
+                    accent_color=accent_color,
+                )
+                outgoing = await hub.register(transport, session)
+            await hub.dispatch(outgoing)
+            operation = "websocket.message"
+            while websocket.application_state == WebSocketState.CONNECTED:
                 raw_payload = await websocket.receive_text()
                 try:
                     payload = json.loads(raw_payload) if raw_payload else {}
@@ -576,6 +772,8 @@ if router is not None:
                     payload = {}
                 if not isinstance(payload, dict):
                     payload = {}
+                if not transport.matches(payload):
+                    raise OrganizationAuthorityDenied("review_message_selector_changed")
                 message_type = str(payload.get("type") or "message").strip().lower() or "message"
                 if not await _authorize_review_action(
                     websocket,
@@ -584,13 +782,19 @@ if router is not None:
                     review_id=review_id,
                     run_id=run_id,
                     action=f"message.{message_type}",
+                    artifact_id=transport.artifact_id,
                 ):
                     break
-                await hub.dispatch(await hub.handle_message(session, payload, websocket=transport))
+                async with transport.admitted(operation):
+                    outgoing = await hub.handle_message(session, payload, websocket=transport)
+                await hub.dispatch(outgoing)
         except WebSocketDisconnect:
             pass
+        except _REVIEW_REFUSALS:
+            await transport.refuse(operation)
         finally:
-            await hub.dispatch(await hub.unregister(session))
+            if session is not None:
+                await hub.dispatch(await hub.unregister(session))
             if acquired and rate_limiter is not None:
                 rate_limiter.release_live_stream(
                     tenant_id=security_ctx.tenant_id,

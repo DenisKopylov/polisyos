@@ -382,7 +382,11 @@ _RENDER_BUREAUCRATIC_ARTIFACT_AUTHZ = require_action_permission(
 
 
 def _prepare_artifact_inspector_delivery(
-    request: Request, selected_ref: ArtifactRef, *, purpose: str | None = None
+    request: Request,
+    selected_ref: ArtifactRef,
+    *,
+    purpose: str | None = None,
+    review_audience: str | None = None,
 ) -> None:
     """Keep direct links to the unprojected policy basis in the expert view."""
     restricted = selected_ref.kind in {"scientist.policy_artifact_bundle", "scientist.policy_brief"}
@@ -396,7 +400,13 @@ def _prepare_artifact_inspector_delivery(
                 "The current recipient can request a policy edition view",
                 code="policy_bundle_raw_basis_forbidden",
             )
-    prepare_source_delivery(request, selected_ref, purpose=purpose, recheck_recipient=restricted)
+    prepare_source_delivery(
+        request,
+        selected_ref,
+        purpose=purpose,
+        recheck_recipient=restricted or review_audience is not None,
+        review_audience=review_audience,
+    )
 
 
 if router is not None:
@@ -819,6 +829,11 @@ if router is not None:
                 request,
                 selected_ref,
                 purpose=temporary_read.grant.purpose if temporary_read is not None else None,
+                review_audience=(
+                    temporary_read.grant.review.audience
+                    if temporary_read is not None and temporary_read.grant.review is not None
+                    else None
+                ),
             )
             if evidence_ref is not None:
                 prepare_source_delivery(request, evidence_ref)
@@ -1807,6 +1822,11 @@ if router is not None:
                 request,
                 selected_ref,
                 purpose=temporary_read.grant.purpose if temporary_read is not None else None,
+                review_audience=(
+                    temporary_read.grant.review.audience
+                    if temporary_read is not None and temporary_read.grant.review is not None
+                    else None
+                ),
             )
             if temporary_read is not None:
                 temporary_read.require_ref(selected_ref)

@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from contextlib import AbstractContextManager
 
-    from starlette.requests import Request
+    from starlette.requests import HTTPConnection, Request
 
     from polisyos.core.artifacts import ArtifactManifest, FileSystemCAS
     from polisyos.core.security import AccessScope
@@ -392,7 +392,7 @@ class SourceRetirementService:
 
 @contextmanager
 def share_output_memberships(
-    request: Request, fence: ExitStack, scope: AccessScope, *, required: bool
+    request: HTTPConnection, fence: ExitStack, scope: AccessScope, *, required: bool
 ) -> Iterator[None]:
     """Serialize the creator and recipient with one current directory snapshot."""
     directory = getattr(request.app.state, "runtime_organization_authority", None)
@@ -410,7 +410,7 @@ def share_output_memberships(
 
 
 def _hold_output_jobs(
-    request: Request, stack: ExitStack, scope: AccessScope, job_ids: tuple[str, ...]
+    request: HTTPConnection, stack: ExitStack, scope: AccessScope, job_ids: tuple[str, ...]
 ) -> tuple[tuple[tuple[str, str], ...], tuple[ArtifactRef, ...]]:
     """Return verified job receipts and the source roots to hold through delivery."""
     from ..container import resolve_control_service
@@ -459,7 +459,7 @@ class SourceDeliveryMarker:
     scope: AccessScope
     selected_refs: tuple[ArtifactRef, ...]
     purpose: str | None
-    recipient_request: Request | None = None
+    recipient_request: HTTPConnection | None = None
     output_receipts: tuple[tuple[str, str], ...] = ()
 
     def admit_egress(self, stack: ExitStack) -> Callable[[], None]:
@@ -501,7 +501,7 @@ class SourceDeliveryMarker:
 
 
 def hold_source_recipient(
-    request: Request, stack: ExitStack, scope: AccessScope
+    request: HTTPConnection, stack: ExitStack, scope: AccessScope
 ) -> Callable[[], None]:
     """Hold the authenticated recipient's current membership through source delivery."""
     claims = getattr(request.state, "user_claims", None)
@@ -532,11 +532,12 @@ def hold_source_recipient(
 
 
 def prepare_source_delivery(
-    request: Request,
+    request: HTTPConnection,
     selected_ref: ArtifactRef,
     *,
     purpose: str | None = None,
     recheck_recipient: bool = False,
+    review_audience: str | None = None,
 ) -> SourceDeliveryMarker | None:
     """Admit selected lineage before loading content and enroll the final fence."""
     from ..container import resolve_runtime_api_context
@@ -559,8 +560,12 @@ def prepare_source_delivery(
     try:
         lineage = (selected_ref,)
         grants: set[str] = set()
+        if review_audience is not None and service is None:
+            raise SourceDeliveryRefusedError("review_lineage_unavailable")
         if service is not None:
             bindings, lineage = service._source_lineage(selected_ref, scope=scope)
+            if review_audience is not None and (not lineage or lineage[0] != selected_ref):
+                raise SourceDeliveryRefusedError("review_attachment_view_changed")
             grants = {item.grant_id for item in bindings}
         jobs = ()
         if context is not None and scope.cell_id and selected_ref.manifest_profile_sha256:
@@ -587,6 +592,12 @@ def prepare_source_delivery(
                 for root in roots:
                     if root not in lineage:
                         grants.update(service.dependencies_for(root, scope=scope))
+                if (
+                    grants
+                    and review_audience is not None
+                    and review_audience != service.use_audience
+                ):
+                    raise SourceDeliveryRefusedError("review_source_audience_mismatch")
                 stack.enter_context(
                     service._hold_grants(grants, scope=scope, effect="release", purpose=purpose)
                 )

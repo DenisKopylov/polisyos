@@ -83,6 +83,27 @@ open the exact artifact profile and supply the grant and purpose through the
 temporary download form. The form verifies the downloaded content digest before
 saving. Its grant values stay in the authenticated request headers.
 
+For live review of a selected edition, the operator attaches a
+`ReviewResourceBinding` to each recipient's grant and configures
+`SourceRetirementService` for the same tenant, cell and content store. Use the
+exact review ID, run ID when applicable, resource ID and audience. The audience
+names the permitted readers of this edition. It is distinct from the identity
+provider's audience. If the edition depends on governed source data, the source
+owner must permit this same release audience and purpose. A narrower public
+edition needs its own selected manifest and grant.
+
+Supply the opaque grant ID as `review_grant_id` alongside `resource_id` and
+`audience` on `/api/v1/review/live`. The server resolves the grant for the
+authenticated participant. Presence, cursors and editing leases are shared only
+within this edition and audience. Messages in that room carry the exact
+`review_id`, `resource_id` and `audience`. An ordinary session without a
+selection stays in its own room. Opening an attachment still requires a
+separate authorized artifact read. Revocation stops subsequent reads and live
+delivery, including a reopened link. It cannot recall bytes already delivered.
+The access trail records the actor and selected view for each admission or
+refusal. An admitted send records permission at handoff and does not prove
+that the browser received the message.
+
 The operator keeps the grant journal and its sibling `.delivery` SQLite journal
 together. A response exposes `X-PolicyOS-Delivery-ID` for correlating independent
 readback. The delivery journal retains the exact prepared authorization and

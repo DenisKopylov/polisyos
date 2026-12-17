@@ -16,6 +16,7 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
+    Field,
     PositiveInt,
     StringConstraints,
     ValidationError,
@@ -49,6 +50,26 @@ class ArtifactGrantRecipient(BaseModel):
     cell_id: _Identifier
 
 
+class ReviewResourceBinding(BaseModel):
+    """Select the only review room and audience in which an attachment may be shared."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    review_id: _Identifier
+    run_id: _Identifier | None = None
+    resource_id: _Identifier
+    audience: _Identifier
+
+    @model_validator(mode="after")
+    def _check_selectors(self) -> Self:
+        if any(
+            item != item.strip()
+            for item in (self.review_id, self.run_id or "", self.resource_id, self.audience)
+        ):
+            raise ValueError("review selectors must be exact")
+        return self
+
+
 class TemporaryArtifactGrant(BaseModel):
     """One local appointment for one artifact view, recipient, purpose, and interval."""
 
@@ -63,6 +84,9 @@ class TemporaryArtifactGrant(BaseModel):
     issued_by: _Identifier
     appointment_ref: _Identifier
     recipient_receipt_key_hex: _Sha256 | None = None
+    review: ReviewResourceBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _check_exact_selection(self) -> Self:

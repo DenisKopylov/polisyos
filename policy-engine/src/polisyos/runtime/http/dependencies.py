@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from fastapi import Request
+    from starlette.requests import HTTPConnection
 
     from polisyos.core.artifacts.protocol import (
         ArtifactStore,
@@ -373,13 +374,13 @@ def record_data_access_audit(
         record_audit_metric(chain_id="runtime.data_access", event_type="read")
 
 
-def get_access_scope(request: Request) -> AccessScope | None:  # pragma: no cover
+def get_access_scope(request: HTTPConnection) -> AccessScope | None:  # pragma: no cover
     """Return the resolved request scope from JWT/SPIFFE middleware, if present."""
     scope = getattr(request.state, "access_scope", None)
     return scope if isinstance(scope, AccessScope) else None
 
 
-def require_access_scope(request: Request) -> AccessScope:  # pragma: no cover
+def require_access_scope(request: HTTPConnection) -> AccessScope:  # pragma: no cover
     """Return the resolved request scope or fail closed."""
     scope = get_access_scope(request)
     if scope is None:

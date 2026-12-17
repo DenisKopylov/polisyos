@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any, ClassVar
 
 from polisyos.core.observability import DeterminismTier
@@ -198,8 +197,8 @@ class BuildLiteraturePrior:
         try:
             if prepared_read is None:
                 owned_read = SKGQuery.prepare_read(
-                    db_path=Path(db_path),
-                    index_dir=Path(index_dir),
+                    db_path=db_path,
+                    index_dir=index_dir,
                 )
                 active_read = owned_read
             else:

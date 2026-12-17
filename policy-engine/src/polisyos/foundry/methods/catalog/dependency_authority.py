@@ -10,10 +10,7 @@ from __future__ import annotations
 import ast
 import ctypes
 import inspect
-import os
-import shutil
 import stat
-import subprocess
 import sys
 import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -21,7 +18,6 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, fields, is_dataclass
 from enum import StrEnum
 from functools import wraps
-from pathlib import Path
 from threading import RLock
 from types import FunctionType, MappingProxyType, UnionType
 from typing import (
@@ -42,6 +38,7 @@ from weakref import WeakKeyDictionary, finalize
 
 from pydantic import Field, TypeAdapter, model_validator
 
+import polisyos.foundry.methods.artifacts._path_io as _path_io
 import polisyos.foundry.methods.catalog.dependency_evidence as evidence_module
 import polisyos.foundry.methods.catalog.dependency_profile as profile_module
 from polisyos.core import artifacts as core_artifacts
@@ -107,16 +104,24 @@ from polisyos.foundry.methods.catalog.dependency_profile import (
     resolve_dependency_profile,
 )
 
-_PRODUCT_ROOT = Path(__file__).resolve().parents[5]
-_GIT_ROOT = _PRODUCT_ROOT.parent
-_PRODUCTION_QUALITY_ROOT = _PRODUCT_ROOT / "architecture" / "production_quality"
-_PROFILE_REGISTRY_PATH = _PRODUCTION_QUALITY_ROOT / "method_catalog_dependency_profiles.toml"
-_AUTHORITY_REGISTRY_PATH = _PRODUCTION_QUALITY_ROOT / "method_catalog_dependency_authority.toml"
-_DIGEST_REGISTRY_PATH = _PRODUCTION_QUALITY_ROOT / "method_catalog_dependency_digest_domains.toml"
-_PACKAGED_DIGEST_REGISTRY_PATH = (
-    Path(__file__).with_name("_resources") / "method_catalog_dependency_digest_domains.toml"
+_PRODUCT_ROOT = _path_io.path_ancestor(__file__, 5)
+_GIT_ROOT = _path_io.path_parent(_PRODUCT_ROOT)
+_PRODUCTION_QUALITY_ROOT = _path_io.path_join(_PRODUCT_ROOT, "architecture", "production_quality")
+_PROFILE_REGISTRY_PATH = _path_io.path_join(
+    _PRODUCTION_QUALITY_ROOT, "method_catalog_dependency_profiles.toml"
 )
-if _PACKAGED_DIGEST_REGISTRY_PATH.is_file():
+_AUTHORITY_REGISTRY_PATH = _path_io.path_join(
+    _PRODUCTION_QUALITY_ROOT, "method_catalog_dependency_authority.toml"
+)
+_DIGEST_REGISTRY_PATH = _path_io.path_join(
+    _PRODUCTION_QUALITY_ROOT, "method_catalog_dependency_digest_domains.toml"
+)
+_PACKAGED_DIGEST_REGISTRY_PATH = _path_io.path_join(
+    _path_io.path_parent(__file__),
+    "_resources",
+    "method_catalog_dependency_digest_domains.toml",
+)
+if _path_io.path_is_file(_PACKAGED_DIGEST_REGISTRY_PATH):
     _DIGEST_REGISTRY_PATH = _PACKAGED_DIGEST_REGISTRY_PATH
 _AUTHORITY_SOURCE_PATHS = (
     "policy-engine/architecture/production_quality/method_catalog_dependency_authority.toml",
@@ -686,7 +691,10 @@ def _build_owner_capability_kernel(
                 capability_kind=registered.kind,
                 payload_path=payload_path,
             )
-        if entry.creator_pid != os.getpid() or entry.process_instance is not process_instance:
+        if (
+            entry.creator_pid != _path_io.current_process_id()
+            or entry.process_instance is not process_instance
+        ):
             raise OwnerCapabilityFault(
                 code=OwnerCapabilityFaultCode.FORKED_PROCESS,
                 disposition=OwnerCapabilityFaultDisposition.NOT_ESTABLISHED,
@@ -815,7 +823,7 @@ def _build_owner_capability_kernel(
                 )
                 instances[token] = _OwnerCapabilityEntry(
                     spec=cast("_OwnerPayloadSpec[object, object]", registered),
-                    creator_pid=os.getpid(),
+                    creator_pid=_path_io.current_process_id(),
                     process_instance=process_instance,
                     payload=payload,
                     resource_finalizer=resource_finalizer,
@@ -988,7 +996,7 @@ class _OpenOwnerDirectory(Protocol):
     def __call__(
         self,
         *,
-        directory: Path,
+        directory: _path_io.PathInput,
         owner_kind: OwnerCapabilityKind,
         handle_type: type[P],
     ) -> P: ...
@@ -1052,7 +1060,7 @@ def _build_owner_resource_coordinator(
     next_generation = 0
     disposal_failed = False
 
-    def identity_from_stat(result: os.stat_result) -> _OpenedDescriptorIdentity:
+    def identity_from_stat(result: _path_io.StatResult) -> _OpenedDescriptorIdentity:
         if not stat.S_ISDIR(result.st_mode):
             raise OSError("owner resource is not a directory")
         return _OpenedDescriptorIdentity(
@@ -1063,7 +1071,7 @@ def _build_owner_resource_coordinator(
 
     def close_fd(descriptor: int) -> None:
         try:
-            os.close(descriptor)
+            _path_io.close_fd(descriptor)
         except OSError:
             pass
 
@@ -1080,23 +1088,20 @@ def _build_owner_resource_coordinator(
 
     def open_owner_directory(
         *,
-        directory: Path,
+        directory: _path_io.PathInput,
         owner_kind: OwnerCapabilityKind,
         handle_type: type[P],
     ) -> P:
         nonlocal next_generation, disposal_failed
         if (
-            not isinstance(directory, Path)
+            not _path_io.is_path_input(directory)
             or type(owner_kind) is not OwnerCapabilityKind
             or handle_type not in allowed_handle_types
         ):
             raise TypeError("owner directory request is outside the closed relation")
-        flags = os.O_RDONLY | os.O_CLOEXEC
-        flags |= getattr(os, "O_DIRECTORY", 0)
-        flags |= getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(directory, flags)
+        descriptor = _path_io.open_directory_fd(directory, no_follow=True, require_directory=True)
         try:
-            observed = identity_from_stat(os.fstat(descriptor))
+            observed = identity_from_stat(_path_io.stat_fd(descriptor))
             with lock:
                 if disposal_failed:
                     raise OwnerCapabilityFault(
@@ -1108,14 +1113,14 @@ def _build_owner_resource_coordinator(
                 generation = next_generation
                 handle = object.__new__(handle_type)
                 handle.descriptor = descriptor
-                handle.creator_pid = os.getpid()
+                handle.creator_pid = _path_io.current_process_id()
                 handle.owner_kind = owner_kind
                 handle.open_generation = generation
                 handle.opened_identity = observed
                 resource_finalizer = finalize(handle, close_fd, descriptor)
                 entries[handle] = _DescriptorEntry(
                     descriptor=descriptor,
-                    creator_pid=os.getpid(),
+                    creator_pid=_path_io.current_process_id(),
                     generation=generation,
                     identity=observed,
                     live=True,
@@ -1132,8 +1137,8 @@ def _build_owner_resource_coordinator(
             if (
                 entry is None
                 or not entry.live
-                or entry.creator_pid != os.getpid()
-                or getattr(handle, "creator_pid", None) != os.getpid()
+                or entry.creator_pid != _path_io.current_process_id()
+                or getattr(handle, "creator_pid", None) != _path_io.current_process_id()
                 or getattr(handle, "open_generation", None) != entry.generation
                 or getattr(handle, "descriptor", None) != entry.descriptor
             ):
@@ -1143,7 +1148,7 @@ def _build_owner_resource_coordinator(
                     capability_kind=getattr(handle, "owner_kind", None),
                 )
             try:
-                observed = identity_from_stat(os.fstat(entry.descriptor))
+                observed = identity_from_stat(_path_io.stat_fd(entry.descriptor))
             except OSError as error:
                 raise OwnerCapabilityFault(
                     code=OwnerCapabilityFaultCode.FORKED_PROCESS,
@@ -1173,7 +1178,7 @@ def _build_owner_resource_coordinator(
             entry.live = False
             entry.resource_finalizer.detach()
             try:
-                os.close(entry.descriptor)
+                _path_io.close_fd(entry.descriptor)
             except OSError:
                 disposal_failed = True
 
@@ -1228,7 +1233,7 @@ def _build_owner_resource_coordinator(
                 entry.resource_finalizer.detach()
                 if entry.live:
                     try:
-                        os.close(entry.descriptor)
+                        _path_io.close_fd(entry.descriptor)
                     except OSError:
                         disposal_failed = True
                     entry.live = False
@@ -1433,7 +1438,7 @@ def validate_owner_payload_annotation_graph(
             return
         if type(value) in {str, bytes, int, bool, type(None), DigestDomain}:
             return
-        if isinstance(value, Path):
+        if _path_io.is_concrete_path(value):
             return
         if isinstance(value, StrEnum):
             return
@@ -2292,13 +2297,13 @@ def _candidate_runtime_not_established(
 
 
 def _detect_candidate_runtime_filesystem_kind(
-    runtime_root: Path,
+    runtime_root: _path_io.PathInput,
 ) -> evidence_module.PosixRuntimeFilesystemKind | None:
     """Resolve the mounted filesystem itself; a caller never supplies its kind."""
 
-    if not runtime_root.exists():
+    if not _path_io.path_exists(runtime_root):
         return None
-    resolved = Path(os.path.realpath(runtime_root))
+    resolved = _path_io.realpath(runtime_root)
     if sys.platform == "darwin":
 
         class _DarwinFsid(ctypes.Structure):
@@ -2329,14 +2334,14 @@ def _detect_candidate_runtime_filesystem_kind(
         statfs_call = libc.statfs
         statfs_call.argtypes = (ctypes.c_char_p, ctypes.POINTER(_DarwinStatfs))
         statfs_call.restype = ctypes.c_int
-        if statfs_call(os.fsencode(resolved), ctypes.byref(observed)) != 0:
+        if statfs_call(_path_io.encode_filesystem_value(resolved), ctypes.byref(observed)) != 0:
             return None
         if bytes(observed.filesystem_name).split(b"\0", 1)[0] == b"apfs":
             return evidence_module.PosixRuntimeFilesystemKind.APFS
         return None
     if sys.platform.startswith("linux"):
         try:
-            rows = Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+            rows = _path_io.read_path_text("/proc/self/mountinfo", encoding="utf-8").splitlines()
         except OSError:
             return None
         candidates = []
@@ -2348,9 +2353,9 @@ def _detect_candidate_runtime_filesystem_kind(
             after_columns = after.split()
             if len(columns) < 5 or not after_columns:
                 continue
-            mount_root = Path(columns[4].replace("\\040", " "))
+            mount_root = columns[4].replace("\\040", " ")
             try:
-                resolved.relative_to(mount_root)
+                _path_io.path_relative_to(resolved, mount_root)
             except ValueError:
                 continue
             candidates.append((len(str(mount_root)), after_columns[0]))
@@ -2362,7 +2367,7 @@ def _detect_candidate_runtime_filesystem_kind(
 def _candidate_root_observation(
     descriptor: int,
 ) -> evidence_module.PosixRuntimeRootObservation:
-    observed = os.fstat(descriptor)
+    observed = _path_io.stat_fd(descriptor)
     if not stat.S_ISDIR(observed.st_mode):
         raise _CandidateRuntimeObservationChanged("runtime root is not a directory")
     return evidence_module.PosixRuntimeRootObservation(
@@ -2379,7 +2384,7 @@ def _candidate_runtime_file_role(
 ) -> Literal["launcher", "stdlib", "libpython", "runtime_library"]:
     if relative_path == executable_relative_path:
         return "launcher"
-    filename = Path(relative_path.value).name
+    filename = _path_io.path_name(relative_path.value)
     if filename.startswith("libpython"):
         return "libpython"
     if filename.endswith((".so", ".dylib")):
@@ -2388,14 +2393,14 @@ def _candidate_runtime_file_role(
 
 
 def _candidate_runtime_paths(
-    runtime_root: Path,
+    runtime_root: _path_io.PathInput,
 ) -> tuple[evidence_module.RootedRelativePath, ...]:
     rows: list[evidence_module.RootedRelativePath] = []
-    for candidate in runtime_root.rglob("*"):
-        if candidate.is_symlink() or candidate.is_file():
+    for candidate in _path_io.path_rglob(runtime_root, "*"):
+        if _path_io.path_is_symlink(candidate) or _path_io.path_is_file(candidate):
             rows.append(
                 evidence_module.RootedRelativePath(
-                    value=candidate.relative_to(runtime_root).as_posix()
+                    value=_path_io.path_relative_to(candidate, runtime_root)
                 )
             )
     if not rows:
@@ -2409,16 +2414,15 @@ def _read_candidate_runtime_file(
     relative_path: evidence_module.RootedRelativePath,
     walk_number: Literal[1, 2],
     hooks: CandidateRuntimeObservationHooks | None,
-) -> tuple[bytes, os.stat_result]:
-    flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(relative_path.value, flags, dir_fd=root_descriptor)
+) -> tuple[bytes, _path_io.StatResult]:
+    descriptor = _path_io.open_readonly_file_at(root_descriptor, relative_path.value)
     try:
-        opened = os.fstat(descriptor)
+        opened = _path_io.stat_fd(descriptor)
         if not stat.S_ISREG(opened.st_mode):
             raise _CandidateRuntimeObservationChanged("runtime row is not regular")
         chunks: list[bytes] = []
         while True:
-            chunk = os.read(descriptor, 1024 * 1024)
+            chunk = _path_io.read_fd(descriptor, 1024 * 1024)
             if not chunk:
                 break
             chunks.append(chunk)
@@ -2430,7 +2434,7 @@ def _read_candidate_runtime_file(
             )
             if callback is not None:
                 callback()
-        closed = os.fstat(descriptor)
+        closed = _path_io.stat_fd(descriptor)
         identity_fields = (
             "st_dev",
             "st_ino",
@@ -2452,13 +2456,13 @@ def _read_candidate_runtime_file(
             hooks.after_second_post_fstat()
         return b"".join(chunks), closed
     finally:
-        os.close(descriptor)
+        _path_io.close_fd(descriptor)
 
 
 def _walk_candidate_python_runtime(
     *,
     root_descriptor: int,
-    runtime_root: Path,
+    runtime_root: _path_io.PathInput,
     executable_relative_path: evidence_module.RootedRelativePath,
     version: str,
     platform_tag: str,
@@ -2468,14 +2472,10 @@ def _walk_candidate_python_runtime(
 ) -> evidence_module.PythonRuntimeManifestStatement:
     rows: list[evidence_module.PythonRuntimeFileRow] = []
     for relative_path in _candidate_runtime_paths(runtime_root):
-        row_stat = os.stat(
-            relative_path.value,
-            dir_fd=root_descriptor,
-            follow_symlinks=False,
-        )
+        row_stat = _path_io.stat_at(root_descriptor, relative_path.value, follow_symlinks=False)
         role = _candidate_runtime_file_role(relative_path, executable_relative_path)
         if stat.S_ISLNK(row_stat.st_mode):
-            target = os.readlink(relative_path.value, dir_fd=root_descriptor)
+            target = _path_io.readlink_at(root_descriptor, relative_path.value)
             rows.append(
                 evidence_module.PythonRuntimeSymlinkRow(
                     row_kind="symlink",
@@ -2513,8 +2513,8 @@ def _walk_candidate_python_runtime(
 
 def observe_candidate_python_runtime(
     *,
-    environment_root: Path,
-    runtime_root: Path,
+    environment_root: _path_io.PathInput,
+    runtime_root: _path_io.PathInput,
     environment_creation_nonce: DomainDigest[Literal[DigestDomain.ENVIRONMENT_INSTANCE]],
     executable_relative_path: evidence_module.RootedRelativePath,
     version: str,
@@ -2537,10 +2537,10 @@ def observe_candidate_python_runtime(
         filesystem_kind = _detect_candidate_runtime_filesystem_kind(runtime_root)
         if filesystem_kind is None:
             raise _CandidateRuntimeObservationChanged("unsupported runtime filesystem")
-        if not environment_root.exists() or not runtime_root.exists():
+        if not _path_io.path_exists(environment_root) or not _path_io.path_exists(runtime_root):
             raise _CandidateRuntimeObservationChanged("runtime root is unavailable")
-        environment_real = Path(os.path.realpath(environment_root))
-        runtime_real = Path(os.path.realpath(runtime_root))
+        environment_real = _path_io.realpath(environment_root)
+        runtime_real = _path_io.realpath(runtime_root)
         handle = _open_owner_directory(
             directory=runtime_real,
             owner_kind=OwnerCapabilityKind.RUNTIME_INSTALLATION,
@@ -2577,13 +2577,13 @@ def observe_candidate_python_runtime(
             second_manifest,
         )
         opened_after = _candidate_root_observation(descriptor)
-        flags = os.O_RDONLY | os.O_CLOEXEC
-        flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        reopened_descriptor = os.open(runtime_real, flags)
+        reopened_descriptor = _path_io.open_directory_fd(
+            runtime_real, no_follow=True, require_directory=True
+        )
         try:
             reopened = _candidate_root_observation(reopened_descriptor)
         finally:
-            os.close(reopened_descriptor)
+            _path_io.close_fd(reopened_descriptor)
         root_identity = evidence_module.PosixRuntimeRootIdentityStatement(
             schema_version="polisyos.foundry.posix-runtime-root-identity.v1",
             predicate_class="candidate_observation",
@@ -2593,11 +2593,11 @@ def observe_candidate_python_runtime(
             environment_creation_nonce=environment_creation_nonce,
             environment_root_path_hash=domain_digest(
                 DigestDomain.TOOLCHAIN_RUNTIME_ROOT_PATH,
-                os.fsencode(environment_real),
+                _path_io.encode_filesystem_value(environment_real),
             ),
             runtime_root_path_hash=domain_digest(
                 DigestDomain.TOOLCHAIN_RUNTIME_ROOT_PATH,
-                os.fsencode(runtime_real),
+                _path_io.encode_filesystem_value(runtime_real),
             ),
             opened_before=opened_before,
             opened_after_enumeration=opened_after,
@@ -3126,7 +3126,7 @@ class PythonRuntimeInstallationAuthority(Protocol):
     def attest_after_install(
         self,
         *,
-        environment_root: Path,
+        environment_root: _path_io.PathInput,
         admission: PythonRuntimeAdmission,
         environment_creation_nonce: DomainDigest[Literal[DigestDomain.ENVIRONMENT_INSTANCE]],
     ) -> PythonRuntimeInstallationResult: ...
@@ -3134,7 +3134,7 @@ class PythonRuntimeInstallationAuthority(Protocol):
     def resolve_installed_root(
         self,
         *,
-        environment_root: Path,
+        environment_root: _path_io.PathInput,
         receipt_ref: FoundryRecordRef[Literal[DigestDomain.TOOLCHAIN_RUNTIME_INSTALLATION]],
         admission: PythonRuntimeAdmission,
     ) -> PythonRuntimeInstallationResult: ...
@@ -3144,7 +3144,7 @@ class PythonRuntimeObserver(Protocol):
     def observe_and_verify(
         self,
         *,
-        environment_root: Path,
+        environment_root: _path_io.PathInput,
         installation: ResolvedPythonRuntimeInstallation,
         admission: PythonRuntimeAdmission,
     ) -> PythonRuntimeObservationResult: ...
@@ -3182,7 +3182,7 @@ class ProductionDataMountResolver(Protocol):
     def resolve(
         self,
         *,
-        requested_root: Path,
+        requested_root: _path_io.PathInput,
         appointment: VerifiedProductionDataAppointment,
     ) -> ProductionDataMountResolutionResult: ...
 
@@ -3341,32 +3341,11 @@ def _source_not_established(
 
 
 def _git(*args: str) -> str:
-    git_bin = shutil.which("git")
-    if git_bin is None or not Path(git_bin).is_absolute():
-        raise OSError("git executable is not resolvable to an absolute path")
-    completed = subprocess.run(  # noqa: S603 - resolved executable; argv is owner-fixed
-        [git_bin, *args],
-        cwd=_GIT_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    return completed.stdout.strip()
+    return _path_io.run_git_text(_GIT_ROOT, *args)
 
 
 def _git_bytes(*args: str) -> bytes:
-    git_bin = shutil.which("git")
-    if git_bin is None or not Path(git_bin).is_absolute():
-        raise OSError("git executable is not resolvable to an absolute path")
-    completed = subprocess.run(  # noqa: S603 - resolved executable; argv is owner-fixed
-        [git_bin, *args],
-        cwd=_GIT_ROOT,
-        check=True,
-        capture_output=True,
-        timeout=10,
-    )
-    return completed.stdout
+    return _path_io.run_git_bytes(_GIT_ROOT, *args)
 
 
 def _authority_source_is_bound_to_head() -> bool:
@@ -3388,7 +3367,7 @@ def _authority_source_is_bound_to_head() -> bool:
         tracked = _git("ls-files", "--error-unmatch", "--", relative_path)
         if tracked != relative_path:
             return False
-        worktree_bytes = (_GIT_ROOT / relative_path).read_bytes()
+        worktree_bytes = _path_io.read_child_path_bytes(_GIT_ROOT, relative_path)
         if worktree_bytes != _git_bytes("show", f"HEAD:{relative_path}"):
             return False
     return True
@@ -3495,13 +3474,13 @@ class _ProductionCanonicalFoundrySourceAuthorityResolver(
     ):
         pre_source = _pre_source_statement(request)
         try:
-            observed_root = Path(_git("rev-parse", "--show-toplevel")).resolve()
-            if observed_root != _GIT_ROOT.resolve():
+            observed_root = _path_io.path_resolve(_git("rev-parse", "--show-toplevel"))
+            if observed_root != _path_io.path_resolve(_GIT_ROOT):
                 return _source_not_established(request)
             observed_commit = _git("rev-parse", "HEAD")
             observed_tree = _git("rev-parse", "HEAD^{tree}")
             expected_tree = _git("rev-parse", f"{request.expected_source_freeze_commit}^{{tree}}")
-        except (OSError, subprocess.SubprocessError, ValueError):
+        except (OSError, _path_io.CommandError, ValueError):
             return _source_not_established(request)
         resolved_request = DependencyAuthorityResolvedSourceRequestStatement(
             schema_version="polisyos.foundry.dependency-resolved-source-request.v1",
@@ -3532,12 +3511,12 @@ class _ProductionCanonicalFoundrySourceAuthorityResolver(
         try:
             if not _authority_source_is_bound_to_head():
                 return _source_not_established(request)
-        except (OSError, subprocess.SubprocessError, ValueError):
+        except (OSError, _path_io.CommandError, ValueError):
             return _source_not_established(request)
         try:
-            profile_registry_raw = _PROFILE_REGISTRY_PATH.read_bytes()
+            profile_registry_raw = _path_io.read_path_bytes(_PROFILE_REGISTRY_PATH)
             profile_registry = load_dependency_profile_registry(_PROFILE_REGISTRY_PATH)
-            authority_registry_raw = _AUTHORITY_REGISTRY_PATH.read_bytes()
+            authority_registry_raw = _path_io.read_path_bytes(_AUTHORITY_REGISTRY_PATH)
             digest_registry = load_digest_domain_registry(_DIGEST_REGISTRY_PATH)
             declaration = profile_registry.declarations[0]
             declaration_identity = declaration_ref(declaration)
@@ -3662,8 +3641,7 @@ class _ProductionGitCommitAncestryAuthority(
     ) -> GitCommitRelation | MissingPredicateEvidence:
         if candidate == source_cutoff:
             return GitCommitRelation.EQUAL
-        git_bin = shutil.which("git")
-        if git_bin is None or not Path(git_bin).is_absolute():
+        if not _path_io.git_executable_available():
             return MissingPredicateEvidence(
                 kind="not_established",
                 predicate_id=AuthorityPredicateId.TRUST_SIGNATURE,
@@ -3673,18 +3651,7 @@ class _ProductionGitCommitAncestryAuthority(
             )
 
         def is_ancestor(older: str, newer: str) -> bool | None:
-            completed = subprocess.run(  # noqa: S603 - resolved fixed executable
-                [git_bin, "merge-base", "--is-ancestor", older, newer],
-                cwd=self._git_root,
-                check=False,
-                capture_output=True,
-                timeout=10,
-            )
-            if completed.returncode == 0:
-                return True
-            if completed.returncode == 1:
-                return False
-            return None
+            return _path_io.git_is_ancestor(self._git_root, older, newer)
 
         forward = is_ancestor(candidate, source_cutoff)
         reverse = is_ancestor(source_cutoff, candidate)
@@ -3854,7 +3821,7 @@ class _ProductionDataMountResolver(_OwnerBoundaryBase, ProductionDataMountResolv
     def resolve(
         self,
         *,
-        requested_root: Path,
+        requested_root: _path_io.PathInput,
         appointment: VerifiedProductionDataAppointment,
     ) -> ProductionDataMountResolutionResult:
         del requested_root, appointment
@@ -3915,7 +3882,7 @@ class _ProductionPythonRuntimeInstallationAuthority(
     def attest_after_install(
         self,
         *,
-        environment_root: Path,
+        environment_root: _path_io.PathInput,
         admission: PythonRuntimeAdmission,
         environment_creation_nonce: DomainDigest[Literal[DigestDomain.ENVIRONMENT_INSTANCE]],
     ) -> PythonRuntimeInstallationResult:
@@ -3929,7 +3896,7 @@ class _ProductionPythonRuntimeInstallationAuthority(
     def resolve_installed_root(
         self,
         *,
-        environment_root: Path,
+        environment_root: _path_io.PathInput,
         receipt_ref: FoundryRecordRef[Literal[DigestDomain.TOOLCHAIN_RUNTIME_INSTALLATION]],
         admission: PythonRuntimeAdmission,
     ) -> PythonRuntimeInstallationResult:
@@ -3952,7 +3919,7 @@ class _ProductionPythonRuntimeObserver(_OwnerBoundaryBase, PythonRuntimeObserver
     def observe_and_verify(
         self,
         *,
-        environment_root: Path,
+        environment_root: _path_io.PathInput,
         installation: ResolvedPythonRuntimeInstallation,
         admission: PythonRuntimeAdmission,
     ) -> PythonRuntimeObservationResult:
@@ -3992,9 +3959,9 @@ def _require_exact_statement_ref(
 
 
 def _load_content_bound_capsule(
-    capsule_index_path: Path,
+    capsule_index_path: _path_io.PathInput,
 ) -> PersistedFoundryDependencyAuthorityCapsule:
-    raw = capsule_index_path.read_bytes()
+    raw = _path_io.read_path_bytes(capsule_index_path)
     capsule = PersistedFoundryDependencyAuthorityCapsule.model_validate_json(raw)
     _require_exact_statement_ref(
         domain=DigestDomain.CAPSULE,
@@ -4024,7 +3991,7 @@ class FileSystemCASFoundryBootstrapEvidencePort(FoundryBootstrapEvidencePort):
         self,
         *,
         store: core_artifacts.FileSystemCAS,
-        capsule_index_path: Path,
+        capsule_index_path: _path_io.PathInput,
     ) -> None:
         self._store = store
         self._capsule_index_path = capsule_index_path
@@ -4146,7 +4113,7 @@ class FileSystemCASSignedRecordRepository(
     ) -> PersistedSignedFoundryRecordBinding[DigestDomain]:
         return FileSystemCASFoundryBootstrapEvidencePort(
             store=self._store,
-            capsule_index_path=Path("unused-candidate-capsule"),
+            capsule_index_path="unused-candidate-capsule",
         ).load_binding_raw(binding_ref=binding_ref)
 
     def _load_evidence(
@@ -4155,7 +4122,7 @@ class FileSystemCASSignedRecordRepository(
     ) -> ExactSignedArtifactEvidenceStatement:
         return FileSystemCASFoundryBootstrapEvidencePort(
             store=self._store,
-            capsule_index_path=Path("unused-candidate-capsule"),
+            capsule_index_path="unused-candidate-capsule",
         ).load_exact_evidence_raw(evidence_ref=evidence_ref)
 
     def import_and_bind(
@@ -4325,7 +4292,7 @@ class ArtifactStoreFoundryDependencyAuthorityRepository(
         *,
         store: core_artifacts.ArtifactStore,
         signed_records: CanonicalSignedRecordRepository,
-        capsule_index_path: Path,
+        capsule_index_path: _path_io.PathInput,
     ) -> None:
         self._store = store
         self._signed_records = signed_records
@@ -4611,7 +4578,7 @@ _OWNER_CAPABILITY_SPECS = (
     register_fork_participant=_register_owner_fork_participant,
     lifecycle_section=_owner_lifecycle_section,
 )
-os.register_at_fork(
+_path_io.register_at_fork(
     before=_before_owner_fork,
     after_in_parent=_after_owner_fork_parent,
     after_in_child=_after_owner_fork_child,
@@ -4644,7 +4611,7 @@ def _runtime_marker_mismatch(
 
 def _resolve_marked_python_runtime_before_observation(
     *,
-    environment_root: Path,
+    environment_root: _path_io.PathInput,
     environment_receipt: profile_module.DependencyProfileEnvironmentReceipt,
     evidence: profile_module.DependencyProfileEnvironmentEvidence,
     installation_authority: PythonRuntimeInstallationAuthority,
@@ -4903,7 +4870,7 @@ def recompute_candidate_installed_source_binding(
 class CandidateInstitutionalRootResolver(Protocol):
     def __call__(
         self,
-        requested_root: Path,
+        requested_root: _path_io.PathInput,
     ) -> (
         evidence_module.ExternalAuthorityRef[Literal[ExternalAuthorityKind.INSTITUTIONAL_ROOT]]
         | None
@@ -4921,25 +4888,24 @@ def _read_candidate_manifest_from_mount(
     mount: _ResolvedProductionDataMountPayload,
 ) -> bytes:
     descriptor = mount.opened_root_handle.require_current_process_descriptor()
-    flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
-    manifest_descriptor = os.open("manifest.json", flags, dir_fd=descriptor)
+    manifest_descriptor = _path_io.open_readonly_file_at(descriptor, "manifest.json")
     try:
-        before = os.fstat(manifest_descriptor)
+        before = _path_io.stat_fd(manifest_descriptor)
         if not stat.S_ISREG(before.st_mode):
             raise OSError("production manifest is not a regular file")
         chunks: list[bytes] = []
         while True:
-            chunk = os.read(manifest_descriptor, 1024 * 1024)
+            chunk = _path_io.read_fd(manifest_descriptor, 1024 * 1024)
             if not chunk:
                 break
             chunks.append(chunk)
-        after = os.fstat(manifest_descriptor)
+        after = _path_io.stat_fd(manifest_descriptor)
         fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
         if any(getattr(before, field) != getattr(after, field) for field in fields):
             raise OSError("production manifest changed during observation")
         return b"".join(chunks)
     finally:
-        os.close(manifest_descriptor)
+        _path_io.close_fd(manifest_descriptor)
 
 
 def _candidate_root_access_rejected(
@@ -4962,7 +4928,7 @@ def resolve_candidate_production_data_root_access(
     *,
     source_authority: _CanonicalFoundrySourceAuthorityPayload,
     appointment: _VerifiedProductionDataAppointmentPayload,
-    requested_root: Path,
+    requested_root: _path_io.PathInput,
     request_ref: FoundryRecordRef[Literal[DigestDomain.RESOLUTION_REQUEST]],
     institutional_resolver: CandidateInstitutionalRootResolver | None,
     root_access_attestor: CandidateRootAccessAttestor | None,
@@ -4975,14 +4941,14 @@ def resolve_candidate_production_data_root_access(
             AuthorityPredicateId.ROOT_ACCESS,
         )
     resolved_root = institutional_resolver(requested_root)
-    if resolved_root is None or not requested_root.exists():
+    if resolved_root is None or not _path_io.path_exists(requested_root):
         return _unestablished_from_registry(
             source_authority,
             AuthorityPredicateId.ROOT_ACCESS,
         )
     requested_token = domain_digest(
         DigestDomain.ROOT_MOUNT_REQUEST,
-        os.fsencode(Path(os.path.realpath(requested_root))),
+        _path_io.filesystem_path_bytes(requested_root),
     )
     mount_statement = ProductionDataMountResolutionStatement(
         schema_version="polisyos.foundry.production-data-mount.v1",
@@ -5003,7 +4969,7 @@ def resolve_candidate_production_data_root_access(
     access_token: VerifiedProductionDataRootAccess | None = None
     try:
         opened_root = _open_owner_directory(
-            directory=Path(os.path.realpath(requested_root)),
+            directory=_path_io.realpath(requested_root),
             owner_kind=OwnerCapabilityKind.PRODUCTION_MOUNT,
             handle_type=_InstitutionalRootHandle,
         )
@@ -5021,7 +4987,7 @@ def resolve_candidate_production_data_root_access(
             _PRODUCTION_MOUNT_SPEC,
         ) as mount_payload:
             descriptor = mount_payload.opened_root_handle.require_current_process_descriptor()
-            opened_stat = os.fstat(descriptor)
+            opened_stat = _path_io.stat_fd(descriptor)
             manifest_bytes = _read_candidate_manifest_from_mount(mount_payload)
             manifest_ref = record_ref(
                 DigestDomain.PRODUCTION_MANIFEST,
@@ -5031,7 +4997,7 @@ def resolve_candidate_production_data_root_access(
             challenge = ProductionDataRootAccessChallenge(
                 schema_version="polisyos.foundry.root-access-challenge.v1",
                 request_ref=request_ref,
-                challenge_nonce=domain_digest(DigestDomain.ROOT_NONCE, os.urandom(32)),
+                challenge_nonce=domain_digest(DigestDomain.ROOT_NONCE, _path_io.random_bytes(32)),
                 expected_root=appointment.appointment_statement.appointed_root,
                 expected_manifest_ref=appointment.appointment_statement.expected_manifest_ref,
                 mount_resolution_ref=mount_ref,
@@ -5057,12 +5023,10 @@ def resolve_candidate_production_data_root_access(
             except ValueError:
                 rejected = True
             try:
-                reopened = os.open(
-                    Path(os.path.realpath(requested_root)),
-                    os.O_RDONLY
-                    | os.O_CLOEXEC
-                    | getattr(os, "O_DIRECTORY", 0)
-                    | getattr(os, "O_NOFOLLOW", 0),
+                reopened = _path_io.open_directory_fd(
+                    _path_io.realpath(requested_root),
+                    no_follow=True,
+                    require_directory=True,
                 )
             except OSError:
                 return _unestablished_from_registry(
@@ -5070,9 +5034,9 @@ def resolve_candidate_production_data_root_access(
                     AuthorityPredicateId.ROOT_ACCESS,
                 )
             try:
-                reopened_stat = os.fstat(reopened)
+                reopened_stat = _path_io.stat_fd(reopened)
             finally:
-                os.close(reopened)
+                _path_io.close_fd(reopened)
             post_attestation_manifest = _read_candidate_manifest_from_mount(mount_payload)
             writable_bits = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
             if (
@@ -5148,7 +5112,7 @@ def validate_python_runtime_installation(
 def build_candidate_python_runtime_installation(
     *,
     source_authority: _CanonicalFoundrySourceAuthorityPayload,
-    environment_root: Path,
+    environment_root: _path_io.PathInput,
     admission: PythonRuntimeAdmission,
     environment_creation_nonce: DomainDigest[Literal[DigestDomain.ENVIRONMENT_INSTANCE]],
     installer_provenance_ref: FoundryRecordRef[Literal[DigestDomain.VERIFIER_PROVENANCE]],
@@ -5159,7 +5123,7 @@ def build_candidate_python_runtime_installation(
     try:
         runtime_root, resolved_executable_relative_path, _raw_link = (
             _candidate_executable_runtime_root(
-                environment_root.resolve(strict=True),
+                _path_io.path_resolve(environment_root, strict=True),
                 executable_relative_path,
             )
         )
@@ -5212,7 +5176,7 @@ def build_candidate_python_runtime_installation(
         statement=statement,
     )
     opened_root = _open_owner_directory(
-        directory=runtime_root.resolve(strict=True),
+        directory=_path_io.path_resolve(runtime_root, strict=True),
         owner_kind=OwnerCapabilityKind.RUNTIME_INSTALLATION,
         handle_type=_PosixOpenedDirectoryHandle,
     )
@@ -5235,19 +5199,23 @@ def build_candidate_python_runtime_installation(
 
 
 def _candidate_executable_runtime_root(
-    environment_root: Path,
+    environment_root: _path_io.PathInput,
     executable_relative_path: evidence_module.RootedRelativePath,
-) -> tuple[Path, evidence_module.RootedRelativePath, bytes | None]:
-    child = environment_root / executable_relative_path.value
-    raw_link = os.fsencode(os.readlink(child)) if child.is_symlink() else None
-    if not child.exists():
+) -> tuple[_path_io.PathInput, evidence_module.RootedRelativePath, bytes | None]:
+    child = _path_io.path_join(environment_root, executable_relative_path.value)
+    raw_link = (
+        _path_io.encode_filesystem_value(_path_io.readlink_path(child))
+        if _path_io.path_is_symlink(child)
+        else None
+    )
+    if not _path_io.path_exists(child):
         raise FileNotFoundError(child)
-    resolved_executable = Path(os.path.realpath(child))
+    resolved_executable = _path_io.realpath(child)
     actual_root = resolved_executable
-    for _part in Path(executable_relative_path.value).parts:
-        actual_root = actual_root.parent
+    for _part in _path_io.path_parts(executable_relative_path.value):
+        actual_root = _path_io.path_parent(actual_root)
     resolved_relative = evidence_module.RootedRelativePath(
-        value=resolved_executable.relative_to(actual_root).as_posix()
+        value=_path_io.path_relative_to(resolved_executable, actual_root)
     )
     return actual_root, resolved_relative, raw_link
 
@@ -5255,7 +5223,7 @@ def _candidate_executable_runtime_root(
 def _observe_and_verify_candidate_python_runtime(
     *,
     source_authority: _CanonicalFoundrySourceAuthorityPayload,
-    environment_root: Path,
+    environment_root: _path_io.PathInput,
     installation: _ResolvedPythonRuntimeInstallationPayload,
     admission: PythonRuntimeAdmission,
 ) -> PythonRuntimeObservationResult:
@@ -5266,7 +5234,7 @@ def _observe_and_verify_candidate_python_runtime(
     executable_relative_path = evidence_module.RootedRelativePath(value="bin/python")
     try:
         actual_root, resolved_executable, raw_link = _candidate_executable_runtime_root(
-            Path(os.path.realpath(environment_root)),
+            _path_io.realpath(environment_root),
             executable_relative_path,
         )
     except (OSError, ValueError):
@@ -5667,7 +5635,7 @@ def _walk_annotation(annotation: object) -> Iterator[object]:
 def validate_no_owner_capability_in_persisted_schemas() -> None:
     """Reject any live owner token reachable from a persisted Pydantic DTO."""
 
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"), filename=__file__)
+    tree = ast.parse(_path_io.read_path_text(__file__, encoding="utf-8"), filename=__file__)
     source_token_names = {
         node.name
         for node in tree.body
@@ -5731,7 +5699,7 @@ def validate_authority_scalar_role_coverage() -> None:
             return
         if isinstance(annotation, type) and issubclass(annotation, StrEnum):
             return
-        if annotation in {str, bytes, int, Path}:
+        if annotation in {str, bytes, int} or _path_io.is_path_class(annotation):
             if role is None:
                 failures.append(f"{location}: untyped scalar {annotation!r}")
             return
@@ -5823,16 +5791,16 @@ def validate_authority_predicate_coverage() -> None:
 
 def validate_public_catalog_negative_graph(
     *,
-    snapshot_file: Path | None = None,
-    scan_roots: tuple[Path, ...] | None = None,
+    snapshot_file: _path_io.PathInput | None = None,
+    scan_roots: tuple[_path_io.PathInput, ...] | None = None,
 ) -> None:
     """Strangle both public builders and every source caller to the owner request."""
 
-    snapshot_file = snapshot_file or (
-        _PRODUCT_ROOT / "src/polisyos/foundry/methods/catalog/snapshot.py"
+    snapshot_file = snapshot_file or _path_io.path_join(
+        _PRODUCT_ROOT, "src/polisyos/foundry/methods/catalog/snapshot.py"
     )
     snapshot_tree = ast.parse(
-        snapshot_file.read_text(encoding="utf-8"),
+        _path_io.read_path_text(snapshot_file, encoding="utf-8"),
         filename=str(snapshot_file),
     )
     public_names = {
@@ -5871,16 +5839,14 @@ def validate_public_catalog_negative_graph(
             raise AssertionError(f"public catalog negative graph {name} reaches candidate posture")
 
     if scan_roots is None:
-        scan_roots = (
-            _PRODUCT_ROOT / "src",
-            _PRODUCT_ROOT / "tools",
-            _PRODUCT_ROOT / "tests",
+        scan_roots = tuple(
+            _path_io.path_join(_PRODUCT_ROOT, entry) for entry in ("src", "tools", "tests")
         )
     missing_request: list[str] = []
     for scan_root in scan_roots:
-        for candidate in sorted(scan_root.rglob("*.py")):
+        for candidate in sorted(_path_io.path_rglob(scan_root, "*.py")):
             tree = ast.parse(
-                candidate.read_text(encoding="utf-8"),
+                _path_io.read_path_text(candidate, encoding="utf-8"),
                 filename=str(candidate),
             )
             aliases = {
@@ -5918,11 +5884,13 @@ def _ast_base_name(node: ast.expr) -> str | None:
 
 def derive_owner_protocol_concrete_pairs_from_source(
     *,
-    module_file: Path,
+    module_file: _path_io.PathInput,
 ) -> tuple[tuple[type[object], type[object]], ...]:
     """Derive every owner Protocol/concrete pair from source and live MROs."""
 
-    tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
+    tree = ast.parse(
+        _path_io.read_path_text(module_file, encoding="utf-8"), filename=str(module_file)
+    )
     source_classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
     bases = {
         name: tuple(
@@ -6015,12 +5983,14 @@ def _annotation_contains_type(annotation: object, target: type[object]) -> bool:
 
 def derive_owner_entrypoint_denominator_from_source(
     *,
-    module_file: Path,
+    module_file: _path_io.PathInput,
     protocol_concrete_pairs: tuple[tuple[type[object], type[object]], ...],
 ) -> tuple[OwnerEntrypointSpec, ...]:
     """Derive owner methods and every module function consuming a live token."""
 
-    tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
+    tree = ast.parse(
+        _path_io.read_path_text(module_file, encoding="utf-8"), filename=str(module_file)
+    )
     source_functions = {
         node.name: node
         for node in tree.body
@@ -6622,12 +6592,14 @@ def derive_owner_entrypoint_denominator_from_source(
 
 def derive_owner_borrow_reachability_from_source(
     *,
-    module_file: Path,
+    module_file: _path_io.PathInput,
     owner_entrypoints: tuple[OwnerEntrypointSpec, ...],
 ) -> tuple[OwnerBorrowReachability, ...]:
     """Enumerate every AST occurrence in each lexical owner-payload borrow."""
 
-    tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
+    tree = ast.parse(
+        _path_io.read_path_text(module_file, encoding="utf-8"), filename=str(module_file)
+    )
     source_callable_names = {
         name
         for candidate in ast.walk(tree)
@@ -7348,7 +7320,7 @@ def install_owner_entrypoint_guards(
 def validate_owner_entrypoint_failure_mapping() -> None:
     """Recompute owner pairs, entrypoints and lexical borrow closure."""
 
-    module_file = Path(__file__)
+    module_file = __file__
     pairs = derive_owner_protocol_concrete_pairs_from_source(
         module_file=module_file,
     )
@@ -7382,7 +7354,7 @@ def validate_owner_entrypoint_failure_mapping() -> None:
 
 
 def _module_ast() -> ast.Module:
-    return ast.parse(Path(__file__).read_text(encoding="utf-8"), filename=__file__)
+    return ast.parse(_path_io.read_path_text(__file__, encoding="utf-8"), filename=__file__)
 
 
 def _call_name(call: ast.Call) -> str | None:
@@ -7505,7 +7477,7 @@ def validate_production_owner_composition_bijection() -> None:
 # is allowed for the absent owner-resolved receipt store.
 def _open_production_dependency_authority_repository(
     *,
-    environment_root: Path,
+    environment_root: _path_io.PathInput,
     source_authority: _CanonicalFoundrySourceAuthorityPayload,
     trust_resolver: FoundryTrustResolver,
 ) -> ArtifactStoreFoundryDependencyAuthorityRepository:
@@ -7561,14 +7533,14 @@ POST_SOURCE_NEGATIVE_AUTHORITY_STAGES = MappingProxyType(
 )
 
 _OWNER_PROTOCOL_CONCRETE_PAIRS = derive_owner_protocol_concrete_pairs_from_source(
-    module_file=Path(__file__),
+    module_file=__file__,
 )
 _OWNER_ENTRYPOINT_SPECS = derive_owner_entrypoint_denominator_from_source(
-    module_file=Path(__file__),
+    module_file=__file__,
     protocol_concrete_pairs=_OWNER_PROTOCOL_CONCRETE_PAIRS,
 )
 _OWNER_BORROW_REACHABILITY = derive_owner_borrow_reachability_from_source(
-    module_file=Path(__file__),
+    module_file=__file__,
     owner_entrypoints=_OWNER_ENTRYPOINT_SPECS,
 )
 validate_no_owner_capability_in_persisted_schemas()

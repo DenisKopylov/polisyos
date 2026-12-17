@@ -10,7 +10,6 @@ import hashlib
 import json
 import tomllib
 from enum import StrEnum
-from pathlib import Path, PurePosixPath
 from typing import Annotated, Generic, Literal, Protocol, TypeVar
 
 from pydantic import (
@@ -21,6 +20,13 @@ from pydantic import (
     ValidationError,
     field_validator,
     model_validator,
+)
+
+from polisyos.foundry.methods.artifacts._path_io import (
+    PathInput,
+    path_is_absolute,
+    path_text,
+    read_path_bytes,
 )
 
 
@@ -99,15 +105,29 @@ class FoundryAuthorityModel(BaseModel):
 class AbsoluteRequestPath(FoundryAuthorityModel):
     """An absolute request coordinate, not an observed filesystem identity."""
 
-    value: Annotated[Path, AuthorityScalarRole.REQUEST_PATH]
+    value: Annotated[str, AuthorityScalarRole.REQUEST_PATH]
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def coerce_pathlike_request_path(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value
+        filesystem_path = getattr(value, "__fspath__", None)
+        if not callable(filesystem_path):
+            raise ValueError("request path must be an absolute path string")
+        result = filesystem_path()
+        if not isinstance(result, str):
+            raise ValueError("request path must be an absolute path string")
+        return result
 
     @field_validator("value")
     @classmethod
-    def validate_absolute_request_path(cls, value: Path) -> Path:
-        text = str(value)
-        if not value.is_absolute() or "\x00" in text:
+    def validate_absolute_request_path(cls, value: str) -> str:
+        if not value.startswith("/") or "\x00" in value:
             raise ValueError("request path must be absolute and NUL-free")
-        return value
+        prefix = "//" if value.startswith("//") and not value.startswith("///") else "/"
+        parts = [part for part in value.split("/") if part not in {"", "."}]
+        return prefix + "/".join(parts)
 
 
 class RootedRelativePath(FoundryAuthorityModel):
@@ -118,15 +138,12 @@ class RootedRelativePath(FoundryAuthorityModel):
     @field_validator("value")
     @classmethod
     def validate_rooted_relative_path(cls, value: str) -> str:
-        candidate = PurePosixPath(value)
+        parts = value.split("/")
         if (
             not value
             or "\x00" in value
-            or not candidate.parts
-            or candidate == PurePosixPath(".")
-            or candidate.is_absolute()
-            or value != candidate.as_posix()
-            or any(part in {"", ".", ".."} for part in candidate.parts)
+            or value.startswith("/")
+            or any(part in {"", ".", ".."} for part in parts)
         ):
             raise ValueError("path must be canonical, relative and root-contained")
         return value
@@ -865,13 +882,14 @@ def _validated_launcher_flags(normalized_flags: tuple[str, ...]) -> str:
 
 def produce_posix_console_launcher(
     *,
-    interpreter: Path,
+    interpreter: PathInput,
     entrypoint_target: str,
     normalized_flags: tuple[str, ...],
 ) -> bytes:
     """Produce the closed POSIX distlib-console candidate wrapper."""
 
-    if not interpreter.is_absolute() or "\n" in str(interpreter):
+    interpreter = path_text(interpreter)
+    if not path_is_absolute(interpreter) or "\n" in interpreter or "\r" in interpreter:
         raise ValueError("launcher interpreter must be one absolute line")
     module_name, function_name = _validated_entrypoint_target(entrypoint_target)
     flags = _validated_launcher_flags(normalized_flags)
@@ -890,7 +908,7 @@ def produce_posix_console_launcher(
 def verify_posix_console_launcher(
     observed: bytes,
     *,
-    admitted_interpreter: Path,
+    admitted_interpreter: PathInput,
     entrypoint_target: str,
     normalized_flags: tuple[str, ...],
 ) -> bytes:
@@ -902,7 +920,8 @@ def verify_posix_console_launcher(
         text = observed.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("launcher must be strict UTF-8") from exc
-    if not admitted_interpreter.is_absolute() or text.count(str(admitted_interpreter)) != 1:
+    admitted_interpreter = path_text(admitted_interpreter)
+    if not path_is_absolute(admitted_interpreter) or text.count(admitted_interpreter) != 1:
         raise ValueError("launcher must contain the admitted interpreter exactly once")
     module_name, function_name = _validated_entrypoint_target(entrypoint_target)
     flags = _validated_launcher_flags(normalized_flags)
@@ -927,7 +946,7 @@ def normalize_installed_file_bytes(
     row: StableInstalledFileRow,
     observed: bytes,
     *,
-    admitted_interpreter: Path,
+    admitted_interpreter: PathInput,
 ) -> bytes:
     """Verify one stable row without treating payload bytes as launchers."""
 
@@ -953,11 +972,11 @@ def build_noneditable_stable_manifest(
     normalized_name: str,
     version: str,
     rows: tuple[StableInstalledFileRow, ...],
-    source_checkout: Path,
+    source_checkout: PathInput,
 ) -> StableInstalledDistributionManifestStatement:
     """Build a checkout-invariant root manifest and reject editable markers."""
 
-    if not source_checkout.is_absolute():
+    if not path_is_absolute(source_checkout):
         raise ValueError("source checkout must be absolute candidate transport")
     del source_checkout
     for row in rows:
@@ -2017,10 +2036,10 @@ def decode_digest_domain_registry_toml(raw_toml_bytes: bytes) -> DecodedDigestDo
     )
 
 
-def load_digest_domain_registry(path: Path) -> DecodedDigestDomainRegistry:
-    """Read the tracked registry once and decode its exact bytes."""
+def load_digest_domain_registry(path: PathInput) -> DecodedDigestDomainRegistry:
+    """Read the tracked registry once through the infrastructure I/O adapter."""
 
-    return decode_digest_domain_registry_toml(path.read_bytes())
+    return decode_digest_domain_registry_toml(read_path_bytes(path))
 
 
 __all__ = [

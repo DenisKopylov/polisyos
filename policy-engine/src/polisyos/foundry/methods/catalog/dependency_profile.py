@@ -12,13 +12,17 @@ from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import metadata
-from pathlib import Path
 from typing import Annotated, Literal, Protocol
 
 from packaging.markers import Marker
 from packaging.utils import canonicalize_name
 from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
+from polisyos.foundry.methods.artifacts._path_io import (
+    PathInput,
+    read_child_path_bytes,
+    read_path_bytes,
+)
 from polisyos.foundry.methods.catalog.dependency_evidence import (
     AuthorityFailureCode,
     AuthorityPredicateFailure,
@@ -257,7 +261,7 @@ DependencyEnvironmentDiagnosticResult = Annotated[
 
 
 def read_candidate_production_data_manifest(
-    production_data_root: Path,
+    production_data_root: PathInput,
 ) -> ProductionDataManifestInput:
     """Classify the native manifest input without claiming root authority.
 
@@ -266,9 +270,8 @@ def read_candidate_production_data_manifest(
     as evidence while both map to the one public not-established predicate.
     """
 
-    manifest_path = production_data_root / "manifest.json"
     try:
-        exact_bytes = manifest_path.read_bytes()
+        exact_bytes = read_child_path_bytes(production_data_root, "manifest.json")
     except FileNotFoundError:
         return ProductionDataManifestUnavailable(kind="unavailable", cause="missing")
     except OSError:
@@ -479,10 +482,12 @@ def decode_dependency_profile_registry_toml(
     )
 
 
-def load_dependency_profile_registry(path: Path) -> DependencyProfileRegistryStatement:
+def load_dependency_profile_registry(
+    path: PathInput,
+) -> DependencyProfileRegistryStatement:
     """Read and decode the strict tracked profile registry."""
 
-    return decode_dependency_profile_registry_toml(path.read_bytes())
+    return decode_dependency_profile_registry_toml(read_path_bytes(path))
 
 
 def resolve_profile_declaration(
@@ -967,7 +972,7 @@ def _resolve_receipt_backed_distributions(
     *,
     discriminant: DependencyProfileDiscriminant,
     observation: ReceiptBackedDependencyEnvironmentObservation,
-    environment_root: Path | None,
+    environment_root: PathInput | None,
     evidence: DependencyProfileEnvironmentEvidence | None,
 ) -> tuple[_ComparableInstalledDistribution, ...] | DependencyEnvironmentDiagnosticNotEstablished:
     if environment_root is None or evidence is None:
@@ -996,7 +1001,7 @@ def _normalize_distribution_observations(
     observed_distributions: (
         DependencyEnvironmentObservation | Mapping[str, object] | Sequence[Mapping[str, object]]
     ),
-    environment_root: Path | None,
+    environment_root: PathInput | None,
     evidence: DependencyProfileEnvironmentEvidence | None,
 ) -> (
     tuple[
@@ -1145,7 +1150,7 @@ def diagnose_dependency_environment(
     observed_distributions: (
         DependencyEnvironmentObservation | Mapping[str, object] | Sequence[Mapping[str, object]]
     ),
-    environment_root: Path | None = None,
+    environment_root: PathInput | None = None,
     evidence: DependencyProfileEnvironmentEvidence | None = None,
 ) -> DependencyEnvironmentDiagnosticResult:
     """Diagnose installed coordinates without producing authority admission.
@@ -1200,7 +1205,7 @@ class DependencyProfileEnvironmentEvidence(Protocol):
     def read_blob(self, *, record_ref: FoundryRecordRef[DigestDomain]) -> bytes: ...
 
 
-_ENVIRONMENT_MARKER_RELATIVE_PATH = Path(".polisyos-foundry-authority-v1/environment-marker.json")
+_ENVIRONMENT_MARKER_RELATIVE_PATH = ".polisyos-foundry-authority-v1/environment-marker.json"
 
 
 def _profile_admission_ref(
@@ -1225,15 +1230,14 @@ def _missing_environment_marker() -> MissingPredicateEvidence:
 
 def _reopen_bound_environment_marker(
     *,
-    environment_root: Path,
+    environment_root: PathInput,
     expected_marker_ref: FoundryRecordRef[Literal[DigestDomain.ENVIRONMENT_MARKER]],
     evidence: DependencyProfileEnvironmentEvidence,
 ) -> DependencyEnvironmentMarkerStatement | AuthorityPredicateFailure:
     """Reopen one target marker from both its bound path and retained bytes."""
 
-    marker_path = environment_root / _ENVIRONMENT_MARKER_RELATIVE_PATH
     try:
-        marker_raw = marker_path.read_bytes()
+        marker_raw = read_child_path_bytes(environment_root, _ENVIRONMENT_MARKER_RELATIVE_PATH)
         retained_marker_raw = evidence.read_blob(record_ref=expected_marker_ref)
     except (FileNotFoundError, OSError, ValueError):
         return _missing_environment_marker()
@@ -1260,7 +1264,7 @@ def _reopen_bound_environment_marker(
 
 def _reopen_reconciled_environment_statement(
     *,
-    environment_root: Path,
+    environment_root: PathInput,
     environment_receipt: DependencyProfileEnvironmentReceipt,
     evidence: DependencyProfileEnvironmentEvidence,
 ) -> DependencyProfileEnvironmentStatement | AuthorityPredicateFailure:
@@ -1312,7 +1316,7 @@ def _reopen_reconciled_environment_statement(
 def reconcile_bound_installed_environment(
     profile: ResolvedMethodCatalogDependencyProfile,
     *,
-    environment_root: Path,
+    environment_root: PathInput,
     environment_receipt: DependencyProfileEnvironmentReceipt,
     evidence: DependencyProfileEnvironmentEvidence,
 ) -> DependencyProfileReconciliation:

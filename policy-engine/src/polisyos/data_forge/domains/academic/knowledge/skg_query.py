@@ -446,8 +446,8 @@ class SKGQuery:
     def prepare_read(
         cls,
         *,
-        db_path: Path,
-        index_dir: Path,
+        db_path: str | Path,
+        index_dir: str | Path,
     ) -> PreparedSKGRead:
         """Bind cacheable SKG work to one read-only transaction and exact source bytes.
 

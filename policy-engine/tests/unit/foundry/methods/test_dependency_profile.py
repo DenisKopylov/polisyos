@@ -5124,6 +5124,35 @@ def test_generated_launchers_normalize_only_admitted_interpreter_across_roots() 
     assert b"checkout-b" not in normalized_right
 
 
+def test_launcher_and_manifest_bind_filesystem_spelling_not_display_text() -> None:
+    class Interpreter:
+        def __fspath__(self) -> str:
+            return "/opt/env/bin/python"
+
+        def __str__(self) -> str:
+            return "display only"
+
+    evidence = authority_module.evidence_module
+    target = "polisyos.tools:main"
+    observed = evidence.produce_posix_console_launcher(
+        interpreter=Interpreter(), entrypoint_target=target, normalized_flags=()
+    )
+    assert observed.startswith(b"#!/opt/env/bin/python\n")
+    for admitted in (Interpreter(), "/opt/env/bin/python"):
+        assert evidence.verify_posix_console_launcher(
+            observed, admitted_interpreter=admitted, entrypoint_target=target, normalized_flags=()
+        ).startswith(b"#!@PYTHON@\n")
+    for invalid in ("relative", "/path\rwith-break", "/path\nwith-break"):
+        with pytest.raises(ValueError, match="absolute"):
+            evidence.produce_posix_console_launcher(
+                interpreter=invalid, entrypoint_target=target, normalized_flags=()
+            )
+    with pytest.raises(ValueError, match="absolute"):
+        evidence.build_noneditable_stable_manifest(
+            normalized_name="policy-engine", version="0.1.0", rows=(), source_checkout="relative"
+        )
+
+
 def test_launcher_body_crlf_flags_stub_or_second_interpreter_mutation_rejects() -> None:
     interpreter = Path("/tmp/environment/bin/python")
     target = "polisyos.tools:main"
@@ -5191,6 +5220,12 @@ def test_noneditable_root_install_is_stable_across_sibling_checkout_paths() -> N
         source_checkout=Path("/opt/checkout-b"),
     )
     assert left == right
+    assert left == authority_module.evidence_module.build_noneditable_stable_manifest(
+        normalized_name="policy-engine",
+        version="0.1.0",
+        rows=rows,
+        source_checkout="/opt/checkout-b",
+    )
 
 
 def test_editable_root_install_is_rejected_from_n8_identity() -> None:

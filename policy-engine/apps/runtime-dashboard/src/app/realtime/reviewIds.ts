@@ -1,11 +1,18 @@
 import type { ReviewResourceBinding } from "./types";
 
-const UNSUPPORTED_SELECTOR_ALIASES = [
-  "grant_id",
-  "grantId",
-  "resourceId",
-  "reviewGrantId",
-] as const;
+const selectorFields: Readonly<
+  Record<
+    keyof ReviewResourceBinding,
+    { parameter: string; rejected: readonly string[] }
+  >
+> = {
+  grantId: {
+    parameter: "review_grant_id",
+    rejected: ["grant_id", "grantId", "reviewGrantId"],
+  },
+  resourceId: { parameter: "resource_id", rejected: ["resourceId"] },
+  audience: { parameter: "audience", rejected: [] },
+};
 
 export type ReviewResourceSelection =
   | { kind: "bound"; resourceBinding: ReviewResourceBinding }
@@ -15,17 +22,17 @@ export type ReviewResourceSelection =
 export function parseReviewResourceSelection(
   searchParams: URLSearchParams,
 ): ReviewResourceSelection {
-  const grantIds = searchParams.getAll("review_grant_id");
-  const resourceIds = searchParams.getAll("resource_id");
-  const audiences = searchParams.getAll("audience");
+  const grantIds = searchParams.getAll(selectorFields.grantId.parameter);
+  const resourceIds = searchParams.getAll(selectorFields.resourceId.parameter);
+  const audiences = searchParams.getAll(selectorFields.audience.parameter);
   const grantId = grantIds[0];
   const resourceId = resourceIds[0];
   const audience = audiences[0];
   const hasExactSelector = [grantIds, resourceIds, audiences].some(
     (values) => values.length > 0,
   );
-  const hasUnsupportedAlias = UNSUPPORTED_SELECTOR_ALIASES.some((key) =>
-    searchParams.has(key),
+  const hasUnsupportedAlias = Object.values(selectorFields).some(
+    ({ rejected }) => rejected.some((alias) => searchParams.has(alias)),
   );
 
   if (hasUnsupportedAlias) {

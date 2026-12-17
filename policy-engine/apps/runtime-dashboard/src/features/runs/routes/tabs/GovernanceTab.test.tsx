@@ -136,6 +136,12 @@ describe("GovernanceTab review resource selection", () => {
     ],
     ["empty", "?review_grant_id=&resource_id=urn%3Aone&audience=reviewer"],
     ["wrong grant key", "?grant_id=grant-one"],
+    ...["grant_id", "grantId", "reviewGrantId", "resourceId"].map(
+      (alias): [string, string] => [
+        `mixed canonical and ${alias}`,
+        `?review_grant_id=grant-one&resource_id=urn%3Aone&audience=reviewer&${alias}=grant-two`,
+      ],
+    ),
   ])("disables only collaboration for %s selectors", async (_label, search) => {
     renderGovernanceTab(search);
 

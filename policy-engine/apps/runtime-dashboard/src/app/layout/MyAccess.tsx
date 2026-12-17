@@ -11,6 +11,7 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatDate } from "@/shared/lib/utils";
 import {
   Badge,
+  type BadgeTone,
   Button,
   Popover,
   PopoverContent,
@@ -22,13 +23,6 @@ type OrganizationAuthority = NonNullable<
 >;
 type OrganizationAppointment = OrganizationAuthority["appointments"][number];
 type OrganizationAction = OrganizationAppointment["actions"][number];
-type ActionDisplayState =
-  | "available"
-  | "denied"
-  | "review_required"
-  | "contested"
-  | "revoked"
-  | "not_established";
 
 const REASON_TRANSLATIONS: Readonly<Record<string, string>> = {
   appointment_verified: "verified",
@@ -48,7 +42,7 @@ function actionDisplayState(
   appointment: OrganizationAppointment,
   action: OrganizationAction,
   exactGrant: boolean,
-): ActionDisplayState {
+): OrganizationAction["status"] | null {
   if (appointment.status === "revoked" || action.status === "revoked") {
     return "revoked";
   }
@@ -64,13 +58,16 @@ function actionDisplayState(
   if (action.status === "denied" || action.effect === "deny") {
     return "denied";
   }
-  return exactGrant ? "available" : "not_established";
+  return exactGrant ? action.status : null;
 }
 
 function statusTone(
-  state: ActionDisplayState | OrganizationAppointment["status"],
-): "ok" | "warn" | "fail" | "neutral" {
-  if (state === "available" || state === "verified") {
+  state:
+    | OrganizationAction["status"]
+    | OrganizationAppointment["status"]
+    | null,
+): BadgeTone {
+  if (state === "allowed" || state === "verified") {
     return "ok";
   }
   if (state === "revoked" || state === "denied") {
@@ -348,7 +345,9 @@ export default function MyAccess() {
                                     >
                                       {t(
                                         "shell.header.myAccess.actionStatus." +
-                                          state,
+                                          (state === "allowed"
+                                            ? "available"
+                                            : (state ?? "not_established")),
                                       )}
                                     </Badge>
                                   </div>

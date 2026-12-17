@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { badgeVariants } from "@polisyos/atlas-ui";
 
 const { useMaybeAuthzMock } = vi.hoisted(() => ({
   useMaybeAuthzMock: vi.fn(),
@@ -241,6 +242,29 @@ describe("MyAccess", () => {
       ).not.toBeInTheDocument();
     },
   );
+
+  it("keeps an allowed row neutral without the current permission", () => {
+    const identity = authzFor(
+      "alice",
+      "organization.sources.read",
+      "bob",
+      "organization.documents.publish",
+    );
+    useMaybeAuthzMock.mockReturnValue({
+      ...identity,
+      user: { ...identity.user, permissions: [] },
+    });
+    render(<MyAccess />);
+    const dialog = within(openDisclosure());
+    const badge = dialog.getByTestId("my-access-action-status");
+    expect(badge).toHaveTextContent(
+      "shell.header.myAccess.actionStatus.not_established",
+    );
+    expect(badge).toHaveClass(...badgeVariants({ kind: "neutral" }).split(" "));
+    expect(
+      dialog.queryByText("shell.header.myAccess.actionStatus.available"),
+    ).toBeNull();
+  });
 
   it("removes an available action when its unchanged appointment is revoked", () => {
     useMaybeAuthzMock.mockReturnValue(

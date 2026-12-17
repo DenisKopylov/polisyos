@@ -51,7 +51,10 @@ from polisyos.foundry.methods.base import (
 )
 from polisyos.foundry.methods.catalog.causal.gcm_query import (
     _abduce_noises_unified,
+    _compatible_joint_root_indices,
+    _joint_root_sample_index,
     _mechanism_map,
+    _observed_root_samples,
     _parents_by_node,
     _topological_order,
 )
@@ -872,6 +875,18 @@ def _parallel_worlds(
     mech_map: dict[str, NodeMechanism] = (
         _mechanism_map(ncm.scm_spec) if ncm.scm_spec is not None else {}
     )
+    intervened_in_all_worlds = set(interventions[0])
+    for intervention in interventions[1:]:
+        intervened_in_all_worlds.intersection_update(intervention)
+    all_observed_root_samples = {
+        node: values for node, values in _observed_root_samples(mech_map).items() if node in order
+    }
+    compatible_root_indices = _compatible_joint_root_indices(all_observed_root_samples, evidence)
+    observed_root_samples = {
+        node: values
+        for node, values in all_observed_root_samples.items()
+        if node not in intervened_in_all_worlds
+    }
 
     # Initialise output arrays
     worlds: list[dict[str, list[float]]] = [{} for _ in range(k)]
@@ -880,11 +895,22 @@ def _parallel_worlds(
             w[node] = []
 
     for _ in range(n_samples):
-        # ── Step 1: Sample fresh exogenous noise for all nodes ────────────────
+        # ── Step 1: Sample the shared empirical-root row and node noise ───────
+        root_sample_index = _joint_root_sample_index(
+            observed_root_samples, rng, compatible_indices=compatible_root_indices
+        )
         fresh_noise: dict[str, float] = {}
         for node in order:
+            if node in intervened_in_all_worlds:
+                continue  # Every world replaces this mechanism; its natural law is unused.
             mech = mech_map.get(node)
-            fresh_noise[node] = _sample_node_noise(mech, rng)
+            observed_root_value = None
+            if node in observed_root_samples and root_sample_index is not None:
+                values = observed_root_samples[node]
+                observed_root_value = float(values[root_sample_index % len(values)])
+            fresh_noise[node] = _sample_node_noise(
+                mech, rng, observed_root_value=observed_root_value
+            )
 
         # ── Step 2: If evidence provided, abduct U from it ────────────────────
         if evidence:

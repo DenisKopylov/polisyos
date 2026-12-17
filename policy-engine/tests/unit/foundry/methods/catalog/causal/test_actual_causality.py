@@ -1,6 +1,6 @@
 """Tests for ActualCausalityEngine — PN/PS/PNS probability of causation.
 
-Coverage (15 tests):
+Coverage (18 test groups):
   1.  test_tian_pearl_pn_bounds_formula — analytic formula check
   2.  test_tian_pearl_pn_bounds_zero_p11 — uninformative when p11=0
   3.  test_tian_pearl_ps_bounds_formula — analytic formula check
@@ -16,6 +16,9 @@ Coverage (15 tests):
  13.  test_pns_from_ncm_runs — PNSResult with marginal pn/ps
  14.  test_actual_causality_engine_pure_step — end-to-end dispatch with estimand='all'
  15.  test_actual_causality_engine_registered — in causal method registry
+ 16.  test_parallel_worlds_use_aligned_empirical_root_rows — supported roots and shared noise
+ 17.  test_parallel_worlds_condition_correlated_roots_on_evidence — joint row support
+ 18.  test_parallel_worlds_reject_impossible_joint_root_evidence — empty support fails closed
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 
 from polisyos.foundry.methods.catalog.causal.actual_causality import (
     ActualCausalityEngine,
@@ -35,6 +39,7 @@ from polisyos.foundry.methods.catalog.causal.actual_causality import (
     _tian_pearl_ps_bounds,
     compute_pnps_bounds,
 )
+from polisyos.foundry.methods.catalog.causal.ncm_engine import _parallel_worlds
 from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, GraphType
 from polisyos.ir.analytics.ncm import ExogenousSpec, NCMSpec, StructuralEquation
 from polisyos.ir.analytics.structural_causal_model import (
@@ -211,6 +216,223 @@ class TestMonotonicityTest:
 
 
 # ── NCM-based simulation ───────────────────────────────────────────────────────
+
+
+def test_parallel_worlds_use_aligned_empirical_root_rows_when_treatment_is_replaced() -> None:
+    graph = CausalGraphModel(
+        graph_type=GraphType.DAG,
+        nodes=["T", "W", "Y"],
+        edges=[CausalEdge(src="T", dst="Y"), CausalEdge(src="W", dst="Y")],
+    )
+    scm = StructuralCausalModelSpec(
+        graph=graph,
+        mechanisms=[
+            NodeMechanism(
+                variable="T",
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={"mean": 0.0, "std": 1.0},
+                source=MechanismSource.DEFAULT,
+            ),
+            NodeMechanism(
+                variable="W",
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={
+                    "observed_samples": [0.0, 2.0],
+                    "observed_samples_source": "synthetic actual-causality fixture",
+                    "observed_sample_alignment": "fixture row order",
+                    "joint_sample_group": "actual-causality fixture",
+                    "observed_row_ids": ["fixture:0", "fixture:1"],
+                },
+                source=MechanismSource.DATA_FITTED,
+            ),
+            NodeMechanism(
+                variable="Y",
+                parents=["T", "W"],
+                family=MechanismFamily.LINEAR,
+                family_params={
+                    "intercept": 0.0,
+                    "coefficients": {"T": 1.0, "W": 1.0},
+                    "noise_std": 0.0,
+                },
+                source=MechanismSource.DEFAULT,
+            ),
+        ],
+        fitted=False,
+        fit_method="manual",
+    )
+    ncm = NCMSpec(
+        endogenous_vars=["T", "W", "Y"],
+        exogenous_specs=[
+            ExogenousSpec(variable="U_T", associated_endogenous="T"),
+            ExogenousSpec(variable="U_W", associated_endogenous="W"),
+            ExogenousSpec(variable="U_Y", associated_endogenous="Y"),
+        ],
+        structural_equations=[
+            StructuralEquation(
+                variable="T",
+                parents=[],
+                exogenous="U_T",
+                equation_type="linear",
+                equation_params={"intercept": 0.0, "coefficients": {}},
+            ),
+            StructuralEquation(
+                variable="W",
+                parents=[],
+                exogenous="U_W",
+                equation_type="linear",
+                equation_params={"intercept": 0.0, "coefficients": {}},
+            ),
+            StructuralEquation(
+                variable="Y",
+                parents=["T", "W"],
+                exogenous="U_Y",
+                equation_type="linear",
+                equation_params={"intercept": 0.0, "coefficients": {"T": 1.0, "W": 1.0}},
+            ),
+        ],
+        scm_spec=scm,
+        is_acyclic=True,
+    )
+
+    worlds = _parallel_worlds(
+        ncm,
+        [{"T": 1.0}, {"T": 0.0}],
+        {},
+        "exact",
+        n_samples=64,
+        rng=np.random.default_rng(7),
+        warnings=[],
+    )
+
+    assert set(np.unique(worlds[0]["Y"])).issubset({1.0, 3.0})
+    assert set(np.unique(worlds[1]["Y"])).issubset({0.0, 2.0})
+    assert np.array_equal(worlds[0]["Y"] - worlds[1]["Y"], np.ones(64))
+
+
+def _make_correlated_empirical_root_ncm() -> NCMSpec:
+    graph = CausalGraphModel(
+        graph_type=GraphType.DAG,
+        nodes=["T", "A", "B", "Y"],
+        edges=[
+            CausalEdge(src="T", dst="Y"),
+            CausalEdge(src="A", dst="Y"),
+            CausalEdge(src="B", dst="Y"),
+        ],
+    )
+    row_metadata = {
+        "observed_samples_source": "synthetic correlated-root fixture",
+        "observed_sample_alignment": "fixture row order",
+        "joint_sample_group": "correlated-root pair",
+        "observed_row_ids": ["fixture:0", "fixture:1", "fixture:2"],
+    }
+    scm = StructuralCausalModelSpec(
+        graph=graph,
+        mechanisms=[
+            NodeMechanism(
+                variable="T",
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={"mean": 0.0, "std": 1.0},
+                source=MechanismSource.DEFAULT,
+            ),
+            NodeMechanism(
+                variable="A",
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={**row_metadata, "observed_samples": [0.0, 1.0, 2.0]},
+                source=MechanismSource.DATA_FITTED,
+            ),
+            NodeMechanism(
+                variable="B",
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={**row_metadata, "observed_samples": [10.0, 11.0, 12.0]},
+                source=MechanismSource.DATA_FITTED,
+            ),
+            NodeMechanism(
+                variable="Y",
+                parents=["T", "A", "B"],
+                family=MechanismFamily.LINEAR,
+                family_params={
+                    "intercept": 0.0,
+                    "coefficients": {"T": 1.0, "A": 1.0, "B": 1.0},
+                    "noise_std": 0.0,
+                },
+                source=MechanismSource.DEFAULT,
+            ),
+        ],
+        fitted=False,
+        fit_method="manual",
+    )
+    return NCMSpec(
+        endogenous_vars=["T", "A", "B", "Y"],
+        exogenous_specs=[
+            ExogenousSpec(variable=f"U_{node}", associated_endogenous=node)
+            for node in ("T", "A", "B", "Y")
+        ],
+        structural_equations=[
+            StructuralEquation(
+                variable=node,
+                parents=[],
+                exogenous=f"U_{node}",
+                equation_type="linear",
+                equation_params={"intercept": 0.0, "coefficients": {}},
+            )
+            for node in ("T", "A", "B")
+        ]
+        + [
+            StructuralEquation(
+                variable="Y",
+                parents=["T", "A", "B"],
+                exogenous="U_Y",
+                equation_type="linear",
+                equation_params={
+                    "intercept": 0.0,
+                    "coefficients": {"T": 1.0, "A": 1.0, "B": 1.0},
+                },
+            )
+        ],
+        scm_spec=scm,
+        is_acyclic=True,
+    )
+
+
+def test_parallel_worlds_condition_correlated_roots_on_evidence() -> None:
+    ncm = _make_correlated_empirical_root_ncm()
+    worlds = _parallel_worlds(
+        ncm,
+        [{"T": 1.0}, {"T": 0.0}],
+        {"A": 1.0},
+        "variational",
+        n_samples=64,
+        rng=np.random.default_rng(17),
+        warnings=[],
+    )
+
+    assert np.array_equal(worlds[0]["A"], np.ones(64))
+    assert np.array_equal(worlds[0]["B"], np.full(64, 11.0))
+    assert np.array_equal(worlds[1]["B"], np.full(64, 11.0))
+    assert np.array_equal(worlds[0]["Y"], np.full(64, 13.0))
+    assert np.array_equal(worlds[1]["Y"], np.full(64, 12.0))
+
+
+def test_parallel_worlds_reject_impossible_joint_root_evidence() -> None:
+    ncm = _make_correlated_empirical_root_ncm()
+    with pytest.raises(
+        ValueError,
+        match="factual evidence is incompatible with empirical root support",
+    ):
+        _parallel_worlds(
+            ncm,
+            [{"T": 1.0}, {"T": 0.0}],
+            {"A": 0.0, "B": 12.0},
+            "variational",
+            n_samples=1,
+            rng=np.random.default_rng(19),
+            warnings=[],
+        )
 
 
 class TestPNFromNCM:

@@ -163,6 +163,10 @@ def test_registered_dispatch_injects_one_actual_unit_draw_stream(monkeypatch):
             self.inner = factory(seed)
             self.shapes = []
 
+        @property
+        def bit_generator(self):
+            return self.inner.bit_generator
+
         def choice(self, values, *, size, p):
             self.shapes.append(size)
             return self.inner.choice(values, size=size, p=p)

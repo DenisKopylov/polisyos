@@ -178,6 +178,12 @@ def test_gcm_query_interventional_atomic(fitted_scm: StructuralCausalModelSpec) 
 
 
 def test_gcm_query_counterfactual_with_condition(fitted_scm: StructuralCausalModelSpec) -> None:
+    # Condition on an actual aligned source row so the empirical root value is
+    # in support. Under do(X=0), the synthetic DGP preserves the row's noise.
+    source_rows = _fit_data().data
+    factual = source_rows[int(np.argmin(np.abs(source_rows[:, 0])))]
+    condition = dict(zip(("W", "X", "Y"), map(float, factual[:3]), strict=True))
+    expected_counterfactual = float(factual[2] - 3.0 * factual[1])
     result = _run_query(
         fitted_scm,
         {
@@ -185,12 +191,12 @@ def test_gcm_query_counterfactual_with_condition(fitted_scm: StructuralCausalMod
             "treatment_variable": "X",
             "treatment_value": 0.0,
             "outcome_variable": "Y",
-            "condition": {"W": 0.0, "X": 1.0, "Y": 4.0},
+            "condition": condition,
             "n_samples": 512,
         },
     )
     query_result = CausalQueryResult.model_validate(result["query_result"])
-    assert query_result.result_mean == pytest.approx(1.0, abs=0.2)
+    assert query_result.result_mean == pytest.approx(expected_counterfactual, abs=0.2)
 
 
 def test_gcm_query_shifted_and_truncated_soft_interventions(

@@ -71,6 +71,10 @@ from polisyos.runtime.http.deployment_security import ServicePrincipalGrant
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.services import source_retirement
 from polisyos.runtime.http.services.control_worker import ControlWorker
+from polisyos.runtime.http.services.organization_authority import (
+    OrganizationAuthorityLedger,
+    OrganizationPrincipal,
+)
 from polisyos.runtime.http.services.source_recovery import LocalSourceRecovery
 from polisyos.runtime.http.services.source_retirement import (
     SourceDeliveryRefusedError,
@@ -89,6 +93,10 @@ from tests._helpers.candidate_holdout_resource import (
     SOURCE_QUERY,
     SOURCE_RESPONSE_BYTES,
     observed_annual_change_usd,
+)
+from tests._helpers.organization_source_replay import (
+    SOURCE_REPLAY_SECOND_TENANT_ID,
+    source_replay_directory,
 )
 from tests._helpers.runtime_http import _finalize_fixture_run, iter_framework_routes
 from tests.unit.runtime.http.test_artifact_surface_safety import _authority_payload
@@ -234,6 +242,7 @@ def _runtime(
     provider: SPIFFEIdentityProvider,
     registry: CellRegistry,
     source: PrivateSourceService,
+    directory: OrganizationAuthorityLedger | None,
 ) -> FastAPI:
     return create_runtime_api_app(
         cas_root=store.root,
@@ -241,6 +250,7 @@ def _runtime(
         enable_security_middlewares=True,
         identity_provider=provider,
         cell_registry=registry,
+        organization_authority=directory,
         opa_client=_LocalPolicy(),
         repo_root=_REPO,
         source_retirement=service,
@@ -311,8 +321,13 @@ def _write_egress_profile_before(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("managed", "remove_member"),
+    [(False, False), (True, False), (True, True)],
+    ids=["source-only", "organization", "membership"],
+)
 async def test_revoked_source_stale_dependents_worker_and_restore(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, managed: bool, remove_member: bool
 ) -> None:
     temporary = LocalArtifactGrantStore(tmp_path / "temporary.sqlite")
     temporary.initialize()
@@ -348,27 +363,49 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
     registry.register_tenant(
         TenantSpec(tenant_id=tenant_id, name="source-test", region=cell.region), cell.cell_id
     )
-    user = _local_actor(tenant_id, cell.cell_id, subject="source-reviewer")
+    principal = OrganizationPrincipal(
+        issuer=issuer,
+        audience=audience,
+        subject="source-reviewer",
+        tenant_id=tenant_id,
+        cell_id=cell.cell_id,
+    )
+    other_tenant = SOURCE_REPLAY_SECOND_TENANT_ID
+    if managed:
+        registry.register_tenant(
+            TenantSpec(tenant_id=other_tenant, name="second-office", region=cell.region),
+            cell.cell_id,
+        )
+    user = _local_actor(
+        tenant_id,
+        cell.cell_id,
+        subject=principal.effective_subject if managed else principal.subject,
+    )
+
     original_operator = _local_actor(tenant_id, cell.cell_id, subject="original-retention-owner")
     successor = _local_actor(tenant_id, cell.cell_id, subject="new-retention-owner")
     expires = datetime.now(UTC) + timedelta(hours=1)
-    token = jwt.encode(
-        {
-            "iss": issuer,
-            "aud": audience,
-            "sub": user.user_sub,
-            "tenant_id": user.tenant_id,
-            "cell_id": user.cell_id,
-            "jti": "source-retirement-reader",
-            "iat": datetime.now(UTC) - timedelta(seconds=2),
-            "exp": expires,
-            "realm_access": {"roles": ["polisyos_admin"]},
-            "amr": ["webauthn"],
-        },
-        user_signer,
-        algorithm="EdDSA",
-        headers={"kid": kid},
-    )
+
+    def office_headers(office: str, subject: str = principal.subject) -> dict[str, str]:
+        token = jwt.encode(
+            {
+                "iss": issuer,
+                "aud": audience,
+                "sub": subject,
+                "tenant_id": office,
+                "cell_id": user.cell_id,
+                "jti": f"source-retirement-reader-{office}-{subject}",
+                "iat": datetime.now(UTC) - timedelta(seconds=2),
+                "exp": expires,
+                "realm_access": {"roles": ["polisyos_admin"]},
+                "amr": ["webauthn"],
+            },
+            user_signer,
+            algorithm="EdDSA",
+            headers={"kid": kid},
+        )
+
+        return {"Authorization": f"Bearer {token}"}
 
     holder_scope = SourceHolder(issuer_id="source-holder", tenant_id="holder", cell_id="archive")
     holder = Ed25519PrivateKey.generate()
@@ -560,8 +597,32 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         (*refs.values(), independent, kept, archived_material),
         run_id="R_source_original",
     )
-    before_jobs = _runtime(store, access, provider=provider, registry=registry, source=source)
-    headers = {"Authorization": f"Bearer {token}"}
+    bodies = tuple(
+        json.dumps(
+            {
+                "request": question,
+                "llm_model": "simulated-qwen",
+                "max_iterations": 1,
+                "data_source": {"data_snapshot_ref": snapshot.model_dump(mode="json")},
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        for question, snapshot in (
+            ("Analyze a regional small business liquidity policy.", protected),
+            ("Recalculate a regional liquidity policy with remaining evidence.", second_source),
+            ("Run a fresh policy sensitivity calculation.", second_source),
+        )
+    )
+    directory = change_membership = None
+    if managed:
+        directory, change_membership = source_replay_directory(
+            tmp_path / "directory.sqlite", principal, bodies
+        )
+    before_jobs = _runtime(
+        store, access, provider=provider, registry=registry, directory=directory, source=source
+    )
+    headers = office_headers(tenant_id)
     target_profile = refs["search-index"]
     routes = _write_egress_profile_before(
         tmp_path / "egress-profile-before.json",
@@ -632,15 +693,66 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         expire_during_delivery.clear()
         headers_sent.clear()
 
+        if managed:
+            initial_store = before_jobs.state._control_service._control_store
+
+            def job_counts() -> tuple[int, int, int]:
+                return (
+                    initial_store._fetchone("SELECT count(*) FROM control_jobs", ())[0],
+                    initial_store._fetchone("SELECT count(*) FROM control_job_events", ())[0],
+                    initial_store._fetchone("SELECT count(*) FROM control_outbox_events", ())[0],
+                )
+
+            before_denials = job_counts()
+            assert before_denials == (0, 0, 0)
+            other_headers = office_headers(other_tenant)
+            other_me = client.get("/api/v1/auth/me", headers=other_headers)
+            assert other_me.status_code == 200, other_me.text[:250]
+            assert other_me.json()["tenant_id"] == other_tenant
+            denied_launch = client.post(
+                "/api/v1/control/runs/nl",
+                content=bodies[0],
+                headers={
+                    **other_headers,
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": "unassigned-organization",
+                },
+            )
+            assert denied_launch.status_code == 403, denied_launch.text[:250]
+            assert "job_id" not in denied_launch.json()
+            assert job_counts() == before_denials
+            # Keep the signed source, author and permissions. Only change one byte
+            # of the question while using the original operation key.
+            unassigned = bodies[0].replace(b"Analyze ", b"analyze ", 1)
+            assert len(unassigned) == len(bodies[0]) and unassigned != bodies[0]
+            outside_order = client.post(
+                "/api/v1/control/runs/nl",
+                content=unassigned,
+                headers={
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": "revoked-before-dispatch",
+                    "X-Request-ID": "outside-launch-order",
+                },
+            )
+            assert outside_order.status_code == 403, outside_order.text[:240]
+            (declined_event,) = [
+                e
+                for e in before_jobs.state.runtime_container.runtime_access_audit.scan_read_only().authorization_decisions
+                if e.request_id == "outside-launch-order"
+            ]
+            assert (
+                declined_event.outcome.value == "deny" and declined_event.organization is not None
+            )
+            assert declined_event.organization.reason == "organization_appointment_not_current"
+            after_denials = job_counts()
+            assert after_denials == before_denials
         queued = client.post(
             "/api/v1/control/runs/nl",
-            json={
-                "request": "Analyze a regional small business liquidity policy.",
-                "llm_model": "simulated-qwen",
-                "max_iterations": 1,
-                "data_source": {"data_snapshot_ref": protected.model_dump(mode="json")},
+            content=bodies[0],
+            headers={
+                "Content-Type": "application/json",
+                "Idempotency-Key": "revoked-before-dispatch",
             },
-            headers={"Idempotency-Key": "revoked-before-dispatch"},
         )
         assert queued.status_code == 200, queued.text
         job_id = queued.json()["job_id"]
@@ -650,6 +762,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         missing,
         provider=provider,
         registry=registry,
+        directory=directory,
         source=PrivateSourceService(damaged, locations),
     )
     with TestClient(damaged_app, headers=headers) as damaged_reader:
@@ -754,6 +867,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         replace(access, rights=reopened_journal),
         provider=provider,
         registry=registry,
+        directory=directory,
         source=reopened_source,
     )
     fresh.state.runtime_container.runtime_api_context.run_index.refresh(force=True)
@@ -762,6 +876,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         replace(access, rights=reopened_journal),
         provider=provider,
         registry=registry,
+        directory=directory,
         source=reopened_source,
     )
     limited_reader = ServicePrincipalGrant(
@@ -790,19 +905,38 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
             assert worker.dispatch_once()
             continued = reader.post(
                 "/api/v1/control/runs/nl",
-                json={
-                    "request": "Recalculate a regional liquidity policy with remaining evidence.",
-                    "llm_model": "simulated-qwen",
-                    "max_iterations": 1,
-                    "data_source": {"data_snapshot_ref": second_source.model_dump(mode="json")},
+                content=bodies[1],
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Request-ID": "assigned-second-source",
+                    "Idempotency-Key": "continue-with-second-source",
                 },
-                headers={"Idempotency-Key": "continue-with-second-source"},
             )
             assert continued.status_code == 200, continued.text
             assert worker.dispatch_once()
             second_job_id = continued.json()["job_id"]
+            if managed:
+                audit = fresh.state.runtime_container.runtime_access_audit.scan_read_only()
+                (launch_event,) = [
+                    event
+                    for event in audit.authorization_decisions
+                    if event.request_id == "assigned-second-source"
+                ]
+                assert launch_event.outcome.value == "allow"
+                decision = launch_event.organization
+                assert decision is not None
+                assert decision.subject == user.user_sub
+                assert decision.tenant_id == user.tenant_id
+                assert decision.membership_revision == 1
+                assert decision.status == "allowed"
+                assert decision.records and all(r.exact_resource for r in decision.records)
             queue = control._control_store
             source_event = queue.get_job_created_event_payload(second_job_id)
+            assert source_event["submitted_by"] == user.user_sub
+            assert source_event["execution_scope"]["tenant_id"] == tenant_id
+            assert source_event["execution_scope"]["actor_subject"] == user.user_sub
+            if managed:
+                assert source_event["creator_evidence"]["membership_revision"] == 1
             source_receipt = source_event["source_use_binding"]
             assert source_receipt["selected_ref"] == second_source.model_dump(mode="json")
             assert source_receipt["grants"] == [
@@ -817,6 +951,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                 replace(access, rights=reopened_journal),
                 provider=provider,
                 registry=registry,
+                directory=directory,
                 source=reopened_source,
             )
             with TestClient(resumed, headers=headers) as reopened_reader:
@@ -857,7 +992,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                     recipient=ArtifactGrantRecipient(
                         issuer=issuer,
                         audience=audience,
-                        subject=user.user_sub,
+                        subject=principal.subject,
                         tenant_id=tenant_id,
                         cell_id=cell.cell_id,
                     ),
@@ -1008,15 +1143,70 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                     replace_both(source_receipt)
                 recovered = result_download()
                 assert recovered.status_code == 200 and recovered.content == delivered.content
+                if managed:
+                    assert change_membership is not None
+                    other_job = reopened_reader.get(job_url, headers=other_headers)
+                    assert other_job.status_code in (403, 404)
+                    assert active_job["run_id"] not in other_job.text
+                    peer_job = reopened_reader.get(
+                        job_url, headers=office_headers(tenant_id, other_reader.user_sub)
+                    )
+                    assert peer_job.status_code == 200, peer_job.text[:240]
+                    peer_reason = peer_job.json()["error_message"]
+                    assert peer_reason == "source_grant_recipient_mismatch"
+                    assert not peer_job.json().get("run_id") and not peer_job.json().get("progress")
+                    assert active_job["run_id"] not in peer_job.text
+                    resumed.state.runtime_container.runtime_api_context.run_index.refresh(
+                        force=True
+                    )
+                    granted_cas = _read(reopened_reader, output, raw=True)
+                    assert granted_cas.status_code == 200, granted_cas.text[:240]
+                    assert granted_cas.content == delivered.content
+                if remove_member:
+                    # Change one source of authority at a time. The other case keeps
+                    # the original creator revision through the source withdrawal.
+                    assert change_membership is not None
+                    change_membership(2, False)
+                    suspended_job = reopened_reader.get(job_url)
+                    suspended_cas = _read(reopened_reader, output, raw=True)
+                    suspended_delivery = result_download()
+                    for refused in (suspended_job, suspended_cas, suspended_delivery):
+                        assert refused.status_code == 403, refused.text[:240]
+                        assert active_job["run_id"] not in refused.text
+                        assert "X-PolicyOS-Delivery-Id" not in refused.headers
+                        assert delivered.content not in refused.content
+                    assert temporary.read_delivery_history(projection_delivery_id) == (
+                        projection_delivery_binding,
+                        projection_delivery_events,
+                    )
+                    change_membership(3, True)
+                    renewed_member = reopened_reader.get("/api/v1/auth/me")
+                    assert renewed_member.status_code == 200
+                    assert (
+                        renewed_member.json()["organization_authority"]["membership_revision"] == 3
+                    )
+                    # A fresh membership cannot ratify the creator receipt of an older job.
+                    reinstated = reopened_reader.get(job_url)
+                    assert reinstated.status_code == 200
+                    withheld_reason = reinstated.json()["error_message"]
+                    assert withheld_reason == "organization_job_creator_changed", reinstated.text[
+                        :360
+                    ]
+                    assert not reinstated.json().get("run_id") and not reinstated.json().get(
+                        "progress"
+                    )
+                    reissued = result_download()
+                    assert reissued.status_code == 403, reissued.text[:240]
+                    assert "X-PolicyOS-Delivery-Id" not in reissued.headers
+                    assert delivered.content not in reissued.content
+                    return
             waiting = reader.post(
                 "/api/v1/control/runs/nl",
-                json={
-                    "request": "Run a fresh policy sensitivity calculation.",
-                    "llm_model": "simulated-qwen",
-                    "max_iterations": 1,
-                    "data_source": {"data_snapshot_ref": second_source.model_dump(mode="json")},
+                content=bodies[2],
+                headers={
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": "revoke-at-native-job-publication",
                 },
-                headers={"Idempotency-Key": "revoke-at-native-job-publication"},
             )
             assert waiting.status_code == 200, waiting.text
             late_job_id = waiting.json()["job_id"]
@@ -1186,6 +1376,11 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         withheld_output = result_download()
         assert withheld_output.status_code == 403, withheld_output.text[:240]
         assert delivered.content != withheld_output.content
+        if managed:
+            fresh.state.runtime_container.runtime_api_context.run_index.refresh(force=True)
+            revoked_cas = _read(reader, output, raw=True)
+            assert revoked_cas.status_code == 403, revoked_cas.text[:240]
+            assert delivered.content not in revoked_cas.content
         assert "X-PolicyOS-Delivery-Id" not in withheld_output.headers
         (
             delivery_binding_after_revocation,
@@ -1250,6 +1445,7 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         restored_service,
         provider=provider,
         registry=registry,
+        directory=directory,
         source=source,
     )
     with TestClient(restored_app, headers=headers) as restored_reader:

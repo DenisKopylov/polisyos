@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -19,6 +19,7 @@ from polisyos.core.artifacts import (
     FileSystemCAS,
     artifact_manifest_profile_sha256,
 )
+from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 
 from .source_retirement import SourceDeliveryRefusedError, SourceRetirementService
 
@@ -283,11 +284,13 @@ class LocalSourceRecovery:
             raise ValueError("source_restore_target_not_admitted")
 
         def scoped(root: Path) -> FileSystemCAS:
-            return FileSystemCAS(
-                root,
-                tenant_id=reader.tenant_id,
-                cell_id=reader.cell_id,
-                ownership_enforced=True,
+            return cast(
+                "FileSystemCAS",
+                build_artifact_store(
+                    ArtifactStoreConfig(backend="filesystem", root=str(root)),
+                    tenant_id=reader.tenant_id,
+                    cell_id=reader.cell_id,
+                ),
             )
 
         allowed: list[ArtifactRef] = []

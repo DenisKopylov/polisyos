@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.core.artifacts import FileSystemCAS, validate_core_model_json_artifact
+from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.core.contracts import DataSnapshot, SelectedArtifactRef
 from polisyos.core.security import PolicyOSRole, UserIdentityClaims
 from polisyos.fabric import SourceUseRequest
@@ -285,11 +286,15 @@ def _fence_owner_delivery(
 
 
 def _scoped_store(request: Request, actor: OrganizationPrincipal) -> FileSystemCAS:
-    return FileSystemCAS(
-        get_runtime_api_context(request).cas_root,
-        tenant_id=actor.tenant_id,
-        cell_id=actor.cell_id,
-        ownership_enforced=True,
+    return cast(
+        "FileSystemCAS",
+        build_artifact_store(
+            ArtifactStoreConfig(
+                backend="filesystem", root=str(get_runtime_api_context(request).cas_root)
+            ),
+            tenant_id=actor.tenant_id,
+            cell_id=actor.cell_id,
+        ),
     )
 
 

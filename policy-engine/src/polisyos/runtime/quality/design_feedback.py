@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -881,14 +881,22 @@ def main(argv: list[str] | None = None) -> int:
     import sys
     from pathlib import Path
 
-    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--cas-root", type=Path, required=True)
     parser.add_argument("--objection", type=Path, required=True, help="DesignObjection JSON")
     args = parser.parse_args(argv)
     objection = DesignObjection.model_validate_json(args.objection.read_bytes())
-    selected = persist_design_objection(FileSystemCAS(args.cas_root), objection)
+    selected = persist_design_objection(
+        cast(
+            "FileSystemCAS",
+            build_artifact_store(
+                ArtifactStoreConfig(backend="filesystem", root=str(args.cas_root))
+            ),
+        ),
+        objection,
+    )
     sys.stdout.write(selected.model_dump_json(indent=2) + "\n")
     return 0
 

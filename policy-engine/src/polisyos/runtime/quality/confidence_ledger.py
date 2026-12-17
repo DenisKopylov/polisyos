@@ -1738,7 +1738,9 @@ class ConfidenceLedgerSession:
             registry=registry,
             risk_scope=risk_scope,
             schedule_profile_id=None,
-            artifact_store=artifacts.FileSystemCAS(cas_home),
+            artifact_store=build_artifact_store(
+                ArtifactStoreConfig(backend="filesystem", root=str(cas_home))
+            ),
             state_root=ledger_home,
             certificate_resolver=None,
             certificate_verifier=None,

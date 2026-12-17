@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -12,6 +12,7 @@ from polisyos.core.artifacts import (
     read_core_json_artifact,
     validate_core_model_json_artifact,
 )
+from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.scientist import (
@@ -95,8 +96,13 @@ class LocalPaidMethodJobProfile:
             return None
 
         def scoped_store(root: Path) -> FileSystemCAS:
-            return FileSystemCAS(
-                root, tenant_id=self.tenant_id, cell_id=self.cell_id, ownership_enforced=True
+            return cast(
+                "FileSystemCAS",
+                build_artifact_store(
+                    ArtifactStoreConfig(backend="filesystem", root=str(root)),
+                    tenant_id=self.tenant_id,
+                    cell_id=self.cell_id,
+                ),
             )
 
         verify_admission()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -19,6 +19,7 @@ from polisyos.core.artifacts import (
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
+from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.core.security import tenant_scope
 from polisyos.scientist import DecisionValidityService
 from polisyos.scientist.evidence.claims import AppendOnlyClaimLedger
@@ -286,7 +287,14 @@ def _scoped_store(store: FileSystemCAS, scope: InstitutionalEventScope) -> FileS
         return store
     if owner and owner != expected:
         raise ValueError("decision_basis_cas_owner_scope_mismatch")
-    return FileSystemCAS(store.root, tenant_id=scope.tenant_id, cell_id=scope.cell_id)
+    return cast(
+        "FileSystemCAS",
+        build_artifact_store(
+            ArtifactStoreConfig(backend="filesystem", root=str(store.root)),
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+        ),
+    )
 
 
 def _registration_edges(registration: DecisionBasisRegistration) -> list[tuple[str, ArtifactRef]]:

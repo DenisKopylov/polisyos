@@ -5,17 +5,29 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import ExitStack
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Self
+from typing import TYPE_CHECKING, Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from polisyos.core.security import (
     CellRegistry,
     PolicyOSRole,
     SPIFFEIdentityProvider,
     TenantNotFoundError,
+    TokenValidationError,
+    UserIdentityClaims,
 )
 from polisyos.fabric.ingestion import SourceRightsJournal
 from polisyos.runtime.http.permissions import RuntimePermission
@@ -36,6 +48,11 @@ from polisyos.runtime.http.services.organization_document_review import (
     propose_organization_document_roles,
 )
 from polisyos.runtime.http.services.organization_onboarding import OrganizationOnboardingProfile
+
+if TYPE_CHECKING:
+    from types import ModuleType
+
+    from cryptography.hazmat.primitives.asymmetric.types import PublicKeyTypes
 
 _Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 _Source = Annotated[str, StringConstraints(pattern=r"^\S+$", max_length=512)]
@@ -154,11 +171,208 @@ class OrganizationProfilePackage(_Strict):
         ledger.create_organization(owner, successor=standby)
 
 
+class OrganizationLocalIdentityKey(_Strict):
+    """Pin one issuer-scoped local login key to an exact installed package."""
+
+    approved_package_sha256: _Digest
+    tenant_id: _Source
+    cell_id: _Source
+    issuer: _Source
+    audience: _Source
+    key_id: _Source
+    public_key_pem: str = Field(min_length=1, max_length=32768)
+
+    @field_validator("public_key_pem")
+    @classmethod
+    def _canonical_public_key_pem(cls, value: str) -> str:
+        try:
+            key = serialization.load_pem_public_key(value.encode("ascii"))
+            canonical = key.public_bytes(
+                serialization.Encoding.PEM,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+        except (TypeError, UnicodeEncodeError, UnsupportedAlgorithm, ValueError) as exc:
+            raise ValueError("organization_local_identity_public_key_invalid") from exc
+        return canonical.decode("ascii")
+
+
+def _load_local_public_key(profile: OrganizationLocalIdentityKey) -> PublicKeyTypes:
+    """Load the canonical public key pinned by a local profile."""
+    return serialization.load_pem_public_key(profile.public_key_pem.encode("ascii"))
+
+
+def _local_public_key_sha256(profile: OrganizationLocalIdentityKey) -> str:
+    """Fingerprint the DER SubjectPublicKeyInfo used by the local verifier."""
+    public_key = _load_local_public_key(profile)
+    encoded = public_key.public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _local_identity_binding(
+    approved: ApprovedOrganizationPackage,
+    package: OrganizationProfilePackage,
+    identity_key: OrganizationLocalIdentityKey,
+) -> tuple[str, ...]:
+    """Bind one local key to the exact approved package identity and scope."""
+    source = package.membership_source
+    if identity_key.approved_package_sha256 != approved.sha256 or (
+        identity_key.tenant_id,
+        identity_key.cell_id,
+        identity_key.issuer,
+        identity_key.audience,
+    ) != (source.tenant_id, source.cell_id, source.issuer, source.audience):
+        raise OrganizationAuthorityDenied("organization_offline_identity_profile_conflict")
+    return (
+        approved.sha256,
+        source.tenant_id,
+        source.cell_id,
+        source.issuer,
+        source.audience,
+        identity_key.key_id,
+        _local_public_key_sha256(identity_key),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _LocalSigningKey:
+    key: PublicKeyTypes
+
+
+class _OfflineOrganizationJWKSClient:
+    """Resolve only the operator-pinned public key and never contact the JWKS URI."""
+
+    def __init__(self, key_id: str, public_key: PublicKeyTypes, pyjwt_module: ModuleType) -> None:
+        self._key_id = key_id
+        self._public_key = public_key
+        self._pyjwt = pyjwt_module
+
+    def get_signing_key_from_jwt(self, token: str) -> _LocalSigningKey:
+        header = self._pyjwt.get_unverified_header(token)
+        if header.get("kid") != self._key_id:
+            raise self._pyjwt.InvalidTokenError("JWT key is outside the local profile")
+        return _LocalSigningKey(key=self._public_key)
+
+
+class _OfflineOrganizationIdentityProvider(SPIFFEIdentityProvider):
+    """Apply SPIFFE identity behavior with one profile-bound local JWT key."""
+
+    def __init__(
+        self,
+        provider: SPIFFEIdentityProvider,
+        identity_key: OrganizationLocalIdentityKey,
+        profile_binding: tuple[str, ...],
+    ) -> None:
+        super().__init__(
+            keycloak_issuer_url=provider._issuer,
+            keycloak_jwks_uri=provider._jwks_uri,
+            expected_audience=provider._audience,
+            keycloak_client_id=provider._client_id,
+            spiffe_endpoint_socket=provider._spiffe_socket,
+            trust_domain=provider._trust_domain,
+            allowed_cell_ids=provider._allowed_cells,
+            trusted_peer_certificates=provider._trusted_peer_certificates,
+            required_mfa_roles=provider._required_mfa_roles,
+            allowed_jwt_kids=provider._allowed_jwt_kids,
+            revoked_jwt_kids=provider._revoked_jwt_kids,
+            jwks_cache_ttl_seconds=provider._jwks_cache_ttl_seconds,
+            metrics=provider._metrics,
+        )
+        self._workload_client = provider._workload_client
+        self._organization_profile_binding = profile_binding
+        self._local_key_id = identity_key.key_id
+        self._local_tenant_id = identity_key.tenant_id
+        self._local_cell_id = identity_key.cell_id
+        self._local_public_key = _load_local_public_key(identity_key)
+
+    def _get_jwks_client(self, pyjwt_module: ModuleType) -> _OfflineOrganizationJWKSClient:
+        return _OfflineOrganizationJWKSClient(
+            self._local_key_id,
+            self._local_public_key,
+            pyjwt_module,
+        )
+
+    def extract_user_claims(
+        self,
+        jwt_token: str,
+        *,
+        expected_cell_id: str | None = None,
+    ) -> UserIdentityClaims:
+        """Verify a token and enforce the exact tenant and cell in the local profile.
+
+        Args:
+            jwt_token: Encoded OIDC access token presented by an HTTP client.
+            expected_cell_id: Optional route cell used by the base identity verifier.
+
+        Returns:
+            Verified claims normalized to the one installed organization scope.
+
+        Raises:
+            TokenValidationError: If the token is invalid or its scope differs from
+                the local package tenant and cell.
+        """
+        claims = super().extract_user_claims(
+            jwt_token,
+            expected_cell_id=expected_cell_id,
+        )
+        tenant_id = claims.tenant_id.strip()
+        cell_id = (claims.cell_id or "").strip()
+        if (tenant_id, cell_id) != (self._local_tenant_id, self._local_cell_id):
+            self._record_identity_failure(
+                reason="jwt_local_organization_scope_mismatch",
+                provider="keycloak",
+            )
+            raise TokenValidationError("Token scope is outside the local organization profile")
+        if tenant_id != claims.tenant_id or cell_id != claims.cell_id:
+            claims = claims.model_copy(update={"tenant_id": tenant_id, "cell_id": cell_id})
+        return claims
+
+
 class OrganizationInstallation(_Strict):
     """Local startup input, kept separate from every HTTP request."""
 
     ledger_path: Path
     packages: tuple[ApprovedOrganizationPackage, ...] = Field(min_length=1)
+    local_identity_key: OrganizationLocalIdentityKey | None = None
+
+    def bind_identity_provider(
+        self, identity_provider: SPIFFEIdentityProvider
+    ) -> SPIFFEIdentityProvider:
+        """Bind one installed profile to its operator supplied local JWT key.
+
+        Args:
+            identity_provider: A fresh provider configured for the profile issuer,
+                audience, and sole allowed JWT key ID.
+
+        Returns:
+            A provider that verifies user tokens with only the pinned local key.
+
+        Raises:
+            OrganizationAuthorityDenied: If package, scope, issuer, audience, or
+                key-rotation configuration does not match the local pin.
+        """
+        identity_key = self.local_identity_key
+        if (
+            identity_key is None
+            or len(self.packages) != 1
+            or type(identity_provider) is not SPIFFEIdentityProvider
+        ):
+            raise OrganizationAuthorityDenied("organization_offline_identity_profile_required")
+        approved = self.packages[0]
+        package = approved.read()
+        source = package.membership_source
+        binding = _local_identity_binding(approved, package, identity_key)
+        if (
+            (identity_provider._issuer, identity_provider._audience)
+            != (source.issuer, source.audience)
+            or identity_provider._allowed_jwt_kids != frozenset({identity_key.key_id})
+            or identity_key.key_id in identity_provider._revoked_jwt_kids
+            or identity_provider._jwks_cache
+        ):
+            raise OrganizationAuthorityDenied("organization_offline_identity_provider_conflict")
+        return _OfflineOrganizationIdentityProvider(identity_provider, identity_key, binding)
 
     def install(
         self,
@@ -170,12 +384,35 @@ class OrganizationInstallation(_Strict):
         """Enroll all scopes atomically, or reopen the same installed revisions unchanged."""
         if not isinstance(registry, CellRegistry):
             raise OrganizationAuthorityDenied("organization_registry_required")
+        offline_identity = (
+            identity if type(identity) is _OfflineOrganizationIdentityProvider else None
+        )
+        if (
+            self.local_identity_key is not None
+            and (len(self.packages) != 1 or offline_identity is None)
+        ) or (self.local_identity_key is None and offline_identity is not None):
+            raise OrganizationAuthorityDenied("organization_offline_identity_profile_conflict")
         profiles: dict[tuple[str, str], OrganizationProfilePackage] = {}
         pins: dict[tuple[str, str], str] = {}
         for approved in self.packages:
             package = approved.read()
             source = package.membership_source
             key = source.tenant_id, source.cell_id
+            if self.local_identity_key is not None:
+                if offline_identity is None:
+                    raise OrganizationAuthorityDenied(
+                        "organization_offline_identity_profile_conflict"
+                    )
+                binding = _local_identity_binding(approved, package, self.local_identity_key)
+                if (
+                    offline_identity._organization_profile_binding != binding
+                    or (identity._issuer, identity._audience) != (source.issuer, source.audience)
+                    or identity._allowed_jwt_kids != frozenset({self.local_identity_key.key_id})
+                    or self.local_identity_key.key_id in identity._revoked_jwt_kids
+                ):
+                    raise OrganizationAuthorityDenied(
+                        "organization_offline_identity_profile_conflict"
+                    )
             try:
                 placement = registry.resolve(source.tenant_id)
             except TenantNotFoundError as exc:
@@ -212,6 +449,17 @@ class OrganizationInstallation(_Strict):
                         "source_document_sha256": order.source_document_sha256,
                         "members": len(package.members),
                     }
+                    if self.local_identity_key is not None:
+                        local_key = self.local_identity_key
+                        receipt["local_identity"] = {
+                            "approved_package_sha256": local_key.approved_package_sha256,
+                            "tenant_id": local_key.tenant_id,
+                            "cell_id": local_key.cell_id,
+                            "issuer": local_key.issuer,
+                            "audience": local_key.audience,
+                            "key_id": local_key.key_id,
+                            "public_key_sha256": _local_public_key_sha256(local_key),
+                        }
                     existing = db.execute(
                         "SELECT record_json FROM organization_operator_events "
                         "WHERE tenant=? AND cell=? AND kind='profile_installed'",

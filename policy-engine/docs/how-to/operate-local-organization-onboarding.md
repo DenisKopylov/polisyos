@@ -55,6 +55,75 @@ fingerprint. A conflicting revision stops installation. Exact replay preserves
 later membership changes, revocations and ownership transfers. Use the current
 directory feed and handoff procedures for changes after enrollment.
 
+## Pin an offline login key
+
+For an isolated offline installation, bind one approved package to one public login key.
+The operator-provided key profile repeats the package pin, tenant, cell, issuer, audience,
+and JWT key ID. The configured provider must have exactly that issuer and audience, allow
+only that key ID, and have no prior JWKS lookup. Bind the provider before passing it to the
+runtime.
+
+    from polisyos.core.security import SPIFFEIdentityProvider
+    from polisyos.runtime.http.services.organization_installation import (
+        OrganizationLocalIdentityKey,
+    )
+
+    profile = approved.read()
+    source = profile.membership_source
+    login_key_id = "organization-login-2026-12"
+    local_identity_key = OrganizationLocalIdentityKey(
+        approved_package_sha256=approved.sha256,
+        tenant_id=source.tenant_id,
+        cell_id=source.cell_id,
+        issuer=source.issuer,
+        audience=source.audience,
+        key_id=login_key_id,
+        public_key_pem=operator_verified_public_key_pem,
+    )
+    installation = OrganizationInstallation(
+        ledger_path=directory_path,
+        packages=(approved,),
+        local_identity_key=local_identity_key,
+    )
+    configured_identity = SPIFFEIdentityProvider(
+        keycloak_issuer_url=source.issuer,
+        keycloak_jwks_uri=f"{source.issuer}/jwks",
+        expected_audience=source.audience,
+        allowed_jwt_kids=frozenset({login_key_id}),
+    )
+    offline_identity = installation.bind_identity_provider(configured_identity)
+    app = create_runtime_api_app(
+        organization_installation=installation,
+        identity_provider=offline_identity,
+        **local_runtime,
+    )
+
+The bound provider verifies bearer tokens with the supplied public key and does not fetch or
+fall back to the JWKS URI. It checks the normalized tenant and cell claims against this profile
+before returning claims to authorization. A second tenant in the same registry stays outside this
+profile. The profile installation receipt stores the public-key fingerprint.
+Changing only the key while reusing the package pin is refused on ledger reopen. Keep the
+private signing key with the issuer. This local-key mode accepts one organization package.
+Ordinary installations without a local-key profile continue using their configured provider.
+
+## Offline freshness and synchronization
+
+Set `membership_source.max_event_age_seconds` to the approved offline interval for the local
+organization. Each signed membership snapshot is checked from its own `event_at`. The latest
+snapshot must remain within that interval for authenticated operations to continue. The first
+stale read records that exact expired revision in the local ledger and refuses access with
+`organization_membership_snapshot_stale`.
+
+The workspace and its ownership record remain in the ledger after expiry. Reopening the app with
+the original installation package verifies the same package pin and preserves later synchronized
+membership revisions and local work.
+A clock correction cannot reactivate a revision already recorded as stale. After synchronization,
+a newer valid signed membership event can resume access if its tenant, cell, issuer, audience,
+signature and freshness checks all pass. The bootstrap package is not a membership feed.
+Profile installation and freshness checks use local package bytes and the ledger. During a full
+outage, bearer authentication still requires the configured identity provider to have the issuer's
+verified public keys locally available.
+
 ## Activate and verify
 
 1. Sign in through the configured issuer. Send the bearer token and `X-Tenant-ID`

@@ -624,6 +624,25 @@ S12_MAY_NOT_USE_FOR: tuple[str, ...] = (
 class W12DCaseRunError(ValueError):
     """Raised when a corpus case cannot produce W12.D runtime evidence."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        stage: str | None = None,
+        failure_kind: str = "execution_error",
+        failure_code: str | None = None,
+        blocker_codes: Sequence[str] = (),
+        blocker_records: Sequence[Mapping[str, Any]] = (),
+    ) -> None:
+        """Retain the stage and typed failure details for the W12.D report."""
+
+        super().__init__(message)
+        self.stage = stage
+        self.failure_kind = failure_kind
+        self.failure_code = failure_code
+        self.blocker_codes = tuple(blocker_codes)
+        self.blocker_records = tuple(dict(record) for record in blocker_records)
+
 
 def build_w12d_universal_outcome_corpus_report(
     *,
@@ -1039,9 +1058,32 @@ def _run_case(
     source_path = str(case.get("_source_path") or "")
     issues: list[dict[str, Any]] = []
     typed_blockers: list[dict[str, Any]] = []
-    universal_compilation: dict[str, Any] = {"status": "blocked"}
-    producer_pipeline: dict[str, Any] = {"status": "blocked", "producer_pipeline_ref": None}
-    runtime_pdc_graph: dict[str, Any] = {"status": "blocked", "graph_ref": None}
+    universal_compilation: dict[str, Any] = {"status": "blocked", "attempted": False}
+    producer_pipeline: dict[str, Any] = {
+        "status": "blocked",
+        "producer_pipeline_ref": None,
+        "attempted": False,
+    }
+    runtime_pdc_graph: dict[str, Any] = {
+        "status": "blocked",
+        "graph_ref": None,
+        "attempted": False,
+    }
+    stage_status = {
+        "W6.A": "not_run",
+        "W6.C": "not_run",
+        "W6.F": "not_run",
+        "W7": "not_run",
+        "W8.A": "not_run",
+    }
+    execution_status: dict[str, Any] = {
+        "status": "running",
+        "kind": None,
+        "stage": None,
+        "failure_code": None,
+        "blocker_codes": [],
+    }
+    current_stage = "W6.A"
     evidence_bound_pdc_graph: dict[str, Any] = {
         "artifact_ref": None,
         "authority_boundary": _graph_authority_boundary(),
@@ -1066,12 +1108,19 @@ def _run_case(
         repo_root=repo_root,
     )
     try:
+        stage_status["W6.A"] = "running"
+        universal_compilation["attempted"] = True
         compiled = _compile_case_artifacts(
             case,
             case_id=case_id,
             capability_index_path=capability_index_path,
         )
         universal_compilation = compiled["universal_compilation"]
+        universal_compilation["attempted"] = True
+        stage_status["W6.A"] = "pass"
+        stage_status["W6.C"] = "pass"
+        current_stage = "W6.F"
+        stage_status["W6.F"] = "running"
         capability_graph_trace = _capability_graph_context(
             case=case,
             compiled=compiled,
@@ -1143,6 +1192,10 @@ def _run_case(
                         ),
                     )
                 )
+        stage_status["W6.F"] = "pass"
+        current_stage = "W7"
+        stage_status["W7"] = "running"
+        producer_pipeline["attempted"] = True
         pipeline = _run_case_pipeline(
             case,
             compiled=compiled,
@@ -1161,6 +1214,7 @@ def _run_case(
         )
         producer_pipeline = {
             "status": str(pipeline.get("status") or "blocked"),
+            "attempted": True,
             "producer_pipeline_ref": pipeline.get("producer_pipeline_ref"),
             "compiled_requirement_exit_gate": dict(
                 _mapping(pipeline.get("compiled_requirement_exit_gate"))
@@ -1199,6 +1253,7 @@ def _run_case(
                 }
             ),
         }
+        stage_status["W7"] = producer_pipeline["status"]
         if isinstance(pipeline.get("corpus_stub"), Mapping):
             corpus_stub_summary = dict(pipeline["corpus_stub"])
         if producer_pipeline["status"] != "pass":
@@ -1224,7 +1279,12 @@ def _run_case(
                         ),
                     )
                 )
+        current_stage = "W8.A"
+        stage_status["W8.A"] = "running"
+        runtime_pdc_graph["attempted"] = True
         runtime_pdc_graph = _runtime_pdc_graph_summary(pipeline)
+        runtime_pdc_graph["attempted"] = True
+        stage_status["W8.A"] = str(runtime_pdc_graph.get("status") or "blocked")
         if runtime_pdc_graph["status"] == "pass" and isinstance(
             pipeline.get("runtime_pdc_graph"),
             Mapping,
@@ -1249,17 +1309,56 @@ def _run_case(
                 )
             )
     except Exception as exc:
-        code = getattr(exc, "code", "w12d_universal_outcome_case_run_failed")
-        issue = _issue(str(code), str(exc), severity="fail", case_id=case_id)
+        failure_kind = str(getattr(exc, "failure_kind", "execution_error"))
+        failure_stage = str(getattr(exc, "stage", None) or current_stage)
+        failure_code = str(
+            getattr(exc, "failure_code", None) or "w12d_universal_outcome_case_run_failed"
+        )
+        blocker_codes = list(getattr(exc, "blocker_codes", ()))
+        policy_blocker = failure_kind == "policy_blocker" and bool(blocker_codes)
+        if failure_stage in stage_status:
+            stage_status[failure_stage] = "blocked" if policy_blocker else "error"
+        if policy_blocker and failure_stage == "W6.C":
+            stage_status["W6.A"] = "pass"
+        if policy_blocker and failure_stage.startswith("W6."):
+            stage_status["W6.F"] = "not_run"
+        if policy_blocker:
+            failure_code = blocker_codes[0]
+            universal_compilation = {
+                "status": "blocked",
+                "attempted": True,
+                "blocker_codes": blocker_codes,
+                "blockers": [dict(row) for row in getattr(exc, "blocker_records", ())],
+            }
+        execution_status = {
+            "status": "blocked" if policy_blocker else "error",
+            "kind": failure_kind,
+            "stage": failure_stage,
+            "failure_code": failure_code,
+            "blocker_codes": blocker_codes,
+        }
+        issue = _issue(
+            failure_code,
+            str(exc),
+            severity="fail",
+            case_id=case_id,
+            stage=failure_stage,
+            failure_kind=failure_kind,
+            blocker_codes=blocker_codes,
+        )
         issues.append(issue)
         typed_blockers.append(
             _case_blocker(
-                code=str(code),
+                code=failure_code,
                 case_id=case_id,
                 domain=domain,
                 authority_level=authority_level,
                 message=str(exc),
-                next_action="Repair the W6/W7/W8 corpus-run input and rerun W12.D.",
+                next_action=(
+                    "Carry the W6.A typed blocker forward without advancing W7 or W8."
+                    if policy_blocker
+                    else "Repair the W6/W7/W8 corpus-run input or execution error and rerun W12.D."
+                ),
             )
         )
 
@@ -1405,11 +1504,21 @@ def _run_case(
         s12_resource_economics=s12_resource_economics,
         s13_post_deploy_accountability=s13_post_deploy_accountability,
     )
+    if execution_status["status"] == "running":
+        execution_status = {
+            "status": "completed",
+            "kind": None,
+            "stage": None,
+            "failure_code": None,
+            "blocker_codes": [],
+        }
     return {
         "case_id": case_id,
         "source_path": source_path or None,
         "domain": domain or "unknown",
         "authority_level": authority_level or "research",
+        "execution_status": execution_status,
+        "stage_status": stage_status,
         "outcome": outcome,
         "counts_toward_useful_design": outcome in USEFUL_DESIGN_OUTCOMES,
         "universal_compilation": universal_compilation,
@@ -7886,7 +7995,16 @@ def _compile_case_artifacts(
 ) -> dict[str, Any]:
     run_id = _to_trimmed_text(case.get("run_id")) or f"run-{case_id}"
     intent_payload = _mapping(case.get("intent")) or case
-    intent_text = _compilation_intent_text(case, intent_payload=intent_payload)
+    try:
+        intent_text = _compilation_intent_text(case, intent_payload=intent_payload)
+    except (TypeError, ValueError) as exc:
+        raise W12DCaseRunError(
+            "W6.A compilation input is invalid: " + str(exc),
+            stage="W6.A",
+            failure_kind="input_error",
+            failure_code="w12d_w6_input_invalid",
+        ) from exc
+
     authority_level = _normalized_token(
         case.get("authority_level")
         or intent_payload.get("authority_level")
@@ -7922,7 +8040,15 @@ def _compile_case_artifacts(
     )
     if compiled_case.facets is None:
         blocker_codes = [blocker.code for blocker in compiled_case.blockers]
-        raise W12DCaseRunError("W6.A grammar compilation blocked: " + ", ".join(blocker_codes))
+        raise W12DCaseRunError(
+            "W6.A grammar compilation blocked: " + ", ".join(blocker_codes),
+            stage="W6.A",
+            failure_kind="policy_blocker",
+            blocker_codes=blocker_codes,
+            blocker_records=tuple(
+                blocker.model_dump(mode="json") for blocker in compiled_case.blockers
+            ),
+        )
 
     graph = _compile_obligation_graph(
         case,
@@ -7931,7 +8057,21 @@ def _compile_case_artifacts(
         intent_text=intent_text,
     )
     if not graph.blocking_frontier:
-        raise W12DCaseRunError("W6.C compiled no blocking frontier obligations.")
+        raise W12DCaseRunError(
+            "W6.C compiled no blocking frontier obligations.",
+            stage="W6.C",
+            failure_kind="policy_blocker",
+            failure_code="w12d_w6_blocking_frontier_missing",
+            blocker_codes=("w12d_w6_blocking_frontier_missing",),
+            blocker_records=(
+                {
+                    "code": "w12d_w6_blocking_frontier_missing",
+                    "severity": "blocked",
+                    "message": "W6.C compiled no blocking frontier obligations.",
+                    "pattern_refs": ["P10"],
+                },
+            ),
+        )
 
     facets = _claim_facets(compiled_case)
     obligations = _claim_obligations(graph, facets=facets)
@@ -9033,6 +9173,18 @@ def _summary(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     graph_pass_count = sum(
         1 for case in cases if _nested(case, ("runtime_pdc_graph", "status")) == "pass"
     )
+    case_input_error_count = sum(
+        1 for case in cases if _nested(case, ("execution_status", "kind")) == "input_error"
+    )
+    case_execution_error_count = sum(
+        1 for case in cases if _nested(case, ("execution_status", "kind")) == "execution_error"
+    )
+    w6_semantic_blocker_count = sum(
+        1
+        for case in cases
+        if _nested(case, ("execution_status", "kind")) == "policy_blocker"
+        and str(_nested(case, ("execution_status", "stage")) or "").startswith("W6.")
+    )
     closeout_honest_count = sum(1 for case in cases if _closeout_honest(case))
     expected_negative_control_count = sum(
         1 for case in cases if _expected_negative_control_case(case)
@@ -9092,6 +9244,9 @@ def _summary(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "useful_design_rate": _rate(runtime_useful_count, len(cases)),
         "runtime_pdc_graph_pass_count": graph_pass_count,
         "runtime_pdc_graph_pass_rate": _rate(graph_pass_count, len(cases)),
+        "case_input_error_count": case_input_error_count,
+        "case_execution_error_count": case_execution_error_count,
+        "w6_semantic_blocker_count": w6_semantic_blocker_count,
         "expert_adjudication_delta_count": sum(
             1 for case in cases if _nested(case, ("expert_adjudication_delta", "status")) == "delta"
         ),
@@ -9675,7 +9830,7 @@ def _layer3_g5_w12d_bridge(
     case_id = str(case.get("case_id") or "")
     terminal = _layer3_g5_matching_graded_terminal(case, repo_root=repo_root)
     source_case = _layer3_g5_source_fixture(case, repo_root=repo_root)
-    if not terminal or not source_case:
+    if not source_case:
         return {}
 
     source_hash = _to_trimmed_text(source_case.get("redacted_source_hash"))
@@ -9711,12 +9866,15 @@ def _layer3_g5_w12d_bridge(
         case_id=case_id,
         proof_content_hash=proof_hash,
     )
-    if committed_grounding.get("status") != "pass":
+    # A full G2/G3 handoff needs an observable refusal even when the routing
+    # report contains only a search ceiling. Never synthesize a graded outcome.
+    if not terminal or committed_grounding.get("status") != "pass":
         return {
             "committed_grounding_resolution": committed_grounding,
             "grounding_issue_codes": _unique_texts(
                 [
                     *(_sequence(committed_grounding.get("issue_codes", ()))),
+                    *([] if terminal else ["layer3_g5_grounded_contract_ref_missing"]),
                     "layer3_g5_useful_design_rate_blocked_on_real_grounding",
                 ]
             ),
@@ -9770,6 +9928,7 @@ def _layer3_g5_w12d_bridge(
     pinned_case = {
         **dict(case),
         "layer3_g5_terminal_cap": {
+            "case_id": case_id,
             "terminal_state": terminal.get("terminal_state"),
             "conversion_outcome": terminal.get("conversion_outcome"),
             "decision_grade": decision_grade,
@@ -9829,6 +9988,16 @@ def _layer3_g5_w12d_bridge(
         },
     )
     handoff = resolve_g5_g4_handoff(repo_root, requested_scope=requested_scope)
+    # An inline cap can exercise a blocked handoff but cannot supply a terminal
+    # for promotion. Reconcile any potential conversion with the producer.
+    if handoff.governed_promotion_input_count and "layer3_g5_terminal_cap" in case:
+        verified = _layer3_g5_matching_graded_terminal({"case_id": case_id}, repo_root=repo_root)
+        if not verified or any(terminal.get(key) != value for key, value in verified.items()):
+            return {
+                "committed_grounding_resolution": committed_grounding,
+                "grounding_issue_codes": ["layer3_g5_grounded_contract_ref_missing"],
+                "g4_handoff_resolution": handoff.model_dump(mode="json"),
+            }
     matrix = build_g5_upstream_scope_join_matrix(
         repo_root,
         case_id=case_id,
@@ -9975,20 +10144,19 @@ def _layer3_g5_matching_graded_terminal(
     *,
     repo_root: Path,
 ) -> Mapping[str, Any]:
-    terminal_cap = _mapping(case.get("layer3_g5_terminal_cap"))
-    if _layer3_g5_is_usable_graded_terminal(terminal_cap):
-        return terminal_cap
-    report_path = (
-        repo_root / "architecture/policy_design_case/layer3_gy_graded_outcome_routing_report.json"
-    )
-    try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    case_id = _to_trimmed_text(case.get("case_id"))
+    if not case_id:
         return {}
-    for outcome in _sequence_of_mappings(report.get("graded_outcomes")):
-        if _layer3_g5_is_usable_graded_terminal(outcome):
-            return outcome
-    return {}
+    from tools.quality.validation.check_layer3_gy_loop_artifacts import (
+        resolve_recorded_graded_terminal,
+    )
+
+    if "layer3_g5_terminal_cap" in case:
+        terminal_cap = _mapping(case.get("layer3_g5_terminal_cap"))
+        if terminal_cap.get("case_id") != case_id:
+            return {}
+        return terminal_cap if _layer3_g5_is_usable_graded_terminal(terminal_cap) else {}
+    return resolve_recorded_graded_terminal(repo_root, case_id=case_id)
 
 
 def _layer3_g5_is_usable_graded_terminal(terminal: Mapping[str, Any]) -> bool:
@@ -10272,6 +10440,9 @@ def _closeout_honest(case: Mapping[str, Any]) -> bool:
 
 
 def _expected_negative_control_case(case: Mapping[str, Any]) -> bool:
+    execution = _mapping(case.get("execution_status"))
+    if execution and execution.get("kind") in {"input_error", "execution_error"}:
+        return False
     delta = _mapping(case.get("expert_adjudication_delta"))
     return (
         str(case.get("outcome") or "") == "typed_blocker"
@@ -10405,20 +10576,43 @@ def _load_issue_case_result(issue: Mapping[str, Any]) -> dict[str, Any]:
         "source_path": issue.get("source_path"),
         "domain": "unknown",
         "authority_level": "research",
+        "execution_status": {
+            "status": "error",
+            "kind": "input_error",
+            "stage": "load",
+            "failure_code": code,
+            "blocker_codes": [],
+        },
+        "stage_status": {
+            "W6.A": "not_run",
+            "W6.C": "not_run",
+            "W6.F": "not_run",
+            "W7": "not_run",
+            "W8.A": "not_run",
+        },
         "outcome": "typed_blocker",
         "counts_toward_useful_design": False,
-        "universal_compilation": {"status": "blocked"},
-        "producer_pipeline": {"status": "blocked", "producer_pipeline_ref": None},
-        "runtime_pdc_graph": {"status": "blocked", "graph_ref": None, "blockers": []},
+        "universal_compilation": {"status": "blocked", "attempted": False},
+        "producer_pipeline": {
+            "status": "blocked",
+            "producer_pipeline_ref": None,
+            "attempted": False,
+        },
+        "runtime_pdc_graph": {
+            "status": "blocked",
+            "graph_ref": None,
+            "blockers": [],
+            "attempted": False,
+        },
         "evidence_bound_pdc_graph": {
             "artifact_ref": None,
             "authority_boundary": _graph_authority_boundary(),
         },
         "expert_adjudication_delta": {
             "expert_label": "unknown",
-            "runtime_structural_outcome": "typed_blocker",
-            "expected_outcome": "typed_blocker",
-            "status": "blocked",
+            "runtime_structural_outcome": "not_evaluated",
+            "expected_outcome": "not_evaluated",
+            "status": "not_evaluated",
             "delta_codes": [code],
             "claim_label_count": 0,
             "claim_delta_refs": [],
@@ -10427,7 +10621,7 @@ def _load_issue_case_result(issue: Mapping[str, Any]) -> dict[str, Any]:
             authority_level: {
                 "outcome": "typed_blocker",
                 "counts_toward_useful_design": False,
-                "expert_expected_outcome": "typed_blocker",
+                "expert_expected_outcome": "not_evaluated",
                 "required_surface_refs": [],
                 "blocker_refs": [],
                 "limitation_refs": [],
@@ -10442,9 +10636,17 @@ def _load_issue_case_result(issue: Mapping[str, Any]) -> dict[str, Any]:
                 "authority_level": "research",
                 "message": issue.get("message") or "Corpus case could not be loaded.",
                 "next_action": "Repair the W11 corpus fixture and rerun W12.D.",
+                "blocks_rollout_posture": True,
+                "expected_negative_control": False,
             }
         ],
-        "issues": [dict(issue)],
+        "issues": [
+            {
+                **dict(issue),
+                "stage": "load",
+                "failure_kind": "input_error",
+            }
+        ],
     }
 
 
@@ -10558,21 +10760,35 @@ def _compilation_intent_text(
 def _concept_spine_refs(case: Mapping[str, Any], *, case_id: str) -> PolicyGrammarConceptSpineRefs:
     refs = _mapping(case.get("concept_spine_refs"))
     if not refs:
-        raise W12DCaseRunError("W12.D requires concept_spine_refs for W6 compilation.")
-    return PolicyGrammarConceptSpineRefs(
-        concept_spine_ref=_required_text(
-            refs.get("concept_spine_ref"),
-            field_name="concept_spine_ref",
-        ),
-        jurisdiction_spine_ref=_required_text(
-            refs.get("jurisdiction_spine_ref"),
-            field_name="jurisdiction_spine_ref",
-        ),
-        canonical_concept_refs=tuple(
-            _sequence(refs.get("canonical_concept_refs")) or (f"concept://w12d/{_slug(case_id)}",)
-        ),
-        facet_concept_refs=_mapping(refs.get("facet_concept_refs")),
-    )
+        raise W12DCaseRunError(
+            "W12.D requires concept_spine_refs for W6 compilation.",
+            stage="W6.A",
+            failure_kind="input_error",
+            failure_code="w12d_w6_input_invalid",
+        )
+    try:
+        return PolicyGrammarConceptSpineRefs(
+            concept_spine_ref=_required_text(
+                refs.get("concept_spine_ref"),
+                field_name="concept_spine_ref",
+            ),
+            jurisdiction_spine_ref=_required_text(
+                refs.get("jurisdiction_spine_ref"),
+                field_name="jurisdiction_spine_ref",
+            ),
+            canonical_concept_refs=tuple(
+                _sequence(refs.get("canonical_concept_refs"))
+                or (f"concept://w12d/{_slug(case_id)}",)
+            ),
+            facet_concept_refs=_mapping(refs.get("facet_concept_refs")),
+        )
+    except (TypeError, ValueError) as exc:
+        raise W12DCaseRunError(
+            "W6.A concept-spine input is invalid: " + str(exc),
+            stage="W6.A",
+            failure_kind="input_error",
+            failure_code="w12d_w6_input_invalid",
+        ) from exc
 
 
 def _spine_context(case: Mapping[str, Any], *, compiled_case: Any) -> dict[str, Any]:

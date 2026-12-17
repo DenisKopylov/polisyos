@@ -2408,8 +2408,13 @@ def build_g5_pinned_case_input_bundle(
     case = dict(selected_case)
     case_id = str(case.get("case_id") or G5_PINNED_CASE_ID)
     terminal_cap = _mapping(case.get("layer3_g5_terminal_cap"))
+    if "layer3_g5_terminal_cap" in case and (
+        not case.get("case_id") or terminal_cap.get("case_id") != case_id
+    ):
+        issue_codes.append("layer3_g5_grounding_record_not_bound_to_case")
     bounded_graded_terminal_cap = (
         source_context == "w12d_g5_graded_bridge"
+        and terminal_cap.get("case_id") == case_id
         and terminal_cap.get("terminal_state") == "grounded_partial_admissible"
         and terminal_cap.get("conversion_outcome") == "publish-with-limitation"
         and terminal_cap.get("floor_relaxation_used") is False
@@ -4656,6 +4661,7 @@ def _first_optional_text(*values: object) -> str | None:
 
 def _has_pinned_bundle_blocking_issue(issue_codes: Sequence[str]) -> bool:
     blocking_codes = {
+        "layer3_g5_grounding_record_not_bound_to_case",
         "layer3_g5_pinned_case_missing",
         "layer3_g5_w12d_full_payload_missing",
         "layer3_g5_w12d_manifest_only_not_payload",

@@ -815,18 +815,32 @@ def test_layer3_g5_dependency_resolver_reads_slice_specific_readiness_keys() -> 
         )
     )
 
-    assert snapshot.status == "pass"
+    g4_manifest = json.loads((REPO_ROOT / g5.G4_READINESS_PATH).read_text(encoding="utf-8"))
+    assert g4_manifest["status"] == "fail"
+    assert g4_manifest["g4_grounded_contract_set_status"] == "fail"
+    assert g4_manifest["g4_g5_promotion_handoff_status"] == "pass"
+    assert snapshot.status == "fail"
+    assert snapshot.g4_dependency_status == "fail"
     assert snapshot.g1_grounding_status == "typed_blocker"
     assert snapshot.g1_search_recall_status == g1_manifest["counts"]["g1_search_recall_status"]
     assert snapshot.g2_w12d_consumer_gate_status == "fail"
     assert snapshot.g2_conformance_status == "fail"
     assert snapshot.g3_w12d_consumer_gate_status == "fail"
     assert snapshot.g3_conformance_status == "fail"
-    assert "layer3_g5_g4_dependency_not_ready" not in snapshot.issue_codes
+    assert "layer3_g5_g4_dependency_not_ready" in snapshot.issue_codes
     assert snapshot.gl_conformance_status == "pass"
     assert snapshot.gl_reissue_status == "reissue_required"
     assert snapshot.g4_g5_promotion_handoff_status == "pass"
     assert "layer3_g5_dependency_manifest_status_key_missing" not in snapshot.issue_codes
+
+    # A successful handoff alone cannot repair a failing G4 dependency.
+    ready = g5.build_g5_dependency_readiness_snapshot(
+        REPO_ROOT,
+        manifest_overrides={"g4": {"status": "pass", "g4_g5_promotion_handoff_status": "pass"}},
+    )
+    assert ready.status == "pass"
+    assert ready.g4_dependency_status == "pass"
+    assert "layer3_g5_g4_dependency_not_ready" not in ready.issue_codes
 
 
 def test_layer3_g5_dependency_resolver_ignores_stale_build_cache_reports() -> None:
@@ -1327,6 +1341,7 @@ def test_layer3_g5_pinned_bundle_selects_graded_case_without_case_id_pin() -> No
     g5 = _g5()
     case = _minimal_w12d_case(case_id="non-pinned")
     case["layer3_g5_terminal_cap"] = {
+        "case_id": case["case_id"],
         "terminal_state": "grounded_partial_admissible",
         "conversion_outcome": "publish-with-limitation",
         "decision_grade": "descriptive_only",
@@ -1344,6 +1359,16 @@ def test_layer3_g5_pinned_bundle_selects_graded_case_without_case_id_pin() -> No
     assert bundle.case_id == "non-pinned"
     assert bundle.status == "pass"
     assert "layer3_g5_non_pinned_case_widening_attempt" not in bundle.issue_codes
+
+    for wrong_scope in (None, "foreign"):
+        case["layer3_g5_terminal_cap"]["case_id"] = wrong_scope
+        denied = g5.build_g5_pinned_case_input_bundle(
+            REPO_ROOT,
+            w12d_report_payload=_minimal_w12d_report(case),
+            source_context="w12d_g5_graded_bridge",
+        )
+        assert denied.status == "fail"
+        assert "layer3_g5_grounding_record_not_bound_to_case" in denied.issue_codes
 
 
 def test_layer3_g5_current_ua_grounding_does_not_grade_without_validated_records() -> None:

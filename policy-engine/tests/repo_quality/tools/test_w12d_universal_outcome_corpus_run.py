@@ -18,6 +18,9 @@ MANIFEST_PATH = (
 SINGLE_CASE_PATH = (
     REPO_ROOT / "tests/fixtures/universal-corpus/cases/ua-msme-affordable-loans-2022.json"
 )
+W6_W7_W8_CASE_PATH = (
+    REPO_ROOT / "tests/fixtures/universal-corpus/cases/w11a_uk_work_programme_2011.json"
+)
 G1_FIXTURE_DIR = REPO_ROOT / "tests/fixtures/layer3/g1"
 
 
@@ -63,6 +66,83 @@ def _g0_blocks(report: dict[str, object]) -> list[dict[str, object]]:
 
 def _g1_fixture(name: str) -> dict[str, object]:
     return json.loads((G1_FIXTURE_DIR / name).read_text(encoding="utf-8"))
+
+
+def _ua_single_scope_probe_path(tmp_path: Path) -> Path:
+    """Derive a test-only, one-population probe from the unchanged UA fixture."""
+
+    original_bytes = SINGLE_CASE_PATH.read_bytes()
+    original = json.loads(original_bytes)
+    population = "micro_small_and_medium_enterprises"
+    claim_rows = original["claim_evidence_annotations"]["claims"]
+    claim_ids = {str(row["claim_id"]) for row in claim_rows}
+    assert claim_ids
+    assert all(set(row["scope"]["population"]) == {population} for row in claim_rows)
+    assert original["intent"]["jurisdiction"] == "Ukraine"
+    assert original["intent"]["policy_time"] == "2022-2024"
+    assert original["compilation_intent_text"].count("for msmes and firms") == 1
+
+    probe = copy.deepcopy(original)
+    probe["intent"]["target_population"] = population
+    probe["compilation_intent_text"] = original["compilation_intent_text"].replace(
+        "for msmes and firms",
+        "for msmes",
+        1,
+    )
+    probe["metadata"] = {
+        **probe["metadata"],
+        "w12d_test_probe": {
+            "purpose": "exercise W6/W7/W8 mechanisms with one source-grounded population",
+            "derived_from_case_ref": original["source_case_ref"],
+            "population_scope": population,
+            "claim_refs": sorted(claim_ids),
+            "not_canonical_corpus_evidence": True,
+        },
+    }
+
+    # Scope/evidence labels, claim links, and compiled expectations remain the
+    # source-authored values; only the test intent narrows to that evidenced group.
+    for key in (
+        "source_case_ref",
+        "redacted_source_hash",
+        "claim_evidence_annotations",
+        "expert_adjudication",
+        "expected_facets",
+        "expected_obligation_graph",
+        "expected_requirement_specs",
+        "expected_adapter_bindings",
+        "concept_spine_refs",
+    ):
+        assert probe[key] == original[key], key
+    obligation_claim_refs = {
+        claim_ref
+        for row in probe["expected_obligation_graph"]["frontier"]
+        for claim_ref in row["claim_refs"]
+    }
+    assert obligation_claim_refs <= claim_ids
+    requirement_claim_refs = {
+        row["claim_id"]
+        for family_rows in probe["expected_requirement_specs"]["families"].values()
+        for row in family_rows
+    }
+    assert requirement_claim_refs <= claim_ids
+    assert probe["intent"]["target_population"] == population
+    assert probe["intent"]["jurisdiction"] == "Ukraine"
+    assert probe["intent"]["policy_time"] == "2022-2024"
+    assert "for msmes and firms" not in probe["compilation_intent_text"].casefold()
+
+    probe_path = tmp_path / "ua-msme-single-population-probe.json"
+    probe_path.write_text(
+        json.dumps(probe, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    saved = json.loads(probe_path.read_text(encoding="utf-8"))
+    assert saved["case_id"] == original["case_id"]
+    assert saved["metadata"]["w12d_test_probe"]["not_canonical_corpus_evidence"] is True
+    assert saved["claim_evidence_annotations"] == original["claim_evidence_annotations"]
+    assert SINGLE_CASE_PATH.read_bytes() == original_bytes
+    assert probe_path.is_relative_to(tmp_path)
+    return probe_path
 
 
 def test_w12d_construct_lookup_reads_governed_rows_without_legacy_fallback(
@@ -194,14 +274,14 @@ def test_w12d_report_keeps_typed_blockers_out_of_useful_design() -> None:
 def test_w12d_runs_single_real_case_through_w6_w7_w8(tmp_path: Path) -> None:
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=W6_W7_W8_CASE_PATH,
         graph_output_dir=tmp_path / "graphs",
     )
 
     assert report["schema_version"] == w12d.SCHEMA_VERSION
     assert report["summary"]["case_count"] == 1
     case = report["cases"][0]
-    assert case["case_id"] == "ua-msme-affordable-loans-2022"
+    assert case["case_id"] == "w11a_uk_work_programme_2011"
     assert case["universal_compilation"]["status"] == "pass"
     assert case["producer_pipeline"]["status"] == "blocked"
     assert case["runtime_pdc_graph"]["status"] == "pass"
@@ -215,6 +295,85 @@ def test_w12d_runs_single_real_case_through_w6_w7_w8(tmp_path: Path) -> None:
     assert case["expert_adjudication_delta"]["expert_label"] == "limitation_required"
     assert case["expert_adjudication_delta"]["expected_outcome"] == ("publish-with-limitation")
     assert case["expert_adjudication_delta"]["status"] == "delta"
+
+
+def test_w12d_ua_case_keeps_the_w6_population_composition_blocker_without_advancing(
+    tmp_path: Path,
+) -> None:
+    report = w12d.run_w12d_universal_outcome_corpus(
+        repo_root=REPO_ROOT,
+        corpus_path=SINGLE_CASE_PATH,
+        graph_output_dir=tmp_path / "graphs",
+    )
+
+    case = report["cases"][0]
+    blocker_code = "policy_grammar_population_composition_unsupported"
+    assert case["case_id"] == "ua-msme-affordable-loans-2022"
+    assert case["execution_status"]["status"] == "blocked"
+    assert case["execution_status"]["kind"] == "policy_blocker"
+    assert case["execution_status"]["stage"] == "W6.A"
+    assert case["execution_status"]["blocker_codes"] == [blocker_code]
+    assert case["stage_status"] == {
+        "W6.A": "blocked",
+        "W6.C": "not_run",
+        "W6.F": "not_run",
+        "W7": "not_run",
+        "W8.A": "not_run",
+    }
+    assert case["universal_compilation"]["status"] == "blocked"
+    assert case["universal_compilation"]["attempted"] is True
+    assert case["universal_compilation"]["blocker_codes"] == [blocker_code]
+    assert case["universal_compilation"]["blockers"][0]["code"] == blocker_code
+    assert case["producer_pipeline"]["status"] == "blocked"
+    assert case["producer_pipeline"]["attempted"] is False
+    assert case["producer_pipeline"]["producer_pipeline_ref"] is None
+    assert case["runtime_pdc_graph"]["status"] == "blocked"
+    assert case["runtime_pdc_graph"]["attempted"] is False
+    assert case["runtime_pdc_graph"]["graph_ref"] is None
+    assert case["evidence_bound_pdc_graph"]["artifact_ref"] is None
+    assert blocker_code in {blocker["code"] for blocker in case["typed_blockers"]}
+    assert case["outcome"] == "typed_blocker"
+    assert case["counts_toward_useful_design"] is False
+    assert all(row["outcome"] == "typed_blocker" for row in case["authority_outcomes"].values())
+    assert case["expert_adjudication_delta"]["expert_label"] == "limitation_required"
+    assert case["expert_adjudication_delta"]["expected_outcome"] == ("publish-with-limitation")
+    assert case["expert_adjudication_delta"]["status"] == "delta"
+    assert report["summary"]["w6_semantic_blocker_count"] == 1
+    assert report["summary"]["unexpected_typed_blocker_count"] == 1
+    assert report["summary"]["expected_negative_control_count"] == 0
+
+
+def test_w12d_input_load_error_is_not_an_expected_negative_control() -> None:
+    case = w12d._load_issue_case_result(
+        {
+            "code": "w12d_corpus_json_invalid",
+            "source_path": "broken-case.json",
+            "message": "Fixture JSON could not be parsed.",
+        }
+    )
+
+    assert case["execution_status"]["status"] == "error"
+    assert case["execution_status"]["kind"] == "input_error"
+    assert case["expert_adjudication_delta"]["expected_outcome"] == "not_evaluated"
+    assert case["stage_status"] == {
+        "W6.A": "not_run",
+        "W6.C": "not_run",
+        "W6.F": "not_run",
+        "W7": "not_run",
+        "W8.A": "not_run",
+    }
+    assert w12d._expected_negative_control_case(case) is False
+    blocker = w12d._typed_blocker_from_case(case["typed_blockers"][0], case)
+    assert blocker["expected_negative_control"] is False
+    assert blocker["blocks_rollout_posture"] is True
+    assert case["typed_blockers"][0]["code"] == "w12d_corpus_json_invalid"
+
+    execution_error_case = {
+        "outcome": "typed_blocker",
+        "execution_status": {"status": "error", "kind": "execution_error"},
+        "expert_adjudication_delta": {"expected_outcome": "typed_blocker"},
+    }
+    assert w12d._expected_negative_control_case(execution_error_case) is False
 
 
 def test_w12d_corpus_stub_mode_can_produce_useful_design_without_production_authority(
@@ -242,7 +401,7 @@ def test_w12d_corpus_stub_mode_can_produce_useful_design_without_production_auth
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
@@ -567,7 +726,7 @@ def test_w12d_canonical_outcome_consumes_s1_governed_closeout_downgrade(
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
@@ -653,9 +812,10 @@ def test_w12d_s1_route_does_not_override_production_or_hard_blockers(
     index_dir = tmp_path / "capability-index"
     assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
 
+    probe_path = _ua_single_scope_probe_path(tmp_path)
     governed_report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=probe_path,
         graph_output_dir=tmp_path / "governed-graphs",
         hypothesis_ledger_output_dir=tmp_path / "governed-ledgers",
         mode="corpus_stub",
@@ -668,7 +828,7 @@ def test_w12d_s1_route_does_not_override_production_or_hard_blockers(
 
     blocked_report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=probe_path,
         graph_output_dir=tmp_path / "blocked-graphs",
         hypothesis_ledger_output_dir=tmp_path / "blocked-ledgers",
         mode="real_producer",
@@ -692,7 +852,7 @@ def test_w12d_corpus_stub_consumes_capability_index_and_emits_claim_binding_refs
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
@@ -727,7 +887,7 @@ def test_w12d_real_producer_converts_capability_graph_blockers_to_actionable_evi
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="real_producer",
@@ -761,9 +921,10 @@ def test_w12d_real_producer_consumes_s3_closed_acquisition_binding(
     index_dir = tmp_path / "capability-index"
     assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
 
+    probe_path = _ua_single_scope_probe_path(tmp_path)
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=probe_path,
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="real_producer",
@@ -771,6 +932,7 @@ def test_w12d_real_producer_consumes_s3_closed_acquisition_binding(
     )
 
     case = report["cases"][0]
+    assert case["source_path"] == str(probe_path)
     trace = case["capability_graph_trace"]
     s3 = trace["s3_acquisition"]
     assert s3["terminal"] == "closed_as_binding"
@@ -855,7 +1017,7 @@ def test_w12d_s4_does_not_change_canonical_closeout_outcome(tmp_path: Path) -> N
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
@@ -964,7 +1126,7 @@ def test_w12d_s5_does_not_change_canonical_closeout_outcome(tmp_path: Path) -> N
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
@@ -1001,7 +1163,7 @@ def test_w12d_persists_runtime_critic_report_refs_for_w12c(
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         critic_report_output_dir=tmp_path / "critic-reports",
@@ -1031,6 +1193,7 @@ def test_w12d_cli_writes_report_for_existing_single_case(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
+    probe_path = _ua_single_scope_probe_path(tmp_path)
     output_report = tmp_path / "w12d.json"
     index_dir = tmp_path / "capability-index"
     assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
@@ -1045,7 +1208,7 @@ def test_w12d_cli_writes_report_for_existing_single_case(
             "--repo-root",
             str(REPO_ROOT),
             "--corpus",
-            str(SINGLE_CASE_PATH),
+            str(probe_path),
             "--graph-output-dir",
             str(tmp_path / "graphs"),
             "--output",
@@ -1058,6 +1221,7 @@ def test_w12d_cli_writes_report_for_existing_single_case(
     payload = json.loads(output_report.read_text(encoding="utf-8"))
     assert payload["phase_id"] == "W12.D"
     assert payload["summary"]["case_count"] == 1
+    assert payload["cases"][0]["source_path"] == str(probe_path)
     assert payload["cases"][0]["runtime_pdc_graph"]["status"] == "pass"
     assert payload["status"] == "pass"
     assert payload["summary"]["runtime_useful_design_rate"] == 0.0
@@ -1244,7 +1408,7 @@ def test_w12d_s6_canonical_outcome_effect_remains_shadow_only(tmp_path: Path) ->
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
@@ -1412,7 +1576,7 @@ def test_w12d_s7_decision_refs_are_closeout_visible_without_production_authority
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=SINGLE_CASE_PATH,
+        corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
@@ -2074,6 +2238,7 @@ def test_w12d_layer3_g5_emits_pinned_case_conversion_classification(
     assert gate["limitation_refs"] == []
     assert gate["may_not_use_for"] == []
     assert not gate["genuine_partial_evidence_refs"]
+    assert "layer3_g5_grounded_contract_ref_missing" in gate["issue_codes"]
     assert "layer3_g5_missing_g2_forecast_support" in gate["issue_codes"]
     assert "layer3_g5_missing_g3_proof_record" in gate["issue_codes"]
     assert "layer3_g5_useful_design_rate_blocked_on_real_grounding" in gate["issue_codes"]
@@ -2123,6 +2288,49 @@ def test_w12d_layer3_g5_current_committed_grounding_fails_validation(
     }
 
 
+def test_w12d_layer3_g5_rejects_unbound_or_unverified_terminal(tmp_path: Path) -> None:
+    """A plausible row cannot override a non-value outcome or another case."""
+    from tools.quality.validation import check_layer3_gy_loop_artifacts as gy
+
+    select = w12d._layer3_g5_matching_graded_terminal
+    outcome = json.loads((REPO_ROOT / gy.OUTCOME_RUN_PATH).read_text())
+    proof = outcome["production_loop_run_proof"]
+    case = {"case_id": outcome["case_id"]}
+    cap = {
+        "terminal_state": "grounded_partial_admissible",
+        "conversion_outcome": "publish-with-limitation",
+        "floor_relaxation_used": False,
+        "decision_grade": "descriptive_only",
+        "limitation_refs": ["limitation://partial-observation"],
+        "may_not_use_for": ["production_decision"],
+    }
+    for unbound in (cap, {**cap, "case_id": "other"}):
+        assert not select({**case, "layer3_g5_terminal_cap": unbound}, repo_root=tmp_path)
+    scoped = {**cap, **case}
+    assert select({**case, "layer3_g5_terminal_cap": scoped}, repo_root=tmp_path) == scoped
+
+    for rel in (gy.OUTCOME_RUN_PATH, gy.OUTCOME_REPLAY_PATH):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((REPO_ROOT / rel).read_bytes())
+    row = {
+        **cap,
+        "fixture_id": outcome["fixture_id"],
+        "run_id": proof["run_id"],
+        "job_id": proof["job_id"],
+        "output_search_exit_contract_ref": proof["output_search_exit_contract_ref"],
+        "population_position": 0,
+    }
+    report = json.loads((REPO_ROOT / gy.GRADED_OUTCOME_PATH).read_text())
+    report["honest_non_value_outcomes"] = []
+    report["population"]["members"][0]["classification"] = "graded"
+    report["summary"]["useful_design_rate"] = 1.0
+    for rows in ([row], [row, row], [{**row, "job_id": "foreign"}]):
+        report["graded_outcomes"] = rows
+        (tmp_path / gy.GRADED_OUTCOME_PATH).write_text(json.dumps(report))
+        assert not select(case, repo_root=tmp_path)
+
+
 def test_w12d_layer3_g5_grounding_cannot_replace_case_scoped_g4_promotion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2133,7 +2341,9 @@ def test_w12d_layer3_g5_grounding_cannot_replace_case_scoped_g4_promotion(
         fromlist=["_read_optional_json"],
     )
     case = copy.deepcopy(g5._g5_readiness_w12d_payload()["cases"][0])
+    case["case_id"] = "second-grounded-partial-probe"
     case["layer3_g5_terminal_cap"] = {
+        "case_id": case["case_id"],
         "terminal_state": "grounded_partial_admissible",
         "conversion_outcome": "publish-with-limitation",
         "floor_relaxation_used": False,
@@ -2141,7 +2351,6 @@ def test_w12d_layer3_g5_grounding_cannot_replace_case_scoped_g4_promotion(
         "limitation_refs": ["limitation://partial-observation"],
         "may_not_use_for": ["production_authority"],
     }
-    case["case_id"] = "second-grounded-partial-probe"
     case["layer3_g2_forecast_gate"]["case_id"] = case["case_id"]
     case["layer3_g3_analytics_search_gate"]["case_id"] = case["case_id"]
     source_payload = json.loads(

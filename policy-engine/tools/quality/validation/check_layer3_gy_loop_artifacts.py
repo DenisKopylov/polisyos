@@ -4213,6 +4213,53 @@ def _build_graded_outcome_report(observations: list[dict[str, Any]]) -> dict[str
     return build_accounted_graded_report(observations, classify_verified_observation=classify)
 
 
+def resolve_recorded_graded_terminal(repo_root: Path, *, case_id: str) -> dict[str, Any]:
+    """Join one committed graded routing row to its verified case, run and exit.
+
+    This read-only projection may cap a W12.D result. It never grants fresh GX
+    admission or substitutes a different case or a historical report.
+    """
+    issues: list[dict[str, str]] = []
+    try:
+        report = _read_json(repo_root / GRADED_OUTCOME_PATH, issues)
+        rows = report.get("graded_outcomes")
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            return {}
+        row = rows[0]
+        outcome = _read_json(repo_root / OUTCOME_RUN_PATH, issues)
+        replay = _read_json(repo_root / OUTCOME_REPLAY_PATH, issues)
+        if (
+            issues
+            or not case_id
+            or outcome.get("case_id") != case_id
+            or replay.get("case_id") != case_id
+        ):
+            return {}
+        proof = outcome.get("production_loop_run_proof")
+        if (
+            not isinstance(proof, dict)
+            or not isinstance(report.get("summary"), dict)
+            or not isinstance(report.get("population"), dict)
+            or report["population"].get("member_count") != 1
+            or row.get("case_id", case_id) != case_id
+            or not outcome.get("fixture_id")
+            or row.get("fixture_id") != outcome["fixture_id"]
+            or any(not proof.get(key) or row.get(key) != proof[key] for key in ("run_id", "job_id"))
+            or row.get("terminal_state") != outcome.get("terminal_outcome")
+            or row.get("decision_grade") != outcome.get("decision_grade")
+            or row.get("output_search_exit_contract_ref")
+            != proof.get("output_search_exit_contract_ref")
+            or row.get("output_search_exit_contract_ref") != outcome.get("search_exit_contract_ref")
+        ):
+            return {}
+        _validate_graded_outcome_report(report, issues)
+        _validate_outcome_terminal_and_replay(outcome, replay, issues)
+        _validate_gx_status_fields(outcome, issues)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    return {} if issues else {**row, "case_id": case_id}
+
+
 def _validate_graded_outcome_report(
     report: dict[str, Any],
     issues: list[dict[str, str]],

@@ -799,6 +799,7 @@ def reissue_run(
         run_id,
         request_id=ensure_request_id(request),
         principal=_get_principal(request),
+        authorization_proof=getattr(request.state, "action_permission_verification", None),
     )
     return FeedbackActionResponse(
         meta=build_meta(request, source_kinds=[run.source_kind]),

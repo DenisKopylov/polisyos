@@ -18725,7 +18725,7 @@ class ControlPlaneService(
 
     def _organization_job_launch_resource(
         self,
-        admission: ControlJobExecutionAdmission,
+        scope: ControlJobExecutionScope,
         creation_event: Mapping[str, Any],
     ) -> tuple[str, str]:
         """Resolve one exact launch resource from its reconciled creation event."""
@@ -18744,8 +18744,7 @@ class ControlPlaneService(
             _workflow_launch_resource_digest,
         )
 
-        scope = admission.scope
-        if admission.job.kind == "natural_language_run":
+        if creation_event.get("job_kind") == "natural_language_run":
             try:
                 binding = _ControlExecutionIntentBinding.model_validate_json(
                     json.dumps(creation_event.get("execution_intent_binding"), sort_keys=True)
@@ -18758,8 +18757,8 @@ class ControlPlaneService(
                     or binding.admission_status != "established"
                     or binding.route_id != "POST /api/v1/control/runs/nl"
                     or binding.route_action != "control.launch_nl_run"
-                    or binding.job_id != admission.job.job_id
-                    or binding.run_id != admission.job.run_id
+                    or binding.job_id != creation_event.get("job_id")
+                    or binding.run_id != creation_event.get("run_id")
                     or binding.actor_subject != scope.actor_subject
                     or binding.actor_authenticated is not True
                     or scope.actor_authenticated is not True
@@ -18786,7 +18785,7 @@ class ControlPlaneService(
                     "organization_job_launch_resource_not_established"
                 ) from exc
 
-        if admission.job.kind == "workflow_run":
+        if creation_event.get("job_kind") == "workflow_run":
             receipt_value = creation_event.get(_WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY)
             expected_fields = {
                 "schema_version",
@@ -18836,9 +18835,9 @@ class ControlPlaneService(
                 receipt.get("schema_version")
                 != "polisyos.runtime.workflow_launch_authorization_receipt.v1"
                 or receipt.get("route_id") != "POST /api/v1/control/runs"
-                or receipt.get("job_id") != admission.job.job_id
-                or receipt.get("run_id") != admission.job.run_id
-                or receipt.get("payload_ref") != admission.job.payload_ref
+                or receipt.get("job_id") != creation_event.get("job_id")
+                or receipt.get("run_id") != creation_event.get("run_id")
+                or receipt.get("payload_ref") != creation_event.get("payload_ref")
                 or receipt.get("actor_subject") != scope.actor_subject
                 or receipt.get("actor_authenticated") is not True
                 or scope.actor_authenticated is not True
@@ -18875,57 +18874,73 @@ class ControlPlaneService(
             pass
 
     @contextmanager
-    def _hold_organization_job_actor(
-        self, admission: ControlJobExecutionAdmission
-    ) -> Iterator[None]:
-        """Serialize membership and mandate checks with the protected job input read."""
+    def _hold_job_creator(
+        self, scope: ControlJobExecutionScope, creation_event: Mapping[str, Any]
+    ) -> Iterator[dict[str, Any] | None]:
+        """Resolve the current creator from directory records and the route receipt."""
         from polisyos.runtime.http.permissions import RuntimePermission
         from polisyos.runtime.http.services.organization_authority import (
             OrganizationAuthorityDenied,
             OrganizationAuthorityUnavailable,
         )
 
-        actor = admission.scope.actor_subject
+        actor = scope.actor_subject
         directory = self._organization_authority
-        tenant_id, cell_id = admission.scope.tenant_id, admission.scope.cell_id
+        tenant_id, cell_id = scope.tenant_id, scope.cell_id
         try:
             managed = bool(directory and tenant_id and directory.applies_to(tenant_id, None))
             if not managed and not (actor and actor.startswith("org-user:")):
-                yield
+                yield None
                 return
             if directory is None or not tenant_id or not cell_id:
                 raise ControlJobExecutionAdmissionError("organization_job_directory_unavailable")
-            if not actor or not actor.startswith("org-user:"):
+            if not actor or not actor.startswith("org-user:") or not scope.actor_authenticated:
                 raise ControlJobExecutionAdmissionError("organization_job_creator_unqualified")
             with directory.hold_active_subject(tenant_id, cell_id, actor) as membership:
                 current_roles = {role.value for role in membership.roles}
-                if not current_roles.issuperset(admission.scope.actor_roles):
+                if not current_roles.issuperset(scope.actor_roles):
                     raise ControlJobExecutionAdmissionError(
                         "organization_job_membership_roles_changed"
                     )
-                if admission.job.kind in {"natural_language_run", "workflow_run"}:
-                    if RuntimePermission.RUNS_LAUNCH not in directory.appointments.governed_actions(
-                        tenant_id, cell_id
-                    ):
-                        yield
-                        return
-                    scope, _manifest_ref, creation_event = (
-                        self._control_store._read_control_job_creation_envelope(admission.job)
-                    )
-                    if scope != admission.scope:
-                        raise ControlJobExecutionAdmissionError(
-                            "organization_job_execution_scope_changed"
+                evidence: dict[str, Any] = {
+                    "membership_revision": membership.revision,
+                    "directory_revision": membership.source_revision,
+                    "recorded_at": membership.recorded_at.isoformat(),
+                    "roles": sorted(current_roles),
+                }
+                if creation_event["job_kind"] in {"natural_language_run", "workflow_run"}:
+                    from polisyos.runtime.http.resource_binding import reissue_resource_identity
+
+                    book = directory.appointments
+                    origin = creation_event.get("reissue_origin")
+                    if origin is not None:
+                        try:
+                            if (
+                                creation_event["job_kind"] != "workflow_run"
+                                or _WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY in creation_event
+                                or type(origin) is not dict
+                            ):
+                                raise ValueError("ambiguous reissue origin")
+                            kind, identifier = reissue_resource_identity(
+                                tenant_id=tenant_id, **origin
+                            )
+                        except (TypeError, ValueError) as exc:
+                            raise ControlJobExecutionAdmissionError(
+                                "organization_job_reissue_origin_invalid"
+                            ) from exc
+                        action = RuntimePermission.RUNS_REISSUE
+                    else:
+                        kind, identifier = self._organization_job_launch_resource(
+                            scope, creation_event
                         )
-                    resource_kind, resource_id = self._organization_job_launch_resource(
-                        admission, creation_event
-                    )
-                    current = directory.appointments.decide(
+                        action = RuntimePermission.RUNS_LAUNCH
+                    current = book.decide(
                         tenant_id,
                         cell_id,
                         actor,
-                        RuntimePermission.RUNS_LAUNCH,
-                        resource_kind=resource_kind,
-                        resource_id=resource_id,
+                        action,
+                        resource_kind=kind,
+                        resource_id=identifier,
                     )
                     if current is None or current.status != "allowed":
                         raise ControlJobExecutionAdmissionError(
@@ -18933,9 +18948,48 @@ class ControlPlaneService(
                             if current is not None
                             else "organization_job_launch_permission_changed"
                         )
-                yield
+                    refs = book.confirmed_action_refs(
+                        tenant_id,
+                        cell_id,
+                        actor,
+                        action,
+                        resource_kind=kind,
+                        resource_id=identifier,
+                        decision=current,
+                    )
+                    evidence.update(
+                        permission=action.value,
+                        resource_kind=kind,
+                        resource_id=identifier,
+                        appointments=[list(ref) for ref in refs],
+                    )
+                yield evidence
         except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable) as exc:
             raise ControlJobExecutionAdmissionError(str(exc)) from exc
+
+    @contextmanager
+    def _hold_organization_job_actor(
+        self, admission: ControlJobExecutionAdmission
+    ) -> Iterator[None]:
+        """Reconcile the original creator immediately before protected job effects."""
+        scope, _, created = self._control_store._read_control_job_creation_envelope(admission.job)
+        if scope != admission.scope:
+            raise ControlJobExecutionAdmissionError("organization_job_execution_scope_changed")
+        with self._hold_job_creator(scope, created) as current:
+            if to_canonical_bytes(current) != to_canonical_bytes(created.get("creator_evidence")):
+                raise ControlJobExecutionAdmissionError("organization_job_creator_changed")
+            yield
+
+    @contextmanager
+    def _job_effect_scope(self, admission: ControlJobExecutionAdmission) -> Iterator[None]:
+        """Recheck a managed creator at each durable effect without locking computation."""
+        from polisyos.core.security import bind_action_commit
+
+        if not (admission.scope.actor_subject or "").startswith("org-user:"):
+            yield
+            return
+        with bind_action_commit(lambda: self._hold_organization_job_actor(admission)):
+            yield
 
     def _process_control_job_admitted(
         self,
@@ -19109,7 +19163,10 @@ class ControlPlaneService(
                 capability_manifest_ref=capability_manifest_ref,
                 capability_manifest=capability_manifest,
             )
-            with self._control_job_span(job=job, payload=payload):
+            with (
+                self._control_job_span(job=job, payload=payload),
+                self._job_effect_scope(admission),
+            ):
                 self._emit_control_job_start_event(
                     job=job,
                     payload=payload,
@@ -20200,6 +20257,7 @@ class ControlPlaneService(
         *,
         request_id: str | None = None,
         principal: RuntimePrincipal | None = None,
+        authorization_proof: object | None = None,
     ) -> dict[str, str | None]:
         """Prepare a human-gated reissue payload and enqueue the replacement workflow run."""
         from ..feedback import FeedbackService
@@ -20215,6 +20273,35 @@ class ControlPlaneService(
             policy_flags=PolicyFlags(),
             principal=principal,
         )
+        from polisyos.runtime.http.authorization import BoundActionPermissionVerification
+        from polisyos.runtime.http.resource_binding import (
+            BoundAuthorizationResource,
+            reissue_resource_identity,
+        )
+
+        reissue_origin = None
+        if isinstance(authorization_proof, BoundActionPermissionVerification):
+            resource = authorization_proof.bound_resource
+            scope = self._execution_scope_for_policy(policy)
+            if (
+                type(resource) is not BoundAuthorizationResource
+                or not scope.tenant_id
+                or resource.tenant_id != scope.tenant_id
+                or authorization_proof.verification.subject != scope.actor_subject
+                or (resource.resource_kind, resource.resource_id)
+                != reissue_resource_identity(
+                    tenant_id=scope.tenant_id,
+                    source_run_id=run.run_id,
+                    body_sha256=resource.body_sha256,
+                    query_sha256=resource.query_sha256,
+                )
+            ):
+                raise ControlJobExecutionAdmissionError("organization_job_reissue_origin_invalid")
+            reissue_origin = {
+                "source_run_id": run.run_id,
+                "body_sha256": resource.body_sha256,
+                "query_sha256": resource.query_sha256,
+            }
         feedback = FeedbackService(store=self._artifact_store, run_index=run_index)
         prepared = feedback.prepare_reissue(run)
         job_id = uuid.uuid4().hex
@@ -20228,6 +20315,7 @@ class ControlPlaneService(
             job_kind="workflow_run",
             run_id=prepared.reissued_run_id,
             pipeline_id=None,
+            reissue_origin=reissue_origin,
             payload=payload,
             policy=policy,
             request_id=request_id,

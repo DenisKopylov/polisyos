@@ -950,7 +950,19 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             )
             renewal = directory.appointments.record(renewed, source_document=renewed_source)
             assert renewal.outcome == "verified"
-            service._verify_organization_job_actor(_control_job_admission_for(service, job_id))
+            with pytest.raises(ControlJobExecutionAdmissionError) as replaced_order:
+                service._verify_organization_job_actor(_control_job_admission_for(service, job_id))
+            assert replaced_order.value.code == "organization_job_creator_changed"
+            renewed_job = enqueue_nl()
+            assert renewed_job != job_id
+            service._verify_organization_job_actor(_control_job_admission_for(service, renewed_job))
+            reopened_event = service._control_store.get_job_created_event_payload(renewed_job)
+            assert created_event["creator_evidence"]["appointments"] == [
+                [trust.institutional_issuer, "appointment-a-launch", 1]
+            ]
+            assert reopened_event["creator_evidence"]["appointments"] == [
+                [trust.institutional_issuer, "appointment-a-launch", 4]
+            ]
             changed = directory.apply_membership(
                 _member(first, feeds[0], revision=2, groups=frozenset({"groups/immutable-viewers"}))
             )
@@ -1195,10 +1207,13 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             control_store = client.app.state._control_service._control_store
             reissue_job = control_store.get_latest_job_by_run(reissue_result["reissued_run_id"])
             assert reissue_job is not None and reissue_job.state == "pending"
-            scope = control_store.get_job_created_event_payload(reissue_job.job_id)[
-                "execution_scope"
-            ]
-            assert scope["actor_subject"] == third.effective_subject
+            reissue_event = control_store.get_job_created_event_payload(reissue_job.job_id)
+            assert reissue_event["execution_scope"]["actor_subject"] == third.effective_subject
+            assert reissue_event["creator_evidence"]["permission"] == reissue.value
+            assert reissue_event["reissue_origin"]["source_run_id"] == baseline_run_id
+            reissue_service = client.app.state._control_service
+            reissue_admission = _control_job_admission_for(reissue_service, reissue_job.job_id)
+            reissue_service._verify_organization_job_actor(reissue_admission)
             overlap, overlap_doc = appointment(
                 third,
                 "localized-order-overlap-reissue",
@@ -1226,6 +1241,10 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             assert applicable["action_status"][reissue.value] == "organization_appointment_conflict"
             with client.websocket_connect(path, headers=third_headers) as localized_review:
                 assert localized_review.receive_json()["review_id"] == "training-case"
+            with pytest.raises(
+                ControlJobExecutionAdmissionError, match="organization_appointment_conflict"
+            ):
+                reissue_service._verify_organization_job_actor(reissue_admission)
             disputed = request_reissue()
             assert disputed.status_code == 403, disputed.text
             assert disputed.json()["code"] == "organization_appointment_conflict"

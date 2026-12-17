@@ -3036,6 +3036,32 @@ def _build_bound_resource(
     )
 
 
+def reissue_resource_identity(
+    *, tenant_id: str, source_run_id: str, body_sha256: str, query_sha256: str
+) -> tuple[str, str]:
+    """Rebuild the exact parent run selected by a persisted reissue request."""
+    from polisyos.runtime.http.permissions import RuntimePermission
+
+    authority = BindingAuthority.OWNERSHIP_VERIFIED.value
+    kind = "runtime.run.reissue"
+    _validate_identifier(source_run_id, field_name="source_run_id")
+    _validate_sha256(body_sha256, field_name="body_sha256")
+    _validate_sha256(query_sha256, field_name="query_sha256")
+    digest = _digest_payload(
+        authorization_resource_digest_inputs(
+            permission=RuntimePermission.RUNS_REISSUE.value,
+            resource_kind=kind,
+            authority=authority,
+            tenant_id=tenant_id,
+            body_sha256=body_sha256,
+            query_sha256=query_sha256,
+            selectors=(("run_id", _canonical_json(source_run_id)),),
+            resolved_context=None,
+        )
+    )
+    return f"{kind}.{authority}", _binding_resource_urn(digest)
+
+
 def empty_tenant_collection_identity(
     *, tenant_id: str, permission: str, resource_kind: str
 ) -> tuple[str, str]:
@@ -3258,5 +3284,6 @@ __all__ = [
     "lineage_batch_from_bound_request",
     "production_approval_inputs_from_bound_request",
     "production_approval_scorecard_from_bound_request",
+    "reissue_resource_identity",
     "scenario_target_from_bound_request",
 ]

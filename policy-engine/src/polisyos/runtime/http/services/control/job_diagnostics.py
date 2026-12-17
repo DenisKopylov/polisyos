@@ -1875,6 +1875,7 @@ class ControlJobDiagnosticsMixin:
         native_step_up_expires_at: int | None = None,
         prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
         launch_authorization_receipt: dict[str, Any] | None = None,
+        reissue_origin: dict[str, str] | None = None,
     ) -> ControlJobRecord:
         started = time.perf_counter()
         execution_scope = self._execution_scope_for_policy(policy)
@@ -2175,6 +2176,14 @@ class ControlJobDiagnosticsMixin:
                 receipt["payload_ref"] = payload_ref
                 receipt["receipt_sha256"] = content_hash(to_canonical_bytes(receipt), prefix=True)
                 creation_event_payload[_WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY] = receipt
+            if reissue_origin is not None:
+                if job_kind != "workflow_run" or launch_authorization_receipt is not None:
+                    raise ValueError("organization_job_reissue_origin_invalid")
+                creation_event_payload["reissue_origin"] = reissue_origin
+            if not initially_refused:
+                with self._hold_job_creator(execution_scope, creation_event_payload) as creator:
+                    if creator is not None:
+                        creation_event_payload["creator_evidence"] = creator
             creation_basis = self._control_store.prepare_job_creation(
                 job_id=job_id,
                 initial_state="failed" if initially_refused else "pending",

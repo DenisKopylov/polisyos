@@ -240,6 +240,9 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             assert first.status_code == 200, first.text
             first_job = first.json()["job_id"]
             first_event = service._control_store.get_job_created_event_payload(first_job)
+            first_creator = first_event["creator_evidence"]
+            assert first_creator["membership_revision"] == first_creator["directory_revision"] == 1
+            assert first_creator["appointments"] == [["signed-workflow-office", "launch-first", 1]]
             first_receipt = first_event.get("workflow_launch_authorization_receipt")
             assert isinstance(first_receipt, dict)
             assert first_receipt["resource_kind"] == first_action.resource_kind
@@ -331,8 +334,11 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             assert replay_after_revocation.status_code == 403, replay_after_revocation.text
             assert replay_after_revocation.json()["code"] == "organization_appointment_not_current"
 
-            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
-                direct = service.launch_workflow_run(
+            with (
+                tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id),
+                pytest.raises(ControlJobExecutionAdmissionError) as missing,
+            ):
+                service.launch_workflow_run(
                     WorkflowRunRequest.model_validate(first_body),
                     principal=RuntimePrincipal(
                         subject=principal.effective_subject,
@@ -342,8 +348,6 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
                         authenticated=True,
                     ),
                 )
-            with pytest.raises(ControlJobExecutionAdmissionError) as missing:
-                service._verify_organization_job_actor(_admission_for(service, direct.job_id))
             assert missing.value.code == "organization_job_launch_resource_not_established"
     finally:
         runtime_http.close_runtime_api_env(env)

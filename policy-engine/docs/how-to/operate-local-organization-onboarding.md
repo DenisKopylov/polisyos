@@ -43,6 +43,9 @@ The signed owner document names the deputy, term, role and exact create
 resource. Its appointment must authorize both the empty create and read requests.
 The owner must already have the administrator role in the signed directory.
 A permitted source still needs a current holder grant for its specific use.
+Use separate SQLite files for the organization ledger and source rights. Each
+rights journal keeps the approved source list when reopened. Multiple consumers
+may share a journal with the same selection. A conflicting selection stops startup.
 The signed two-organization example is in
 [`test_organization_installation.py`](../../tests/unit/runtime/http/test_organization_installation.py).
 

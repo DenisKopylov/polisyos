@@ -25,6 +25,7 @@ from polisyos.core.security import (
     SPIFFEIdentityProvider,
     TenantSpec,
 )
+from polisyos.fabric.ingestion import SourceRightsJournal
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.execution_policy import RuntimeBootstrapError
 from polisyos.runtime.http.permissions import RuntimePermission
@@ -492,6 +493,18 @@ def test_two_approved_profiles_install_through_api_and_reopen_idempotently(
         "organization_created": 2,
         "profile_installed": 2,
     }
+
+    # Two consumers may independently reopen the same rights store. Installation
+    # must claim the store once and reproduce its ceiling across process restarts.
+    source_path = tmp_path / "source-permissions.sqlite"
+    for _ in range(2):
+        journals = tuple(SourceRightsJournal(source_path, holder_keys={}) for _ in range(2))
+        installation.install(registry, identity, source_journals=journals)
+    assert len(_installed_events(ledger_path)) == 2
+    with pytest.raises(OrganizationAuthorityDenied, match="separate_source_store"):
+        installation.install(
+            registry, identity, source_journals=(SourceRightsJournal(ledger_path, holder_keys={}),)
+        )
 
     # A different signed package revision is visible as a conflict and changes no head.
     first = packages[0].read()

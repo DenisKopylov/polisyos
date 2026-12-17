@@ -317,7 +317,8 @@ def test_revoking_one_model_grant_keeps_an_independent_recipient_current(tmp_pat
 def test_organization_selection_can_narrow_but_never_supply_holder_consent(tmp_path: Path) -> None:
     holder, recipient, scope, key, route, other = _material()
     original = _grant(grant_id="a", holder=holder, recipient=recipient, model_recipients=(route,))
-    journal = _journal(tmp_path / "rights.sqlite3", holder, key)
+    path = tmp_path / "rights.sqlite3"
+    journal = _journal(path, holder, key)
     _issue(journal, original, key)
     peer = original.model_copy(update={"grant_id": "b", "source_id": "source-b"})
     _issue(journal, peer, key)
@@ -327,20 +328,34 @@ def test_organization_selection_can_narrow_but_never_supply_holder_consent(tmp_p
         journal.installing_sources({(_TENANT, _CELL): frozenset()}),
     ):
         raise RuntimeError("incomplete package")
-    _hold(journal, scope, ("a", "b"), route)
-    with journal.installing_sources({(_TENANT, _CELL): frozenset({"source-b"})}):
+    reopened_before_install = _journal(path, holder, key)
+    assert reopened_before_install.store_identity == journal.store_identity
+    _hold(reopened_before_install, scope, ("a", "b"), route)
+    with reopened_before_install.installing_sources({(_TENANT, _CELL): frozenset({"source-b"})}):
         pass
-    assert journal.current_head("a").status == "current"
+    reopened_after_install = _journal(path.parent / "." / path.name, holder, key)
+    assert reopened_after_install.store_identity == journal.store_identity
+    assert reopened_after_install.current_head("a").status == "current"
+    _hold(journal, scope, ("b",), route)
     with pytest.raises(SourceAccessRefusal, match="organization_profile_excludes_source"):
         _hold(journal, scope, ("a",), route)
+    _hold(reopened_after_install, scope, ("b",), route)
+    with pytest.raises(SourceAccessRefusal, match="organization_profile_excludes_source"):
+        _hold(reopened_after_install, scope, ("a",), route)
     with pytest.raises(SourceAccessRefusal, match="source_model_recipient_not_admitted"):
-        _hold(journal, scope, ("b",), other)
-    _hold(journal, scope, ("b",), route)
+        _hold(reopened_after_install, scope, ("b",), other)
+    with reopened_after_install.installing_sources({(_TENANT, _CELL): frozenset({"source-b"})}):
+        pass
     with (
         pytest.raises(SourceAccessRefusal, match="organization_profile_conflict"),
-        journal.installing_sources({(_TENANT, _CELL): frozenset({"source-a", "source-b"})}),
+        reopened_after_install.installing_sources(
+            {(_TENANT, _CELL): frozenset({"source-a", "source-b"})}
+        ),
     ):
         pytest.fail("a conflicting startup must stop before committing its new directory")
+    with pytest.raises(SourceAccessRefusal, match="organization_profile_excludes_source"):
+        _hold(_journal(path, holder, key), scope, ("a",), route)
+    _hold(_journal(path, holder, key), scope, ("b",), route)
 
 
 def test_concurrent_startups_cannot_assign_two_source_profiles_to_one_journal(
@@ -350,17 +365,24 @@ def test_concurrent_startups_cannot_assign_two_source_profiles_to_one_journal(
     from threading import Barrier
 
     holder, recipient, scope, key, route, _other = _material()
-    journal = _journal(tmp_path / "shared-journal.sqlite3", holder, key)
+    path = tmp_path / "shared-journal.sqlite3"
+    journal_a = _journal(path, holder, key)
+    journal_b = _journal(path.parent / "." / path.name, holder, key)
+    assert journal_a is not journal_b
+    assert journal_a.store_identity == journal_b.store_identity
     issued = _grant(grant_id="a", holder=holder, recipient=recipient, model_recipients=(route,))
-    _issue(journal, issued, key)
-    _issue(journal, issued.model_copy(update={"grant_id": "b", "source_id": "source-b"}), key)
+    _issue(journal_a, issued, key)
+    _issue(journal_a, issued.model_copy(update={"grant_id": "b", "source_id": "source-b"}), key)
     gate = Barrier(2)
     committed: list[str] = []
+    installers = {"a": journal_a, "b": journal_b}
 
     def install(label: str) -> str:
         gate.wait(timeout=5)
         try:
-            with journal.installing_sources({(_TENANT, _CELL): frozenset({"source-" + label})}):
+            with installers[label].installing_sources(
+                {(_TENANT, _CELL): frozenset({"source-" + label})}
+            ):
                 committed.append(label)
         except SourceAccessRefusal as exc:
             return exc.reason
@@ -372,7 +394,11 @@ def test_concurrent_startups_cannot_assign_two_source_profiles_to_one_journal(
             "source_organization_profile_conflict",
         ]
     (winner,) = committed
-    _hold(journal, scope, (winner,), route)
+    reopened = _journal(path, holder, key)
+    assert reopened.store_identity == journal_a.store_identity
+    with reopened.installing_sources({(_TENANT, _CELL): frozenset({"source-" + winner})}):
+        pass
+    _hold(reopened, scope, (winner,), route)
     loser = "a" if winner == "b" else "b"
     with pytest.raises(SourceAccessRefusal, match="organization_profile_excludes_source"):
-        _hold(journal, scope, (loser,), route)
+        _hold(reopened, scope, (loser,), route)

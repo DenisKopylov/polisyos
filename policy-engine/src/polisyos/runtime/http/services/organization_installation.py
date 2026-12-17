@@ -192,12 +192,13 @@ class OrganizationInstallation(_Strict):
             pins[key] = approved.sha256
 
         limits = {key: frozenset(p.permitted_source_ids) for key, p in profiles.items()}
-        journals: list[SourceRightsJournal] = []
+        journals: dict[str, SourceRightsJournal] = {}
         for journal in source_journals:
             if not isinstance(journal, SourceRightsJournal):
                 raise OrganizationAuthorityDenied("organization_source_journal_required")
-            if journal not in journals:
-                journals.append(journal)
+            if journal.store_identity == str(self.ledger_path.resolve()):
+                raise OrganizationAuthorityDenied("organization_separate_source_store_required")
+            journals.setdefault(journal.store_identity, journal)
 
         def install_profiles(ledger: OrganizationAuthorityLedger) -> None:
             with ledger.connection(locked=True) as db:
@@ -251,8 +252,8 @@ class OrganizationInstallation(_Strict):
         # Consistent ordering prevents two applications sharing multiple source
         # journals from claiming them in opposing orders during startup.
         with ExitStack() as startup:
-            for journal in sorted(journals, key=id):
-                startup.enter_context(journal.installing_sources(limits))
+            for identity_key in sorted(journals):
+                startup.enter_context(journals[identity_key].installing_sources(limits))
             ledger = OrganizationAuthorityLedger(
                 self.ledger_path,
                 membership_sources=tuple(p.membership_source for p in profiles.values()),

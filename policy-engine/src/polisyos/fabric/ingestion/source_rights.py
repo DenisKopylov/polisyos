@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import threading
@@ -250,13 +251,12 @@ class SourceRightsJournal:
     """Verify holder signatures and serialize revocation with affected effects."""
 
     def __init__(self, path: Path, *, holder_keys: Mapping[SourceHolder, bytes]) -> None:
-        self._path = path
+        self._path = path.resolve()
         self._installation_lock = threading.Lock()
-        self._source_limits: dict[tuple[str, str], frozenset[str]] | None = None
         self._keys = {
             holder: Ed25519PublicKey.from_public_bytes(key) for holder, key in holder_keys.items()
         }
-        self._audit = JsonlAccessAuditLog(path.with_suffix(".access.jsonl"))
+        self._audit = JsonlAccessAuditLog(self._path.with_suffix(".access.jsonl"))
         with self._write() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS source_rights ("
@@ -267,23 +267,95 @@ class SourceRightsJournal:
                 "CREATE TABLE IF NOT EXISTS source_bindings ("
                 "identity TEXT PRIMARY KEY, binding BLOB NOT NULL)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS source_organization_limits ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), limits BLOB NOT NULL)"
+            )
+
+    @property
+    def store_identity(self) -> str:
+        """Return the canonical absolute path shared by wrappers over this SQLite journal."""
+        return str(self._path)
 
     @staticmethod
     def model_recipient(*, provider: str, model: str, url: str) -> SourceModelRecipient:
         """Validate the actual route observed at dispatch without importing model clients."""
         return SourceModelRecipient(provider=provider, model=model, url=url)
 
+    @staticmethod
+    def _canonical_source_limits(
+        limits: Mapping[tuple[str, str], frozenset[str]],
+    ) -> bytes:
+        rows = []
+        for scope, source_ids in limits.items():
+            if (
+                not isinstance(scope, tuple)
+                or len(scope) != 2
+                or any(type(value) is not str or not value for value in scope)
+            ):
+                raise ValueError("source_organization_profile_scope_invalid")
+            selected_ids = frozenset(source_ids)
+            if any(type(source_id) is not str or not source_id for source_id in selected_ids):
+                raise ValueError("source_organization_profile_source_invalid")
+            rows.append(
+                {
+                    "tenant_id": scope[0],
+                    "cell_id": scope[1],
+                    "permitted_source_ids": sorted(selected_ids),
+                }
+            )
+        rows.sort(key=lambda row: (row["tenant_id"], row["cell_id"]))
+        return to_canonical_bytes(rows)
+
+    @staticmethod
+    def _source_limits_from_storage(payload: bytes) -> dict[tuple[str, str], frozenset[str]]:
+        try:
+            rows = json.loads(payload)
+            if not isinstance(rows, list):
+                raise ValueError
+            result: dict[tuple[str, str], frozenset[str]] = {}
+            for row in rows:
+                if (
+                    not isinstance(row, dict)
+                    or set(row) != {"tenant_id", "cell_id", "permitted_source_ids"}
+                    or type(row["tenant_id"]) is not str
+                    or not row["tenant_id"]
+                    or type(row["cell_id"]) is not str
+                    or not row["cell_id"]
+                    or not isinstance(row["permitted_source_ids"], list)
+                    or any(
+                        type(source_id) is not str or not source_id
+                        for source_id in row["permitted_source_ids"]
+                    )
+                ):
+                    raise ValueError
+                scope = row["tenant_id"], row["cell_id"]
+                source_ids = frozenset(row["permitted_source_ids"])
+                if len(source_ids) != len(row["permitted_source_ids"]) or scope in result:
+                    raise ValueError
+                result[scope] = source_ids
+            return result
+        except (TypeError, ValueError, KeyError) as exc:
+            raise SourceAccessRefusal("source_organization_profile_corrupt") from exc
+
     @contextmanager
     def installing_sources(
         self, limits: Mapping[tuple[str, str], frozenset[str]]
     ) -> Iterator[None]:
-        """Serialize local startup and publish the ceiling only on successful enrollment."""
-        selected = {key: frozenset(ids) for key, ids in limits.items()}
-        with self._installation_lock:
-            if self._source_limits is not None and self._source_limits != selected:
+        """Persist and hold the immutable organization source ceiling through enrollment."""
+        canonical = self._canonical_source_limits(limits)
+        with self._installation_lock, self._write() as db:
+            row = db.execute(
+                "SELECT limits FROM source_organization_limits WHERE singleton=1"
+            ).fetchone()
+            if row is None:
+                db.execute(
+                    "INSERT INTO source_organization_limits(singleton,limits) VALUES(1,?)",
+                    (canonical,),
+                )
+            elif bytes(row[0]) != canonical:
                 raise SourceAccessRefusal("source_organization_profile_conflict")
             yield
-            self._source_limits = selected
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
@@ -442,11 +514,13 @@ class SourceRightsJournal:
         head = self._head(db, grant_id)
         if head.status != "current":
             raise SourceAccessRefusal(f"source_grant_{head.status}")
-        if self._source_limits is not None:
+        installed = db.execute(
+            "SELECT limits FROM source_organization_limits WHERE singleton=1"
+        ).fetchone()
+        if installed is not None:
             who = head.grant.recipient
-            if head.grant.source_id not in self._source_limits.get(
-                (who.tenant_id, who.cell_id), frozenset()
-            ):
+            limits = self._source_limits_from_storage(bytes(installed[0]))
+            if head.grant.source_id not in limits.get((who.tenant_id, who.cell_id), frozenset()):
                 raise SourceAccessRefusal("source_organization_profile_excludes_source")
         return head
 

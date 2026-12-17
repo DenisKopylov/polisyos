@@ -11,6 +11,7 @@ import sys
 from collections.abc import Generator
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 import pluggy
 import pytest
@@ -24,6 +25,10 @@ from tools.lib.timing import (
     pytest_node_map_digest as _pytest_node_map_digest,
 )
 
+if TYPE_CHECKING:
+    from tools.quality.testing.runtime_workload import RuntimeWorkloadCollector
+
+
 _ATTEMPT_ID_ENV = "POLISYOS_PYTEST_RECEIPT_ATTEMPT_ID"
 _OUTPUT_PATH_ENV = "POLISYOS_PYTEST_RECEIPT_SIDECAR"
 _OUTPUT_ROOT_ENV = "POLISYOS_PYTEST_RECEIPT_OUTPUT_ROOT"
@@ -34,10 +39,15 @@ _TEST_PATHS_ENV = "POLISYOS_PYTEST_RECEIPT_TEST_PATHS"
 _CODE_ROOT_ENV = "POLISYOS_PYTEST_RECEIPT_CODE_ROOT"
 _PURPOSE_ENV = "POLISYOS_PYTEST_RECEIPT_PURPOSE"
 _TIMED_WORKLOAD_PURPOSE = "timed_workload"
+_RUNTIME_WORKLOAD_ENV_NAMES = (
+    "POLISYOS_PYTEST_RUNTIME_WORKLOAD_PROFILE",
+    "POLISYOS_PYTEST_RUNTIME_WORKLOAD_RECEIPT",
+)
 _C7_ONLY_ENV = (_OUTPUT_ROOT_ENV, _PHASES_OUTPUT_PATH_ENV, _CODE_ROOT_ENV)
 _COLLECTED_NODE_IDS: tuple[str, ...] | None = None
 _PHASE_REPORTS: list[dict[str, str | None]] = []
 _JSON_DUMPS = json.dumps
+_RUNTIME_WORKLOAD_COLLECTOR: RuntimeWorkloadCollector | None = None
 
 
 def _receipt_purpose() -> str:
@@ -57,7 +67,19 @@ def _receipt_purpose() -> str:
 
 def pytest_configure(config: pytest.Config) -> None:
     """Reject unknown or mixed receipt purposes before collecting test items."""
-    del config
+    global _RUNTIME_WORKLOAD_COLLECTOR  # noqa: PLW0603 - one pytest child owns this plugin.
+    _RUNTIME_WORKLOAD_COLLECTOR = None
+    if any(name in os.environ for name in _RUNTIME_WORKLOAD_ENV_NAMES):
+        from tools.quality.testing.runtime_workload import (
+            RuntimeWorkloadCollector,
+            RuntimeWorkloadError,
+        )
+
+        try:
+            _RUNTIME_WORKLOAD_COLLECTOR = RuntimeWorkloadCollector.from_environment(config)
+        except RuntimeWorkloadError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+        return
     _receipt_purpose()
 
 
@@ -91,7 +113,11 @@ def pytest_collection_modifyitems(
 
     global _COLLECTED_NODE_IDS  # noqa: PLW0603 - one isolated pytest child owns this plugin.
     _COLLECTED_NODE_IDS = tuple(item.nodeid for item in items)
+    if _RUNTIME_WORKLOAD_COLLECTOR is not None:
+        _RUNTIME_WORKLOAD_COLLECTOR.capture_pre_selection(items)
     yield
+    if _RUNTIME_WORKLOAD_COLLECTOR is not None:
+        _RUNTIME_WORKLOAD_COLLECTOR.capture_post_selection(items)
 
 
 def _source_identity(path: Path, workspace_root: Path, code_root: Path) -> str:
@@ -212,8 +238,30 @@ def _collection_context(session: pytest.Session, workspace_root: Path) -> dict[s
     }
 
 
+def pytest_deselected(items: list[pytest.Item]) -> None:
+    """Retain pytest-reported deselections for the runtime workload profile."""
+    if _RUNTIME_WORKLOAD_COLLECTOR is not None:
+        _RUNTIME_WORKLOAD_COLLECTOR.capture_deselected(items)
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    """Retain collection failures as incomplete workload evidence."""
+    if _RUNTIME_WORKLOAD_COLLECTOR is not None:
+        _RUNTIME_WORKLOAD_COLLECTOR.capture_collection_report(report)
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Persist the exact nodes pytest retained for execution in this child."""
+
+    if _RUNTIME_WORKLOAD_COLLECTOR is not None:
+        from tools.quality.testing.runtime_workload import RuntimeWorkloadError
+
+        try:
+            _RUNTIME_WORKLOAD_COLLECTOR.validate_collection(session)
+        except RuntimeWorkloadError as exc:
+            _RUNTIME_WORKLOAD_COLLECTOR.fail_collection(exc)
+            raise pytest.UsageError(str(exc)) from exc
+        return
 
     repo_root = Path(os.environ[_REPO_ROOT_ENV]).resolve()
     output_path = Path(os.environ[_OUTPUT_PATH_ENV]).resolve()
@@ -282,10 +330,28 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     )
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtestloop(session: pytest.Session) -> None:
+    """Refuse a reordered or enlarged runtime workload before dispatch."""
+    collector = _RUNTIME_WORKLOAD_COLLECTOR
+    if collector is not None and collector.final_raw_ids != [
+        str(item.nodeid) for item in session.items
+    ]:
+        from tools.quality.testing.runtime_workload import RuntimeWorkloadError
+
+        error = RuntimeWorkloadError(
+            "post_selection_snapshot_drift", "runtime workload changed before dispatch"
+        )
+        collector.fail_collection(error)
+        raise pytest.UsageError(str(error))
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     """Retain every setup, call, and teardown outcome when explicitly requested."""
 
+    if _RUNTIME_WORKLOAD_COLLECTOR is not None:
+        _RUNTIME_WORKLOAD_COLLECTOR.capture_phase_report(report)
     if _PHASES_OUTPUT_PATH_ENV not in os.environ:
         return
     _PHASE_REPORTS.append(normalize_pytest_phase_report(report))
@@ -294,6 +360,9 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Persist same-child phase outcomes, including an empty collect-only receipt."""
 
+    if _RUNTIME_WORKLOAD_COLLECTOR is not None:
+        _RUNTIME_WORKLOAD_COLLECTOR.finish_session(session, exitstatus)
+        return
     del session
     phases_output = os.environ.get(_PHASES_OUTPUT_PATH_ENV)
     if not phases_output:

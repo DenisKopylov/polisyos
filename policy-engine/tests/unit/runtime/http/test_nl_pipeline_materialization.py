@@ -27,7 +27,7 @@ from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
-from polisyos.core.contracts.execution_plan import MethodCatalogSnapshot, MethodCatalogSnapshotRef
+from polisyos.core.contracts.execution_plan import MethodCatalogSnapshot
 from polisyos.ir.kernel import DEFAULT_METRIC_REGISTRY, MetricRegistry, MetricSpec
 from polisyos.runtime.http.execution_policy import RuntimeExecutionPolicyResolver
 from polisyos.runtime.http.services.control import ControlPlaneService
@@ -199,8 +199,27 @@ class _EmptyRegistry:
 
 
 def _registry_providers(
-    *, metric_registry: MetricRegistry | None = None
+    tmp_path: Path, *, metric_registry: MetricRegistry | None = None
 ) -> ControlRegistryProviders:
+    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_catalog_serving_source,
+    )
+
+    catalog_owner_root = tmp_path / "catalog-owner"
+    catalog_owner_root.mkdir()
+    initial_selection, catalog_source = build_candidate_cycle_catalog_serving_source(
+        catalog_owner_root,
+    )
+    selected_catalog = CatalogServingSourceSelection(
+        snapshot_root=initial_selection.snapshot_root,
+        source_owner_root=catalog_owner_root,
+        catalog_run_profile=initial_selection.catalog_run_profile,
+    )
+    assert (
+        selected_catalog.snapshot_root / selected_catalog.database_relative_path
+        == catalog_source.database_path
+    )
     registry = _EmptyRegistry()
     return ControlRegistryProviders(
         connectors=registry,
@@ -208,6 +227,7 @@ def _registry_providers(
         binding_profiles=registry,
         model_profiles=registry,
         metric_registry=metric_registry,
+        catalog_source_selection=selected_catalog,
     )
 
 
@@ -3239,7 +3259,7 @@ def test_nl_pipeline_fails_unknown_serious_metric_before_workflow(
             sqlite_path=str(tmp_path / "control-unknown-metric.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(metric_registry=extended_registry),
+        registry_providers=_registry_providers(tmp_path, metric_registry=extended_registry),
     )
     job_id = "job_unknown_metric"
     execution_fence = _prepare_running_scoped_control_job(
@@ -3449,7 +3469,7 @@ def test_nl_pipeline_snapshots_operation_registry_through_real_input_bindings(
             sqlite_path=str(tmp_path / "control-metric-taxonomy.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(metric_registry=configured_registry),
+        registry_providers=_registry_providers(tmp_path, metric_registry=configured_registry),
     )
 
     test_context = _intent_context(
@@ -3642,7 +3662,7 @@ def test_nl_pipeline_pins_host_metric_into_selected_scientist_workflow(
             sqlite_path=str(tmp_path / "control.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(metric_registry=host_registry),
+        registry_providers=_registry_providers(tmp_path, metric_registry=host_registry),
     )
     try:
         with (
@@ -3898,7 +3918,7 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
             sqlite_path=str(tmp_path / "control.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     from polisyos.core.contracts.control import DataSourceBinding
@@ -4132,7 +4152,7 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
             sqlite_path=str(tmp_path / "control-progress.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     context = _intent_context(requested_authority_level="dev")
@@ -4218,10 +4238,14 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
     tmp_path: Path,
     change_as_of_on_retry: bool,
 ) -> None:
+    from contextlib import closing
+
+    from polisyos.core.security.tenant_context import tenant_scope
+
     captured: dict[str, Any] = {}
     authority_write_attempts: list[dict[str, Any]] = []
     persisted_time_candidates: list[tuple[str, Any | None]] = []
-    publication_time_selections: list[tuple[str | None, str | None, Any | None]] = []
+    reuse_candidates: list[tuple[str, dict[str, Any]]] = []
     mutable_as_of = {"value": "2026-05-12"}
 
     class _MutableAsOf(str):
@@ -4243,7 +4267,7 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
         _persisted_runtime_quality_publication_times as original_persisted_times,
     )
     from polisyos.runtime.http.services.control.nl_pipeline import (
-        _runtime_quality_publication_times as original_publication_times,
+        _runtime_quality_report_reuse_basis as original_reuse_basis,
     )
     from polisyos.runtime.http.services.control.nl_pipeline import (
         write_runtime_authority_artifact as original_authority_writer,
@@ -4255,41 +4279,35 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
         output_artifact_id: str,
         artifact_kind: str,
         expected_inputs: list[InputRef],
+        selected_ref: ArtifactRef | None = None,
     ) -> Any | None:
         result = original_persisted_times(
             store,
             output_artifact_id=output_artifact_id,
             artifact_kind=artifact_kind,
             expected_inputs=expected_inputs,
+            selected_ref=selected_ref,
         )
         if artifact_kind == "runtime.production_data_quality_report":
             persisted_time_candidates.append((artifact_kind, result))
         return result
 
-    def _capture_publication_times(
-        published_times: Mapping[str, tuple[str, str]],
+    def _capture_reuse(
+        report_payload: Mapping[str, object],
         *,
-        identity_key: str,
-        requested_as_of_time: str | None,
-        persisted_times: _RuntimeQualityPublicationCandidate | None,
-        now: datetime,
-    ) -> tuple[str, str]:
-        persisted_kind = next(
-            (
-                kind
-                for kind, candidate in reversed(persisted_time_candidates)
-                if candidate is persisted_times
-            ),
-            None,
+        current_publication_view: object,
+        report_key: str,
+        ref_key: str,
+    ) -> Any:
+        basis = original_reuse_basis(
+            report_payload,
+            current_publication_view=current_publication_view,
+            report_key=report_key,
+            ref_key=ref_key,
         )
-        publication_time_selections.append((persisted_kind, requested_as_of_time, persisted_times))
-        return original_publication_times(
-            published_times,
-            identity_key=identity_key,
-            requested_as_of_time=requested_as_of_time,
-            persisted_times=persisted_times,
-            now=now,
-        )
+        if basis is not None and report_key == "production_data_quality":
+            reuse_candidates.append((str(normative_context["as_of"]), basis.as_payload()))
+        return basis
 
     def _capture_authority_write(
         store: Any,
@@ -4358,8 +4376,8 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
         _capture_persisted_times,
     )
     monkeypatch.setattr(
-        "polisyos.runtime.http.services.control.nl_pipeline._runtime_quality_publication_times",
-        _capture_publication_times,
+        "polisyos.runtime.http.services.control.nl_pipeline._runtime_quality_report_reuse_basis",
+        _capture_reuse,
     )
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -4382,10 +4400,6 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "6" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -4397,7 +4411,7 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
             sqlite_path=str(tmp_path / "control-normative.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_normative"
     persisted_report: dict[str, Any] = {}
@@ -4414,7 +4428,12 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
         context=normative_context,
     )
     pipeline_error: Exception | None = None
-    try:
+    with (
+        closing(service),
+        tenant_scope(
+            None, tenant_id=normative_context["tenant_id"], cell_id=normative_context["cell_id"]
+        ),
+    ):
         try:
             with execution_fence:
                 service._execute_nl_pipeline(
@@ -4585,8 +4604,6 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
                     **quality_fields,
                 )
             monkeypatch.setattr(service._artifact_store, "get_bytes", original_get_bytes)
-    finally:
-        service.close()
 
     if change_as_of_on_retry:
         production_quality_attempts = [
@@ -4603,34 +4620,22 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
             )
             for item in production_quality_attempts
         ]
-        assert isinstance(pipeline_error, ValueError)
-        assert str(pipeline_error) == "existing authority identity mismatch"
-        assert len(production_quality_attempts) >= 2, repr(pipeline_error)
-        first_quality_attempt, changed_as_of_attempt = production_quality_attempts[:2]
-        assert first_quality_attempt["input_refs"] == changed_as_of_attempt["input_refs"]
-        assert first_quality_attempt["output_id"] == changed_as_of_attempt["output_id"]
-        assert first_quality_attempt["as_of_time_argument"] == "2026-05-12"
-        assert changed_as_of_attempt["as_of_time_argument"] == "2026-05-13"
-        assert first_quality_attempt["publication_as_of_time"] == "2026-05-12"
-        assert persisted_time_candidates[0] == ("runtime.production_data_quality_report", None)
-        quality_candidates = [
-            candidate
-            for kind, candidate in persisted_time_candidates
-            if kind == "runtime.production_data_quality_report" and candidate is not None
-        ]
-        assert any(
-            kind == "runtime.production_data_quality_report"
-            and requested == "2026-05-13"
-            and any(candidate is quality_candidate for quality_candidate in quality_candidates)
-            and candidate.as_of_time == "2026-05-12"
-            for kind, requested, candidate in publication_time_selections
-        )
-        assert "publication_generated_at" not in changed_as_of_attempt
-        assert "publication_as_of_time" not in changed_as_of_attempt
+        # The selected publication is checked before another write can occur.
+        assert isinstance(pipeline_error, RuntimeError)
+        assert str(pipeline_error) == "runtime_quality_publication_reuse_context_mismatch"
+        assert len(production_quality_attempts) == 1
+        first = production_quality_attempts[0]
+        assert first["as_of_time_argument"] == first["publication_as_of_time"] == "2026-05-12"
+        assert reuse_candidates
+        requested, basis = reuse_candidates[-1]
+        assert requested == "2026-05-13"
+        publication = basis["publication"]
+        assert publication["artifact_ref"] == first["writer_result"].cas_ref.model_dump(mode="json")
+        assert publication["authority_envelope"]["as_of_time"] == "2026-05-12"
         assert (
-            changed_as_of_attempt["attempt_observed_at"]
-            != (first_quality_attempt["attempt_observed_at"])
+            publication["authority_envelope"]["generated_at"] == first["publication_generated_at"]
         )
+        assert persisted_time_candidates == [("runtime.production_data_quality_report", None)]
         return
 
     payload = captured["payload"]
@@ -4690,7 +4695,7 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
         for attempt in authority_write_attempts
         if attempt["kind"] == "runtime.production_data_quality_report"
     ]
-    assert len(production_quality_attempts) >= 2
+    assert len(production_quality_attempts) == 1
     first_quality_attempt = production_quality_attempts[0]
     assert persisted_quality_envelope is not None
     assert persisted_quality_envelope.artifact_ref == str(production_quality_ref.artifact_id)
@@ -4728,18 +4733,29 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
         and candidate.as_of_time == first_quality_attempt["publication_as_of_time"]
         for _artifact_kind, candidate in persisted_time_candidates
     )
-    for retry_attempt in production_quality_attempts[1:]:
-        assert retry_attempt["input_refs"] == first_quality_attempt["input_refs"]
-        assert retry_attempt["output_id"] == first_quality_attempt["output_id"]
-        assert (
-            retry_attempt["publication_generated_at"]
-            == (first_quality_attempt["publication_generated_at"])
+    # A stable retry must actually take the readback path and retain the exact publication.
+    assert reuse_candidates
+    for requested, basis in reuse_candidates:
+        assert requested == "2026-05-12"
+        publication = basis["publication"]
+        assert publication["artifact_ref"] == production_quality_ref.model_dump(mode="json")
+        assert publication["manifest_ref"] == production_quality_manifest.authority.manifest_ref
+        assert publication["payload_sha256"] == production_quality_manifest.authority.payload_sha256
+        assert publication["authority_envelope"] == persisted_quality_envelope.model_dump(
+            mode="json"
         )
         assert (
-            retry_attempt["publication_as_of_time"]
-            == (first_quality_attempt["publication_as_of_time"])
+            publication["authority_envelope_ref"]
+            == production_quality_manifest.authority.authority_envelope_ref
         )
-        assert retry_attempt["attempt_observed_at"] != first_quality_attempt["attempt_observed_at"]
+        assert (
+            publication["runtime_event_ref"]
+            == production_quality_manifest.authority.diagnostic_event_ref
+        )
+        assert (
+            publication["runtime_event_manifest_profile_sha256"]
+            == production_quality_manifest.authority.diagnostic_event_manifest_profile_sha256
+        )
     assert all(
         item["artifact_id"] != attempt["output_id"]
         for attempt in production_quality_attempts
@@ -4795,10 +4811,6 @@ def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "6" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -4810,7 +4822,7 @@ def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
             sqlite_path=str(tmp_path / "control-conflict-active-corpus.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_active_corpus_conflict"
     execution_fence = _prepare_running_scoped_control_job(
@@ -4847,9 +4859,12 @@ def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
             )
         record = service._control_store.get_job(job_id)
         conflict_ref = result["conflict_check_ref"]
-        conflict_report = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(conflict_ref))
-        )
+        from polisyos.core.security.tenant_context import tenant_scope
+
+        with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
+            conflict_report = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(conflict_ref))
+            )
     finally:
         service.close()
 
@@ -4877,21 +4892,7 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
     from contextlib import closing
 
     from polisyos.core.security.tenant_context import tenant_scope
-    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
-    from tests._helpers.candidate_cycle_source_profile import (
-        build_candidate_cycle_catalog_serving_source,
-    )
 
-    catalog_owner_root = tmp_path / "catalog-owner"
-    catalog_owner_root.mkdir()
-    initial_selection, catalog_source = build_candidate_cycle_catalog_serving_source(
-        catalog_owner_root,
-    )
-    selected_catalog = CatalogServingSourceSelection(
-        snapshot_root=initial_selection.snapshot_root,
-        source_owner_root=catalog_owner_root,
-        catalog_run_profile=initial_selection.catalog_run_profile,
-    )
     captured: dict[str, Any] = {}
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -4925,6 +4926,7 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
             run_id=run_id,
         ),
     )
+    providers = _registry_providers(tmp_path)
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
@@ -4935,11 +4937,13 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
             sqlite_path=str(tmp_path / f"control-phase-24-{execution_profile}.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=replace(
-            _registry_providers(), catalog_source_selection=selected_catalog
-        ),
+        registry_providers=providers,
     )
-    assert service._catalog_serving_source.database_path == catalog_source.database_path
+    assert providers.catalog_source_selection is not None
+    assert service._catalog_serving_source.database_path == (
+        providers.catalog_source_selection.snapshot_root
+        / providers.catalog_source_selection.database_relative_path
+    )
     job_id = f"job_phase_24_{execution_profile}"
     run_id = f"R_nl_phase_24_{execution_profile}"
     execution_fence = _prepare_running_scoped_control_job(
@@ -5302,10 +5306,6 @@ def test_phase_24_materialization_rejects_unverified_production_payload_basis(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "7" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -5317,7 +5317,7 @@ def test_phase_24_materialization_rejects_unverified_production_payload_basis(
             sqlite_path=str(tmp_path / "control-phase-24-source-negative.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     run_id = f"R_nl_phase_24_source_negative_{source_fault}"
     try:
@@ -5446,7 +5446,7 @@ def test_serious_nl_pipeline_materializes_policy_intent_before_scientist_workflo
             sqlite_path=str(tmp_path / "control-policy-intent.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     try:
@@ -5602,7 +5602,7 @@ def test_serious_nl_pipeline_blocks_missing_jurisdiction_before_scientist_workfl
             sqlite_path=str(tmp_path / "control-policy-intent-missing.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     context = {
         "tenant_id": "tenant-intent",
@@ -5723,8 +5723,19 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from contextlib import closing
     from copy import deepcopy
 
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.fabric.connectors.contracts import (
+        ConnectorSchemaContract,
+        DataSchema,
+        FieldSpec,
+        SchemaType,
+        SchemaVersion,
+        SourceContract,
+    )
+    from polisyos.runtime.quality.report_registry import runtime_quality_report_owner_marker
     from polisyos.runtime.quality.scorecard import build_quality_scorecard
 
     captured: dict[str, Any] = {}
@@ -5784,7 +5795,7 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
         ),
         encoding="utf-8",
     )
-    manifest = {
+    manifest: dict[str, Any] = {
         "schema_version": "1.0",
         "generated_at": "2026-05-01T00:00:00Z",
         "bundles": {
@@ -5809,10 +5820,7 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
             },
         },
     }
-    (production_data_root / "manifest.json").write_text(
-        json.dumps(manifest),
-        encoding="utf-8",
-    )
+    source_contract_id = "source_contract.production_msme_panel.v1"
     (curated_dir / "data_contracts.json").write_text(
         json.dumps(
             {
@@ -5822,7 +5830,7 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
                         "contract_id": "contract.production_msme_panel",
                         "dataset_identity": "dataset:prod-msme-panel:202605",
                         "source_family": "production_msme_panel",
-                        "source_contract_ref": "source-contract:production_msme_panel:v1",
+                        "source_contract_ref": source_contract_id,
                         "source_rights": "public_sector_reuse",
                         "dictionary_ref": "dictionary:prod-msme-panel:v1",
                         "schema_ref": "schema:prod-msme-panel:v1",
@@ -5868,25 +5876,42 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
         ),
         encoding="utf-8",
     )
+    # Model the three fields referenced by this local source binding.
+    source_contract = SourceContract.from_connector_schema_contract(
+        ConnectorSchemaContract(
+            contract_id=source_contract_id,
+            connector_id="production.msme_panel",
+            dataset_id="wartime_msme_panel",
+            schema=DataSchema(
+                schema_id="production.msme_panel",
+                version=SchemaVersion.parse("1.0.0"),
+                fields=(
+                    FieldSpec(name="entity_id", data_type=SchemaType.STRING),
+                    FieldSpec(name="msme_survival_rate", data_type=SchemaType.FLOAT64),
+                    FieldSpec(name="wartime_credit_support", data_type=SchemaType.INT64),
+                ),
+            ),
+            created_at=datetime(2026, 5, 1, tzinfo=UTC),
+        ),
+        profile_id="production_msme_panel",
+        non_replayable_reason="The test creates a local panel and never fetches external data.",
+    )
     (curated_dir / "source_contracts_v2.json").write_text(
         json.dumps(
             {
                 "schema_version": "fabric.source_contract.v2",
-                "contracts": {
-                    "source-contract:production_msme_panel:v1": {
-                        "id": "source-contract:production_msme_panel:v1",
-                        "version": "1.1.0",
-                        "status": "active",
-                        "content_hash": "sha256:" + "c" * 64,
-                        "contract": {
-                            "id": "source-contract:production_msme_panel:v1",
-                            "version": "1.1.0",
-                            "status": "active",
-                        },
-                    }
-                },
+                "contracts": {source_contract.id: source_contract.to_snapshot_record()},
             }
         ),
+        encoding="utf-8",
+    )
+    curated = manifest["bundles"]["curated"]
+    curated["artifact_checksums"] = {
+        filename: hashlib.sha256((curated_dir / filename).read_bytes()).hexdigest()
+        for filename in curated["required_files"]
+    }
+    (production_data_root / "manifest.json").write_text(
+        json.dumps(manifest),
         encoding="utf-8",
     )
     scenario_evidence_contract = {
@@ -5900,6 +5925,8 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
                 ),
                 "domain": "data",
                 "expected_family": "production_msme_panel",
+                "source_contract_purpose": "policy_analysis",
+                "source_contract_decision_time": "2026-05-15T00:00:00Z",
                 "required_facets": [
                     "source_rights",
                     "dictionary_ref",
@@ -5943,10 +5970,6 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "8" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -5958,7 +5981,7 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
             sqlite_path=str(tmp_path / "control-production-data.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_production_data_lane"
     execution_fence = _prepare_running_scoped_control_job(
@@ -5976,9 +5999,13 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
         ),
     )
 
-    try:
+    owner = _intent_context()
+    with (
+        closing(service),
+        tenant_scope(None, tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]),
+    ):
         with execution_fence:
-            service._execute_nl_pipeline(
+            result = service._execute_nl_pipeline(
                 run_id="R_nl_production_data_lane",
                 nl_request="Evaluate Ukraine MSME wartime support with production data.",
                 context=_intent_context(
@@ -6005,6 +6032,17 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
                 control_job_id=job_id,
                 allow_mock_fallback=False,
                 provider_preflight_payload={"status": "skipped", "reason": "simulation_mode"},
+            )
+            # This fixture calls the pipeline directly and owns the worker's final transition.
+            running = service._control_store.get_job(job_id)
+            assert running is not None and running.state == "running"
+            assert running.progress["phase"] == "scientist_workflow_completed"
+            assert result["run_id"] == running.run_id
+            service._control_store.complete_job(
+                job_id=job_id,
+                run_id=result["run_id"],
+                capability_manifest_ref=result["capability_manifest_ref"],
+                progress=running.progress,
             )
         record = service._control_store.get_job(job_id)
         fresh_response = service.get_job_status(
@@ -6040,6 +6078,11 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
 
         fresh_store = FileSystemCAS(tmp_path / "cas")
         assert fresh_store.verify(selected_fabric_ref).ok
+        selected_payload = read_core_json_artifact(fresh_store, selected_fabric_ref).value
+        marker = runtime_quality_report_owner_marker(
+            "fabric_retrieval_trace", "fabric_retrieval_trace_ref"
+        )
+        assert marker is not None and selected_payload["runtime_authority_payload"] == marker
         selected_manifest = fresh_store.get_manifest(selected_fabric_ref)
         assert (
             artifact_manifest_profile_sha256(selected_manifest)
@@ -6093,18 +6136,7 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
 
         wrong_owner_evidence = deepcopy(fresh_quality_evidence)
         wrong_owner_report = wrong_owner_evidence["fabric_retrieval_trace"]
-        assert (
-            wrong_owner_report["runtime_quality_artifact_refs"]
-            == (fabric_report["runtime_quality_artifact_refs"])
-        )
-        assert (
-            wrong_owner_report["runtime_authority_payload"]
-            == (fabric_report["runtime_authority_payload"])
-        )
-        assert (
-            wrong_owner_report["runtime_quality_publication_basis"]
-            == (fabric_report["runtime_quality_publication_basis"])
-        )
+        assert wrong_owner_report == fabric_report
         wrong_owner_report["authority_envelope"]["artifact_kind"] = (
             "runtime.production_data_quality_report"
         )
@@ -6120,14 +6152,7 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
 
         basisless_evidence = deepcopy(fresh_quality_evidence)
         basisless_report = basisless_evidence["fabric_retrieval_trace"]
-        assert (
-            basisless_report["runtime_quality_artifact_refs"]
-            == (fabric_report["runtime_quality_artifact_refs"])
-        )
-        assert (
-            basisless_report["runtime_authority_payload"]
-            == (fabric_report["runtime_authority_payload"])
-        )
+        assert basisless_report == fabric_report
         del basisless_report["runtime_quality_publication_basis"]
         basisless_scorecard = _build_fresh_scorecard(basisless_evidence)
         basisless_gate = next(
@@ -6150,8 +6175,6 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
         privacy_compliance_report = from_canonical_bytes(
             service._artifact_store.get_bytes(ArtifactID(privacy_compliance_ref))
         )
-    finally:
-        service.close()
 
     assert _ExternalFetchBlockedRetrievalService.execute_called is False
     payload = captured["payload"]
@@ -6221,11 +6244,16 @@ def test_production_data_canary_materializes_local_lane_without_external_fetch(
     assert variant["retrieval_context"]["fabric_spine_bindings"]["consumed_requirement_ids"] == [
         "scenario:ukraine_msme_wartime_credit_support:data:production_msme_panel"
     ]
+    finding = variant["retrieval_context"]["production_data_evidence_context"][
+        "scenario_binding_findings"
+    ][0]
+    assert finding["status"] == "satisfied"
+    validation = finding["source_contract_validation"]
+    assert validation["status"] == "pass"
     assert (
-        variant["retrieval_context"]["production_data_evidence_context"][
-            "scenario_binding_findings"
-        ][0]["status"]
-        == "satisfied"
+        validation["content_hash"]
+        == validation["computed_content_hash"]
+        == source_contract.content_hash
     )
     assert record is not None
     progress_variant = record.progress["variants"]["simulated_qwen_1"]
@@ -6245,7 +6273,11 @@ def test_serious_nl_pipeline_persists_foundry_method_report_from_final_state(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+
     captured: dict[str, Any] = {}
+    # Exercise the method report without scanning the host's entire legal graph.
+    owner = _intent_context(lex_candidate_norms=_normative_context()["lex_candidate_norms"])
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         captured["payload"] = payload
@@ -6379,10 +6411,6 @@ def test_serious_nl_pipeline_persists_foundry_method_report_from_final_state(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "9" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -6394,7 +6422,7 @@ def test_serious_nl_pipeline_persists_foundry_method_report_from_final_state(
             sqlite_path=str(tmp_path / "control-method-report.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_foundry_method_report"
     execution_fence = _prepare_running_scoped_control_job(
@@ -6402,7 +6430,7 @@ def test_serious_nl_pipeline_persists_foundry_method_report_from_final_state(
         job_id=job_id,
         run_id="R_nl_method_report",
         effective_profile="research",
-        context=_intent_context(),
+        context=owner,
     )
 
     try:
@@ -6410,7 +6438,7 @@ def test_serious_nl_pipeline_persists_foundry_method_report_from_final_state(
             result = service._execute_nl_pipeline(
                 run_id="R_nl_method_report",
                 nl_request="Evaluate Ukraine MSME support using causal evidence.",
-                context=_intent_context(),
+                context=owner,
                 domain_hint="Ukraine wartime MSME support policy",
                 data_source=None,
                 max_iterations=1,
@@ -6433,13 +6461,14 @@ def test_serious_nl_pipeline_persists_foundry_method_report_from_final_state(
         report_ref = result["foundry_method_report_ref"]
         grounding_ref = result["policy_grounding_matrix_ref"]
         conflict_ref = result["conflict_check_ref"]
-        report = from_canonical_bytes(service._artifact_store.get_bytes(ArtifactID(report_ref)))
-        grounding_report = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(grounding_ref))
-        )
-        conflict_report = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(conflict_ref))
-        )
+        with tenant_scope(None, tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]):
+            report = from_canonical_bytes(service._artifact_store.get_bytes(ArtifactID(report_ref)))
+            grounding_report = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(grounding_ref))
+            )
+            conflict_report = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(conflict_ref))
+            )
     finally:
         service.close()
 
@@ -6521,7 +6550,7 @@ def test_nl_pipeline_passes_resolved_curated_dir_to_llm_data_need_extractor(
             sqlite_path=str(tmp_path / "control-gateway-failed.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     try:
@@ -6578,10 +6607,6 @@ def test_nl_pipeline_simulated_multimodel_honors_run_budget_guard_without_networ
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "3" * 64),
-    )
     from polisyos.common import async_tools
 
     real_run_coro_sync = async_tools.run_coro_sync
@@ -6594,7 +6619,7 @@ def test_nl_pipeline_simulated_multimodel_honors_run_budget_guard_without_networ
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     try:
@@ -6714,7 +6739,10 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+
     captured: dict[str, Any] = {}
+    owner = _normative_context()
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         captured["payload"] = payload
@@ -6735,10 +6763,6 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
             snapshot_id=f"test-catalog-{run_id or 'run'}",
             run_id=run_id,
         ),
-    )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "a" * 64),
     )
 
     from polisyos.scientist.agent.drafter_clients import LLMDrafterAgent
@@ -6803,7 +6827,7 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
             sqlite_path=str(tmp_path / "control-adjudication.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     try:
@@ -6812,7 +6836,7 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
             service._execute_nl_pipeline,
             run_id="R_nl_multimodel_adjudication",
             nl_request="Evaluate materially different MSME support recommendations.",
-            context=_normative_context(),
+            context=owner,
             domain_hint="Ukraine wartime MSME support policy",
             data_source=None,
             max_iterations=1,
@@ -6834,18 +6858,19 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
         grounding_ref = result["policy_grounding_matrix_ref"]
         citation_ref = result["citation_faithfulness_report_ref"]
         source_ref = result["source_quality_report_ref"]
-        adjudication = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(adjudication_ref))
-        )
-        grounding_report = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(grounding_ref))
-        )
-        citation_report = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(citation_ref))
-        )
-        source_report = from_canonical_bytes(
-            service._artifact_store.get_bytes(ArtifactID(source_ref))
-        )
+        with tenant_scope(None, tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]):
+            adjudication = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(adjudication_ref))
+            )
+            grounding_report = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(grounding_ref))
+            )
+            citation_report = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(citation_ref))
+            )
+            source_report = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(source_ref))
+            )
     finally:
         service.close()
 
@@ -6917,10 +6942,6 @@ def test_nl_pipeline_promotes_serious_causal_context_into_scientist_params(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "6" * 64),
-    )
 
     production_data_root = tmp_path / "production_data"
     datasets_dir = production_data_root / "datasets_full_phase3full_20260327_183054"
@@ -6956,10 +6977,37 @@ def test_nl_pipeline_promotes_serious_causal_context_into_scientist_params(
     ):
         (ukraine_bundles / bundle_name).mkdir(parents=True)
 
+    configured_root = {"production_data_root": str(production_data_root)}
+    without_manifest = _build_scientist_context_params(
+        configured_root, domain_hint=None, execution_profile="research"
+    )
+    assert "datasets_db_path" not in without_manifest
+    assert "legal_db_path" not in without_manifest
+    assert "academic_db_path" not in without_manifest
+    assert "ukraine_runtime_bundle_dir" not in without_manifest
+
+    bundle_roots = {
+        "datasets": datasets_dir,
+        "lex": lex_bundle_dir,
+        "academic": academic_dir,
+        "ukraine_simulation": ukraine_bundles.parents[1],
+    }
+    manifest = {
+        "schema_version": "1.0",
+        "bundles": {
+            role: {
+                "path": path.relative_to(production_data_root).as_posix(),
+                "version_id": path.name,
+            }
+            for role, path in bundle_roots.items()
+        },
+    }
+    (production_data_root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     try:
@@ -7086,7 +7134,7 @@ def test_nl_pipeline_reports_gateway_failure_when_mock_fallback_is_disallowed(
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_gateway_failed"
     execution_fence = _prepare_running_scoped_control_job(
@@ -7162,10 +7210,6 @@ def test_nl_pipeline_surfaces_formalizer_schema_healing_in_variant_telemetry(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "6" * 64),
-    )
 
     from polisyos.ir.trinity import TrinityBundle
     from polisyos.scientist.agent.formalizer import LLMFormalizerAgent
@@ -7183,7 +7227,7 @@ def test_nl_pipeline_surfaces_formalizer_schema_healing_in_variant_telemetry(
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     try:
@@ -7234,10 +7278,6 @@ def test_nl_pipeline_promotes_formalizer_structured_schema_failure(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "6" * 64),
-    )
 
     from polisyos.scientist.agent.formalizer import (
         FormalizerSchemaValidationError,
@@ -7270,7 +7310,7 @@ def test_nl_pipeline_promotes_formalizer_structured_schema_failure(
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_formalizer_schema_failed"
     execution_fence = _prepare_running_scoped_control_job(
@@ -7362,15 +7402,11 @@ def test_nl_pipeline_propagates_scientist_workflow_failure(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "2" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     try:
@@ -7404,6 +7440,8 @@ def test_nl_pipeline_updates_control_job_progress(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+
     captured: dict[str, Any] = {}
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -7426,10 +7464,6 @@ def test_nl_pipeline_updates_control_job_progress(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "4" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -7441,7 +7475,7 @@ def test_nl_pipeline_updates_control_job_progress(
             sqlite_path=str(tmp_path / "control-progress.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_progress"
     execution_fence = _prepare_running_scoped_control_job(
@@ -7496,19 +7530,25 @@ def test_nl_pipeline_updates_control_job_progress(
             policy_intent_ref = record.progress["runtime_quality_refs"][
                 "policy_intent_envelope_ref"
             ]
-            policy_intent = from_canonical_bytes(
-                service._artifact_store.get_bytes(ArtifactID(policy_intent_ref))
-            )
-            ledger_event = next(
-                event
-                for event in record.progress["diagnostic_events"]
-                if event.get("report_key") == "policy_design_capability_ledger"
-            )
-            authority_envelope = from_canonical_bytes(
-                service._artifact_store.get_bytes(
-                    ArtifactID(ledger_event["authority_envelope_ref"])
+            assert admission.scope.status == "established"
+            assert admission.scope.tenant_id == "tenant-intent"
+            assert admission.scope.cell_id == "cell-intent"
+            with tenant_scope(
+                None, tenant_id=admission.scope.tenant_id, cell_id=admission.scope.cell_id
+            ):
+                policy_intent = from_canonical_bytes(
+                    service._artifact_store.get_bytes(ArtifactID(policy_intent_ref))
                 )
-            )
+                ledger_event = next(
+                    event
+                    for event in record.progress["diagnostic_events"]
+                    if event.get("report_key") == "policy_design_capability_ledger"
+                )
+                authority_envelope = from_canonical_bytes(
+                    service._artifact_store.get_bytes(
+                        ArtifactID(ledger_event["authority_envelope_ref"])
+                    )
+                )
     finally:
         service.close()
 
@@ -7534,9 +7574,6 @@ def test_nl_pipeline_updates_control_job_progress(
         "status": "skipped",
         "reason": "simulation_mode",
     }
-    assert admission.scope.status == "established"
-    assert admission.scope.tenant_id == "tenant-intent"
-    assert admission.scope.cell_id == "cell-intent"
     owner_binding = record.progress["execution_owner_binding"]
     assert owner_binding == {
         "job_id": job_id,
@@ -7619,7 +7656,7 @@ def test_nl_pipeline_refuses_stale_or_mismatched_execution_owner(
             sqlite_path=str(tmp_path / "control-owner-binding.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_owner_binding"
     execution_fence = _prepare_running_scoped_control_job(
@@ -7704,7 +7741,7 @@ def test_nl_pipeline_refuses_legacy_job_without_admitted_execution_scope(
             sqlite_path=str(tmp_path / "control-unscoped.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_unscoped"
     execution_fence = _prepare_running_scoped_control_job(
@@ -7811,10 +7848,6 @@ def test_nl_pipeline_bridges_scientist_trace_events_to_control_progress(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "4" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -7826,7 +7859,7 @@ def test_nl_pipeline_bridges_scientist_trace_events_to_control_progress(
             sqlite_path=str(tmp_path / "control-scientist-progress.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_scientist_progress"
     execution_fence = _prepare_running_scoped_control_job(
@@ -7901,10 +7934,6 @@ def test_nl_pipeline_marks_progress_failed_when_scientist_raises(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "5" * 64),
-    )
 
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
@@ -7916,7 +7945,7 @@ def test_nl_pipeline_marks_progress_failed_when_scientist_raises(
             sqlite_path=str(tmp_path / "control-progress-fail.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     job_id = "job_nl_progress_failed"
     execution_fence = _prepare_running_scoped_control_job(
@@ -8046,6 +8075,7 @@ def test_empty_selected_final_claims_payload_is_not_absence() -> None:
         ("malformed_payload", "nl_final_policy_claims_selected_payload_invalid"),
         ("missing_blob", "nl_final_policy_claims_selected_unreadable"),
         ("integrity_mismatch", "nl_final_policy_claims_selected_unreadable"),
+        ("unowned_profile_input", None),
         ("profile_mismatch", "nl_final_policy_claims_selected_unreadable"),
         ("inline_conflict", "nl_final_policy_claims_selected_inline_mismatch"),
         ("backend_outage", None),
@@ -8058,9 +8088,13 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
     tmp_path: Path,
 ) -> None:
     """Item-local faults refuse evidence; shared CAS outage escapes without result writes."""
+    from polisyos.core.artifacts.ownership import ArtifactOwnershipError
+    from polisyos.core.security.tenant_context import tenant_scope
     from polisyos.runtime.http.errors import RuntimeDependencyUnavailableError
+    from polisyos.runtime.http.services.control import nl_pipeline
 
     captured: dict[str, Any] = {}
+    owner = _normative_context()
     selected_cas: dict[str, Any] = {}
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -8103,7 +8137,7 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
                 return_selected_profile=return_selected_profile,
             )
             selected_cas["payload"] = malformed
-        elif selected_fault == "profile_mismatch":
+        elif selected_fault == "unowned_profile_input":
             selected_ref = inline_ref.model_copy(
                 update={"manifest_profile_sha256": "sha256:" + "0" * 64}
             )
@@ -8192,10 +8226,23 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "e" * 64),
-    )
+
+    refused_profiles: list[ArtifactRef] = []
+
+    def _read_mismatched_profile(store: object, selector: object, **kwargs: Any) -> Any:
+        # Keep the producer's input edge valid so this fault reaches the actual reader.
+        if isinstance(selector, ArtifactRef) and selector == selected_cas.get("ref"):
+            selector = selector.model_copy(update={"manifest_profile_sha256": "sha256:" + "0" * 64})
+            try:
+                read_core_json_artifact(store, selector, **kwargs)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                refused_profiles.append(selector)
+                raise
+            raise AssertionError("The selected reader accepted a mismatched manifest profile")
+        return read_core_json_artifact(store, selector, **kwargs)
+
+    if selected_fault == "profile_mismatch":
+        monkeypatch.setattr(nl_pipeline, "read_core_json_artifact", _read_mismatched_profile)
     monkeypatch.setattr(FileSystemCAS, "put_json", _persist_selected_fault)
     monkeypatch.setattr(FileSystemCAS, "get_bytes", _get_selected_fault)
 
@@ -8209,7 +8256,7 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
             sqlite_path=str(tmp_path / "control-nl-selected-claims.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
     result: dict[str, Any] | None = None
     citation: dict[str, Any] | None = None
@@ -8220,7 +8267,7 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
         kwargs = {
             "run_id": f"R_nl_selected_claims_{selected_fault}_with_inline",
             "nl_request": "Evaluate Ukraine MSME support and retain the selected evidence basis.",
-            "context": _normative_context(),
+            "context": owner,
             "domain_hint": "Ukraine wartime MSME support policy",
             "data_source": None,
             "max_iterations": 1,
@@ -8238,6 +8285,20 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
             "allow_mock_fallback": False,
             "provider_preflight_payload": {"status": "skipped", "reason": "simulation_mode"},
         }
+        if selected_fault == "unowned_profile_input":
+            # The invalid producer selection is already refused when writing adjudication.
+            with pytest.raises(
+                ArtifactOwnershipError,
+                match="write input manifest:variant_1_final_policy_claims_ref",
+            ) as refused:
+                _run_nl_pipeline_with_live_admission(
+                    service, service._execute_nl_pipeline, **kwargs
+                )
+            assert str(selected_cas["ref"].artifact_id) in str(refused.value)
+            assert selected_cas["ref"].manifest_profile_sha256 == "sha256:" + "0" * 64
+            assert selected_cas["ref"].manifest_profile_sha256 in str(refused.value)
+            assert not captured
+            return
         if selected_fault == "backend_outage":
             with pytest.raises(RuntimeDependencyUnavailableError) as exc_info:
                 _run_nl_pipeline_with_live_admission(
@@ -8248,21 +8309,24 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
             result = _run_nl_pipeline_with_live_admission(
                 service, service._execute_nl_pipeline, **kwargs
             )
-            citation = from_canonical_bytes(
-                service._artifact_store.get_bytes(
-                    ArtifactID(result["citation_faithfulness_report_ref"])
-                )
-            )
-            grounding = from_canonical_bytes(
-                service._artifact_store.get_bytes(ArtifactID(result["policy_grounding_matrix_ref"]))
-            )
-            if selected_fault in {"malformed_payload", "profile_mismatch", "inline_conflict"}:
-                selected_payload = from_canonical_bytes(
-                    original_get_bytes(
-                        selected_cas["store"],
-                        ArtifactID(str(selected_cas["ref"].artifact_id)),
+            with tenant_scope(None, tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]):
+                citation = from_canonical_bytes(
+                    service._artifact_store.get_bytes(
+                        ArtifactID(result["citation_faithfulness_report_ref"])
                     )
                 )
+                grounding = from_canonical_bytes(
+                    service._artifact_store.get_bytes(
+                        ArtifactID(result["policy_grounding_matrix_ref"])
+                    )
+                )
+                if selected_fault in {"malformed_payload", "profile_mismatch", "inline_conflict"}:
+                    selected_payload = from_canonical_bytes(
+                        original_get_bytes(
+                            selected_cas["store"],
+                            ArtifactID(str(selected_cas["ref"].artifact_id)),
+                        )
+                    )
     finally:
         service.close()
         backup_path = selected_cas.get("blob_backup_path")
@@ -8312,7 +8376,15 @@ def test_nl_pipeline_selected_final_claims_faults_block_inline_fallback_or_propa
         assert selected_payload is None
     elif selected_fault == "profile_mismatch":
         assert selected_payload == selected_cas["inline"]
-        assert selected_cas["ref"].manifest_profile_sha256 == "sha256:" + "0" * 64
+        # Data quality, the selected report and the single model variant all read the selection.
+        assert len(refused_profiles) == 3
+        for refused_profile in refused_profiles:
+            assert refused_profile.artifact_id == selected_cas["ref"].artifact_id
+            assert refused_profile.manifest_profile_sha256 == "sha256:" + "0" * 64
+            assert (
+                refused_profile.manifest_profile_sha256
+                != selected_cas["ref"].manifest_profile_sha256
+            )
     else:
         assert selected_payload == selected_cas["payload"]
         assert selected_payload != selected_variant["final_policy_claims"]
@@ -8338,7 +8410,13 @@ def test_runtime_dependency_outage_persists_typed_failure_through_control_job_ap
 
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     _forbid_real_gateway_network(monkeypatch)
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={
+            "catalog_source_selection": _registry_providers(tmp_path).catalog_source_selection
+        },
+    )
     app = env["app"]
     client = env["client"]
     service = app.state._control_service
@@ -8750,7 +8828,7 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
             postgres_dsn=None,
         ),
         artifact_store=ambient_store,
-        registry_providers=_registry_providers(),
+        registry_providers=_registry_providers(tmp_path),
     )
 
     def _owner_manifest(ref: Any) -> Any:

@@ -115,9 +115,7 @@ action_contracts := {
 	},
 	"artifacts.batch.read": {"runtime.artifact.batch": {"ownership_verified"}},
 	"artifacts.render": {"runtime.artifact.bureaucratic_render": {"ownership_verified"}},
-	"control.support_status.view": {
-		"runtime.control_job.support_status": {"tenant_collection"},
-	},
+	"control.support_status.view": {"runtime.control_job.support_status": {"tenant_collection"}},
 	"decisions.validity.publish": {
 		"runtime.decision_validity.epoch_batch": {"request_bound"},
 		"runtime.decision_validity.event": {"request_bound"},
@@ -156,9 +154,7 @@ action_contracts := {
 		"runtime.mobility_bounds": {"tenant_collection"},
 		"runtime.mobility_estimate": {"tenant_collection"},
 	},
-	"organization.emergency_revoke": {
-		"runtime.organization.members.emergency_revoke": {"tenant_collection"},
-	},
+	"organization.emergency_revoke": {"runtime.organization.members.emergency_revoke": {"tenant_collection"}},
 	"organization.onboard": {
 		"runtime.organization.onboarding.create": {"tenant_collection"},
 		"runtime.organization.onboarding.read": {"tenant_collection"},
@@ -167,9 +163,7 @@ action_contracts := {
 		"runtime.organization.operator_trial.create": {"tenant_collection"},
 		"runtime.organization.operator_trial.read": {"tenant_collection"},
 	},
-	"organization.transfer": {
-		"runtime.organization.ownership.transfer": {"tenant_collection"},
-	},
+	"organization.transfer": {"runtime.organization.ownership.transfer": {"tenant_collection"}},
 	"platform.admin": {"runtime.run.public_verification_record": {"ownership_verified"}},
 	"public_counterexamples.participate": {
 		"runtime.public_counterexample.read": {"tenant_collection"},
@@ -183,6 +177,8 @@ action_contracts := {
 	"runs.human_decisions.create": {"runtime.run.human_decision": {"ownership_verified"}},
 	"runs.launch": {
 		"runtime.control.capabilities": {"tenant_collection"},
+		"runtime.control_job.pause": {"ownership_verified"},
+		"runtime.control_job.resume": {"ownership_verified"},
 		"runtime.control_pre_admission_attempt.recovery": {"tenant_collection"},
 		"runtime.control.llm_profiles": {"tenant_collection"},
 		"runtime.evidence.candidate_experiment.reuse": {"request_bound"},
@@ -280,6 +276,14 @@ protected_resource_paths := {
 	"runtime.control_job.cancel": {
 		"method": "POST",
 		"patterns": {"^/api/v1/control/jobs/[^/]+/cancel$"},
+	},
+	"runtime.control_job.pause": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/jobs/[^/]+/pause$"},
+	},
+	"runtime.control_job.resume": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/jobs/[^/]+/resume$"},
 	},
 	"runtime.control_job.support_status": {
 		"method": "GET",

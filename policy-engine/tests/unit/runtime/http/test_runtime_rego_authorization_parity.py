@@ -15,8 +15,10 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from _helpers.runtime_http import iter_framework_routes
+from pydantic import TypeAdapter
 
-from polisyos.core.contracts.control import RunLaunchResponse
+from polisyos.core.artifacts import ArtifactID
+from polisyos.core.contracts.control import RunLaunchResponse, WorkflowRunRequest
 from polisyos.core.contracts.runtime import ApiMeta
 from polisyos.core.security.access_scope import AccessScope
 from polisyos.core.security.authz import AuthzDecision, AuthzInput, AuthzResult
@@ -44,12 +46,17 @@ from polisyos.runtime.http.resource_binding import (
     bind_authorization_resource,
 )
 from polisyos.runtime.http.security import PolicyOSRole
+from tests.unit.runtime.http import test_runtime_api_authz as authz_fixtures
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _build_secure_client,
     _CaptureOPA,
     _claims,
     _fixture_bearer,
 )
+
+# Seed run ownership and the HTTP client from the very same registered cell.
+_runtime_api_authz_catalog_selection = authz_fixtures._runtime_api_authz_catalog_selection
+runtime_api_env = authz_fixtures.runtime_api_env
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -212,6 +219,7 @@ def test_rego_deployment_only_permissions_have_no_canonical_role_grant() -> None
         RuntimePermission.ARTIFACTS_TEMPORARY_READ.value,
         RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW.value,
         RuntimePermission.JOBS_CANCEL.value,
+        RuntimePermission.PUBLIC_COUNTEREXAMPLES_PARTICIPATE.value,
         RuntimePermission.REGISTERED_SQL_ADMIT.value,
         RuntimePermission.REGISTERED_SQL_REGISTER.value,
         RuntimePermission.REGISTERED_SQL_WITHDRAW.value,
@@ -232,6 +240,40 @@ def test_human_decision_permission_and_owned_resource_match_rego(
     ] == {"runtime.run.human_decision": ["ownership_verified"]}
 
 
+def _expanded_route_patterns(pattern: str) -> set[str]:
+    """Expand only finite literal end segments, preserving the exact prefix grammar."""
+    optional = re.fullmatch(r"(.+)\((/[a-z-]+)\)\?\$", pattern)
+    if optional:
+        prefix, suffix = optional.groups()
+        return {prefix + "$", prefix + suffix + "$"}
+    alternatives = re.fullmatch(r"(.+/)\(([a-z-]+(?:\|[a-z-]+)+)\)\$", pattern)
+    if alternatives:
+        prefix, choices = alternatives.groups()
+        return {prefix + choice + "$" for choice in choices.split("|")}
+    return {pattern}
+
+
+def _route_segment_pattern(route: RuntimeAPIRoute, resource: str, segment: str) -> str:
+    """Include canonical artifact spelling and FastAPI's declared Path constraints."""
+    if not (segment.startswith("{") and segment.endswith("}")):
+        return re.escape(segment).replace(r"\-", "-")
+    parameter = segment[1:-1]
+    converter = route.param_convertors[parameter].regex
+    if resource == "runtime.artifact.policy_view" and parameter == "artifact_id":
+        pattern = ArtifactID.model_json_schema(mode="serialization")["pattern"]
+    elif resource in {"runtime.policy_revision.read", "runtime.policy_revision.edit"}:
+        annotation = route.endpoint.__annotations__[parameter]
+        if isinstance(annotation, str):
+            from typing import get_type_hints
+
+            annotation = get_type_hints(route.endpoint, include_extras=True)[parameter]
+        pattern = TypeAdapter(annotation).json_schema()["pattern"]
+    else:
+        return converter
+    assert converter == "[^/]+" and pattern.startswith("^") and pattern.endswith("$")
+    return pattern[1:-1]
+
+
 def test_rego_action_resource_contracts_match_live_guarded_router(
     runtime_api_env,
 ) -> None:
@@ -243,15 +285,26 @@ def test_rego_action_resource_contracts_match_live_guarded_router(
         for permission, resources in raw_contracts.items()
     }
 
+    from polisyos.runtime.http.routes.public_decisions import local_counterexamples_router
+
     app = runtime_api_env["app"]
-    assert rego_contracts == _live_action_contracts(app)
+    # The default app has no locally appointed counterexample owner. Check the
+    # shipped optional router separately, without installing it into the app.
+    live = _live_action_contracts(app)
+    optional = _live_action_contracts(local_counterexamples_router)
+    assert set(optional) == {RuntimePermission.PUBLIC_COUNTEREXAMPLES_PARTICIPATE.value}
+    assert live.keys().isdisjoint(optional)
+    assert rego_contracts == live | optional
     assert set(_opa_eval("data.polisyos.authz.action_permission.binding_authority_vocabulary")) == {
         authority.value for authority in BindingAuthority
     }
 
     protected_paths = _opa_eval("data.polisyos.authz.action_permission.protected_resource_paths")
     actual_paths: dict[str, set[tuple[str, str]]] = {}
-    for route in iter_framework_routes(app):
+    for route in (
+        *iter_framework_routes(app),
+        *iter_framework_routes(local_counterexamples_router),
+    ):
         if not route_action_permission_dependencies(route):
             continue
         requirement = get_route_authorization_requirement(route)
@@ -259,9 +312,7 @@ def test_rego_action_resource_contracts_match_live_guarded_router(
         if resource not in protected_paths:
             continue
         segments = (
-            route.param_convertors[segment[1:-1]].regex
-            if segment.startswith("{") and segment.endswith("}")
-            else re.escape(segment).replace(r"\-", "-")
+            _route_segment_pattern(route, resource, segment)
             for segment in route.path_format.split("/")
         )
         path_pattern = f"^{'/'.join(segments)}$"
@@ -269,7 +320,11 @@ def test_rego_action_resource_contracts_match_live_guarded_router(
             (method, path_pattern) for method in route.methods
         )
     assert actual_paths == {
-        resource: {(contract["method"], pattern) for pattern in contract["patterns"]}
+        resource: {
+            (contract["method"], expanded)
+            for pattern in contract["patterns"]
+            for expanded in _expanded_route_patterns(pattern)
+        }
         for resource, contract in protected_paths.items()
     }
 
@@ -876,12 +931,18 @@ class _HandlerProbeControlService:
 
     def launch_workflow_run(
         self,
-        body: object,
+        body: WorkflowRunRequest,
         *,
         request_id: str,
         principal: object,
+        authorization_proof: object,
+        authorization_request_body: bytes,
+        authorization_query_bytes: bytes,
     ) -> RunLaunchResponse:
-        del body, principal
+        del principal
+        assert authorization_proof is not None
+        assert json.loads(authorization_request_body)["mode"] == body.mode
+        assert authorization_query_bytes == b""
         self.effects.append(request_id)
         return RunLaunchResponse(
             meta=ApiMeta(request_id=request_id),

@@ -146,6 +146,19 @@ owned_action_contracts := {
 	"ownership_verified" in authorities
 }
 
+test_pause_and_resume_follow_the_selected_job_operation if {
+	every operation in {"pause", "resume"} {
+		kind := sprintf("runtime.control_job.%s", [operation])
+		path := protected_owned_action_examples[kind].path
+		source := "canonical_role_permissions"
+		selected := runtime_action_input("runs.launch", kind, "ownership_verified", "tenant-a", ["runs.launch"])
+		action_permission.allow with input as runtime_action_input_at(selected, "POST", path, source)
+		not action_permission.allow with input as runtime_action_input_at(selected, "GET", path, source)
+		foreign := runtime_action_input("runs.launch", kind, "ownership_verified", "tenant-b", ["runs.launch"])
+		not action_permission.allow with input as runtime_action_input_at(foreign, "POST", path, source)
+	}
+}
+
 wrong_owned_action_contracts := {
 {"permission": permission, "resource_class": resource_class, "authority": wrong_authority} |
 	some permission
@@ -165,6 +178,16 @@ protected_owned_action_examples := {
 		"method": "POST",
 		"path": "/api/v1/control/jobs/job-a/cancel",
 		"source": "deployment_service_principal",
+	},
+	"runtime.control_job.pause": {
+		"method": "POST",
+		"path": "/api/v1/control/jobs/job-a/pause",
+		"source": "canonical_role_permissions",
+	},
+	"runtime.control_job.resume": {
+		"method": "POST",
+		"path": "/api/v1/control/jobs/job-a/resume",
+		"source": "canonical_role_permissions",
 	},
 	"runtime.control_job.status": {
 		"method": "GET",

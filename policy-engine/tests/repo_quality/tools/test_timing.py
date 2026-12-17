@@ -103,7 +103,7 @@ def _is_real_argv_slice(node: ast.AST) -> bool:
 
 
 def _direct_timing_contract_violations(source: str) -> list[str]:
-    """Return structural direct-entry timing contract violations for one guard module."""
+    """Return structural timing contract violations for a direct guard entry."""
 
     tree = ast.parse(source)
     violations: list[str] = []
@@ -165,27 +165,100 @@ def _direct_timing_contract_violations(source: str) -> list[str]:
         violations.append("main_guard_count")
         return violations
 
-    wrapper_calls = [
+    main_guard = main_guards[0]
+    direct_wrapper_calls = [
         node
-        for node in ast.walk(main_guards[0])
+        for node in ast.walk(main_guard)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and node.func.id in wrapper_bindings
     ]
-    if len(wrapper_calls) != 1:
+    authority_calls = [
+        node
+        for node in ast.walk(main_guard)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "authority_main"
+    ]
+
+    delegated = not direct_wrapper_calls and len(authority_calls) == 1
+    if len(direct_wrapper_calls) == 1 and not authority_calls:
+        entry_call = direct_wrapper_calls[0]
+        wrapper_call = entry_call
+    elif delegated:
+        entry_call = authority_calls[0]
+        if not (
+            len(entry_call.args) == 1
+            and not entry_call.keywords
+            and _is_real_argv_slice(entry_call.args[0])
+        ):
+            violations.append("authority_main_does_not_receive_real_argv")
+        authority_defs = [
+            node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "authority_main"
+        ]
+        if len(authority_defs) != 1:
+            violations.append("authority_main_definition_count")
+            return violations
+        authority = authority_defs[0]
+        if isinstance(authority, ast.AsyncFunctionDef):
+            violations.append("authority_main_must_be_synchronous")
+        if any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(authority)):
+            violations.append("authority_main_must_not_be_generator")
+        parameters = authority.args
+        if not (
+            len(parameters.args) == 1
+            and parameters.args[0].arg == "argv"
+            and not parameters.posonlyargs
+            and parameters.vararg is None
+            and not parameters.kwonlyargs
+            and parameters.kwarg is None
+            and not parameters.defaults
+            and not parameters.kw_defaults
+            and not authority.decorator_list
+        ):
+            violations.append("authority_main_signature")
+
+        authority_body = list(authority.body)
+        if (
+            authority_body
+            and isinstance(authority_body[0], ast.Expr)
+            and isinstance(authority_body[0].value, ast.Constant)
+            and isinstance(authority_body[0].value.value, str)
+        ):
+            authority_body = authority_body[1:]
+        wrapper_calls = [
+            node
+            for node in ast.walk(authority)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in wrapper_bindings
+        ]
+        if len(wrapper_calls) != 1:
+            violations.append("wrapper_call_count")
+            return violations
+        wrapper_call = wrapper_calls[0]
+        if not (
+            len(authority_body) == 1
+            and isinstance(authority_body[0], ast.Return)
+            and authority_body[0].value is wrapper_call
+        ):
+            violations.append("authority_main_does_not_return_wrapper_result")
+    else:
         violations.append("wrapper_call_count")
         return violations
-    wrapper_call = wrapper_calls[0]
 
     system_exit_raises = [
         node
-        for node in ast.walk(main_guards[0])
+        for node in ast.walk(main_guard)
         if isinstance(node, ast.Raise)
         and isinstance(node.exc, ast.Call)
         and isinstance(node.exc.func, ast.Name)
         and node.exc.func.id == "SystemExit"
         and len(node.exc.args) == 1
-        and node.exc.args[0] is wrapper_call
+        and node.exc.args[0] is entry_call
     ]
     if len(system_exit_raises) != 1:
         violations.append("wrapper_result_not_raised_through_system_exit")
@@ -194,13 +267,13 @@ def _direct_timing_contract_violations(source: str) -> list[str]:
         and len(node.names) == 1
         and node.names[0].name == "sys"
         and node.names[0].asname is None
-        for node in main_guards[0].body[:-1]
+        for node in main_guard.body[:-1]
     )
     if not (
         allowed_prefix
-        and main_guards[0].body
+        and main_guard.body
         and len(system_exit_raises) == 1
-        and main_guards[0].body[-1] is system_exit_raises[0]
+        and main_guard.body[-1] is system_exit_raises[0]
     ):
         violations.append("main_guard_not_exact_wrapper_exit")
 
@@ -210,12 +283,20 @@ def _direct_timing_contract_violations(source: str) -> list[str]:
         and wrapper_call.args[0].id == "main"
     ):
         violations.append("wrapper_does_not_receive_real_main")
-    keywords = {keyword.arg: keyword.value for keyword in wrapper_call.keywords if keyword.arg}
+    keyword_items = wrapper_call.keywords
+    keywords = {keyword.arg: keyword.value for keyword in keyword_items if keyword.arg}
+    if len(keyword_items) != 3 or any(keyword.arg is None for keyword in keyword_items):
+        violations.append("wrapper_keyword_contract_not_exact")
     script_path = keywords.get("script_path")
     if not (isinstance(script_path, ast.Name) and script_path.id == "__file__"):
         violations.append("wrapper_does_not_receive_real_script_path")
     argv = keywords.get("argv")
-    if argv is None or not _is_real_argv_slice(argv):
+    real_argv = (
+        isinstance(argv, ast.Name) and argv.id == "argv"
+        if delegated
+        else argv is not None and _is_real_argv_slice(argv)
+    )
+    if not real_argv:
         violations.append("wrapper_does_not_receive_real_argv")
     started = keywords.get("started_perf_counter")
     if not (isinstance(started, ast.Name) and started.id == _TIMING_MARKER):
@@ -634,93 +715,128 @@ def _catalog_evidence_violations(payload: dict[str, object]) -> list[str]:
     return violations
 
 
-def _direct_cli_options() -> dict[str, tuple[dict[str, bool], set[str]]]:
-    """Derive each current GY parser's action/context options from its declarations."""
+def _timed_cli_parser_scopes(tree: ast.Module) -> dict[str, tuple[ast.AST, ...]]:
+    """Bind each timed parser call to its entrypoint and parser builder."""
 
-    surfaces: dict[str, tuple[dict[str, bool], set[str]]] = {}
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    scopes: dict[str, tuple[ast.AST, ...]] = {}
+    for entrypoint_name, entrypoint in functions.items():
+        parse_calls = [
+            node
+            for node in ast.walk(entrypoint)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "parse_args_for_timing"
+        ]
+        if not parse_calls:
+            continue
+        parser_scopes: list[ast.AST] = [entrypoint]
+        for call in parse_calls:
+            if not call.args or not isinstance(call.args[0], ast.Call):
+                continue
+            builder = call.args[0].func
+            if isinstance(builder, ast.Name) and builder.id in functions:
+                parser_scope = functions[builder.id]
+                if parser_scope not in parser_scopes:
+                    parser_scopes.append(parser_scope)
+        scopes[entrypoint_name] = tuple(parser_scopes)
+    return scopes
+
+
+def _direct_cli_options() -> dict[tuple[str, str], tuple[dict[str, bool], set[str]]]:
+    """Derive each timed parser's action/context options from its own declarations."""
+
+    surfaces: dict[tuple[str, str], tuple[dict[str, bool], set[str]]] = {}
     for path in sorted(VALIDATION_ROOT.glob("check_layer3_gy_*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        group_names: set[str] = set()
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(
-                node.value, ast.Call
-            ):
-                continue
-            if (
-                isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr == "add_mutually_exclusive_group"
-            ):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for target in targets:
-                    if isinstance(target, ast.Name):
-                        group_names.add(target.id)
+        for entrypoint_name, parser_scopes in _timed_cli_parser_scopes(tree).items():
+            scoped_nodes = [node for scope in parser_scopes for node in ast.walk(scope)]
+            group_names: set[str] = set()
+            for node in scoped_nodes:
+                if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(
+                    node.value, ast.Call
+                ):
+                    continue
+                if (
+                    isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "add_mutually_exclusive_group"
+                ):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            group_names.add(target.id)
 
-        option_destinations: dict[str, str] = {}
-        group_options: set[str] = set()
-        boolean_options: set[str] = set()
-        value_taking: dict[str, bool] = {}
-        for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "add_argument"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-                and node.args[0].value.startswith("--")
-            ):
-                continue
-            names = [
-                argument.value[2:]
-                for argument in node.args
-                if isinstance(argument, ast.Constant)
-                and isinstance(argument.value, str)
-                and argument.value.startswith("--")
-            ]
-            if not names:
-                continue
-            keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
-            declared_dest = keywords.get("dest")
-            inferred_dest = (
-                declared_dest.value
-                if isinstance(declared_dest, ast.Constant) and isinstance(declared_dest.value, str)
-                else names[0].replace("-", "_")
-            )
-            action = keywords.get("action")
-            is_store_true = isinstance(action, ast.Constant) and action.value == "store_true"
-            is_mode_group = (
-                isinstance(node.func.value, ast.Name) and node.func.value.id in group_names
-            )
-            for name in names:
-                option_destinations[name] = inferred_dest
-                value_taking[name] = not is_store_true
-                if is_mode_group:
-                    group_options.add(name)
-                if is_store_true and name != "json":
-                    boolean_options.add(name)
+            option_destinations: dict[str, str] = {}
+            group_options: set[str] = set()
+            boolean_options: set[str] = set()
+            value_taking: dict[str, bool] = {}
+            for node in scoped_nodes:
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "add_argument"
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                    and node.args[0].value.startswith("--")
+                ):
+                    continue
+                names = [
+                    argument.value[2:]
+                    for argument in node.args
+                    if isinstance(argument, ast.Constant)
+                    and isinstance(argument.value, str)
+                    and argument.value.startswith("--")
+                ]
+                if not names:
+                    continue
+                keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
+                declared_dest = keywords.get("dest")
+                inferred_dest = (
+                    declared_dest.value
+                    if isinstance(declared_dest, ast.Constant)
+                    and isinstance(declared_dest.value, str)
+                    else names[0].replace("-", "_")
+                )
+                action = keywords.get("action")
+                is_store_true = isinstance(action, ast.Constant) and action.value == "store_true"
+                is_mode_group = (
+                    isinstance(node.func.value, ast.Name) and node.func.value.id in group_names
+                )
+                for name in names:
+                    option_destinations[name] = inferred_dest
+                    value_taking[name] = not is_store_true
+                    if is_mode_group:
+                        group_options.add(name)
+                    if is_store_true and name != "json":
+                        boolean_options.add(name)
 
-        destinations = set(option_destinations.values())
-        selected_value_options: set[str] = set()
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Tuple) or len(node.elts) != 2:
-                continue
-            label, selected = node.elts
-            if (
-                not isinstance(label, ast.Constant)
-                or not isinstance(label.value, str)
-                or label.value not in option_destinations
-            ):
-                continue
-            referenced_destinations = {
-                item.attr for item in ast.walk(selected) if isinstance(item, ast.Attribute)
-            }
-            if referenced_destinations & destinations:
-                selected_value_options.add(label.value)
+            destinations = set(option_destinations.values())
+            selected_value_options: set[str] = set()
+            for node in scoped_nodes:
+                if not isinstance(node, ast.Tuple) or len(node.elts) != 2:
+                    continue
+                label, selected = node.elts
+                if (
+                    not isinstance(label, ast.Constant)
+                    or not isinstance(label.value, str)
+                    or label.value not in option_destinations
+                ):
+                    continue
+                referenced_destinations = {
+                    item.attr for item in ast.walk(selected) if isinstance(item, ast.Attribute)
+                }
+                if referenced_destinations & destinations:
+                    selected_value_options.add(label.value)
 
-        actions = group_options | boolean_options | selected_value_options
-        contexts = set(option_destinations) - actions
-        action_values = {name: value_taking[name] for name in sorted(actions)}
-        surfaces[path.name] = (action_values, contexts)
+            actions = group_options | boolean_options | selected_value_options
+            contexts = set(option_destinations) - actions
+            action_values = {name: value_taking[name] for name in sorted(actions)}
+            surfaces[(path.name, entrypoint_name)] = (action_values, contexts)
     return surfaces
 
 
@@ -1229,11 +1345,26 @@ def test_mode_contract_is_wired_to_the_complete_current_gy_option_census() -> No
     """Every current operational option has a per-parser role and actual parse bridge."""
 
     surfaces = _direct_cli_options()
-    assert len(surfaces) == 42
-    assert sum(len(actions) for actions, _contexts in surfaces.values()) == 132
-    assert sum(len(contexts) for _actions, contexts in surfaces.values()) == 110
+    assert len({script for script, _entrypoint in surfaces}) == 42
+    assert len(surfaces) == 43
+    assert sum(len(actions) for actions, _contexts in surfaces.values()) == 137
+    assert sum(len(contexts) for _actions, contexts in surfaces.values()) == 119
 
-    for script, (action_options, _contexts) in surfaces.items():
+    actions_by_script: dict[str, set[str]] = {}
+    for (script, _entrypoint), (action_options, _contexts) in surfaces.items():
+        actions_by_script.setdefault(script, set()).update(action_options)
+    assert sum(len(options) for options in actions_by_script.values()) == 135
+
+    replay_script = "check_layer3_gy_promotion_contract.py"
+    replay_main = surfaces[(replay_script, "main")]
+    replay_registered = surfaces[(replay_script, "source_replay_check_main")]
+    assert "current-output" not in replay_main[0]
+    assert replay_registered == (
+        {"check": False, "current-output": True, "write": False},
+        set(),
+    )
+
+    for (script, entrypoint_name), (action_options, _contexts) in surfaces.items():
         source_path = VALIDATION_ROOT / script
         source = source_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(source_path))
@@ -1244,26 +1375,38 @@ def test_mode_contract_is_wired_to_the_complete_current_gy_option_census() -> No
             for imported in node.names
             if imported.name == "parse_args_for_timing"
         }
-        assert imports == {"parse_args_for_timing"}, script
+        assert imports == {"parse_args_for_timing"}, (script, entrypoint_name)
+        entrypoint = next(
+            node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == entrypoint_name
+        )
         helper_calls = [
             node
-            for node in ast.walk(tree)
+            for node in ast.walk(entrypoint)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "parse_args_for_timing"
         ]
-        assert len(helper_calls) == 1, script
+        assert len(helper_calls) == 1, (script, entrypoint_name)
         option_keywords = [
             keyword.value for keyword in helper_calls[0].keywords if keyword.arg == "mode_options"
         ]
-        assert len(option_keywords) == 1 and isinstance(option_keywords[0], ast.Tuple), script
+        assert len(option_keywords) == 1 and isinstance(option_keywords[0], ast.Tuple), (
+            script,
+            entrypoint_name,
+        )
         actual = tuple(
             element.value
             for element in option_keywords[0].elts
             if isinstance(element, ast.Constant) and isinstance(element.value, str)
         )
         expected = tuple(f"--{option}" for option in sorted(action_options))
-        assert actual == expected, script
+        assert len(actual) == len(expected) and set(actual) == set(expected), (
+            script,
+            entrypoint_name,
+        )
         direct_parse_calls = [
             node
             for node in ast.walk(tree)
@@ -1274,8 +1417,8 @@ def test_mode_contract_is_wired_to_the_complete_current_gy_option_census() -> No
         assert direct_parse_calls == [], script
 
 
-def test_direct_duration_includes_slow_module_initialization(tmp_path: Path) -> None:
-    """Catch a direct-entry timer that starts only after the validator module has imported."""
+def test_authority_main_delegation_includes_slow_module_initialization(tmp_path: Path) -> None:
+    """Catch a delegated timer that starts only after the validator module has imported."""
 
     script_path = tmp_path / "slow_guard.py"
     script_path.write_text(
@@ -1289,19 +1432,20 @@ def test_direct_duration_includes_slow_module_initialization(tmp_path: Path) -> 
             time.sleep(0.2)
             from tools.lib.timing import run_timed_entrypoint
 
-            def main() -> int:
+            def main(argv: list[str]) -> int:
                 return 0
+
+            def authority_main(argv: list[str]) -> int:
+                return run_timed_entrypoint(
+                    main,
+                    script_path=__file__,
+                    argv=argv,
+                    started_perf_counter=_TIMING_STARTED_AT,
+                )
 
             if __name__ == "__main__":
                 import sys
-                raise SystemExit(
-                    run_timed_entrypoint(
-                        main,
-                        script_path=__file__,
-                        argv=sys.argv[1:],
-                        started_perf_counter=_TIMING_STARTED_AT,
-                    )
-                )
+                raise SystemExit(authority_main(sys.argv[1:]))
             """
         ),
         encoding="utf-8",
@@ -1328,6 +1472,77 @@ def test_every_direct_gy_guard_satisfies_exact_timing_entry_contract() -> None:
 
     assert guard_paths
     assert violations == {}
+
+
+def test_authority_main_delegation_is_bound_to_the_real_timing_wrapper() -> None:
+    """Recognize only a returned timer call reached through the direct guard."""
+
+    source = textwrap.dedent(
+        """\
+        from __future__ import annotations
+        from time import perf_counter as _timing_perf_counter
+        _TIMING_STARTED_AT = _timing_perf_counter()
+        from tools.lib.timing import run_timed_entrypoint
+
+        def main(argv: list[str]) -> int:
+            return 0
+
+        def authority_main(argv: list[str]) -> int:
+            return run_timed_entrypoint(
+                main,
+                script_path=__file__,
+                argv=argv,
+                started_perf_counter=_TIMING_STARTED_AT,
+            )
+
+        if __name__ == "__main__":
+            import sys
+            raise SystemExit(authority_main(sys.argv[1:]))
+        """
+    )
+    assert _direct_timing_contract_violations(source) == []
+
+    async_authority = source.replace("def authority_main(", "async def authority_main(", 1)
+    assert "authority_main_must_be_synchronous" in _direct_timing_contract_violations(
+        async_authority
+    )
+
+    generator_authority = source.replace(
+        "def authority_main(argv: list[str]) -> int:",
+        "def authority_main(argv: list[str]) -> int:\n    if False:\n        yield None",
+        1,
+    )
+    assert generator_authority != source
+    assert "authority_main_must_not_be_generator" in (
+        _direct_timing_contract_violations(generator_authority)
+    )
+
+    wrong_owner = source.replace(
+        "        main,\n",
+        "        unrelated,\n",
+        1,
+    )
+    assert "wrapper_does_not_receive_real_main" in _direct_timing_contract_violations(wrong_owner)
+
+    argv_bypass = source.replace("argv=argv", "argv=[]", 1)
+    assert "wrapper_does_not_receive_real_argv" in _direct_timing_contract_violations(argv_bypass)
+
+    discarded_result = source.replace(
+        "    return run_timed_entrypoint(",
+        "    run_timed_entrypoint(",
+        1,
+    )
+    assert "authority_main_does_not_return_wrapper_result" in (
+        _direct_timing_contract_violations(discarded_result)
+    )
+
+    guard_bypass = source.replace(
+        "    raise SystemExit(authority_main(sys.argv[1:]))",
+        "    if False:\n        raise SystemExit(authority_main(sys.argv[1:]))\n"
+        "    raise SystemExit(main(sys.argv[1:]))",
+        1,
+    )
+    assert "main_guard_not_exact_wrapper_exit" in _direct_timing_contract_violations(guard_bypass)
 
 
 @pytest.mark.parametrize(

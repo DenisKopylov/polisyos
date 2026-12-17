@@ -1090,7 +1090,11 @@ def source_replay_check_main(argv: list[str] | None = None) -> int:
     mode.add_argument("--current-output", type=Path)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--write", action="store_true")
-    args = parser.parse_args(argv)
+    args = parse_args_for_timing(
+        parser,
+        argv,
+        mode_options=("--check", "--current-output", "--write"),
+    )
     try:
         repo_root = _repo_root()
         if args.check:

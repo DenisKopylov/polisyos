@@ -41,13 +41,13 @@
           "architecture/atlas_surfaces/test_status_retirement_inventory.py"
         ],
         "source_digests": {
-          "architecture/atlas_surfaces/test_frontend_disposition_register.py": "sha256:2a7d687cd9b7b3458888b282f2c114ef63d651b845b29f4f4d823fa6106b00ff",
+          "architecture/atlas_surfaces/test_frontend_disposition_register.py": "sha256:eee36823d1a73dd10cca81c9f0f605760cd7ff2bdf0ed3218c615928ec859633",
           "architecture/atlas_surfaces/test_status_retirement_inventory.py": "sha256:95e9469ec309459a34f2e74e1b75ffa2bdd4424dfaf5b4826be7d907899da11c"
         },
         "pytest_version": "9.0.2",
         "config_path": "pytest.ini",
-        "config_digest": "sha256:61270205a9f573a090b3c051a4b78351e67308a49e21660dbf33e76186d799eb",
-        "node_map_digest": "sha256:b3c48567bfed3d9f9092fcd7c9908240d839fccff5a2df422d7290fe9921598d"
+        "config_digest": "sha256:2641f72143ce196a5ba3770fa66d84b2a300d00b47984f1f9594b2d374f3ff34",
+        "node_map_digest": "sha256:5ac3ecff7154a635a342f1f22eb1a1431d2dbb6412b57aa17ce7786d061730cb"
       },
       "sample_admission_predicate": "declared_healthy_terminal:v1",
       "regime": "serialized"

@@ -14,6 +14,7 @@ import json
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from decimal import (
     MAX_EMAX,
     MIN_EMIN,
@@ -1538,6 +1539,9 @@ class UkraineFoundryIntakeResult:
     method_input_bundle_ref: ArtifactRef
     receipt_ref: ArtifactRef
     source_snapshot_profile_reads: dict[str, read_api.ukraine.UkraineJSONSnapshotProvenance]
+    withheld_method_inputs: dict[str, _UkraineWithheldMethodInput] = dataclass_field(
+        default_factory=dict
+    )
 
 
 class _UkraineMethodInputContract(BaseModel):
@@ -1555,6 +1559,48 @@ class _UkraineMethodInputContract(BaseModel):
     ]
     residual_state: Literal["none", "consumer_missing"]
     workflow_consumer: str | None = None
+
+
+class _UkraineWithheldMethodInput(BaseModel):
+    """Auditable source diagnostic that did not materialize as a method contract."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    consumer_status: Literal["withheld"] = "withheld"
+    diagnostic_schema: Literal["policyos.data_forge.ukraine.survey_micro_data_diagnostic.v1"] = (
+        "policyos.data_forge.ukraine.survey_micro_data_diagnostic.v1"
+    )
+    producer_status: Literal["blocked"] = "blocked"
+    reason_codes: tuple[
+        Literal[
+            "empty_household_observations",
+            "missing_required_columns",
+            "missing_required_values",
+            "invalid_required_values",
+            "negative_weights",
+            "no_positive_weight",
+            "incompatible_market_income_units",
+        ],
+        ...,
+    ]
+    input_row_count: int = Field(ge=0)
+    missing_columns: tuple[str, ...]
+    missing_counts: dict[str, int]
+    invalid_counts: dict[str, int]
+    negative_weight_count: int = Field(ge=0)
+    unit_conflict: bool
+    zero_weight_count: int = Field(ge=0)
+    zero_weight_missing_market_income_count: int = Field(ge=0)
+    artifact_ref: ArtifactRef
+    stage_receipt_ref: ArtifactRef
+    source_path: str = Field(min_length=1)
+    sha256: str = Field(min_length=64, max_length=64)
+    source_snapshot_profile: read_api.ukraine.UkraineJSONSnapshotProvenance
+    authority_purpose: Literal["candidate_survey_input"] = "candidate_survey_input"
+    authority_status: Literal["not_established"] = "not_established"
+    may_not_use_for: tuple[
+        Literal["governance_admissibility", "legal_authority", "publication"], ...
+    ] = ("governance_admissibility", "legal_authority", "publication")
 
 
 class _UkraineMethodInputBundle(BaseModel):
@@ -1575,6 +1621,160 @@ class _UkraineMethodInputBundle(BaseModel):
     ] = ("governance_admissibility", "method_validity")
     contracts: dict[str, _UkraineMethodInputContract]
     source_snapshot_profile_reads: dict[str, read_api.ukraine.UkraineJSONSnapshotProvenance]
+
+
+_SURVEY_DIAGNOSTIC_SCHEMA = "policyos.data_forge.ukraine.survey_micro_data_diagnostic.v1"
+_SURVEY_REQUIRED_FIELDS = frozenset({"household_id", "market_income", "weight"})
+_SURVEY_DIAGNOSTIC_FIELDS = frozenset(
+    {
+        "diagnostic_schema",
+        "materialization_status",
+        "reason_code",
+        "reason_codes",
+        "input_row_count",
+        "missing_columns",
+        "missing_counts",
+        "invalid_counts",
+        "zero_weight_count",
+        "zero_weight_missing_market_income_count",
+        "negative_weight_count",
+        "unit_conflict",
+        "metadata",
+    }
+)
+
+
+def _validated_survey_diagnostic(
+    payload: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Accept only the producer's internally consistent refusal."""
+    if "diagnostic_schema" not in payload:
+        return None
+    if payload.get("diagnostic_schema") != _SURVEY_DIAGNOSTIC_SCHEMA:
+        raise ValueError("unsupported Ukraine survey diagnostic schema")
+    if set(payload) != _SURVEY_DIAGNOSTIC_FIELDS:
+        raise ValueError("Ukraine survey diagnostic has an invalid shape")
+    if payload.get("materialization_status") != "blocked":
+        raise ValueError("Ukraine survey diagnostic is not blocked")
+
+    row_count = payload.get("input_row_count")
+    if type(row_count) is not int or row_count < 0:
+        raise ValueError("Ukraine survey diagnostic has an invalid row count")
+
+    missing_columns = payload.get("missing_columns")
+    if (
+        not isinstance(missing_columns, list)
+        or any(not isinstance(name, str) for name in missing_columns)
+        or len(set(missing_columns)) != len(missing_columns)
+        or not set(missing_columns).issubset(_SURVEY_REQUIRED_FIELDS)
+    ):
+        raise ValueError("Ukraine survey diagnostic has invalid missing columns")
+
+    count_names = {"household_id", "market_income", "weight"}
+    missing_counts = payload.get("missing_counts")
+    invalid_counts = payload.get("invalid_counts")
+    for label, counts in (("missing", missing_counts), ("invalid", invalid_counts)):
+        if (
+            not isinstance(counts, dict)
+            or set(counts) != count_names
+            or any(
+                type(value) is not int or value < 0 or value > row_count
+                for value in counts.values()
+            )
+        ):
+            raise ValueError(f"Ukraine survey diagnostic has invalid {label} counts")
+    if any(missing_counts[name] + invalid_counts[name] > row_count for name in count_names):
+        raise ValueError("Ukraine survey measurement counts exceed the input")
+    if any(missing_counts[name] != row_count for name in missing_columns):
+        raise ValueError("Ukraine survey missing-column counts are inconsistent")
+
+    count_fields = (
+        "zero_weight_count",
+        "zero_weight_missing_market_income_count",
+        "negative_weight_count",
+    )
+    for name in count_fields:
+        value = payload.get(name)
+        if type(value) is not int or value < 0 or value > row_count:
+            raise ValueError(f"Ukraine survey diagnostic has invalid {name}")
+    if payload["zero_weight_count"] + payload["negative_weight_count"] + missing_counts[
+        "weight"
+    ] + invalid_counts["weight"] > row_count or payload[
+        "zero_weight_missing_market_income_count"
+    ] > min(
+        payload["zero_weight_count"],
+        missing_counts["market_income"] + invalid_counts["market_income"],
+    ):
+        raise ValueError("Ukraine survey weight counts exceed their source population")
+    if type(payload.get("unit_conflict")) is not bool:
+        raise ValueError("Ukraine survey unit conflict must be explicit")
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict):
+        raise ValueError("Ukraine survey diagnostic requires source metadata")
+    units = metadata.get("unit")
+    if units is not None and (not isinstance(units, list) or len(units) != row_count):
+        raise ValueError("Ukraine survey unit observations are incomplete")
+    if payload["unit_conflict"] != (
+        len({json.dumps(value, sort_keys=True, allow_nan=False) for value in units}) > 1
+        if units is not None
+        else False
+    ):
+        raise ValueError("Ukraine survey unit conflict disagrees with source observations")
+
+    all_weights_zero = row_count > 0 and payload["zero_weight_count"] == row_count
+    expected_reasons = tuple(
+        reason
+        for reason, applies in (
+            ("empty_household_observations", row_count == 0),
+            ("missing_required_columns", bool(missing_columns)),
+            ("missing_required_values", any(missing_counts.values())),
+            ("invalid_required_values", any(invalid_counts.values())),
+            ("negative_weights", payload["negative_weight_count"] > 0),
+            ("no_positive_weight", all_weights_zero),
+            ("incompatible_market_income_units", payload["unit_conflict"]),
+        )
+        if applies
+    )
+    reason_codes = payload.get("reason_codes")
+    if (
+        not expected_reasons
+        or not isinstance(reason_codes, list)
+        or tuple(reason_codes) != expected_reasons
+        or payload.get("reason_code") != expected_reasons[0]
+    ):
+        raise ValueError("Ukraine survey diagnostic reason codes are inconsistent")
+
+    metadata = payload.get("metadata")
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("authority_purpose") != "candidate_survey_input"
+        or metadata.get("authority_status") != "not_established"
+        or metadata.get("may_not_use_for")
+        != ["governance_admissibility", "legal_authority", "publication"]
+        or metadata.get("source_id") != "household_microdata"
+        or type(metadata.get("row_count")) is not int
+        or metadata["row_count"] != row_count
+        or metadata.get("row_order") != "canonical_full_source_row_json"
+        or type(metadata.get("household_id_duplicate_extra_rows")) is not int
+        or metadata["household_id_duplicate_extra_rows"] < 0
+        or metadata["household_id_duplicate_extra_rows"] > row_count
+        or metadata.get("unit_status") not in {"source_declared_unverified", "not_established"}
+    ):
+        raise ValueError("Ukraine survey diagnostic metadata is invalid")
+
+    return {
+        "reason_codes": list(expected_reasons),
+        "input_row_count": row_count,
+        "missing_columns": list(missing_columns),
+        "missing_counts": dict(missing_counts),
+        "invalid_counts": dict(invalid_counts),
+        "negative_weight_count": payload["negative_weight_count"],
+        "unit_conflict": payload["unit_conflict"],
+        "zero_weight_count": payload["zero_weight_count"],
+        "zero_weight_missing_market_income_count": payload[
+            "zero_weight_missing_market_income_count"
+        ],
+    }
 
 
 def load_ukraine_foundry_intake(
@@ -1750,21 +1950,39 @@ def load_ukraine_foundry_intake(
     )
     method_contracts: dict[str, Any] = {}
     validated_contracts: dict[str, dict[str, str]] = {}
+    withheld_method_facts: dict[str, dict[str, Any]] = {}
     for contract_name, stage_id, output_name, model_type in contract_specs:
         try:
             registry_spec = _METHOD_CONTRACT_ALLOW_REGISTRY[model_type.contract_id]
+            contract_payload = _load_verified_json_output(
+                store,
+                receipts[stage_id],
+                output_name,
+                json_snapshot_profile_reads=json_snapshot_profile_reads,
+                consumer_contract=f"foundry.ukraine.method_input.{contract_name}",
+            )
+            if contract_name == "d3_microsim_survey":
+                missing_diagnostic = _validated_survey_diagnostic(contract_payload)
+                if missing_diagnostic is not None:
+                    output = receipts[stage_id].outputs[output_name]
+                    withheld_method_facts[contract_name] = {
+                        **missing_diagnostic,
+                        "stage_id": stage_id,
+                        "contract_id": str(model_type.contract_id),
+                        "artifact_ref": output.content_ref,
+                        "source_path": output.source_path,
+                        "sha256": output.sha256,
+                        "source_snapshot_profile": json_snapshot_profile_reads[
+                            f"{stage_id}:{output_name}"
+                        ],
+                    }
+                    continue
             method_contracts[contract_name] = materialize_method_contract(
                 contract_target=ContractCompatibilityTarget(
                     contract_id=model_type.contract_id,
                     contract_fqn=registry_spec.contract_fqn,
                 ),
-                contract_payload=_load_verified_json_output(
-                    store,
-                    receipts[stage_id],
-                    output_name,
-                    json_snapshot_profile_reads=json_snapshot_profile_reads,
-                    consumer_contract=f"foundry.ukraine.method_input.{contract_name}",
-                ),
+                contract_payload=contract_payload,
             )
         except Exception as exc:
             raise ValueError(f"invalid Ukraine method contract {contract_name}: {exc}") from exc
@@ -1858,6 +2076,27 @@ def load_ukraine_foundry_intake(
             ),
         )
 
+    withheld_method_inputs: dict[str, _UkraineWithheldMethodInput] = {}
+    for contract_name, facts in withheld_method_facts.items():
+        withheld_method_inputs[contract_name] = _UkraineWithheldMethodInput(
+            reason_codes=tuple(facts["reason_codes"]),
+            input_row_count=facts["input_row_count"],
+            missing_columns=tuple(facts["missing_columns"]),
+            missing_counts=facts["missing_counts"],
+            invalid_counts=facts["invalid_counts"],
+            negative_weight_count=facts["negative_weight_count"],
+            unit_conflict=facts["unit_conflict"],
+            zero_weight_count=facts["zero_weight_count"],
+            zero_weight_missing_market_income_count=facts[
+                "zero_weight_missing_market_income_count"
+            ],
+            artifact_ref=facts["artifact_ref"],
+            stage_receipt_ref=stage_receipt_refs[facts["stage_id"]],
+            source_path=facts["source_path"],
+            sha256=facts["sha256"],
+            source_snapshot_profile=facts["source_snapshot_profile"],
+        )
+
     method_input_bundle = _UkraineMethodInputBundle(
         contracts=method_input_contracts,
         source_snapshot_profile_reads=json_snapshot_profile_reads,
@@ -1898,6 +2137,10 @@ def load_ukraine_foundry_intake(
             stage_id: receipt.model_dump(mode="json") for stage_id, receipt in receipts.items()
         },
         "validated_contracts": validated_contracts,
+        "withheld_method_inputs": {
+            key: value.model_dump(mode="json")
+            for key, value in sorted(withheld_method_inputs.items())
+        },
         "source_snapshot_profile_reads": {
             key: value.model_dump(mode="json")
             for key, value in sorted(json_snapshot_profile_reads.items())
@@ -1952,6 +2195,7 @@ def load_ukraine_foundry_intake(
         method_input_bundle_ref=method_input_bundle_ref,
         receipt_ref=receipt_ref,
         source_snapshot_profile_reads=json_snapshot_profile_reads,
+        withheld_method_inputs=withheld_method_inputs,
     )
 
 

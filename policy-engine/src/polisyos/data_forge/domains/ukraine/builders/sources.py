@@ -91,7 +91,7 @@ from .common import (
     _kernel_safe_id,
     _node_features_from_agent_registry,
     _reindex_edge_arrays_to_node_subset,
-    _safe_numeric_series,
+    _required_finite_numeric_series,
     _sanitize_numeric_series,
     _select_contract_graph_node_ids,
     _stable_cell_id,
@@ -932,9 +932,9 @@ def _build_d1_graph_layers(
 
     distress = tax_risk.merge(runtime_agents[["agent_id"]], on="agent_id", how="inner").copy()
     distress["peer_agent_id"] = distress["agent_id"]
-    distress["weight"] = _safe_numeric_series(distress, "tax_debt") + _safe_numeric_series(
-        distress, "risk_score"
-    )
+    tax_debt = _required_finite_numeric_series(distress, "tax_debt", owner="D1 distress")
+    risk_score = _required_finite_numeric_series(distress, "risk_score", owner="D1 distress")
+    distress["weight"] = tax_debt + risk_score
     distress["period_id"] = distress.get(
         "period_id",
         pd.Series(pd.NA, index=distress.index, dtype="string"),
@@ -962,7 +962,7 @@ def _build_d1_graph_layers(
             "agent_id", pd.Series(["agent::unknown"] * len(nszu_edges))
         )
     if "payment_amount" not in nszu_edges.columns:
-        nszu_edges["payment_amount"] = 1.0
+        raise ValueError("D1 public-service graph requires the observed 'payment_amount' weight")
     public_service_linked, nszu_linkage = _link_d1_participant_endpoints(
         nszu_edges,
         lookup=lookup,

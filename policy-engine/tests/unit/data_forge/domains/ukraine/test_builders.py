@@ -23,6 +23,7 @@ from polisyos.data_forge.domains.ukraine.builders import (
     _compact_locator_value,
     _directory_file_size_gib,
     _entity_scope_identity,
+    _extract_unresolved_identity_rows,
     _filter_identity_bridge_inputs,
     _graph_arrays_from_edges,
     _identity_resolution_cohort_rows,
@@ -42,6 +43,9 @@ from polisyos.data_forge.domains.ukraine.builders import (
     build_d5_stage,
 )
 from polisyos.data_forge.domains.ukraine.builders import sources as source_builders
+from polisyos.data_forge.domains.ukraine.builders.release import (
+    _build_graph_compression_bundle,
+)
 from polisyos.data_forge.domains.ukraine.manifests import (
     ArtifactRecord,
     BuildRunManifest,
@@ -501,6 +505,277 @@ def test_select_contract_graph_node_ids_caps_dense_contract_size() -> None:
     assert node_ids == ["agent::b", "agent::a"]
 
 
+def test_d1_d5_compression_preserves_units_keys_hashes_and_duplicate_events() -> None:
+    source_hash = "a" * 64
+    other_hash = "c" * 64
+    source_rows = pd.DataFrame(
+        {
+            "source_agent_id": ["agent::a"] * 4,
+            "target_agent_id": ["agent::b"] * 4,
+            "trade_value": [30.0] * 4,
+            "period_id": ["2025-01", "2025-01", "2025-01", "2025-02"],
+            "source_snapshot_id": ["snapshot-1"] * 4,
+            "schema_version": ["1.0"] * 4,
+            "record_hash": [source_hash, source_hash, other_hash, "d" * 64],
+            "key": ["event-dup", "event-dup", "event-usd", "event-next-period"],
+            "unit": ["UAH", "UAH", "USD", "UAH"],
+            "relationship": ["trade_purchase", "trade_purchase", None, "trade_purchase"],
+            "status": ["observed", "observed", "candidate", "observed"],
+        }
+    )
+    arrays = _graph_arrays_from_edges(
+        source_rows,
+        src_col="source_agent_id",
+        dst_col="target_agent_id",
+        weight_col="trade_value",
+    )
+    reordered = _graph_arrays_from_edges(
+        source_rows.iloc[::-1].reset_index(drop=True),
+        src_col="source_agent_id",
+        dst_col="target_agent_id",
+        weight_col="trade_value",
+    )
+    assert set(arrays) == set(reordered)
+    for name in arrays:
+        np.testing.assert_array_equal(arrays[name], reordered[name])
+    reindexed = _reindex_edge_arrays_to_node_subset(arrays, node_ids=["agent::a", "agent::b"])
+    assert set(reindexed) == set(arrays)
+    for name in arrays:
+        np.testing.assert_array_equal(arrays[name], reindexed[name])
+
+    runtime_agents = pd.DataFrame(
+        {
+            "agent_id": ["agent::a", "agent::b"],
+            "cell_id": ["cell::src", "cell::dst"],
+        }
+    )
+    bundle = _build_graph_compression_bundle(runtime_agents, graph_layers={"trade": arrays})
+    assert bundle == _build_graph_compression_bundle(
+        runtime_agents, graph_layers={"trade": reordered}
+    )
+    layer = bundle["layers"][0]
+    assert layer["n_original_edges"] == 4
+    assert layer["n_original_events"] == 4
+    assert layer["n_compressed_edges"] == 3
+    assert layer["n_compressed_events"] == 4
+    compressed_by_unit_period = {
+        (row["unit"], row["period_id"]): row for row in layer["compressed_edges"]
+    }
+    duplicate_events = compressed_by_unit_period[("UAH", "2025-01")]
+    assert duplicate_events["weight"] == 60.0
+    assert duplicate_events["event_count"] == 2
+    assert duplicate_events["relationship"] == "trade_purchase"
+    assert duplicate_events["status"] == "observed"
+    assert duplicate_events["source_snapshot_id"] == "snapshot-1"
+    assert duplicate_events["edge_keys"] == ["event-dup", "event-dup"]
+    assert duplicate_events["source_record_hashes"] == [source_hash, source_hash]
+    assert duplicate_events["source_record_hash_count"] == 2
+    assert compressed_by_unit_period[("USD", "2025-01")]["weight"] == 30.0
+    assert compressed_by_unit_period[("USD", "2025-01")]["status"] == "candidate"
+    assert compressed_by_unit_period[("USD", "2025-01")]["relationship"] is None
+    assert duplicate_events["period_id"] == "2025-01"
+    assert compressed_by_unit_period[("UAH", "2025-02")]["weight"] == 30.0
+    assert bundle["schema_version"] == "1.1"
+
+
+@pytest.mark.parametrize("missing_weight", [None, np.nan, "unparseable", np.inf])
+def test_d1_graph_refuses_missing_or_invalid_weight_and_preserves_zero(
+    missing_weight: object,
+) -> None:
+    source = pd.DataFrame(
+        {
+            "source_agent_id": ["agent::a"],
+            "target_agent_id": ["agent::b"],
+            "trade_value": [missing_weight],
+            "period_id": ["2025-01"],
+        }
+    )
+    with pytest.raises(ValueError, match="finite observed"):
+        _graph_arrays_from_edges(
+            source,
+            src_col="source_agent_id",
+            dst_col="target_agent_id",
+            weight_col="trade_value",
+        )
+
+    observed_zero = source.assign(trade_value=[0.0])
+    arrays = _graph_arrays_from_edges(
+        observed_zero,
+        src_col="source_agent_id",
+        dst_col="target_agent_id",
+        weight_col="trade_value",
+    )
+    np.testing.assert_array_equal(arrays["weight"], np.asarray([0.0]))
+    zero_bundle = _build_graph_compression_bundle(
+        pd.DataFrame({"agent_id": ["agent::a", "agent::b"], "cell_id": [pd.NA, None]}),
+        graph_layers={"trade": arrays},
+    )
+    zero_layer = json.loads(json.dumps(zero_bundle, sort_keys=True, allow_nan=False))["layers"][0]
+    assert zero_layer["n_original_events"] == zero_layer["n_compressed_events"] == 1
+    assert zero_layer["compressed_edges"][0]["weight"] == 0.0
+    assert zero_layer["compressed_edges"][0]["event_count"] == 1
+
+
+def test_d1_public_service_graph_refuses_an_absent_weight_column() -> None:
+    with pytest.raises(ValueError, match="requires the observed 'payment_amount' weight"):
+        source_builders._build_d1_graph_layers(
+            runtime_agents=pd.DataFrame({"agent_id": ["agent::1"]}),
+            tax_risk=pd.DataFrame(
+                {
+                    "agent_id": pd.Series(dtype="string"),
+                    "tax_debt": pd.Series(dtype=float),
+                    "risk_score": pd.Series(dtype=float),
+                }
+            ),
+            trade=pd.DataFrame(
+                {
+                    "source_agent_id": pd.Series(dtype="string"),
+                    "target_agent_id": pd.Series(dtype="string"),
+                    "trade_value": pd.Series(dtype=float),
+                    "period_id": pd.Series(dtype="string"),
+                }
+            ),
+            nszu=pd.DataFrame(
+                {
+                    "source_agent_id": ["agent::1"],
+                    "target_agent_id": ["agent::1"],
+                    "period_id": ["2025-01"],
+                }
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("tax_debt", "risk_score"),
+    [(None, 0.1), (1.0, np.nan)],
+)
+def test_d1_distress_graph_refuses_missing_components_but_keeps_observed_zero(
+    tax_debt: object,
+    risk_score: object,
+) -> None:
+    runtime_agents = pd.DataFrame({"agent_id": ["agent::1"]})
+    empty_trade = pd.DataFrame(
+        {
+            "source_agent_id": pd.Series(dtype="string"),
+            "target_agent_id": pd.Series(dtype="string"),
+            "trade_value": pd.Series(dtype=float),
+            "period_id": pd.Series(dtype="string"),
+        }
+    )
+    empty_payments = pd.DataFrame(
+        {
+            "source_agent_id": pd.Series(dtype="string"),
+            "target_agent_id": pd.Series(dtype="string"),
+            "payment_amount": pd.Series(dtype=float),
+            "period_id": pd.Series(dtype="string"),
+        }
+    )
+
+    with pytest.raises(ValueError, match="D1 distress graph requires finite observed"):
+        source_builders._build_d1_graph_layers(
+            runtime_agents=runtime_agents,
+            tax_risk=pd.DataFrame(
+                {
+                    "agent_id": ["agent::1"],
+                    "period_id": ["2025-01"],
+                    "tax_debt": [tax_debt],
+                    "risk_score": [risk_score],
+                }
+            ),
+            trade=empty_trade,
+            nszu=empty_payments,
+        )
+
+    layers, _, _ = source_builders._build_d1_graph_layers(
+        runtime_agents=runtime_agents,
+        tax_risk=pd.DataFrame(
+            {
+                "agent_id": ["agent::1"],
+                "period_id": ["2025-01"],
+                "tax_debt": [0.0],
+                "risk_score": [0.0],
+            }
+        ),
+        trade=empty_trade,
+        nszu=empty_payments,
+    )
+    np.testing.assert_array_equal(layers["distress"]["weight"], np.asarray([0.0]))
+
+
+def test_d5_compression_keeps_unlocated_agents_separate_through_json_roundtrip(
+    tmp_path: Path,
+) -> None:
+    source_rows = pd.DataFrame(
+        {
+            "source_agent_id": [
+                "agent::u1",
+                "agent::u3",
+                "agent::u1",
+                "agent::k1",
+                "agent::k1",
+            ],
+            "target_agent_id": [
+                "agent::u2",
+                "agent::u4",
+                "agent::k1",
+                "agent::u2",
+                "agent::k2",
+            ],
+            "trade_value": [30.0, 40.0, 5.0, 7.0, 9.0],
+            "period_id": ["2025-01"] * 5,
+            "unit": ["UAH"] * 5,
+            "status": ["observed"] * 5,
+            "event_count": [1] * 5,
+        }
+    )
+    arrays = _graph_arrays_from_edges(
+        source_rows,
+        src_col="source_agent_id",
+        dst_col="target_agent_id",
+        weight_col="trade_value",
+    )
+    runtime_agents = pd.DataFrame(
+        {
+            "agent_id": [
+                "agent::u1",
+                "agent::u2",
+                "agent::u3",
+                "agent::u4",
+                "agent::k1",
+                "agent::k2",
+            ],
+            "cell_id": [pd.NA, None, np.nan, " unknown ", "cell::one", "two"],
+        }
+    )
+
+    bundle = _build_graph_compression_bundle(runtime_agents, graph_layers={"trade": arrays})
+    artifact = tmp_path / "graph_compression_bundle.json"
+    artifact.write_text(json.dumps(bundle, sort_keys=True, allow_nan=False), encoding="utf-8")
+    reopened = json.loads(artifact.read_text(encoding="utf-8"))
+    rows = reopened["layers"][0]["compressed_edges"]
+    observed = {(row["src_group"], row["dst_group"]): row["weight"] for row in rows}
+    assert observed == {
+        ("unlocated-agent::agent::u1", "unlocated-agent::agent::u2"): 30.0,
+        ("unlocated-agent::agent::u3", "unlocated-agent::agent::u4"): 40.0,
+        ("unlocated-agent::agent::u1", "cell::one"): 5.0,
+        ("cell::one", "unlocated-agent::agent::u2"): 7.0,
+        ("cell::one", "cell::two"): 9.0,
+    }
+    assert reopened["layers"][0]["n_compressed_edges"] == 5
+    assert reopened["layers"][0]["n_original_events"] == 5
+    assert reopened["layers"][0]["n_compressed_events"] == 5
+    assert sum(row["weight"] for row in rows) == 91.0
+    assert not any(
+        row["src_group"].startswith("bucket::") or row["dst_group"].startswith("bucket::")
+        for row in rows
+    )
+    conflicting_registry = pd.DataFrame(
+        {"agent_id": ["agent::u1", "agent::u1"], "cell_id": [pd.NA, "cell::one"]}
+    )
+    with pytest.raises(ValueError, match="conflicting cell assignments"):
+        _build_graph_compression_bundle(conflicting_registry, graph_layers={"trade": arrays})
+
+
 def test_reindex_edge_arrays_to_node_subset_filters_non_selected_nodes() -> None:
     frame = pd.DataFrame(
         {
@@ -779,6 +1054,61 @@ def test_edr_identity_bridge_preserves_each_source_region_and_period(tmp_path) -
     assert pd.isna(candidates.iloc[2]["region_match"])
     assert candidates["candidate_period_id"].isna().all()
     assert candidates["candidate_period_status"].tolist() == ["not_established"] * 3
+
+
+def test_unresolved_identity_candidates_keep_unknown_geography_and_exact_contributors(
+    tmp_path: Path,
+) -> None:
+    source_hash = "a" * 64
+    unresolved_rows = _extract_unresolved_identity_rows(
+        pd.DataFrame(
+            {
+                "raw_registration_code": ["99999999", "99999999"],
+                "agent_id": [None, None],
+                "counterparty_name": ["ACME TRADE LLC", "ACME TRADE LLC"],
+                "region_code": [None, None],
+                "period_id": ["2025-01", "2025-01"],
+                "amount": [30.0, 30.0],
+                "source_snapshot_id": ["snapshot-1", "snapshot-1"],
+                "record_hash": [source_hash, source_hash],
+            }
+        ),
+        raw_column="raw_registration_code",
+        resolved_column="agent_id",
+        family=ObservationFamily.PROCUREMENT_FLOWS,
+        source_id="spending_contracts_procurement_proxy",
+        weight_column="amount",
+        name_column="counterparty_name",
+        region_column="region_code",
+    )
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one"],
+            "registration_code": ["11111111"],
+            "region_code": ["01"],
+            "name": ["ACME TRADE LLC"],
+        }
+    )
+
+    unresolved, candidates, resolved, _manifest = _build_edr_identity_bridge(
+        build_root=build_default_pipeline_config(root=tmp_path / "ukraine").build_root,
+        agent_registry=registry,
+        unresolved_rows=unresolved_rows,
+    )
+
+    assert len(unresolved) == 1
+    assert unresolved.loc[0, "amount_weight"] == 60.0
+    assert unresolved.loc[0, "observation_count"] == 2
+    assert unresolved.loc[0, "source_snapshot_id"] == "snapshot-1"
+    assert unresolved.loc[0, "source_record_hashes"] == [source_hash, source_hash]
+    assert resolved.empty
+    candidate = candidates.iloc[0]
+    assert candidate["candidate_agent_id"] == "agent::one"
+    assert candidate["candidate_status"] == "candidate_only"
+    assert candidate["territory_status"] == "unknown"
+    assert pd.isna(candidate["region_match"])
+    assert candidate["source_record_hashes"] == [source_hash, source_hash]
+    assert candidate["observation_count"] == 2
 
 
 def test_filter_identity_bridge_inputs_requires_name_without_seed() -> None:

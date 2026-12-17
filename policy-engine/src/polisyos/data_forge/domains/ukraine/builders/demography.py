@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from polisyos.data_forge.domains.ukraine.adapters import (
+    _UKRAINE_REGION_CODES,
+    _normalize_d3_region_code,
+)
 from polisyos.data_forge.domains.ukraine.manifests import (
     ArtifactRecord,
     HouseholdDiagnosticPanelBasis,
@@ -30,7 +36,6 @@ from .common import (
     OBSERVATION_FRAME_COLUMNS,
     StageBuildResult,
     _coerce_string_series,
-    _normalize_region_code_value,
     _regime_for_period_id,
     _safe_numeric_series,
 )
@@ -47,20 +52,111 @@ from .observation import (
     _period_series_to_iso_bounds,  # noqa: F401 - compatibility binding
     project_ukraine_observation_periods,
 )
+from .survey import build_household_survey
+
+_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _geography_status(region_code: object) -> str:
+    """Describe explicit geographic scope without claiming it is verified."""
+    if region_code is None or pd.isna(region_code):
+        return "unknown"
+    code = str(region_code)
+    if code == "00":
+        return "national"
+    if code in _UKRAINE_REGION_CODES:
+        return "regional"
+    return "unverified_code"
+
+
+def _optional_source_text(value: object) -> str | None:
+    """Return source text without turning an absent scalar into a label."""
+    if value is None:
+        return None
+    try:
+        if bool(pd.isna(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(value)
+    return text if text.strip() else None
+
+
+def _source_period_text(value: object) -> str | None:
+    """Preserve an explicit empty period separately from an absent period."""
+    if value is None:
+        return None
+    try:
+        if bool(pd.isna(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return str(value)
+
+
+def _weighted_value_summary(
+    values: pd.Series,
+    weights: pd.Series,
+) -> tuple[float | None, int, int, int, float, str]:
+    """Count measured zero-weight rows without adding mass or imputing missing inputs."""
+    numeric_values = pd.to_numeric(values, errors="coerce")
+    numeric_weights = pd.to_numeric(weights, errors="coerce")
+    value_array = numeric_values.to_numpy(dtype=float, na_value=float("nan"))
+    weight_array = numeric_weights.to_numpy(dtype=float, na_value=float("nan"))
+    finite_values = np.isfinite(value_array)
+    finite_weights = np.isfinite(weight_array)
+    valid_weights = finite_weights & (weight_array >= 0.0)
+    valid = finite_values & valid_weights
+    observed_count = int(valid.sum())
+    missing_value_count = int((~finite_values).sum())
+    invalid_weight_count = int((~valid_weights).sum())
+    pairs = sorted(
+        (float(value), float(weight))
+        for value, weight in zip(value_array[valid], weight_array[valid], strict=True)
+    )
+    weight_sum = math.fsum(weight for _, weight in pairs)
+    mean = (
+        float(math.fsum(value * weight for value, weight in pairs) / weight_sum)
+        if pairs and weight_sum > 0.0
+        else None
+    )
+    if not observed_count or weight_sum == 0.0:
+        disposition = "missing" if missing_value_count == len(values) else "unavailable"
+    elif observed_count < len(values):
+        disposition = "partial"
+    else:
+        disposition = "observed"
+    return mean, observed_count, missing_value_count, invalid_weight_count, weight_sum, disposition
 
 
 def _weighted_average_series(values: pd.Series, weights: pd.Series) -> float:
-    numeric_values = pd.to_numeric(values, errors="coerce").fillna(0.0).astype(float)
-    numeric_weights = (
-        pd.to_numeric(weights, errors="coerce").fillna(1.0).astype(float).clip(lower=0.0)
+    mean, _, _, _, _, status = _weighted_value_summary(values, weights)
+    return mean if mean is not None and status == "observed" else float("nan")
+
+
+def _validation_rows(source: pd.DataFrame) -> pd.DataFrame:
+    """Resolve monthly join keys without turning unknown scope into a national link."""
+    if source.empty or not {"period_id", "region_code"} <= set(source.columns):
+        return source.iloc[:0].copy()
+    frame = source.copy()
+    raw = frame.get("region_source_value", frame["region_code"])
+    frame["region_code"] = raw.map(_normalize_d3_region_code)
+    frame["period_id"] = frame["period_id"].map(_source_period_text)
+    _, _, status, _ = project_ukraine_observation_periods(
+        frame["period_id"], time_grain=TimeFrequency.MONTH
     )
-    weight_sum = float(numeric_weights.sum())
-    if weight_sum <= 1e-12:
-        return float(numeric_values.mean()) if len(numeric_values) else 0.0
-    return float(np.average(numeric_values, weights=numeric_weights))
+    return frame.loc[frame["region_code"].notna() & status.eq("valid")].copy()
+
+
+def _measurement(frame: pd.DataFrame, column: str) -> pd.Series:
+    values = pd.to_numeric(
+        frame.get(column, pd.Series(float("nan"), index=frame.index)), errors="coerce"
+    ).astype(float)
+    return values.where(np.isfinite(values))
 
 
 def _aggregate_labor_micro_panel(labor: pd.DataFrame) -> pd.DataFrame:
+    labor = _validation_rows(labor)
     if labor.empty:
         return pd.DataFrame(
             columns=[
@@ -73,22 +169,9 @@ def _aggregate_labor_micro_panel(labor: pd.DataFrame) -> pd.DataFrame:
                 "micro_respondent_count",
             ]
         )
-    frame = labor.copy()
-    frame["region_code"] = _coerce_string_series(frame, "region_code", fill="00").map(
-        _normalize_region_code_value
-    )
-    frame["period_id"] = _coerce_string_series(frame, "period_id", fill="")
-    frame["weight"] = pd.to_numeric(frame.get("weight", 1.0), errors="coerce").fillna(1.0)
-    frame["participation_rate"] = pd.to_numeric(
-        frame.get("participation_rate", 0.0), errors="coerce"
-    ).fillna(0.0)
-    frame["employment_flag"] = pd.to_numeric(
-        frame.get("employment_flag", 0.0), errors="coerce"
-    ).fillna(0.0)
-    frame["informal_employment_flag"] = pd.to_numeric(
-        frame.get("informal_employment_flag", 0.0),
-        errors="coerce",
-    ).fillna(0.0)
+    frame = labor
+    for field in ("weight", "participation_rate", "employment_flag", "informal_employment_flag"):
+        frame[field] = _measurement(frame, field)
     rows: list[dict[str, Any]] = []
     for (region_code, period_id), group in frame.groupby(["region_code", "period_id"], sort=False):
         rows.append(
@@ -105,7 +188,7 @@ def _aggregate_labor_micro_panel(labor: pd.DataFrame) -> pd.DataFrame:
                     group["informal_employment_flag"],
                     group["weight"],
                 ),
-                "micro_sample_weight": float(group["weight"].sum()),
+                "micro_sample_weight": float(group["weight"].sum(min_count=1)),
                 "micro_respondent_count": len(group),
             }
         )
@@ -113,6 +196,7 @@ def _aggregate_labor_micro_panel(labor: pd.DataFrame) -> pd.DataFrame:
 
 
 def _aggregate_household_income_panel(household: pd.DataFrame) -> pd.DataFrame:
+    household = _validation_rows(household)
     if household.empty:
         return pd.DataFrame(
             columns=[
@@ -122,13 +206,9 @@ def _aggregate_household_income_panel(household: pd.DataFrame) -> pd.DataFrame:
                 "household_weight_sum",
             ]
         )
-    frame = household.copy()
-    frame["region_code"] = _coerce_string_series(frame, "region_code", fill="00").map(
-        _normalize_region_code_value
-    )
-    frame["period_id"] = _coerce_string_series(frame, "period_id", fill="")
-    frame["weight"] = pd.to_numeric(frame.get("weight", 1.0), errors="coerce").fillna(1.0)
-    frame["income"] = pd.to_numeric(frame.get("income", 0.0), errors="coerce").fillna(0.0)
+    frame = household
+    for field in ("weight", "income"):
+        frame[field] = _measurement(frame, field)
     rows: list[dict[str, Any]] = []
     for (region_code, period_id), group in frame.groupby(["region_code", "period_id"], sort=False):
         rows.append(
@@ -136,13 +216,14 @@ def _aggregate_household_income_panel(household: pd.DataFrame) -> pd.DataFrame:
                 "region_code": region_code,
                 "period_id": period_id,
                 "household_income_mean": _weighted_average_series(group["income"], group["weight"]),
-                "household_weight_sum": float(group["weight"].sum()),
+                "household_weight_sum": float(group["weight"].sum(min_count=1)),
             }
         )
     return pd.DataFrame.from_records(rows)
 
 
 def _aggregate_employment_admin_panel(employment_service: pd.DataFrame) -> pd.DataFrame:
+    employment_service = _validation_rows(employment_service)
     if employment_service.empty:
         return pd.DataFrame(
             columns=[
@@ -153,18 +234,15 @@ def _aggregate_employment_admin_panel(employment_service: pd.DataFrame) -> pd.Da
                 "admin_employment_rate_proxy",
             ]
         )
-    frame = employment_service.copy()
-    frame["region_code"] = _coerce_string_series(frame, "region_code", fill="00").map(
-        _normalize_region_code_value
-    )
-    frame["period_id"] = _coerce_string_series(frame, "period_id", fill="")
-    frame["employment_count"] = pd.to_numeric(
-        frame.get("employment_count", 0.0), errors="coerce"
-    ).fillna(0.0)
-    frame["vacancies"] = pd.to_numeric(frame.get("vacancies", 0.0), errors="coerce").fillna(0.0)
+    frame = employment_service
+    for field in ("employment_count", "vacancies"):
+        frame[field] = _measurement(frame, field)
     aggregated = frame.groupby(["region_code", "period_id"], as_index=False).agg(
-        admin_employment_count=("employment_count", "sum"),
-        vacancies=("vacancies", "sum"),
+        admin_employment_count=(
+            "employment_count",
+            lambda values: values.sum(min_count=len(values)),
+        ),
+        vacancies=("vacancies", lambda values: values.sum(min_count=len(values))),
     )
     aggregated["admin_employment_rate_proxy"] = aggregated.groupby("period_id")[
         "admin_employment_count"
@@ -173,6 +251,7 @@ def _aggregate_employment_admin_panel(employment_service: pd.DataFrame) -> pd.Da
 
 
 def _extract_macro_labor_panel(macro: pd.DataFrame) -> pd.DataFrame:
+    macro = _validation_rows(macro)
     if macro.empty or "metric_id" not in macro.columns or "observed_value" not in macro.columns:
         return pd.DataFrame(columns=["region_code", "period_id", "macro_labor_signal"])
     frame = macro.copy()
@@ -184,76 +263,218 @@ def _extract_macro_labor_panel(macro: pd.DataFrame) -> pd.DataFrame:
     ]
     if frame.empty:
         return pd.DataFrame(columns=["region_code", "period_id", "macro_labor_signal"])
-    frame["region_code"] = _coerce_string_series(frame, "region_code", fill="00").map(
-        _normalize_region_code_value
-    )
-    frame["period_id"] = _coerce_string_series(frame, "period_id", fill="")
-    frame["observed_value"] = pd.to_numeric(frame["observed_value"], errors="coerce").fillna(0.0)
+    frame["observed_value"] = _measurement(frame, "observed_value")
     return frame.groupby(["region_code", "period_id"], as_index=False).agg(
         macro_labor_signal=("observed_value", "mean")
     )
 
 
 def _build_calibrated_household_cells(household: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate household rows while preserving scope, units, lineage and gaps."""
+    columns = [
+        "cell_id",
+        "region_code",
+        "period_id",
+        "period_start",
+        "period_end",
+        "period_disposition",
+        "period_reason",
+        "period_projection_version",
+        "geography_status",
+        "region_source_values",
+        "household_income_mean",
+        "household_income_observed_count",
+        "household_income_missing_count",
+        "household_income_invalid_weight_count",
+        "household_income_value_disposition",
+        "market_income_mean",
+        "market_income_observed_count",
+        "market_income_missing_count",
+        "market_income_invalid_weight_count",
+        "market_income_value_disposition",
+        "total_expenditure_mean",
+        "total_expenditure_observed_count",
+        "total_expenditure_missing_count",
+        "total_expenditure_invalid_weight_count",
+        "total_expenditure_value_disposition",
+        "household_weight_sum",
+        "contributor_count",
+        "unit",
+        "dataset_role",
+        "semantic_id",
+        "time_role",
+        "input_source_id",
+        "source_snapshot_id",
+        "source_record_hashes",
+        "source_hash_missing_count",
+        "lineage_status",
+        "source_status",
+        "measurement_bias_flag",
+        "trust_weight",
+    ]
     if household.empty:
-        return pd.DataFrame(
-            columns=[
-                "cell_id",
-                "region_code",
-                "period_id",
-                "period_start",
-                "period_end",
-                "period_disposition",
-                "period_reason",
-                "period_projection_version",
-                "household_income_mean",
-                "market_income_mean",
-                "total_expenditure_mean",
-                "household_weight_sum",
-                "measurement_bias_flag",
-                "trust_weight",
-            ]
-        )
-    frame = household.copy()
-    frame["cell_id"] = _coerce_string_series(
-        frame, "cell_id", fill="cell::00::household_distribution"
+        return pd.DataFrame(columns=columns)
+
+    frame = household.copy().reset_index(drop=True)
+    frame["_row_position"] = range(len(frame))
+    raw_cell_ids = (
+        frame["cell_id"]
+        if "cell_id" in frame.columns
+        else pd.Series(pd.NA, index=frame.index, dtype="object")
     )
-    frame["region_code"] = _coerce_string_series(frame, "region_code", fill="00").map(
-        _normalize_region_code_value
+    raw_regions = (
+        frame["region_code"]
+        if "region_code" in frame.columns
+        else pd.Series(pd.NA, index=frame.index, dtype="object")
+    )
+    region_values = (
+        frame["region_source_value"] if "region_source_value" in frame.columns else raw_regions
+    )
+    frame["region_source_value"] = region_values.map(_optional_source_text)
+    region_basis = frame["region_source_value"].where(
+        frame["region_source_value"].notna(), raw_regions.map(_optional_source_text)
+    )
+    frame["region_code"] = region_basis.map(_normalize_d3_region_code).astype("string")
+    frame["geography_status"] = frame["region_code"].map(_geography_status)
+    frame["cell_id"] = pd.Series(
+        [
+            _optional_source_text(cell_id)
+            or (
+                f"cell::{region_code}::household_distribution"
+                if _optional_source_text(region_code) is not None
+                else None
+            )
+            for cell_id, region_code in zip(raw_cell_ids, frame["region_code"], strict=True)
+        ],
+        index=frame.index,
+        dtype="string",
     )
     frame["period_id"] = (
-        frame["period_id"].astype("string")
+        frame["period_id"].map(_source_period_text).astype("string")
         if "period_id" in frame.columns
         else pd.Series(pd.NA, index=frame.index, dtype="string")
     )
-    frame["weight"] = pd.to_numeric(frame.get("weight", 1.0), errors="coerce").fillna(1.0)
-    frame["income"] = pd.to_numeric(frame.get("income", 0.0), errors="coerce").fillna(0.0)
-    frame["market_income"] = pd.to_numeric(
-        frame.get("market_income", frame["income"]), errors="coerce"
-    ).fillna(0.0)
-    frame["total_expenditure"] = pd.to_numeric(
-        frame.get("total_expenditure", frame["income"]),
+    optional_text_columns = {
+        "unit": "unit",
+        "dataset_role": "dataset_role",
+        "semantic_id": "semantic_id",
+        "time_role": "time_role",
+        "input_source_id": "source_id",
+        "source_snapshot_id": "source_snapshot_id",
+        "record_hash": "record_hash",
+        "status": "status",
+    }
+    for target, source in optional_text_columns.items():
+        frame[target] = (
+            frame[source].map(_optional_source_text) if source in frame.columns else None
+        )
+    for column in ("measurement_bias_flag", "trust_weight"):
+        frame[column] = frame[column] if column in frame.columns else None
+    frame["_snapshot_valid"] = frame["source_snapshot_id"].map(
+        lambda value: bool(value and _SHA256_PATTERN.fullmatch(value))
+    )
+    frame["_record_hash_valid"] = frame["record_hash"].map(
+        lambda value: bool(value and _SHA256_PATTERN.fullmatch(value))
+    )
+    frame["_lineage_row_key"] = [
+        position if not (snapshot_valid and record_hash_valid) else None
+        for position, snapshot_valid, record_hash_valid in zip(
+            frame["_row_position"],
+            frame["_snapshot_valid"],
+            frame["_record_hash_valid"],
+            strict=True,
+        )
+    ]
+    frame["_unlocated_row_key"] = [
+        position if pd.isna(cell_id) and pd.isna(region_code) else None
+        for position, cell_id, region_code in zip(
+            frame["_row_position"], frame["cell_id"], frame["region_code"], strict=True
+        )
+    ]
+    frame["weight"] = pd.to_numeric(
+        frame["weight"] if "weight" in frame.columns else pd.Series(pd.NA, index=frame.index),
         errors="coerce",
-    ).fillna(0.0)
+    )
+    for column in ("income", "market_income", "total_expenditure"):
+        source = (
+            frame[column]
+            if column in frame.columns
+            else pd.Series(pd.NA, index=frame.index, dtype="object")
+        )
+        frame[column] = pd.to_numeric(source, errors="coerce")
+
+    group_columns = [
+        "cell_id",
+        "region_code",
+        "period_id",
+        "geography_status",
+        "unit",
+        "dataset_role",
+        "semantic_id",
+        "time_role",
+        "input_source_id",
+        "source_snapshot_id",
+        "status",
+        "measurement_bias_flag",
+        "trust_weight",
+        "_unlocated_row_key",
+        "_lineage_row_key",
+    ]
     rows: list[dict[str, Any]] = []
-    for (cell_id, region_code, period_id), group in frame.groupby(
-        ["cell_id", "region_code", "period_id"], sort=False, dropna=False
-    ):
+    for _, group in frame.groupby(group_columns, sort=False, dropna=False):
+        income = _weighted_value_summary(group["income"], group["weight"])
+        market_income = _weighted_value_summary(group["market_income"], group["weight"])
+        expenditure = _weighted_value_summary(group["total_expenditure"], group["weight"])
+        hashes = sorted(value for value in group["record_hash"].tolist() if value is not None)
+        region_sources = sorted(
+            group["region_source_value"].tolist(),
+            key=lambda value: (value is None, "" if value is None else value),
+        )
+        lineage_complete = bool(
+            group["_snapshot_valid"].all() and group["_record_hash_valid"].all()
+        )
+        first = group.iloc[0]
         rows.append(
             {
-                "cell_id": cell_id,
-                "region_code": region_code,
-                "period_id": period_id,
-                "household_income_mean": _weighted_average_series(group["income"], group["weight"]),
-                "market_income_mean": _weighted_average_series(
-                    group["market_income"], group["weight"]
-                ),
-                "total_expenditure_mean": _weighted_average_series(
-                    group["total_expenditure"], group["weight"]
-                ),
-                "household_weight_sum": float(group["weight"].sum()),
-                "measurement_bias_flag": False,
-                "trust_weight": 0.95,
+                "cell_id": first["cell_id"],
+                "region_code": first["region_code"],
+                "period_id": first["period_id"],
+                "geography_status": first["geography_status"],
+                "region_source_values": region_sources,
+                "household_income_mean": income[0],
+                "household_income_observed_count": income[1],
+                "household_income_missing_count": income[2],
+                "household_income_invalid_weight_count": income[3],
+                "household_income_value_disposition": income[5],
+                "market_income_mean": market_income[0],
+                "market_income_observed_count": market_income[1],
+                "market_income_missing_count": market_income[2],
+                "market_income_invalid_weight_count": market_income[3],
+                "market_income_value_disposition": market_income[5],
+                "total_expenditure_mean": expenditure[0],
+                "total_expenditure_observed_count": expenditure[1],
+                "total_expenditure_missing_count": expenditure[2],
+                "total_expenditure_invalid_weight_count": expenditure[3],
+                "total_expenditure_value_disposition": expenditure[5],
+                "household_weight_sum": income[4],
+                "contributor_count": len(group),
+                "unit": first["unit"],
+                "dataset_role": first["dataset_role"],
+                "semantic_id": first["semantic_id"],
+                "time_role": first["time_role"],
+                "input_source_id": first["input_source_id"],
+                "source_snapshot_id": first["source_snapshot_id"],
+                "source_record_hashes": hashes,
+                "source_hash_missing_count": len(group) - len(hashes),
+                "lineage_status": "complete" if lineage_complete else "incomplete",
+                "source_status": first["status"],
+                "measurement_bias_flag": first["measurement_bias_flag"],
+                "trust_weight": first["trust_weight"],
+                "period_start": None,
+                "period_end": None,
+                "period_disposition": "missing",
+                "period_reason": "period_identifier_missing",
+                "period_projection_version": UKRAINE_PERIOD_PROJECTION_VERSION,
             }
         )
     cells = pd.DataFrame.from_records(rows)
@@ -264,8 +485,10 @@ def _build_calibrated_household_cells(household: pd.DataFrame) -> pd.DataFrame:
     cells["period_end"] = end
     cells["period_disposition"] = disposition
     cells["period_reason"] = reason
+    # A missing period withholds use in a dated estimate. It does not erase
+    # an independently observed income or manufacture a date for it.
     cells["period_projection_version"] = UKRAINE_PERIOD_PROJECTION_VERSION
-    return cells
+    return cells[columns]
 
 
 def _build_household_distribution_observation_panel(
@@ -273,14 +496,26 @@ def _build_household_distribution_observation_panel(
 ) -> pd.DataFrame:
     if calibrated_household_cells.empty:
         return pd.DataFrame(columns=OBSERVATION_FRAME_COLUMNS)
-    original_index = calibrated_household_cells.index
-    frame = calibrated_household_cells.reset_index(drop=True).copy()
-    frame["cell_id"] = _coerce_string_series(
-        frame, "cell_id", fill="cell::00::household_distribution"
+    frame = calibrated_household_cells.copy()
+    frame["_original_index"] = frame.index
+    raw_cell_ids = (
+        frame["cell_id"]
+        if "cell_id" in frame.columns
+        else pd.Series(pd.NA, index=frame.index, dtype="object")
     )
-    frame["region_code"] = _coerce_string_series(frame, "region_code", fill="00").map(
-        _normalize_region_code_value
+    raw_regions = (
+        frame["region_code"]
+        if "region_code" in frame.columns
+        else pd.Series(pd.NA, index=frame.index, dtype="object")
     )
+    frame["cell_id"] = raw_cell_ids.map(_optional_source_text).astype("string")
+    frame["region_code"] = raw_regions.map(_normalize_d3_region_code).astype("string")
+    located = frame["cell_id"].notna() | frame["region_code"].notna()
+    frame = frame.loc[located].copy()
+    if frame.empty:
+        return pd.DataFrame(columns=OBSERVATION_FRAME_COLUMNS)
+    original_index = frame["_original_index"].tolist()
+    frame = frame.reset_index(drop=True)
     frame["period_id"] = _coerce_string_series(frame, "period_id", fill="")
     period_start, period_end, period_disposition, period_reason = (
         project_ukraine_observation_periods(frame["period_id"], time_grain=TimeFrequency.MONTH)
@@ -303,17 +538,28 @@ def _build_household_distribution_observation_panel(
             "period_disposition": period_disposition,
             "period_reason": period_reason,
             "period_projection_version": UKRAINE_PERIOD_PROJECTION_VERSION,
-            "entity_scope": EntityScope.CELL.value,
+            "entity_scope": pd.Series(
+                np.where(
+                    frame["cell_id"].notna(),
+                    EntityScope.CELL.value,
+                    EntityScope.REGION.value,
+                ),
+                dtype="string",
+            ),
             "entity_id": frame["cell_id"].astype("string"),
             "cell_id": frame["cell_id"].astype("string"),
             "region_code": frame["region_code"].astype("string"),
             "sector_id": pd.Series(["household_distribution"] * len(frame), dtype="string"),
             "metric_id": pd.Series(["household_income_mean"] * len(frame), dtype="string"),
-            "observed_value": pd.to_numeric(frame["household_income_mean"], errors="coerce")
-            .fillna(0.0)
-            .astype(float),
-            "unit": pd.Series(["unit"] * len(frame), dtype="string"),
-            "coverage_estimate": 0.97,
+            "observed_value": pd.to_numeric(frame["household_income_mean"], errors="coerce").astype(
+                float
+            ),
+            "unit": frame.get(
+                "unit", pd.Series([pd.NA] * len(frame), index=frame.index, dtype="string")
+            ).astype("string"),
+            "coverage_estimate": frame.get(
+                "coverage_estimate", pd.Series([pd.NA] * len(frame), index=frame.index)
+            ),
             "measurement_bias_flag": frame.get(
                 "measurement_bias_flag",
                 pd.Series([False] * len(frame), index=frame.index),
@@ -347,72 +593,220 @@ def _build_household_distribution_observation_panel(
 
 
 def build_household_diagnostic_panel(household: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate only normalized, quarter-identified rows for candidate diagnostics."""
+    """Build candidate diagnostics without merging unknown or coarser scopes."""
     columns = [
         "family",
         "metric_id",
         "region_code",
+        "region_source_values",
+        "geography_status",
         "quarter_id",
+        "source_period_id",
         "period_start",
         "period_end",
+        "period_disposition",
+        "period_reason",
         "time_grain",
+        "time_role",
         "observed_value",
+        "value_disposition",
+        "observed_value_count",
+        "missing_value_count",
+        "invalid_weight_count",
         "unit",
+        "dataset_role",
+        "semantic_id",
+        "source_id",
         "source_snapshot_id",
         "source_record_hashes",
         "contributor_count",
+        "lineage_status",
+        "source_status",
         "population_coverage",
         "custody",
         "currentness",
     ]
-    required = {
-        "quarter_id",
-        "region_code",
-        "income",
-        "weight",
+    if household.empty or not {"income", "weight"}.issubset(household.columns):
+        return pd.DataFrame(columns=columns)
+
+    frame = household.copy().reset_index(drop=True)
+    frame["_row_position"] = range(len(frame))
+    region_values = (
+        frame["region_source_value"]
+        if "region_source_value" in frame.columns
+        else frame["region_code"]
+        if "region_code" in frame.columns
+        else pd.Series(pd.NA, index=frame.index, dtype="object")
+    )
+    frame["region_source_value"] = region_values.map(_optional_source_text)
+    frame["region_code"] = (
+        frame["region_source_value"].map(_normalize_d3_region_code).astype("string")
+    )
+    frame["_geography_status"] = frame["region_code"].map(_geography_status)
+    quarter_values = (
+        frame["quarter_id"].map(_source_period_text)
+        if "quarter_id" in frame.columns
+        else pd.Series([None] * len(frame), index=frame.index, dtype="object")
+    )
+    source_period_values = (
+        frame["period_id"].map(_source_period_text)
+        if "period_id" in frame.columns
+        else pd.Series([None] * len(frame), index=frame.index, dtype="object")
+    )
+    frame["_source_period_id"] = source_period_values.where(
+        source_period_values.notna(), quarter_values
+    )
+    projected_start, projected_end, projected_status, projected_reason = (
+        project_ukraine_observation_periods(
+            frame["_source_period_id"], time_grain=TimeFrequency.QUARTER
+        )
+    )
+    frame["_period_start"] = projected_start
+    frame["_period_end"] = projected_end
+    frame["_period_disposition"] = projected_status
+    frame["_period_reason"] = projected_reason
+
+    for column in (
+        "unit",
+        "dataset_role",
+        "semantic_id",
+        "time_role",
+        "source_id",
         "source_snapshot_id",
         "record_hash",
-    }
-    if household.empty or not required.issubset(household.columns):
-        return pd.DataFrame(columns=columns)
-    rows: list[dict[str, Any]] = []
-    for (region_code, quarter_id), group in household.groupby(
-        ["region_code", "quarter_id"], dropna=True, sort=True
+        "status",
     ):
-        values = pd.to_numeric(group["income"], errors="coerce")
-        weights = pd.to_numeric(group["weight"], errors="coerce")
-        valid = values.notna() & weights.notna() & (weights > 0)
-        if not bool(valid.any()):
-            continue
-        contributors = group.loc[valid]
-        source_ids = sorted(set(contributors["source_snapshot_id"].astype(str)))
-        record_hashes = sorted(contributors["record_hash"].astype(str).tolist())
-        if (
-            len(source_ids) != 1
-            or not record_hashes
-            or any(len(value) != 64 for value in record_hashes)
-        ):
-            continue
-        period = pd.Period(str(quarter_id), freq="Q")
+        if column not in frame.columns:
+            frame[column] = None
+        frame[column] = frame[column].map(_optional_source_text)
+
+    frame["_snapshot_valid"] = frame["source_snapshot_id"].map(
+        lambda value: bool(value and _SHA256_PATTERN.fullmatch(value))
+    )
+    frame["_record_hash_valid"] = frame["record_hash"].map(
+        lambda value: bool(value and _SHA256_PATTERN.fullmatch(value))
+    )
+    frame["_lineage_row_key"] = [
+        position if not (snapshot_valid and record_hash_valid) else None
+        for position, snapshot_valid, record_hash_valid in zip(
+            frame["_row_position"],
+            frame["_snapshot_valid"],
+            frame["_record_hash_valid"],
+            strict=True,
+        )
+    ]
+    frame["_unlocated_row_key"] = [
+        position if status == "unknown" else None
+        for position, status in zip(frame["_row_position"], frame["_geography_status"], strict=True)
+    ]
+
+    group_columns = [
+        "region_code",
+        "_source_period_id",
+        "source_id",
+        "source_snapshot_id",
+        "unit",
+        "dataset_role",
+        "semantic_id",
+        "time_role",
+        "status",
+        "_unlocated_row_key",
+        "_lineage_row_key",
+    ]
+    rows: list[dict[str, Any]] = []
+    for _, group in frame.groupby(group_columns, dropna=False, sort=False):
+        (
+            weighted_mean,
+            observed_count,
+            missing_value_count,
+            invalid_weight_count,
+            _,
+            source_value_disposition,
+        ) = _weighted_value_summary(group["income"], group["weight"])
+        period_disposition = str(group["_period_disposition"].iloc[0])
+        lineage_complete = bool(
+            group["_snapshot_valid"].all() and group["_record_hash_valid"].all()
+        )
+        observed_value = (
+            weighted_mean
+            if observed_count and period_disposition == "valid" and lineage_complete
+            else None
+        )
+        if period_disposition != "valid":
+            value_disposition = "withheld_period"
+        elif not lineage_complete:
+            value_disposition = "withheld_lineage"
+        else:
+            value_disposition = source_value_disposition
+
+        source_hashes = sorted(
+            value for value in group["record_hash"].tolist() if value is not None
+        )
+        region_sources = sorted(
+            group["region_source_value"].tolist(),
+            key=lambda value: (value is None, "" if value is None else value),
+        )
+        first = group.iloc[0]
+        candidate_period = first["_source_period_id"]
+        quarter_id = (
+            candidate_period
+            if period_disposition == "valid"
+            and candidate_period
+            and re.fullmatch(r"\d{4}[-_/]?Q[1-4]", candidate_period, re.I)
+            else None
+        )
         rows.append(
             {
                 "family": ObservationFamily.HOUSEHOLD_DISTRIBUTION.value,
                 "metric_id": "observed_value",
-                "region_code": str(region_code),
-                "quarter_id": str(quarter_id),
-                "period_start": period.start_time.date().isoformat(),
-                "period_end": period.end_time.date().isoformat(),
+                "region_code": None if pd.isna(first["region_code"]) else str(first["region_code"]),
+                "region_source_values": region_sources,
+                "geography_status": first["_geography_status"],
+                "quarter_id": quarter_id,
+                "source_period_id": first["_source_period_id"],
+                "period_start": first["_period_start"],
+                "period_end": first["_period_end"],
+                "period_disposition": period_disposition,
+                "period_reason": first["_period_reason"],
                 "time_grain": TimeFrequency.QUARTER.value,
-                "observed_value": float(np.average(values[valid], weights=weights[valid])),
-                "unit": None,
-                "source_snapshot_id": source_ids[0],
-                "source_record_hashes": record_hashes,
-                "contributor_count": len(record_hashes),
+                "time_role": first["time_role"],
+                "observed_value": observed_value,
+                "value_disposition": value_disposition,
+                "observed_value_count": observed_count,
+                "missing_value_count": missing_value_count,
+                "invalid_weight_count": invalid_weight_count,
+                "unit": first["unit"],
+                "dataset_role": first["dataset_role"],
+                "semantic_id": first["semantic_id"],
+                "source_id": first["source_id"],
+                "source_snapshot_id": first["source_snapshot_id"],
+                "source_record_hashes": source_hashes,
+                "contributor_count": len(group),
+                "lineage_status": "complete" if lineage_complete else "incomplete",
+                "source_status": first["status"],
                 "population_coverage": None,
                 "custody": "not_established",
                 "currentness": "not_established",
             }
         )
+    rows.sort(
+        key=lambda row: tuple(
+            "" if row[column] is None else str(row[column])
+            for column in (
+                "source_id",
+                "source_snapshot_id",
+                "region_code",
+                "source_period_id",
+                "unit",
+                "dataset_role",
+                "semantic_id",
+                "time_role",
+                "source_status",
+                "source_record_hashes",
+                "region_source_values",
+            )
+        )
+    )
     return pd.DataFrame.from_records(rows, columns=columns)
 
 
@@ -762,24 +1156,7 @@ def build_d3_stage(config: PipelineConfig) -> StageBuildResult:
     if macro is None:
         macro = pd.DataFrame(columns=["metric_id", "observed_value", "region_code", "period_id"])
 
-    if household.empty:
-        household = pd.DataFrame({"market_income": [100.0], "feature_0": [1.0]})
-    household_numeric = household.select_dtypes(include=["number"]).fillna(0.0)
-    household_feature_cols = list(household_numeric.columns[:4]) or ["feature_0"]
-    household_features = household_numeric[household_feature_cols].to_numpy(dtype=float)
-    household_contract = {
-        "market_income": _safe_numeric_series(
-            household,
-            "market_income" if "market_income" in household.columns else household_feature_cols[0],
-        ).to_numpy(dtype=float),
-        "weights": np.ones(len(household), dtype=float),
-        "household_ids": np.asarray(
-            [f"hh::{idx:05d}" for idx in range(len(household))], dtype=object
-        ),
-        "features": household_features,
-        "feature_names": household_feature_cols,
-        "metadata": {"stage": "d3", "producer_stage": "d3"},
-    }
+    household_contract = build_household_survey(household)
     microsim_contract_path = stage_dir / "microsim_survey_contract_v1.json"
     _write_json(microsim_contract_path, household_contract)
     outputs["microsim_survey_contract_v1.json"] = ArtifactRecord.from_path(microsim_contract_path)

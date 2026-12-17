@@ -84,6 +84,13 @@ def _optional_context_text(value: object) -> str | None:
     return text or None
 
 
+def _source_record_hash_list(value: object) -> list[str]:
+    """Return supplied source hashes with multiplicity and deterministic order."""
+    if not isinstance(value, (list, tuple, np.ndarray)):
+        return []
+    return sorted(text for item in value if (text := _optional_context_text(item)) is not None)
+
+
 def _build_unique_name_lookup(
     agent_registry: pd.DataFrame,
     *,
@@ -145,6 +152,8 @@ def _extract_unresolved_identity_rows(
                 "normalized_raw_registration_code",
                 "source_family",
                 "source_id",
+                "source_snapshot_id",
+                "source_record_hashes",
                 "counterparty_name",
                 "counterparty_name_key",
                 "region_code",
@@ -176,15 +185,28 @@ def _extract_unresolved_identity_rows(
         if region_column and region_column in frame.columns
         else pd.Series([""] * len(frame), index=frame.index, dtype="string")
     )
+    snapshot_series = _coerce_string_series(frame, "source_snapshot_id", fill="")
+    record_hash_series = _coerce_string_series(frame, "record_hash", fill="")
 
     rows: list[dict[str, Any]] = []
-    for raw_value, resolved_value, period_id, weight, counterparty_name, region_code in zip(
+    for (
+        raw_value,
+        resolved_value,
+        period_id,
+        weight,
+        counterparty_name,
+        region_code,
+        snapshot_id,
+        record_hash,
+    ) in zip(
         raw_series,
         resolved_series,
         period_series,
         weight_series,
         name_series,
         region_series,
+        snapshot_series,
+        record_hash_series,
         strict=False,
     ):
         normalized = _normalize_identity_key(raw_value)
@@ -196,6 +218,10 @@ def _extract_unresolved_identity_rows(
                 "normalized_raw_registration_code": normalized,
                 "source_family": family.value,
                 "source_id": source_id,
+                "source_snapshot_id": str(snapshot_id).strip() or None,
+                "source_record_hashes": (
+                    [str(record_hash).strip()] if str(record_hash).strip() else []
+                ),
                 "counterparty_name": str(counterparty_name).strip() or None,
                 "counterparty_name_key": _normalize_name_key(counterparty_name),
                 "region_code": str(region_code).strip() or None,
@@ -211,6 +237,8 @@ def _extract_unresolved_identity_rows(
                 "normalized_raw_registration_code",
                 "source_family",
                 "source_id",
+                "source_snapshot_id",
+                "source_record_hashes",
                 "counterparty_name",
                 "counterparty_name_key",
                 "region_code",
@@ -226,6 +254,7 @@ def _extract_unresolved_identity_rows(
             "normalized_raw_registration_code",
             "source_family",
             "source_id",
+            "source_snapshot_id",
             "counterparty_name",
             "counterparty_name_key",
             "region_code",
@@ -233,7 +262,14 @@ def _extract_unresolved_identity_rows(
         ],
         dropna=False,
         as_index=False,
-    ).agg(amount_weight=("amount_weight", "sum"), observation_count=("observation_count", "sum"))
+    ).agg(
+        amount_weight=("amount_weight", "sum"),
+        observation_count=("observation_count", "sum"),
+        source_record_hashes=(
+            "source_record_hashes",
+            lambda values: sorted(item for hashes in values for item in hashes),
+        ),
+    )
 
 
 def _build_identity_bridge_seed_lookup(build_root: BuildRootConfig) -> pd.DataFrame:
@@ -337,6 +373,8 @@ def _build_edr_identity_bridge(
         period_id = _optional_context_text(getattr(row, "period_id", None))
         source_family = _optional_context_text(getattr(row, "source_family", None))
         source_id = _optional_context_text(getattr(row, "source_id", None))
+        source_snapshot_id = _optional_context_text(getattr(row, "source_snapshot_id", None))
+        source_record_hashes = _source_record_hash_list(getattr(row, "source_record_hashes", ()))
         weight = float(getattr(row, "amount_weight", 0.0) or 0.0)
         observations = int(getattr(row, "observation_count", 0) or 0)
         if name_key and name_key in unique_name_lookup:
@@ -356,6 +394,8 @@ def _build_edr_identity_bridge(
                     "counterparty_name_key": name_key,
                     "source_family": source_family,
                     "source_id": source_id,
+                    "source_snapshot_id": source_snapshot_id,
+                    "source_record_hashes": source_record_hashes,
                     "region_code": region_code,
                     "period_id": period_id,
                     "candidate_agent_id": candidate["agent_id"],
@@ -423,6 +463,18 @@ def _build_edr_identity_bridge(
                             if source_row is not None
                             else "edr_identity_bridge_seed"
                         ),
+                        "source_snapshot_id": (
+                            _optional_context_text(getattr(source_row, "source_snapshot_id", None))
+                            if source_row is not None
+                            else None
+                        ),
+                        "source_record_hashes": (
+                            _source_record_hash_list(
+                                getattr(source_row, "source_record_hashes", ())
+                            )
+                            if source_row is not None
+                            else []
+                        ),
                         "region_code": (
                             _optional_context_text(getattr(source_row, "region_code", None))
                             if source_row is not None
@@ -471,6 +523,8 @@ def _build_edr_identity_bridge(
         "counterparty_name_key",
         "source_family",
         "source_id",
+        "source_snapshot_id",
+        "source_record_hashes",
         "region_code",
         "period_id",
         "candidate_agent_id",

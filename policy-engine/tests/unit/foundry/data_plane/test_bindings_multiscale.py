@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
@@ -24,6 +25,8 @@ from polisyos.core.contracts.foundry import (
     StateSnapshotRef,
 )
 from polisyos.core.registry import build_default_registry_bundle
+from polisyos.data_forge.domains.ukraine.builders.survey import build_household_survey
+from polisyos.data_forge.domains.ukraine.models import StageId
 from polisyos.data_forge.read_api import ukraine as ukraine_read_api
 from polisyos.foundry.data_plane.bindings import (
     _auto_rules_from_payload,
@@ -35,7 +38,7 @@ from polisyos.foundry.data_plane.bindings import (
 )
 from polisyos.foundry.execute.executor import load_state_snapshot
 from polisyos.ir.kernel import DEFAULT_SLOT_REGISTRY
-from tests._helpers.ukraine_foundry_intake import _ukraine_intake_manifests
+from tests._helpers.ukraine_foundry_intake import _ukraine_intake_manifests, _write_ukraine_stage
 
 _HOUSEHOLD_VALUE_OUTER_SET = ValueOuterSet.interval_box(
     coordinates=(
@@ -213,6 +216,182 @@ def test_load_ukraine_foundry_intake_content_binds_and_validates_all_method_cont
         roles = {item.role for item in stage_manifest.inputs}
         assert "verified_stage_manifest" in roles
         assert any(role.startswith("verified_stage_output:") for role in roles), stage_id
+
+
+def test_load_ukraine_foundry_intake_withholds_only_missing_d3_survey_with_audit_provenance(
+    tmp_path: Path,
+) -> None:
+    manifests = _ukraine_intake_manifests(tmp_path)
+    diagnostic = build_household_survey(pd.DataFrame({"household_id": ["hh-1"]}))
+    assert diagnostic["materialization_status"] == "blocked"
+    manifests["d3"] = _write_ukraine_stage(
+        tmp_path,
+        stage_id=StageId.D3,
+        outputs={"microsim_survey_contract_v1.json": diagnostic},
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    intake = load_ukraine_foundry_intake(
+        store,
+        stage_manifests=manifests,
+        allowed_root=tmp_path,
+    )
+
+    withheld = intake.withheld_method_inputs["d3_microsim_survey"]
+    assert withheld.consumer_status == "withheld"
+    assert withheld.producer_status == "blocked"
+    assert withheld.reason_codes == (
+        "missing_required_columns",
+        "missing_required_values",
+    )
+    assert withheld.missing_columns == ("market_income", "weight")
+    assert withheld.missing_counts == {
+        "household_id": 0,
+        "market_income": 1,
+        "weight": 1,
+    }
+    assert withheld.authority_status == "not_established"
+    assert withheld.source_path == str(
+        tmp_path / "stages" / "d3" / "microsim_survey_contract_v1.json"
+    )
+    assert (
+        withheld.source_snapshot_profile
+        == intake.source_snapshot_profile_reads["d3:microsim_survey_contract_v1.json"]
+    )
+    assert withheld.artifact_ref.artifact_id.hex == withheld.source_snapshot_profile.content_sha256
+    assert "d3_microsim_survey" not in intake.method_contracts
+    assert "d3_microsim_survey" not in intake.method_contract_refs
+    assert "d2_microsim_survey" in intake.method_contracts
+    assert "d2_microsim_survey" in intake.method_contract_refs
+
+    bundle = from_canonical_bytes(store.get_bytes(intake.method_input_bundle_ref.artifact_id))
+    assert "d3_microsim_survey" not in bundle["contracts"]
+    receipt = from_canonical_bytes(store.get_bytes(intake.receipt_ref.artifact_id))
+    audit = receipt["withheld_method_inputs"]["d3_microsim_survey"]
+    assert audit["reason_codes"] == list(withheld.reason_codes)
+    assert audit["artifact_ref"] == withheld.artifact_ref.model_dump(mode="json")
+    assert audit["stage_receipt_ref"] == withheld.stage_receipt_ref.model_dump(mode="json")
+    assert audit["source_snapshot_profile"] == withheld.source_snapshot_profile.model_dump(
+        mode="json"
+    )
+    assert "d3_microsim_survey" not in receipt["validated_contracts"]
+
+
+def test_load_ukraine_foundry_intake_withholds_d3_survey_without_positive_weight(
+    tmp_path: Path,
+) -> None:
+    manifests = _ukraine_intake_manifests(tmp_path)
+    diagnostic = build_household_survey(
+        pd.DataFrame(
+            {"household_id": ["hh-1", "hh-2"], "market_income": [100.0, None], "weight": [0.0, 0.0]}
+        )
+    )
+    assert diagnostic["reason_codes"] == ["missing_required_values", "no_positive_weight"]
+    manifests["d3"] = _write_ukraine_stage(
+        tmp_path,
+        stage_id=StageId.D3,
+        outputs={"microsim_survey_contract_v1.json": diagnostic},
+    )
+
+    intake = load_ukraine_foundry_intake(
+        FileSystemCAS(tmp_path / "cas"),
+        stage_manifests=manifests,
+        allowed_root=tmp_path,
+    )
+
+    withheld = intake.withheld_method_inputs["d3_microsim_survey"]
+    assert withheld.reason_codes == ("missing_required_values", "no_positive_weight")
+    assert withheld.input_row_count == 2
+    assert withheld.zero_weight_count == 2
+    assert withheld.zero_weight_missing_market_income_count == 1
+    assert "d3_microsim_survey" not in intake.method_contracts
+    assert "d2_microsim_survey" in intake.method_contracts
+
+
+@pytest.mark.parametrize(
+    ("incomes", "weights", "units", "reason"),
+    [
+        ([10, 20], [-1.0, 1.0], ["UAH", "UAH"], "negative_weights"),
+        ([10, 20], [0.2, 0.8], ["UAH", "USD"], "incompatible_market_income_units"),
+        (["unobserved", 20], [0.2, 0.8], ["UAH", "UAH"], "invalid_required_values"),
+    ],
+)
+def test_intake_holds_only_the_dependent_survey_for_incompatible_observations(
+    tmp_path: Path, incomes: list[object], weights: list[float], units: list[str], reason: str
+) -> None:
+    manifests = _ukraine_intake_manifests(tmp_path)
+    diagnostic = build_household_survey(
+        pd.DataFrame(
+            {
+                "household_id": ["hh-1", "hh-2"],
+                "market_income": incomes,
+                "weight": weights,
+                "unit": units,
+            }
+        )
+    )
+    manifests["d3"] = _write_ukraine_stage(
+        tmp_path, stage_id=StageId.D3, outputs={"microsim_survey_contract_v1.json": diagnostic}
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    intake = load_ukraine_foundry_intake(store, stage_manifests=manifests, allowed_root=tmp_path)
+    assert "d3_microsim_survey" not in intake.method_contracts
+    assert "d2_microsim_survey" in intake.method_contracts
+    receipt = from_canonical_bytes(store.get_bytes(intake.receipt_ref.artifact_id))
+    assert receipt["withheld_method_inputs"]["d3_microsim_survey"]["reason_codes"] == [reason]
+
+
+@pytest.mark.parametrize("diagnostic_kind", ["invalid", "malformed"])
+def test_load_ukraine_foundry_intake_rejects_invalid_or_malformed_d3_survey_diagnostics(
+    tmp_path: Path,
+    diagnostic_kind: str,
+) -> None:
+    manifests = _ukraine_intake_manifests(tmp_path)
+    if diagnostic_kind == "invalid":
+        diagnostic = build_household_survey(
+            pd.DataFrame({"household_id": ["hh-1"], "market_income": ["invalid"], "weight": [0.0]})
+        )
+        diagnostic["invalid_counts"]["market_income"] = 0  # Contradicts the source reason.
+    else:
+        diagnostic = build_household_survey(pd.DataFrame({"household_id": ["hh-1"]}))
+        diagnostic.pop("missing_counts")
+    manifests["d3"] = _write_ukraine_stage(
+        tmp_path,
+        stage_id=StageId.D3,
+        outputs={"microsim_survey_contract_v1.json": diagnostic},
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="invalid Ukraine method contract d3_microsim_survey",
+    ):
+        load_ukraine_foundry_intake(
+            FileSystemCAS(tmp_path / "cas"),
+            stage_manifests=manifests,
+            allowed_root=tmp_path,
+        )
+
+
+def test_load_ukraine_foundry_intake_rejects_corrupted_d3_survey_source_even_when_withheld(
+    tmp_path: Path,
+) -> None:
+    manifests = _ukraine_intake_manifests(tmp_path)
+    diagnostic = build_household_survey(pd.DataFrame({"household_id": ["hh-1"]}))
+    manifests["d3"] = _write_ukraine_stage(
+        tmp_path,
+        stage_id=StageId.D3,
+        outputs={"microsim_survey_contract_v1.json": diagnostic},
+    )
+    (tmp_path / "stages" / "d3" / "microsim_survey_contract_v1.json").write_text(
+        '{"changed": true}', encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="content hash mismatch"):
+        load_ukraine_foundry_intake(
+            FileSystemCAS(tmp_path / "cas"),
+            stage_manifests=manifests,
+            allowed_root=tmp_path,
+        )
 
 
 def test_load_ukraine_foundry_intake_preserves_the_selected_snapshot_profile(
@@ -1288,6 +1467,21 @@ def test_load_input_bindings_rejects_payload_version_drift(tmp_path: Path) -> No
     )
     payload = bindings.model_dump(mode="json")
     payload["schema_version"] = "1.1"
+    # A registered v1.1 payload needs SQL evidence. First isolate that
+    # refusal, then provide a well-formed v1.1 object under a v1.0 manifest.
+    incomplete = store.put_json(
+        payload,
+        PutOptions(
+            kind=FoundryInputBindings.ARTIFACT_KIND,
+            media_type=FoundryInputBindings.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME, version="1.1"),
+        ),
+    )
+    with pytest.raises(ValueError, match="foundry_input_bindings_registered_sql_version_mismatch"):
+        load_input_bindings(store, incomplete)
+    admission = _put_json(store, {}, kind="test.registered_sql_admission")
+    payload["registered_sql_admission_ref"] = admission.model_dump(mode="json")
+    assert FoundryInputBindings.model_validate(payload).schema_version == "1.1"
     ref = store.put_json(
         payload,
         PutOptions(

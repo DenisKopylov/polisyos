@@ -681,6 +681,74 @@ def test_tabular_adapter_normalizes_household_microdata_from_manual_drop(tmp_pat
     assert set(frame["income"]) == {1200.0, 1800.0}
 
 
+def test_household_reader_keeps_unknown_geography_separate_from_national(
+    tmp_path: Path,
+) -> None:
+    source_dir = tmp_path / "mic_doch_i_umovy"
+    source_dir.mkdir()
+    pd.DataFrame(
+        {
+            "rik_fa_1": [2024] * 6,
+            "kvart_kd": [1] * 6,
+            "code_fam": [100001, 100002, 100003, 100004, 100005, 100006],
+            "w_q": [0.2, 0.8, 1.0, 1.0, 1.0, None],
+            "cod_obl": [
+                "Україна",
+                "00",
+                "не Вінницька",
+                "Unknown district 05",
+                None,
+                "05",
+            ],
+            "totalinc": [20.0, 32.5, 45.0, 55.0, 65.0, None],
+        }
+    ).to_excel(source_dir / "Households_microdani_anonimni_2024.xlsx", index=False)
+
+    frame, findings = TabularSourceAdapter()._normalize_household_microdata(tmp_path)
+
+    assert findings == []
+    assert frame["region_code"].iloc[:2].tolist() == ["00", "00"]
+    assert frame["region_code"].iloc[2:5].isna().all()
+    assert frame["region_code"].iloc[5] == "05"
+    assert frame["cell_id"].iloc[:2].tolist() == [
+        "cell::00::household_distribution",
+        "cell::00::household_distribution",
+    ]
+    assert frame["cell_id"].iloc[2:5].isna().all()
+    assert frame["cell_id"].iloc[5] == "cell::05::household_distribution"
+    assert frame["region_source_value"].iloc[0] == "Україна"
+    assert frame["region_source_value"].iloc[2] == "не Вінницька"
+    assert frame["region_source_value"].iloc[3] == "Unknown district 05"
+    assert pd.isna(frame["region_source_value"].iloc[4])
+    assert pd.isna(frame["income"].iloc[5])
+    assert pd.isna(frame["weight"].iloc[5])
+    assert frame["market_income"].isna().all()
+    assert frame["total_expenditure"].isna().all()
+
+
+def test_household_reader_does_not_invent_national_region_when_column_is_absent(
+    tmp_path: Path,
+) -> None:
+    source_dir = tmp_path / "mic_doch_i_umovy"
+    source_dir.mkdir()
+    pd.DataFrame(
+        {
+            "rik_fa_1": [2024],
+            "kvart_kd": [1],
+            "code_fam": [100001],
+            "w_q": [1.0],
+            "totalinc": [20.0],
+        }
+    ).to_excel(source_dir / "Households_microdani_anonimni_2024.xlsx", index=False)
+
+    frame, findings = TabularSourceAdapter()._normalize_household_microdata(tmp_path)
+
+    assert findings == []
+    assert pd.isna(frame.loc[0, "region_code"])
+    assert pd.isna(frame.loc[0, "cell_id"])
+    assert pd.isna(frame.loc[0, "region_source_value"])
+
+
 def test_household_read_failure_projects_legal_long_filename_and_exception(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -742,6 +810,76 @@ def test_tabular_adapter_normalizes_labor_force_microdata_from_manual_drop(tmp_p
     assert set(frame["period_id"]) == {"2018"}
     assert set(frame["region_code"]) == {"05", "80"}
     assert set(frame["participation_rate"]) == {0.0, 1.0}
+
+
+def test_labor_force_adapter_preserves_missing_values_and_zero_weights(
+    tmp_path: Path,
+) -> None:
+    source_dir = tmp_path / "manual_microdata_drop" / "mic_poc_rob_syly_18"
+    source_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "Kod_obs": [111, 222, 333, 444],
+            "Rik": [2018] * 4,
+            "wes_rik": [2.0, 0.0, None, 3.0],
+            "RG": ["Вінницька"] * 4,
+            "labour_force": [
+                "Зайняте населення",
+                "Економічно неактивне населення",
+                None,
+                "Зайняте населення",
+            ],
+            "stat_empl": ["Працюючі за наймом", "#NULL!", None, "Самозайняті"],
+            "informal_empl": [
+                "Формальна зайнятість",
+                "#NULL!",
+                None,
+                "Неформальна зайнятість",
+            ],
+        }
+    ).to_excel(source_dir / "LFS_2018.xlsx", index=False)
+    pd.DataFrame(
+        {
+            "Kod_obs": [555],
+            "Rik": [2017],
+            "RG": ["Вінницька"],
+            "labour_force": ["Зайняте населення"],
+        }
+    ).to_excel(source_dir / "Ukr_2017.xlsx", index=False)
+
+    source = SourceConfig(
+        source_id="labor_force_microdata",
+        display_name="Labor-force microdata",
+        stage_id=StageId.D3,
+        local_path=tmp_path / "manual_microdata_drop",
+        normalized_artifact="labor_force_micro_targets.parquet",
+        required_columns=["household_id", "cell_id", "period_id", "participation_rate"],
+    )
+    ctx = SourceExecutionContext(BuildRootConfig(root=tmp_path / "build"))
+    adapter = TabularSourceAdapter()
+    snapshot = adapter.fetch(source, ctx)
+    manifest = adapter.normalize(source, snapshot, ctx)
+    frame = pd.read_parquet(manifest.normalized_artifact.path)
+
+    lfs = frame.loc[frame["source_file"] == "LFS_2018.xlsx"].reset_index(drop=True)
+    assert len(lfs) == 4
+    assert lfs["participation_rate"].iloc[0] == 1.0
+    assert lfs["participation_rate"].iloc[1] == 0.0
+    assert pd.isna(lfs["participation_rate"].iloc[2])
+    assert lfs["weight"].iloc[:2].tolist() == [2.0, 0.0]
+    assert pd.isna(lfs["weight"].iloc[2])
+    assert lfs["weight"].iloc[3] == 3.0
+    assert lfs["employment_flag"].iloc[0] == 1.0
+    assert pd.isna(lfs["employment_flag"].iloc[1:3]).all()
+    assert lfs["informal_employment_flag"].iloc[0] == 0.0
+    assert pd.isna(lfs["informal_employment_flag"].iloc[1:3]).all()
+    assert lfs["informal_employment_flag"].iloc[3] == 1.0
+
+    absent_columns = frame.loc[frame["source_file"] == "Ukr_2017.xlsx"].iloc[0]
+    assert absent_columns["participation_rate"] == 1.0
+    assert pd.isna(absent_columns["weight"])
+    assert pd.isna(absent_columns["employment_flag"])
+    assert pd.isna(absent_columns["informal_employment_flag"])
 
 
 def test_tabular_adapter_normalizes_pfu_debt_directory(tmp_path: Path) -> None:
@@ -1043,23 +1181,23 @@ def test_household_and_labor_valid_year_identity_survives_missing_year(tmp_path:
     household_dir.mkdir(parents=True)
     pd.DataFrame(
         {
-            "rik_fa_1": [2018, None],
-            "kvart_kd": [4, 1],
-            "code_fam": [100001, 100002],
-            "w_q": [1.0, 1.0],
-            "cod_obl": ["Київ", "Київ"],
-            "totalinc": [10.0, 11.0],
+            "rik_fa_1": [2018, None, 2018],
+            "kvart_kd": [4, 1, 2],
+            "code_fam": [100001, 100002, None],
+            "w_q": [1.0, 1.0, 1.0],
+            "cod_obl": ["Київ"] * 3,
+            "totalinc": [10.0, 11.0, 12.0],
         }
     ).to_excel(household_dir / "Households_microdani_anonimni_fixture.xlsx", index=False)
     labor_dir = tmp_path / "l" / "mic_poc_rob_syly_18"
     labor_dir.mkdir(parents=True)
     pd.DataFrame(
         {
-            "Kod_obs": [11111, 22222],
-            "Rik": [2018, None],
-            "wes_rik": [1.0, 1.0],
-            "RG": ["Київ", "Київ"],
-            "labour_force": ["Зайняте населення"] * 2,
+            "Kod_obs": [11111, 22222, None],
+            "Rik": [2018, None, 2018],
+            "wes_rik": [1.0, 1.0, 1.0],
+            "RG": ["Київ"] * 3,
+            "labour_force": ["Зайняте населення"] * 3,
         }
     ).to_excel(labor_dir / "LFS_fixture.xlsx", index=False)
     for source_id, source_root, expected in (
@@ -1080,7 +1218,9 @@ def test_household_and_labor_valid_year_identity_survives_missing_year(tmp_path:
         manifest = adapter.normalize(source, snapshot, context)
         result = pd.read_parquet(manifest.normalized_artifact.path)
         assert expected in set(result["household_id"])
-        assert int(result["household_id"].isna().sum()) == 1
+        assert len(result) == 3
+        assert int(result["household_id"].isna().sum()) == 2
+        assert result.loc[result["period_id"].notna(), "household_id"].isna().sum() == 1
         assert (
             not result["household_id"]
             .astype("string")

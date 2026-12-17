@@ -28,6 +28,7 @@ from polisyos.data_forge.domains.ukraine.resources import directory_size_bytes
 from polisyos.data_forge.kernel.io import ensure_dirs
 
 from .common import (
+    _GRAPH_EDGE_METADATA_COLUMNS,
     StageBuildResult,
     _coerce_string_series,
     _edge_weight_by_node,
@@ -104,7 +105,7 @@ def _validate_ordered_graph_arrays(
     *,
     label: str,
 ) -> None:
-    """Check ordered graph endpoints and the producer-recorded nonzero count."""
+    """Check ordered graph endpoints, event counts and optional row lineage."""
     required_keys = {
         "node_ids",
         "src_ids",
@@ -113,8 +114,10 @@ def _validate_ordered_graph_arrays(
         "dst_index",
         "weight",
         "period_id",
+        "event_count",
     }
-    if set(arrays) != required_keys:
+    allowed_keys = required_keys | set(_GRAPH_EDGE_METADATA_COLUMNS)
+    if not required_keys.issubset(arrays) or set(arrays) - allowed_keys:
         raise ValueError(f"D5 D1 evidence: {label} graph fields are incomplete")
     node_ids = np.asarray(arrays["node_ids"], dtype=object).astype(str)
     src_ids = np.asarray(arrays["src_ids"], dtype=object).astype(str)
@@ -123,13 +126,22 @@ def _validate_ordered_graph_arrays(
     dst_index = np.asarray(arrays["dst_index"], dtype=int)
     weights = np.asarray(arrays["weight"], dtype=float)
     periods = np.asarray(arrays["period_id"], dtype=object)
+    event_counts = np.asarray(arrays["event_count"], dtype=float)
     edge_count = len(weights)
-    if any(
-        len(values) != edge_count for values in (src_ids, dst_ids, src_index, dst_index, periods)
-    ):
+    edge_arrays = [src_ids, dst_ids, src_index, dst_index, periods, event_counts]
+    edge_arrays.extend(
+        np.asarray(arrays[key]) for key in set(arrays) - {"node_ids"} - required_keys
+    )
+    if any(len(values) != edge_count for values in edge_arrays):
         raise ValueError(f"D5 D1 evidence: {label} graph arrays are misaligned")
     if not np.isfinite(weights).all():
         raise ValueError(f"D5 D1 evidence: {label} graph has non-finite weights")
+    if (
+        not np.isfinite(event_counts).all()
+        or (event_counts < 1).any()
+        or not np.equal(event_counts, np.floor(event_counts)).all()
+    ):
+        raise ValueError(f"D5 D1 evidence: {label} graph has invalid event counts")
     if edge_count and (
         (src_index < 0).any()
         or (dst_index < 0).any()
@@ -314,11 +326,6 @@ def _verified_d1_graph_inputs(
     return graph_layers, verified_inputs, registry
 
 
-def _stable_bucket_id(value: str, *, bucket_count: int = 64) -> str:
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
-    return f"bucket::{int(digest[:12], 16) % bucket_count:03d}"
-
-
 def _bundle_content_records(bundle_dir: Path) -> dict[str, ArtifactRecord]:
     records: dict[str, ArtifactRecord] = {}
     for item in sorted(bundle_dir.iterdir(), key=lambda path: path.name):
@@ -392,6 +399,53 @@ def _build_cell_embeddings(
     return embedding, frame
 
 
+def _bundle_graph_scalar(value: Any) -> Any:
+    """Return an optional edge value in a deterministic JSON-safe scalar form."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is None:
+        return None
+    try:
+        missing = pd.isna(value)
+    except (TypeError, ValueError):
+        missing = False
+    if isinstance(missing, (bool, np.bool_)) and missing:
+        return None
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return isoformat()
+    return str(value)
+
+
+def _graph_group_token(value: Any) -> tuple[str, str]:
+    scalar = _bundle_graph_scalar(value)
+    return type(scalar).__name__, repr(scalar)
+
+
+def _observed_cell_group_id(cell_id: object) -> str | None:
+    """Return a namespaced group for a real cell locator, leaving unknowns unbound."""
+    missing = pd.isna(cell_id)
+    if not isinstance(missing, (bool, np.bool_)) or bool(missing):
+        return None
+    value = str(cell_id).strip()
+    if value.casefold() in {"", "<na>", "nan", "none", "null", "unknown"}:
+        return None
+    return value if value.startswith("cell::") else f"cell::{value}"
+
+
+def _agent_group_id(agent_id: object, cell_groups: dict[str, str]) -> str:
+    """Group located agents by cell and retain unlocated agents as distinct identities."""
+    missing = pd.isna(agent_id)
+    if not isinstance(missing, (bool, np.bool_)) or bool(missing):
+        raise ValueError("D5 graph endpoint has no observed agent identity")
+    agent = str(agent_id).strip()
+    if agent.casefold() in {"", "<na>", "nan", "none", "null", "unknown"}:
+        raise ValueError("D5 graph endpoint has no observed agent identity")
+    return cell_groups.get(agent, f"unlocated-agent::{agent}")
+
+
 def _build_graph_compression_bundle(
     runtime_agents: pd.DataFrame,
     *,
@@ -400,19 +454,41 @@ def _build_graph_compression_bundle(
     if "agent_id" not in runtime_agents.columns:
         runtime_agents = runtime_agents.copy()
         runtime_agents["agent_id"] = [f"agent::{idx:08d}" for idx in range(len(runtime_agents))]
+    cell_observations: dict[str, set[str | None]] = {}
     if "cell_id" in runtime_agents.columns:
-        group_map = {
-            str(agent_id): str(cell_id)
-            for agent_id, cell_id in runtime_agents[["agent_id", "cell_id"]].itertuples(index=False)
-            if str(cell_id).strip()
-        }
-    else:
-        group_map = {}
+        for agent_id, cell_id in runtime_agents[["agent_id", "cell_id"]].itertuples(index=False):
+            agent_missing = pd.isna(agent_id)
+            if not isinstance(agent_missing, (bool, np.bool_)) or bool(agent_missing):
+                continue
+            agent_key = str(agent_id).strip()
+            if agent_key.casefold() in {"", "<na>", "nan", "none", "null", "unknown"}:
+                continue
+            cell_observations.setdefault(agent_key, set()).add(_observed_cell_group_id(cell_id))
+
+    group_map: dict[str, str] = {}
+    for agent_key, observed_groups in cell_observations.items():
+        if len(observed_groups) > 1:
+            raise ValueError("D5 runtime registry has conflicting cell assignments for one agent")
+        observed_group = next(iter(observed_groups))
+        if observed_group is not None:
+            group_map[agent_key] = observed_group
 
     layer_payloads: list[dict[str, Any]] = []
     degree_preservation_scores: list[float] = []
     weight_errors: list[float] = []
     overlap_scores: list[float] = []
+    grouping_columns = (
+        "period_id",
+        "source_snapshot_id",
+        "schema_version",
+        "unit",
+        "relationship",
+        "relationship_id",
+        "status",
+        "region_code",
+        "territory_code",
+        "geography_id",
+    )
     for layer_name, arrays in graph_layers.items():
         if not arrays:
             continue
@@ -425,14 +501,89 @@ def _build_graph_compression_bundle(
         weights = np.asarray(arrays.get("weight", np.asarray([], dtype=float)), dtype=float)
         if len(src_ids) == 0:
             continue
+        event_counts = np.asarray(arrays.get("event_count", np.ones(len(weights))), dtype=np.int64)
+        periods = np.asarray(arrays.get("period_id", np.full(len(weights), None)), dtype=object)
+        metadata = {
+            column: np.asarray(arrays[column], dtype=object)
+            for column in _GRAPH_EDGE_METADATA_COLUMNS
+            if column in arrays and column not in {"event_count", "record_hash", "key"}
+        }
+        record_hashes = (
+            np.asarray(arrays["record_hash"], dtype=object) if "record_hash" in arrays else None
+        )
+        edge_keys = np.asarray(arrays["key"], dtype=object) if "key" in arrays else None
+        edge_rows: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for index, (src, dst, weight, event_count) in enumerate(
+            zip(src_ids, dst_ids, weights, event_counts, strict=True)
+        ):
+            src_group = _agent_group_id(src, group_map)
+            dst_group = _agent_group_id(dst, group_map)
+            row_metadata = {
+                column: _bundle_graph_scalar(values[index]) for column, values in metadata.items()
+            }
+            row_metadata["period_id"] = _bundle_graph_scalar(periods[index])
+            stratum_values = [row_metadata.get(column) for column in grouping_columns]
+            group_token = tuple(_graph_group_token(value) for value in stratum_values)
+            group_key = (group_token, src_group, dst_group)
+            row = edge_rows.setdefault(
+                group_key,
+                {
+                    "src_group": src_group,
+                    "dst_group": dst_group,
+                    "metadata": row_metadata,
+                    "weights": [],
+                    "event_count": 0,
+                    "source_record_hashes": [],
+                    "edge_keys": [],
+                },
+            )
+            row["weights"].append(float(weight))
+            row["event_count"] += int(event_count)
+            if record_hashes is not None:
+                value = _bundle_graph_scalar(record_hashes[index])
+                if value is not None:
+                    row["source_record_hashes"].append(value)
+            if edge_keys is not None:
+                value = _bundle_graph_scalar(edge_keys[index])
+                if value is not None:
+                    row["edge_keys"].append(value)
+
+        compressed_edges: list[dict[str, Any]] = []
+        for group_key in sorted(edge_rows, key=repr):
+            row = edge_rows[group_key]
+            hashes = sorted(row["source_record_hashes"], key=_graph_group_token)
+            keys = sorted(row["edge_keys"], key=_graph_group_token)
+            compressed_row = {
+                "src_group": row["src_group"],
+                "dst_group": row["dst_group"],
+                "weight": float(math.fsum(sorted(row["weights"]))),
+                "event_count": row["event_count"],
+                "source_record_hashes": hashes,
+                "source_record_hash_count": len(hashes),
+                "edge_keys": keys,
+            }
+            compressed_row.update(
+                {column: value for column, value in row["metadata"].items() if column in arrays}
+            )
+            compressed_edges.append(compressed_row)
+
         grouped = pd.DataFrame(
             {
-                "src_group": [group_map.get(src, _stable_bucket_id(src)) for src in src_ids],
-                "dst_group": [group_map.get(dst, _stable_bucket_id(dst)) for dst in dst_ids],
+                "src_group": [_agent_group_id(src, group_map) for src in src_ids],
+                "dst_group": [_agent_group_id(dst, group_map) for dst in dst_ids],
                 "weight": weights,
             }
         )
-        compressed = grouped.groupby(["src_group", "dst_group"], as_index=False)["weight"].sum()
+        compressed = pd.DataFrame(
+            [
+                {
+                    "src_group": row["src_group"],
+                    "dst_group": row["dst_group"],
+                    "weight": row["weight"],
+                }
+                for row in compressed_edges
+            ]
+        )
         original_group_degree = (
             (
                 grouped.groupby("src_group")["weight"].sum().abs()
@@ -465,8 +616,6 @@ def _build_graph_compression_bundle(
         )
         total_original_weight = float(np.abs(weights).sum())
         total_compressed_weight = float(np.abs(compressed["weight"].to_numpy(dtype=float)).sum())
-        # An observed zero is conserved exactly. A denominator floor here would
-        # manufacture an error even for a lossless layer of zero-valued edges.
         weight_error = (
             abs(total_original_weight - total_compressed_weight) / total_original_weight
             if total_original_weight
@@ -501,8 +650,11 @@ def _build_graph_compression_bundle(
                 "layer_id": layer_name,
                 "coarsening_strategy": "cell_aware_sparse_coarsening",
                 "n_original_edges": len(weights),
-                "n_compressed_edges": len(compressed),
+                "n_original_events": int(event_counts.sum()),
+                "n_compressed_edges": len(compressed_edges),
+                "n_compressed_events": sum(row["event_count"] for row in compressed_edges),
                 "n_supernodes": len(all_groups),
+                "compressed_edges": compressed_edges,
                 "degree_preservation_score": degree_preservation,
                 "edge_weight_reconstruction_error": weight_error,
                 "neighborhood_overlap_stability": neighborhood_overlap,
@@ -514,7 +666,7 @@ def _build_graph_compression_bundle(
     aggregate_weight_error = float(np.mean(weight_errors)) if weight_errors else 0.0
     aggregate_overlap = float(np.mean(overlap_scores)) if overlap_scores else 1.0
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "method": "deterministic_spectral_factor_with_cell_coarsening",
         "layers": layer_payloads,
         "fidelity_metrics": {

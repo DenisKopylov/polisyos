@@ -31,6 +31,20 @@ TimeFrequency = _model_layer_types.TimeFrequency
 MONTHLY_END_MONTH = _observation.MONTHLY_END_MONTH
 OBSERVATION_FRAME_COLUMNS = _observation.OBSERVATION_FRAME_COLUMNS
 _period_to_dates = _observation._period_to_dates
+_GRAPH_EDGE_METADATA_COLUMNS = (
+    "source_snapshot_id",
+    "schema_version",
+    "record_hash",
+    "key",
+    "unit",
+    "relationship",
+    "relationship_id",
+    "event_count",
+    "status",
+    "region_code",
+    "territory_code",
+    "geography_id",
+)
 
 
 def _clip_value(value: float, *, lower: float, upper: float) -> float:
@@ -73,6 +87,22 @@ class MemoryAwareScheduler:
 
 def _stable_cell_id(region_code: object, sector_id: object) -> str:
     return f"cell::{str(region_code).strip()}::{str(sector_id).strip()}"
+
+
+def _required_finite_numeric_series(
+    frame: pd.DataFrame,
+    column: str,
+    *,
+    owner: str,
+) -> pd.Series:
+    """Require every observed value in one graph weight column to be finite numeric data."""
+    if column not in frame.columns:
+        raise ValueError(f"{owner} graph requires the observed {column!r} weight")
+    values = pd.to_numeric(frame[column], errors="coerce")
+    numeric = values.to_numpy(dtype=float, na_value=np.nan)
+    if not np.isfinite(numeric).all():
+        raise ValueError(f"{owner} graph requires finite observed {column!r} weights")
+    return values.astype(float)
 
 
 def _safe_numeric_series(frame: pd.DataFrame, column: str, *, fill: float = 0.0) -> pd.Series:
@@ -185,6 +215,7 @@ def _graph_arrays_from_edges(
     period_col: str = "period_id",
     node_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
+    """Build canonically ordered graph edges without dropping supplied row lineage."""
     if period_col not in frame.columns:
         frame = frame.copy()
         frame[period_col] = pd.Series(pd.NA, index=frame.index, dtype="string")
@@ -193,20 +224,48 @@ def _graph_arrays_from_edges(
         time_grain=TimeFrequency.MONTH,
     )
     valid_period_mask = period_start.notna() & period_end.notna()
-    edges = (
-        frame.loc[valid_period_mask, [src_col, dst_col, weight_col, period_col]]
-        .dropna(subset=[src_col, dst_col])
-        .copy()
+    if weight_col not in frame.columns:
+        raise ValueError(f"graph edge requires the observed {weight_col!r} weight")
+    edge_columns = list(dict.fromkeys((src_col, dst_col, weight_col, period_col)))
+    edge_columns.extend(
+        column
+        for column in _GRAPH_EDGE_METADATA_COLUMNS
+        if column in frame.columns and column not in edge_columns
     )
+    edges = frame.loc[valid_period_mask, edge_columns].copy()
+    edges[weight_col] = _required_finite_numeric_series(edges, weight_col, owner="graph edge")
+    edges = edges.dropna(subset=[src_col, dst_col]).copy()
     edges[src_col] = edges[src_col].astype(str)
     edges[dst_col] = edges[dst_col].astype(str)
-    edges[weight_col] = pd.to_numeric(edges[weight_col], errors="coerce").fillna(0.0)
+    if "event_count" not in edges.columns:
+        edges["event_count"] = 1
+    else:
+        event_count = pd.to_numeric(edges["event_count"], errors="coerce")
+        event_count_values = event_count.to_numpy(dtype=float)
+        if (
+            not np.isfinite(event_count_values).all()
+            or (event_count_values < 1).any()
+            or not np.equal(event_count_values, np.floor(event_count_values)).all()
+        ):
+            raise ValueError("graph edge event_count must contain positive finite integers")
+        edges["event_count"] = event_count.astype("int64")
     if node_ids is None:
         node_ids = sorted(set(edges[src_col]).union(set(edges[dst_col])))
     index_map = {node_id: index for index, node_id in enumerate(node_ids)}
+    sort_columns = list(
+        dict.fromkeys(
+            [src_col, dst_col, period_col, weight_col]
+            + [column for column in _GRAPH_EDGE_METADATA_COLUMNS if column in edges.columns]
+        )
+    )
+    edges = edges.sort_values(
+        by=sort_columns,
+        key=lambda values: values.map(lambda value: f"{type(value).__name__}:{value!r}"),
+        kind="mergesort",
+    )
     src_index = edges[src_col].map(index_map).to_numpy(dtype=int)
     dst_index = edges[dst_col].map(index_map).to_numpy(dtype=int)
-    return {
+    arrays: dict[str, Any] = {
         "node_ids": np.asarray(list(node_ids), dtype=object),
         "src_ids": edges[src_col].to_numpy(dtype=object),
         "dst_ids": edges[dst_col].to_numpy(dtype=object),
@@ -215,6 +274,14 @@ def _graph_arrays_from_edges(
         "weight": edges[weight_col].to_numpy(dtype=float),
         "period_id": edges[period_col].astype(str).to_numpy(dtype=object),
     }
+    for column in _GRAPH_EDGE_METADATA_COLUMNS:
+        if column not in edges.columns:
+            continue
+        if column == "event_count":
+            arrays[column] = edges[column].to_numpy(dtype=np.int64)
+        else:
+            arrays[column] = edges[column].to_numpy(dtype=object)
+    return arrays
 
 
 def _adjacency_from_edge_arrays(arrays: dict[str, Any]) -> np.ndarray:
@@ -285,7 +352,7 @@ def _reindex_edge_arrays_to_node_subset(
     index_map = {node_id: index for index, node_id in enumerate(selected)}
     filtered_src_ids = src_ids[mask]
     filtered_dst_ids = dst_ids[mask]
-    return {
+    reindexed: dict[str, Any] = {
         "node_ids": np.asarray(selected, dtype=object),
         "src_ids": filtered_src_ids.astype(object),
         "dst_ids": filtered_dst_ids.astype(object),
@@ -294,6 +361,10 @@ def _reindex_edge_arrays_to_node_subset(
         "weight": weight[mask],
         "period_id": period_id[mask],
     }
+    for column in _GRAPH_EDGE_METADATA_COLUMNS:
+        if column in arrays:
+            reindexed[column] = np.asarray(arrays[column])[mask]
+    return reindexed
 
 
 def _node_features_from_agent_registry(

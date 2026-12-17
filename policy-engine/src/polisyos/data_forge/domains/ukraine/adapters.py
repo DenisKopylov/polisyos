@@ -73,6 +73,41 @@ _UKRAINE_OBLAST_CODE_MAP = {
     "автономна республіка крим": "01",
     "крим": "01",
 }
+_UKRAINE_REGION_CODES = frozenset(_UKRAINE_OBLAST_CODE_MAP.values())
+_UKRAINE_NATIONAL_REGION_ALIASES = frozenset(
+    {"00", "0", "україна", "украина", "ukraine", "ua", "national"}
+)
+
+
+def _normalize_d3_region_code(value: object) -> str | None:
+    """Resolve only exact D3 region aliases and explicit numeric codes."""
+    if value is None:
+        return None
+    try:
+        if bool(pd.isna(value)):
+            return None
+    except (TypeError, ValueError):
+        pass
+    raw_text = str(value).strip()
+    if not raw_text or raw_text.upper() in {"<NA>", "NAN", "NAT", "NONE", "NULL"}:
+        return None
+    if re.fullmatch(r"(?i)UA0+", raw_text):
+        return "00"
+
+    alias = raw_text.casefold().replace('"', "").replace("«", "").replace("»", "")
+    alias = " ".join(alias.split()).strip()
+    if alias.endswith(" область"):
+        alias = alias[: -len(" область")].strip()
+    if alias in _UKRAINE_NATIONAL_REGION_ALIASES:
+        return "00"
+    direct = _UKRAINE_OBLAST_CODE_MAP.get(alias)
+    if direct is not None:
+        return direct
+
+    numeric = re.fullmatch(r"(?P<code>\d{1,2})(?:\.0+)?", raw_text)
+    if numeric is not None:
+        return numeric.group("code").zfill(2)
+    return None
 
 
 @dataclass(frozen=True)
@@ -838,6 +873,8 @@ class TabularSourceAdapter:
             weight_col = self._first_existing_column(frame, "w_q", "W_Q")
             region_col = self._first_existing_column(frame, "cod_obl", "COD_OBL")
             income_col = self._first_existing_column(frame, "totalinc", "totalres", "cashinc")
+            market_income_col = self._first_existing_column(frame, "cashinc", "CASHINC")
+            expenditure_col = self._first_existing_column(frame, "totalexp", "TOTALEXP")
             if year_col is None or family_col is None or weight_col is None or income_col is None:
                 findings.append(
                     _make_validation_finding(
@@ -853,7 +890,12 @@ class TabularSourceAdapter:
                 if quarter_col is not None
                 else pd.Series(None, index=frame.index, dtype=object)
             )
-            region_series = frame[region_col] if region_col is not None else "00"
+            region_series = (
+                frame[region_col]
+                if region_col is not None
+                else pd.Series(pd.NA, index=frame.index, dtype="object")
+            )
+            region_codes = region_series.map(self._normalize_d3_region_code)
             normalized = pd.DataFrame(
                 {
                     "household_id": [
@@ -864,7 +906,9 @@ class TabularSourceAdapter:
                     ],
                     "cell_id": [
                         f"cell::{region_code}::household_distribution"
-                        for region_code in region_series.map(self._normalize_region_code).tolist()
+                        if region_code is not None
+                        else None
+                        for region_code in region_codes.tolist()
                     ],
                     "period_id": [
                         self._quarter_to_period_id(year, quarter)
@@ -883,25 +927,19 @@ class TabularSourceAdapter:
                             )
                         )
                     ],
-                    "income": pd.to_numeric(frame[income_col], errors="coerce").fillna(0.0),
-                    "weight": pd.to_numeric(frame[weight_col], errors="coerce").fillna(1.0),
-                    "market_income": pd.to_numeric(
-                        frame[
-                            self._first_existing_column(frame, "cashinc", "CASHINC") or income_col
-                        ],
-                        errors="coerce",
-                    ).fillna(0.0),
-                    "total_expenditure": pd.to_numeric(
-                        frame[
-                            self._first_existing_column(frame, "totalexp", "TOTALEXP") or income_col
-                        ],
-                        errors="coerce",
-                    ).fillna(0.0),
-                    "region_code": region_series.map(self._normalize_region_code),
+                    "income": pd.to_numeric(frame[income_col], errors="coerce"),
+                    "weight": pd.to_numeric(frame[weight_col], errors="coerce"),
+                    "market_income": pd.to_numeric(frame[market_income_col], errors="coerce")
+                    if market_income_col is not None
+                    else pd.Series(float("nan"), index=frame.index),
+                    "total_expenditure": pd.to_numeric(frame[expenditure_col], errors="coerce")
+                    if expenditure_col is not None
+                    else pd.Series(float("nan"), index=frame.index),
+                    "region_code": region_codes,
+                    "region_source_value": region_series,
                     "source_file": path.name,
                 }
             )
-            normalized = normalized[normalized["household_id"].astype(str).str.len() > 0]
             rows.append(normalized)
 
         if not rows:
@@ -962,21 +1000,36 @@ class TabularSourceAdapter:
                 )
                 continue
             year_series = frame[year_col]
-            region_series = frame[region_col] if region_col is not None else "00"
+            region_series = (
+                frame[region_col]
+                if region_col is not None
+                else pd.Series(pd.NA, index=frame.index, dtype="object")
+            )
+            region_codes = region_series.map(self._normalize_d3_region_code)
             participation = (
                 frame[labour_force_col].map(self._labor_force_participation_flag).astype(float)
             )
             employment = (
-                frame[status_col].map(lambda value: 0.0 if self._is_nullish(value) else 1.0)
+                frame[status_col]
+                .map(lambda value: float("nan") if self._is_nullish(value) else 1.0)
+                .astype(float)
                 if status_col is not None
-                else 0.0
+                else pd.Series(float("nan"), index=frame.index)
             )
             informal = (
                 frame[informal_col]
-                .map(lambda value: 1.0 if "неформ" in str(value).lower() else 0.0)
+                .map(
+                    lambda value: (
+                        float("nan")
+                        if self._is_nullish(value)
+                        else 1.0
+                        if "неформ" in str(value).casefold()
+                        else 0.0
+                    )
+                )
                 .astype(float)
                 if informal_col is not None
-                else 0.0
+                else pd.Series(float("nan"), index=frame.index)
             )
             normalized = pd.DataFrame(
                 {
@@ -987,23 +1040,23 @@ class TabularSourceAdapter:
                         )
                     ],
                     "cell_id": [
-                        f"cell::{region_code}::labor_market"
-                        for region_code in region_series.map(self._normalize_region_code).tolist()
+                        f"cell::{region_code}::labor_market" if region_code is not None else None
+                        for region_code in region_codes.tolist()
                     ],
                     "period_id": [self._coerce_period_id(year) for year in year_series.tolist()],
                     "participation_rate": participation,
                     "weight": (
-                        pd.to_numeric(frame[weight_col], errors="coerce").fillna(1.0)
+                        pd.to_numeric(frame[weight_col], errors="coerce")
                         if weight_col is not None
-                        else 1.0
+                        else pd.Series(float("nan"), index=frame.index)
                     ),
                     "employment_flag": employment,
                     "informal_employment_flag": informal,
-                    "region_code": region_series.map(self._normalize_region_code),
+                    "region_code": region_codes,
+                    "region_source_value": region_series,
                     "source_file": path.name,
                 }
             )
-            normalized = normalized[normalized["household_id"].astype(str).str.len() > 0]
             rows.append(normalized)
         if not rows:
             return pd.DataFrame(
@@ -1705,7 +1758,20 @@ class TabularSourceAdapter:
             return None
         if int(year_text) < 1:
             return None
-        token = self._normalize_registration_code(code) or self._stable_token(code)
+        if (
+            self._is_nullish(code)
+            or isinstance(code, bool)
+            or str(code).strip().casefold() == "unknown"
+        ):
+            return None
+        # A blank Excel cell widens integer columns to floats. Keep the ID of
+        # every observed row stable and never include the decimal suffix.
+        if isinstance(code, float):
+            if not code.is_integer() or abs(code) >= 2**53:
+                return None
+            code = int(code)
+        text = str(code).strip()
+        token = text if re.fullmatch(r"[0-9]{5,}", text) else self._stable_token(text)
         return f"{prefix}::{year_text}::{token}"
 
     @staticmethod
@@ -1790,8 +1856,20 @@ class TabularSourceAdapter:
     def _is_nullish(value: object) -> bool:
         if value is None:
             return True
+        try:
+            if bool(pd.isna(value)):
+                return True
+        except (TypeError, ValueError):
+            pass
         text = str(value).strip()
-        return text == "" or text.upper() in {"#NULL!", "NULL", "NAN", "NONE"}
+        return text == "" or text.upper() in {
+            "#NULL!",
+            "NULL",
+            "NAN",
+            "NAT",
+            "NONE",
+            "<NA>",
+        }
 
     @staticmethod
     def _normalize_registration_code(value: object) -> str | None:
@@ -1821,6 +1899,11 @@ class TabularSourceAdapter:
         if len(digits) == 1:
             return digits.zfill(2)
         return "00"
+
+    @staticmethod
+    def _normalize_d3_region_code(value: object) -> str | None:
+        """Resolve D3 geography through the exact shared alias owner."""
+        return _normalize_d3_region_code(value)
 
     def _detect_region_like_column(self, frame: pd.DataFrame) -> str | None:
         best_column: str | None = None
@@ -1869,10 +1952,15 @@ class TabularSourceAdapter:
         return f"{year_text}Q{quarter_text}"
 
     @staticmethod
-    def _labor_force_participation_flag(value: object) -> int:
-        text = str(value or "").strip().lower()
-        if not text or text == "#null!":
-            return 0
+    def _labor_force_participation_flag(value: object) -> int | None:
+        if TabularSourceAdapter._is_nullish(value):
+            return None
+        try:
+            if bool(value == 0):
+                return 0
+        except (TypeError, ValueError):
+            pass
+        text = str(value).strip().lower()
         if (
             "поза робочою силою" in text
             or "неактив" in text

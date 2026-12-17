@@ -109,6 +109,7 @@ from polisyos.ir.observation.bundles import (
     ContractCompatibilityTarget,
 )
 from polisyos.ir.observation.contracts import (
+    EntityScope,
     IdentificationMode,
     ObservationFamily,
     SourceConfidenceTier,
@@ -233,16 +234,46 @@ class _ScientistReleasePostflightReceipt(BaseModel):
         return self
 
 
+_D5GraphScalar = str | int | float | bool
+
+
+class _D5CompressedEdge(BaseModel):
+    """One producer-compressed edge row with its retained lineage context."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    src_group: str = Field(min_length=1)
+    dst_group: str = Field(min_length=1)
+    weight: float
+    event_count: int = Field(ge=0)
+    source_record_hashes: tuple[_D5GraphScalar, ...]
+    source_record_hash_count: int = Field(ge=0)
+    edge_keys: tuple[_D5GraphScalar, ...]
+    period_id: _D5GraphScalar | None
+    source_snapshot_id: _D5GraphScalar | None = None
+    schema_version: _D5GraphScalar | None = None
+    unit: _D5GraphScalar | None = None
+    relationship: _D5GraphScalar | None = None
+    relationship_id: _D5GraphScalar | None = None
+    status: _D5GraphScalar | None = None
+    region_code: _D5GraphScalar | None = None
+    territory_code: _D5GraphScalar | None = None
+    geography_id: _D5GraphScalar | None = None
+
+
 class _D5CompressionLayer(BaseModel):
-    """One admitted graph-compression layer used for aggregate reconciliation."""
+    """One v1.1 graph-compression layer, including rows needed for reconciliation."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     layer_id: str = Field(min_length=1)
-    coarsening_strategy: str = Field(min_length=1)
+    coarsening_strategy: Literal["cell_aware_sparse_coarsening"]
     n_original_edges: int = Field(ge=0)
+    n_original_events: int = Field(ge=0)
     n_compressed_edges: int = Field(ge=0)
+    n_compressed_events: int = Field(ge=0)
     n_supernodes: int = Field(ge=0)
+    compressed_edges: tuple[_D5CompressedEdge, ...]
     degree_preservation_score: float = Field(ge=0.0, le=1.0)
     edge_weight_reconstruction_error: float = Field(ge=0.0)
     neighborhood_overlap_stability: float = Field(ge=0.0, le=1.0)
@@ -273,10 +304,80 @@ class _D5GraphCompressionBundle(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1.0"] = "1.0"
-    method: str = Field(min_length=1)
+    schema_version: Literal["1.1"] = "1.1"
+    method: Literal["deterministic_spectral_factor_with_cell_coarsening"]
     layers: tuple[_D5CompressionLayer, ...]
     fidelity_metrics: _D5CompressionFidelityMetrics
+
+
+def _d5_compression_layer_reconciliation_reasons(
+    bundle: _D5GraphCompressionBundle,
+) -> tuple[str, ...]:
+    """Reconcile v1.1 layer counts and compressed rows without promoting them."""
+    reasons: list[str] = []
+    layer_ids = [layer.layer_id for layer in bundle.layers]
+    if len(layer_ids) != len(set(layer_ids)):
+        reasons.append("compression_layer_id_collision")
+
+    metadata_fields = (
+        "period_id",
+        "source_snapshot_id",
+        "schema_version",
+        "unit",
+        "relationship",
+        "relationship_id",
+        "status",
+        "region_code",
+        "territory_code",
+        "geography_id",
+    )
+    for layer in bundle.layers:
+        rows = layer.compressed_edges
+        if layer.n_original_edges <= 0 or layer.n_original_events < layer.n_original_edges:
+            reasons.append("compression_layer_original_counts_invalid")
+        if layer.n_compressed_edges != len(rows):
+            reasons.append("compression_layer_compressed_edge_count_mismatch")
+        if layer.n_compressed_edges > layer.n_original_edges:
+            reasons.append("compression_layer_compressed_edges_exceed_original")
+        if layer.n_original_events != layer.n_compressed_events:
+            reasons.append("compression_layer_event_total_mismatch")
+        if layer.n_compressed_events != sum(row.event_count for row in rows):
+            reasons.append("compression_layer_compressed_event_rows_mismatch")
+        if any(row.event_count <= 0 for row in rows):
+            reasons.append("compression_layer_nonpositive_edge_event_count")
+        endpoints = {endpoint for row in rows for endpoint in (row.src_group, row.dst_group)}
+        if layer.n_supernodes != len(endpoints):
+            reasons.append("compression_layer_supernode_count_mismatch")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                layer.degree_preservation_score,
+                layer.edge_weight_reconstruction_error,
+                layer.neighborhood_overlap_stability,
+            )
+        ) or any(not math.isfinite(row.weight) for row in rows):
+            reasons.append("compression_layer_nonfinite_values")
+        if any(row.source_record_hash_count != len(row.source_record_hashes) for row in rows):
+            reasons.append("compression_layer_source_hash_count_mismatch")
+        if sum(row.source_record_hash_count for row in rows) > layer.n_original_edges:
+            reasons.append("compression_layer_source_hash_total_exceeds_original")
+        if sum(len(row.edge_keys) for row in rows) > layer.n_original_edges:
+            reasons.append("compression_layer_edge_key_total_exceeds_original")
+
+        edge_identities = [
+            tuple(
+                (type(value).__name__, repr(value))
+                for value in (
+                    *(getattr(row, field) for field in metadata_fields),
+                    row.src_group,
+                    row.dst_group,
+                )
+            )
+            for row in rows
+        ]
+        if len(edge_identities) != len(set(edge_identities)):
+            reasons.append("compression_layer_duplicate_compressed_edge")
+    return tuple(dict.fromkeys(reasons))
 
 
 class _D4ReleasePredicateContext(BaseModel):
@@ -814,6 +915,21 @@ class CalibrationRunRunner:
         if not candidate_diagnostic:
             eligibility_registry.require_final_signoff_ready(required_families)
         frame = observation_panel.copy()
+        if candidate_diagnostic:
+            observed_values = pd.to_numeric(frame["observed_value"], errors="coerce")
+            finite = pd.Series(
+                np.isfinite(observed_values.to_numpy(dtype=float, na_value=float("nan"))),
+                index=frame.index,
+            )
+            eligible_values = finite
+            if "value_disposition" in frame.columns:
+                eligible_values &= frame["value_disposition"].eq("observed")
+            if "period_disposition" in frame.columns:
+                eligible_values &= frame["period_disposition"].eq("valid")
+            if "lineage_status" in frame.columns:
+                eligible_values &= frame["lineage_status"].eq("complete")
+            frame = frame.loc[eligible_values].copy()
+            frame["observed_value"] = observed_values.loc[eligible_values]
         frame["period_start_dt"] = _ensure_datetime_series(frame, "period_start")
         frame = frame.loc[frame["period_start_dt"].notna()].copy()
         eligible = (
@@ -824,7 +940,12 @@ class CalibrationRunRunner:
         excluded = sorted(set(frame["family"].astype(str)) - eligible)
         scoring_frame = frame.loc[frame["family"].astype(str).isin(eligible)].copy()
         if scoring_frame.empty:
-            raise ValueError("no_tier_a_observations_available_for_scoring")
+            reason = (
+                "no_observed_values_available_for_candidate_diagnostic"
+                if candidate_diagnostic
+                else "no_tier_a_observations_available_for_scoring"
+            )
+            raise ValueError(reason)
 
         split_windows = {
             name: (
@@ -1887,9 +2008,48 @@ def _household_distribution_observation_panel(cells: pd.DataFrame) -> pd.DataFra
             "calibrated household cells are missing columns: " + ",".join(missing)
         )
     frame = _reconcile_ukraine_period_projection(cells, fixed_time_grain=TimeFrequency.MONTH)
+    cell_ids = frame["cell_id"].astype("string")
+    normalized_cell_ids = cell_ids.str.strip()
+    located = cell_ids.notna() & ~normalized_cell_ids.str.lower().isin(
+        {"", "nan", "<na>", "nat", "none", "null"}
+    )
+    frame = frame.loc[located].copy()
+    if frame.empty:
+        return pd.DataFrame()
+    cell_ids = frame["cell_id"].astype("string")
+    observed_values = pd.to_numeric(frame["household_income_mean"], errors="coerce")
+    observed_finite = pd.Series(
+        np.isfinite(observed_values.to_numpy(dtype=float, na_value=float("nan"))),
+        index=frame.index,
+    )
+    value_disposition = frame.get(
+        "household_income_value_disposition",
+        pd.Series(
+            np.where(observed_finite, "observed", "missing"),
+            index=frame.index,
+            dtype="string",
+        ),
+    )
+    contributor_count = frame.get(
+        "contributor_count", pd.Series(1, index=frame.index, dtype="int64")
+    )
+    source_record_hashes = frame.get(
+        "source_record_hashes",
+        pd.Series([[] for _ in range(len(frame))], index=frame.index, dtype="object"),
+    )
     return pd.DataFrame(
         {
             "family": ObservationFamily.HOUSEHOLD_DISTRIBUTION.value,
+            "entity_scope": EntityScope.CELL.value,
+            "cell_id": cell_ids,
+            "region_code": frame["region_code"].astype("string"),
+            "geography_status": frame.get(
+                "geography_status", pd.Series("unknown", index=frame.index, dtype="string")
+            ),
+            "region_source_values": frame.get(
+                "region_source_values",
+                pd.Series([[] for _ in range(len(frame))], index=frame.index, dtype="object"),
+            ),
             "time_grain": TimeFrequency.MONTH.value,
             "period_id": frame["period_id"],
             "period_start": frame["period_start"],
@@ -1898,9 +2058,31 @@ def _household_distribution_observation_panel(cells: pd.DataFrame) -> pd.DataFra
             "period_reason": frame["period_reason"],
             "period_projection_version": frame["period_projection_version"],
             "period_projection_provenance": frame["period_projection_provenance"],
-            "observed_value": pd.to_numeric(frame["household_income_mean"], errors="coerce").fillna(
-                0.0
+            "observed_value": observed_values,
+            "value_disposition": value_disposition,
+            "observed_value_count": frame.get(
+                "household_income_observed_count", observed_finite.astype("int64")
             ),
+            "missing_value_count": frame.get(
+                "household_income_missing_count", (~observed_finite).astype("int64")
+            ),
+            "invalid_weight_count": frame.get(
+                "household_income_invalid_weight_count",
+                pd.Series(0, index=frame.index, dtype="int64"),
+            ),
+            "contributor_count": contributor_count,
+            "unit": frame.get("unit", pd.Series(pd.NA, index=frame.index, dtype="string")),
+            "dataset_role": frame.get("dataset_role"),
+            "semantic_id": frame.get("semantic_id"),
+            "time_role": frame.get("time_role"),
+            "input_source_id": frame.get("input_source_id"),
+            "source_snapshot_id": frame.get("source_snapshot_id"),
+            "source_record_hashes": source_record_hashes,
+            "source_hash_missing_count": frame.get("source_hash_missing_count"),
+            "lineage_status": frame.get(
+                "lineage_status", pd.Series("not_established", index=frame.index, dtype="string")
+            ),
+            "source_status": frame.get("source_status"),
             "trust_weight": 0.0,
             "coverage_estimate": 0.0,
             "measurement_bias_flag": True,
@@ -1915,7 +2097,7 @@ def _household_distribution_observation_panel(cells: pd.DataFrame) -> pd.DataFra
             "regime_provenance": pd.Series(
                 "legacy_unverified", index=frame.index, dtype="string"
             ).where(frame["period_disposition"].eq("valid"), "period_unresolved"),
-            "entity_id": frame["cell_id"].astype(str),
+            "entity_id": cell_ids,
         }
     )
 
@@ -2953,56 +3135,62 @@ def _evaluate_release_predicates(
         compression_layer_count = len(compression.layers)
         if not compression.layers:
             raise ValueError("compression bundle has no layer records")
-        reconciled_degree = (
-            math.fsum(layer.degree_preservation_score for layer in compression.layers)
-            / compression_layer_count
-        )
-        reconciled_weight_error = (
-            math.fsum(layer.edge_weight_reconstruction_error for layer in compression.layers)
-            / compression_layer_count
-        )
-        reconciled_overlap = (
-            math.fsum(layer.neighborhood_overlap_stability for layer in compression.layers)
-            / compression_layer_count
-        )
-        if manifest is None:
-            raise ValueError("release manifest compression metrics are not established")
-        declared_values = (
-            compression.fidelity_metrics.degree_preservation_score,
-            compression.fidelity_metrics.edge_weight_reconstruction_error,
-            compression.fidelity_metrics.neighborhood_overlap_stability,
-            admission.handoff_request.producer_facts.graph_compression_degree_preservation_score,
-            admission.handoff_request.producer_facts.graph_compression_edge_weight_reconstruction_error,
-            float(manifest.metrics["compression_degree_preservation_score"]),
-            float(manifest.metrics["compression_edge_weight_reconstruction_error"]),
-            float(manifest.metrics["compression_neighborhood_overlap_stability"]),
-        )
-        if not all(math.isfinite(value) for value in declared_values):
-            raise ValueError("compression declarations must be finite")
-        reconciled_and_declared = (
-            (reconciled_degree, declared_values[0]),
-            (reconciled_weight_error, declared_values[1]),
-            (reconciled_overlap, declared_values[2]),
-            (reconciled_degree, declared_values[3]),
-            (reconciled_weight_error, declared_values[4]),
-            (reconciled_degree, declared_values[5]),
-            (reconciled_weight_error, declared_values[6]),
-            (reconciled_overlap, declared_values[7]),
-        )
-        aggregate_matches = all(
-            math.isclose(actual, declared, rel_tol=0.0, abs_tol=1e-12)
-            for actual, declared in reconciled_and_declared
-        )
-        compression_provenance = "independently_reconciled"
-        if not aggregate_matches:
+        layer_reconciliation_reasons = _d5_compression_layer_reconciliation_reasons(compression)
+        if layer_reconciliation_reasons:
+            compression_provenance = "independently_reconciled"
             compression_status = "blocked"
-            reasons.append("compression_aggregate_mismatch")
-        elif reconciled_degree < 0.85 or reconciled_weight_error > 0.15:
-            compression_status = "blocked"
-            reasons.append("compression_threshold_failed")
+            reasons.extend(layer_reconciliation_reasons)
         else:
-            compression_status = "admissible"
-    except (KeyError, TypeError, ValueError, ValidationError):
+            reconciled_degree = (
+                math.fsum(layer.degree_preservation_score for layer in compression.layers)
+                / compression_layer_count
+            )
+            reconciled_weight_error = (
+                math.fsum(layer.edge_weight_reconstruction_error for layer in compression.layers)
+                / compression_layer_count
+            )
+            reconciled_overlap = (
+                math.fsum(layer.neighborhood_overlap_stability for layer in compression.layers)
+                / compression_layer_count
+            )
+            if manifest is None:
+                raise ValueError("release manifest compression metrics are not established")
+            declared_values = (
+                compression.fidelity_metrics.degree_preservation_score,
+                compression.fidelity_metrics.edge_weight_reconstruction_error,
+                compression.fidelity_metrics.neighborhood_overlap_stability,
+                admission.handoff_request.producer_facts.graph_compression_degree_preservation_score,
+                admission.handoff_request.producer_facts.graph_compression_edge_weight_reconstruction_error,
+                float(manifest.metrics["compression_degree_preservation_score"]),
+                float(manifest.metrics["compression_edge_weight_reconstruction_error"]),
+                float(manifest.metrics["compression_neighborhood_overlap_stability"]),
+            )
+            if not all(math.isfinite(value) for value in declared_values):
+                raise ValueError("compression declarations must be finite")
+            reconciled_and_declared = (
+                (reconciled_degree, declared_values[0]),
+                (reconciled_weight_error, declared_values[1]),
+                (reconciled_overlap, declared_values[2]),
+                (reconciled_degree, declared_values[3]),
+                (reconciled_weight_error, declared_values[4]),
+                (reconciled_degree, declared_values[5]),
+                (reconciled_weight_error, declared_values[6]),
+                (reconciled_overlap, declared_values[7]),
+            )
+            aggregate_matches = all(
+                math.isclose(actual, declared, rel_tol=0.0, abs_tol=1e-12)
+                for actual, declared in reconciled_and_declared
+            )
+            compression_provenance = "independently_reconciled"
+            if not aggregate_matches:
+                compression_status = "blocked"
+                reasons.append("compression_aggregate_mismatch")
+            elif reconciled_degree < 0.85 or reconciled_weight_error > 0.15:
+                compression_status = "blocked"
+                reasons.append("compression_threshold_failed")
+            else:
+                compression_status = "admissible"
+    except (UkraineJSONSnapshotRefusalError, KeyError, TypeError, ValueError, ValidationError):
         compression_provenance = "not_established"
         compression_status = "not_established"
         reasons.append("compression_predicate_not_established")

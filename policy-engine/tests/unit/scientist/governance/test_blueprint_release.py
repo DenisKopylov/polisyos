@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from polisyos.data_forge.domains.ukraine.builders.calibration import build_d4_stage
+from polisyos.data_forge.domains.ukraine.builders.release import _build_graph_compression_bundle
 from polisyos.data_forge.domains.ukraine.manifests import (
     ArtifactRecord,
     BuildRunManifest,
@@ -262,15 +263,38 @@ def _d5_release_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     compression.write_text(
         json.dumps(
             {
-                "schema_version": "1.0",
-                "method": "test_cell_coarsening",
+                "schema_version": "1.1",
+                "method": "deterministic_spectral_factor_with_cell_coarsening",
                 "layers": [
                     {
                         "layer_id": "budget",
                         "coarsening_strategy": "cell_aware_sparse_coarsening",
                         "n_original_edges": 2,
+                        "n_original_events": 2,
                         "n_compressed_edges": 1,
+                        "n_compressed_events": 2,
                         "n_supernodes": 2,
+                        "compressed_edges": [
+                            {
+                                "src_group": "cell::01",
+                                "dst_group": "cell::02",
+                                "weight": 10.0,
+                                "event_count": 2,
+                                "source_record_hashes": ["a" * 64, "b" * 64],
+                                "source_record_hash_count": 2,
+                                "edge_keys": ["event-1", "event-2"],
+                                "period_id": "2025-01",
+                                "source_snapshot_id": "snapshot-1",
+                                "schema_version": "1.0",
+                                "unit": "UAH",
+                                "relationship": "transfer",
+                                "relationship_id": None,
+                                "status": "observed",
+                                "region_code": "01",
+                                "territory_code": None,
+                                "geography_id": None,
+                            }
+                        ],
                         "degree_preservation_score": 1.0,
                         "edge_weight_reconstruction_error": 0.0,
                         "neighborhood_overlap_stability": 1.0,
@@ -644,12 +668,26 @@ def _rewrite_release_compression(
     layer_weight_error: float,
     aggregate_degree: float,
     aggregate_weight_error: float,
+    edge_event_count: int | None = None,
+    compressed_edge_count: int | None = None,
+    source_record_hash_count: int | None = None,
+    schema_version: str | None = None,
 ) -> None:
     manifest = ReleaseManifest.model_validate_json(manifest_path.read_bytes())
     compression_path = Path(manifest.evidence_refs["graph_compression_bundle"].path)
     compression = json.loads(compression_path.read_bytes())
     compression["layers"][0]["degree_preservation_score"] = layer_degree
     compression["layers"][0]["edge_weight_reconstruction_error"] = layer_weight_error
+    if edge_event_count is not None:
+        compression["layers"][0]["compressed_edges"][0]["event_count"] = edge_event_count
+    if compressed_edge_count is not None:
+        compression["layers"][0]["n_compressed_edges"] = compressed_edge_count
+    if source_record_hash_count is not None:
+        compression["layers"][0]["compressed_edges"][0]["source_record_hash_count"] = (
+            source_record_hash_count
+        )
+    if schema_version is not None:
+        compression["schema_version"] = schema_version
     compression["fidelity_metrics"]["degree_preservation_score"] = aggregate_degree
     compression["fidelity_metrics"]["edge_weight_reconstruction_error"] = aggregate_weight_error
     compression_path.write_text(json.dumps(compression), encoding="utf-8")
@@ -1275,6 +1313,82 @@ def test_verified_ukraine_d5_release_blocks_compression_aggregate_mismatch(
     assert report.passed is False
     assert report.release_admissibility_status == "blocked"
     assert "compression_aggregate_mismatch" in report.notes
+
+
+def test_d5_scientist_compression_consumer_accepts_current_producer_rows() -> None:
+    """The strict consumer reads the producer's current v1.1 artifact shape."""
+    producer_payload = _build_graph_compression_bundle(
+        pd.DataFrame(
+            {
+                "agent_id": ["agent::a", "agent::b"],
+                "cell_id": ["cell::a", "cell::b"],
+            }
+        ),
+        graph_layers={
+            "trade": {
+                "src_ids": ["agent::a", "agent::a"],
+                "dst_ids": ["agent::b", "agent::b"],
+                "weight": [4.0, 6.0],
+                "event_count": [1, 2],
+                "period_id": ["2025-01", "2025-01"],
+                "record_hash": ["a" * 64, "b" * 64],
+                "key": ["event-1", "event-2"],
+                "unit": ["UAH", "UAH"],
+                "status": ["observed", "observed"],
+            }
+        },
+    )
+    consumed = blueprint_release._D5GraphCompressionBundle.model_validate_json(
+        json.dumps(producer_payload), strict=True
+    )
+
+    assert consumed.schema_version == "1.1"
+    assert consumed.method == "deterministic_spectral_factor_with_cell_coarsening"
+    assert blueprint_release._d5_compression_layer_reconciliation_reasons(consumed) == ()
+    assert consumed.fidelity_metrics.downstream_policy_response_stability.status == (
+        "not_established"
+    )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_reason"),
+    [
+        ({"edge_event_count": 3}, "compression_layer_compressed_event_rows_mismatch"),
+        ({"compressed_edge_count": 2}, "compression_layer_compressed_edge_count_mismatch"),
+        ({"source_record_hash_count": 1}, "compression_layer_source_hash_count_mismatch"),
+        ({"schema_version": "9.9"}, "compression_predicate_not_established"),
+    ],
+)
+def test_verified_ukraine_d5_release_rejects_mutated_compression_rows_and_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: dict[str, object],
+    expected_reason: str,
+) -> None:
+    """Row/count corruption and unsupported versions cannot reuse unchanged aggregates."""
+    build_root, manifest_path, runtime_dir, method_dir = _d5_release_fixture(tmp_path)
+    _install_admissible_d4_result(monkeypatch, build_root=build_root)
+    _rewrite_release_compression(
+        manifest_path,
+        layer_degree=1.0,
+        layer_weight_error=0.0,
+        aggregate_degree=1.0,
+        aggregate_weight_error=0.0,
+        **mutation,
+    )
+
+    report = run_verified_ukraine_d5_release(
+        build_root=build_root,
+        release_manifest_path=manifest_path,
+        runtime_bundle_dir=runtime_dir,
+        method_contract_bundle_dir=method_dir,
+        cas_root=build_root / "cas",
+    )
+
+    assert report.passed is False
+    assert report.release_admissibility_status == "blocked"
+    assert expected_reason in report.notes
+    assert "compression_aggregate_mismatch" not in report.notes
 
 
 def test_verified_ukraine_d5_release_blocks_compression_below_threshold(
@@ -2115,6 +2229,95 @@ def test_household_consumer_checks_projection_against_source_and_labels_legacy()
     assert "period_source_projection_version" not in adversarial_panel.columns
     assert "period_source_projection_version" not in rechecked.columns
     assert set(rechecked["period_projection_provenance"]) == {"recomputed_from_period_id"}
+
+
+def test_d4_household_consumer_does_not_promote_missing_cell_locator() -> None:
+    """An unknown D3 region remains absent instead of becoming the string ``nan``."""
+    cells = pd.DataFrame(
+        {
+            "cell_id": ["cell::05::household_distribution", pd.NA],
+            "region_code": ["05", pd.NA],
+            "period_id": ["2024-01", "2024-01"],
+            "household_income_mean": [30.0, 90.0],
+            "measurement_bias_flag": [False, False],
+            "trust_weight": [0.95, 0.95],
+        }
+    )
+
+    panel = _household_distribution_observation_panel(cells)
+
+    assert panel["entity_id"].tolist() == ["cell::05::household_distribution"]
+    assert panel["entity_scope"].tolist() == ["cell"]
+    assert panel["cell_id"].tolist() == ["cell::05::household_distribution"]
+    assert panel["region_code"].tolist() == ["05"]
+    assert not panel["entity_id"].str.lower().isin({"nan", "<na>", "none"}).any()
+
+
+def test_d4_household_projection_preserves_missing_value_unit_and_lineage() -> None:
+    """The consumer keeps missingness visible instead of converting it to zero."""
+    cells = pd.DataFrame(
+        {
+            "cell_id": ["cell::05::household_distribution"],
+            "region_code": ["05"],
+            "period_id": ["2024-01"],
+            "household_income_mean": [pd.NA],
+            "household_income_observed_count": [0],
+            "household_income_missing_count": [1],
+            "household_income_invalid_weight_count": [1],
+            "household_income_value_disposition": ["missing"],
+            "contributor_count": [1],
+            "unit": [pd.NA],
+            "input_source_id": ["household_microdata"],
+            "source_snapshot_id": ["a" * 64],
+            "source_record_hashes": [["b" * 64]],
+            "source_hash_missing_count": [0],
+            "lineage_status": ["complete"],
+            "dataset_role": ["household_income"],
+            "semantic_id": ["household.income.total"],
+            "time_role": ["observation_period"],
+        }
+    )
+
+    panel = _household_distribution_observation_panel(cells)
+
+    assert pd.isna(panel.loc[0, "observed_value"])
+    assert panel.loc[0, "value_disposition"] == "missing"
+    assert panel.loc[0, "observed_value_count"] == 0
+    assert panel.loc[0, "missing_value_count"] == 1
+    assert panel.loc[0, "invalid_weight_count"] == 1
+    assert panel.loc[0, "contributor_count"] == 1
+    assert pd.isna(panel.loc[0, "unit"])
+    assert panel.loc[0, "input_source_id"] == "household_microdata"
+    assert panel.loc[0, "source_snapshot_id"] == "a" * 64
+    assert panel.loc[0, "source_record_hashes"] == ["b" * 64]
+    assert panel.loc[0, "lineage_status"] == "complete"
+
+
+def test_candidate_diagnostic_rejects_missing_withheld_and_nonfinite_values() -> None:
+    """Candidate scores cannot treat missing or withheld rows as measured zeroes."""
+    panel = pd.DataFrame(
+        {
+            "family": ["household_distribution"] * 3,
+            "period_start": ["2023-01-01", "2024-01-01", "2025-01-01"],
+            "period_disposition": ["valid"] * 3,
+            "value_disposition": ["missing", "withheld_period", "observed"],
+            "lineage_status": ["complete"] * 3,
+            "observed_value": [pd.NA, 30.0, float("inf")],
+            "trust_weight": [1.0] * 3,
+        }
+    )
+
+    with pytest.raises(ValueError, match="no_observed_values_available_for_candidate_diagnostic"):
+        blueprint_release.CalibrationRunRunner().run(
+            panel,
+            eligibility_registry=blueprint_release.FamilyEligibilityRegistry(),
+            splits={},
+            transportability_score=0.0,
+            strategic_plausibility=0.0,
+            governance_penalty=0.0,
+            interference_fit_score=0.0,
+            candidate_diagnostic=True,
+        )
 
 
 def test_legacy_d2_period_projection_is_limited_not_assumed_valid() -> None:

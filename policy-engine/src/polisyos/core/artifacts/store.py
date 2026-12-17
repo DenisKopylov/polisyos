@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -42,6 +42,7 @@ from pydantic import ValidationError
 from polisyos.common.canonical import _admit_canon_spec
 from polisyos.common.canonical_profile import CanonicalProfileRead, CanonicalProfileRefusalError
 from polisyos.core.security.exceptions import AuthorizationDeniedError
+from polisyos.core.security.tenant_context import hold_action_commit
 
 from ..canon import content_hash
 from ..canon.canon_json import (
@@ -3336,7 +3337,10 @@ class FileSystemCAS:
         if signature.artifact_id != str(aid):
             raise ValueError("signature artifact_id mismatch")
 
-        with self._coordinator.artifact_lease(aid, exclusive=True) as lease:
+        with (
+            self._coordinator.artifact_lease(aid, exclusive=True) as lease,
+            ExitStack() as publication,
+        ):
             tenant_id: str | None = None
             cell_id: str | None = None
             if self._ownership_enforced:
@@ -3348,6 +3352,7 @@ class FileSystemCAS:
             )
             pending = self._ownership_index._read_transaction_intent(aid)
             if pending is not None:
+                publication.enter_context(hold_action_commit())
                 if self._ownership_index._committed_intent_matches_current_state(pending):
                     self._ownership_index.remove_transaction_intent(aid, lease=lease)
                     self._remove_transaction_stage(pending["operation_id"])
@@ -3395,6 +3400,8 @@ class FileSystemCAS:
                 raise ValueError("signature statement does not match the selected artifact view")
 
             signature_path = self._sig_path(aid, profile_sha256)
+            if pending is None:
+                publication.enter_context(hold_action_commit())
             self._prepare_import_destination(signature_path, member=signature_path.name)
             if signature_path.exists():
                 existing = signature_path.read_bytes()
@@ -4039,7 +4046,10 @@ class FileSystemCAS:
             return raw, ArtifactManifest.model_validate_json(raw)
 
         _cas_write_phase("artifact_lease_wait")
-        with self._coordinator.artifact_lease(aid, exclusive=True) as lease:
+        with (
+            self._coordinator.artifact_lease(aid, exclusive=True) as lease,
+            ExitStack() as publication,
+        ):
             _cas_write_phase("manifest_and_intent_prepare")
             if _json_write_admission is not None:
                 # This first bounded cohort does not qualify recovery. Refuse
@@ -4067,6 +4077,7 @@ class FileSystemCAS:
             self._require_bound_context_for_owner(opts.tenant_context, owner)
             prior_intent = self._ownership_index._read_transaction_intent(aid)
             if prior_intent is not None:
+                publication.enter_context(hold_action_commit())
                 if self._ownership_index._committed_intent_matches_current_state(prior_intent):
                     self._ownership_index.remove_transaction_intent(aid, lease=lease)
                     self._remove_transaction_stage(prior_intent["operation_id"])
@@ -4284,6 +4295,10 @@ class FileSystemCAS:
                         byte_size=len(signature_bytes),
                     )
                 )
+            # Do not hold the directory writer while waiting for the artifact
+            # lease, hashing old members or preparing the signature.
+            if prior_intent is None:
+                publication.enter_context(hold_action_commit())
             self._admit_storage_members(storage_members)
             for path in (blob_path, default_manifest_path, view_path):
                 self._prepare_import_destination(

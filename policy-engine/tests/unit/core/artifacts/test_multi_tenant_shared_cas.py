@@ -11,7 +11,7 @@ import threading
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Never, Protocol
 
 import pytest
 
@@ -23,6 +23,7 @@ from polisyos.core.artifacts.ownership import (
     _OwnershipSnapshot,
 )
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.security.tenant_context import bind_action_commit
 
 
 def _artifact_paths(root: Path, artifact_id: ArtifactID) -> tuple[Path, Path]:
@@ -309,6 +310,65 @@ def test_second_process_reader_waits_on_the_canonical_root_stripe(
     assert child_result["payload"] == payload
 
 
+def _withdrawn_action() -> Never:
+    raise PermissionError("appointment withdrawn")
+
+
+def test_action_is_current_after_the_artifact_lease_and_before_each_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+
+    from polisyos.core.artifacts import Ed25519Signer, KeyPair
+
+    root = tmp_path / "cas"
+    writer = FileSystemCAS(root).for_tenant("tenant-a", cell_id="cell-a")
+    payload = b"withdrawn while waiting for an artifact lease"
+    artifact_id = _artifact_id(payload)
+    blob, manifest = _artifact_paths(root, artifact_id)
+    facts = []
+    current = True
+    original = writer._coordinator.artifact_lease
+
+    @contextmanager
+    def lease(*args: Any, **kwargs: Any) -> Iterator[Any]:
+        nonlocal current
+        with original(*args, **kwargs) as held:
+            if kwargs.get("exclusive"):
+                facts.append("acquired")
+                current = False
+            yield held
+
+    @contextmanager
+    def action() -> Iterator[None]:
+        facts.append("rechecked")
+        if not current:
+            raise PermissionError("appointment withdrawn")
+        yield
+
+    monkeypatch.setattr(writer._coordinator, "artifact_lease", lease)
+    with bind_action_commit(action), pytest.raises(PermissionError, match="appointment withdrawn"):
+        writer.put_bytes(payload, _options())
+    assert facts == ["acquired", "rechecked"]
+    assert not blob.exists() and not manifest.exists()
+    assert writer._ownership_index._read_transaction_intent(artifact_id) is None
+
+    ref = writer.put_bytes(payload, _options())
+    signer = Ed25519Signer.from_pem(KeyPair.generate().private_pem())
+    signature_path = writer._sig_path(ref.artifact_id, ref.manifest_profile_sha256)
+    facts.clear()
+    current = True
+    with bind_action_commit(action), pytest.raises(PermissionError, match="appointment withdrawn"):
+        writer.sign_artifact(ref, signer, signer_identity="r9-test")
+    assert facts == ["acquired", "rechecked"]
+    assert not signature_path.exists()
+    assert writer._ownership_index._read_transaction_intent(artifact_id) is None
+    assert writer.get_bytes(ref) == payload
+    writer.sign_artifact(ref, signer, signer_identity="r9-test")
+    assert signature_path.is_file()
+
+
 def test_signature_only_pending_publication_is_denied_and_exact_retry_recovers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -379,6 +439,12 @@ def test_signature_only_pending_publication_is_denied_and_exact_retry_recovers(
 
     # A same-request retry consumes the pinned signature intent and exact bytes.
     monkeypatch.setattr(writer, "_publish_transaction_member", publish_member)
+    with (
+        bind_action_commit(_withdrawn_action),
+        pytest.raises(PermissionError, match="appointment withdrawn"),
+    ):
+        writer.put_signature(artifact_ref, signature)
+    assert index._read_transaction_intent(artifact_ref.artifact_id) == pending
     writer.put_signature(artifact_ref, signature)
     assert index._read_transaction_intent(artifact_ref.artifact_id) is None
     assert writer.get_signature_bytes(artifact_ref) == signature_bytes
@@ -545,6 +611,13 @@ def test_same_request_recovers_missing_stage_with_pinned_manifest_timestamp(
     assert quarantine.is_dir()
 
     monkeypatch.setattr(writer, "_publish_transaction_member", publish_member)
+    with (
+        bind_action_commit(_withdrawn_action),
+        pytest.raises(PermissionError, match="appointment withdrawn"),
+    ):
+        writer.put_bytes(payload, _options())
+    assert index._read_transaction_intent(_artifact_id(payload)) == pending
+    assert not stage_dir.exists()
     artifact_ref = writer.put_bytes(payload, _options())
 
     blob, default_manifest = _artifact_paths(root, artifact_ref.artifact_id)

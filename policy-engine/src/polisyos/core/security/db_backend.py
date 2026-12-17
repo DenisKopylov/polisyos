@@ -121,7 +121,8 @@ class PostgresBackend:
         try:
             yield
             conn.commit()
-        except Exception as exc:
+        except BaseException as exc:
+            # Cancellation must roll back before another tenant reuses this connection.
             logger.debug("Postgres transaction rollback due to error: %s", exc)
             conn.rollback()
             raise
@@ -139,13 +140,24 @@ class PostgresBackend:
             )
 
         with conn.cursor() as cur:
-            cur.execute("SET LOCAL app.current_tenant = %s", (tenant_id,))
+            cur.execute("SELECT current_setting('app.current_tenant', true)")
+            previous_tenant = cur.fetchone()[0]
+            cur.execute(
+                "SELECT set_config('app.current_tenant', %s, true)",
+                (tenant_id,),
+            )
+
         try:
             yield
         finally:
-            # Keep explicit reset for safety with pooled and reused sessions.
-            with conn.cursor() as cur:
-                cur.execute("RESET app.current_tenant")
+            # Aborted transactions cannot execute SQL. Let transaction() roll back
+            # without replacing the originating RLS error with a cleanup failure.
+            if conn.info.transaction_status.name != "INERROR":
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT set_config('app.current_tenant', %s, true)",
+                        (previous_tenant if previous_tenant is not None else "",),
+                    )
 
     def reset_session(self) -> None:
         conn = self._ensure_conn()

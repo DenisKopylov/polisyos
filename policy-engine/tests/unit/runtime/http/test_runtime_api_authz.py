@@ -1840,9 +1840,12 @@ def test_unverifiable_delegation_is_refused_before_the_run_read(
     app.add_middleware(CellRouterMiddleware, registry=registry)
     app.add_middleware(JWTAuthMiddleware, identity_provider=provider)
     path = "/api/v1/runs/local-delegation-verifier"
+    handler_reads = 0
 
     @app.get(path)
     def _read(request: Request) -> dict[str, object]:
+        nonlocal handler_reads
+        handler_reads += 1
         effective = cast("AccessScope", request.state.authz_effective_scope)
         return {
             "reader": effective.user_sub,
@@ -1874,9 +1877,11 @@ def test_unverifiable_delegation_is_refused_before_the_run_read(
 
     with TestClient(app) as client:
         assert client.get(path, headers=headers).status_code == 200
+        assert handler_reads == 1
         admitted = client.get(path, headers={**headers, "X-PolicyOS-Context": current})
         assert admitted.status_code == 200, admitted.json()
         assert admitted.json() == {"reader": "delegated-run-reader", "roles": ["viewer"]}
+        assert handler_reads == 2
         policy_calls = len(opa.inputs)
         assert policy_calls > 0
 
@@ -1891,6 +1896,7 @@ def test_unverifiable_delegation_is_refused_before_the_run_read(
         cell_refusal = client.get(path, headers={**headers, "X-PolicyOS-Context": wrong_cell})
         assert cell_refusal.status_code == 403, cell_refusal.json()
         assert cell_refusal.json()["code"] == "cell_binding_mismatch"
+        assert handler_reads == 2
         assert len(opa.inputs) == policy_calls
 
 

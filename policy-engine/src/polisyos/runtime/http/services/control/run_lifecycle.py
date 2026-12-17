@@ -15102,14 +15102,14 @@ class ControlPlaneService(
         *,
         reader_scope: AccessScope | None,
         allow_legacy_fixture_scope: bool,
-    ) -> ControlJobRecord:
+    ) -> tuple[ControlJobRecord, tuple[ControlJobExecutionScope, dict[str, Any]] | None]:
         """Return one durable job row after checking its creation-time owner scope."""
         record = self._control_store.get_job(job_id)
         if record is None or record.job_id != job_id:
             raise KeyError(job_id)
         if reader_scope is not None:
             try:
-                owner, _ = self._control_store._reconcile_control_job_creation_envelope(record)
+                owner, _, created = self._control_store._read_control_job_creation_envelope(record)
             except ControlJobExecutionAdmissionError:
                 raise KeyError(job_id) from None
             if owner.status == "established":
@@ -15120,7 +15120,51 @@ class ControlPlaneService(
                     raise KeyError(job_id)
             elif not allow_legacy_fixture_scope:
                 raise KeyError(job_id)
-        return record
+            return record, (owner, created)
+        return record, None
+
+    @contextmanager
+    def _hold_recorded_output(
+        self, owner: ControlJobExecutionScope, created: Mapping[str, Any], reader: AccessScope
+    ) -> Iterator[tuple[str, ArtifactRef | None] | None]:
+        """Keep the selected creator current and re-resolve the original source for a reader."""
+        creator = created.get("creator_evidence")
+        source = created.get("source_use_binding")
+        if (
+            creator is None
+            and source is None
+            and not (owner.actor_subject or "").startswith("org-user:")
+        ):
+            yield None
+            return
+        with self._hold_job_creator(owner, created) as current:
+            if to_canonical_bytes(current) != to_canonical_bytes(creator):
+                raise ControlJobExecutionAdmissionError("organization_job_creator_changed")
+            self._require_job_source_binding(owner, source, reader_scope=reader)
+            digest = hashlib.sha256(
+                to_canonical_bytes(
+                    {
+                        "scope": created["execution_scope"],
+                        "payload": created.get("payload_ref"),
+                        "creator": creator,
+                        "source": source,
+                    }
+                )
+            ).hexdigest()
+            yield digest, (ArtifactRef.model_validate(source["selected_ref"]) if source else None)
+
+    @contextmanager
+    def hold_job_output(
+        self, job_id: str, *, reader_scope: AccessScope
+    ) -> Iterator[tuple[str, ArtifactRef | None] | None]:
+        """Reopen a job's creation evidence for one exact result delivery."""
+        _, evidence = self._control_job_record_for_reader(
+            job_id, reader_scope=reader_scope, allow_legacy_fixture_scope=False
+        )
+        if evidence is None:
+            raise KeyError(job_id)
+        with self._hold_recorded_output(*evidence, reader_scope) as binding:
+            yield binding
 
     def get_support_job_status(
         self,
@@ -15142,7 +15186,7 @@ class ControlPlaneService(
             or not reader_scope.cell_id.strip()
         ):
             raise KeyError(job_id)
-        record = self._control_job_record_for_reader(
+        record, _ = self._control_job_record_for_reader(
             job_id,
             reader_scope=reader_scope,
             allow_legacy_fixture_scope=False,
@@ -15159,36 +15203,23 @@ class ControlPlaneService(
         include_stress_scenarios: bool = False,
         reader_scope: AccessScope | None = None,
         allow_legacy_fixture_scope: bool = False,
+        enroll_output: Callable[[str], None] | None = None,
     ) -> ControlJobResponse:
         """Return durable status, checking creation ownership for a scoped reader."""
-        record = self._control_job_record_for_reader(
+        record, evidence = self._control_job_record_for_reader(
             job_id,
             reader_scope=reader_scope,
             allow_legacy_fixture_scope=allow_legacy_fixture_scope,
         )
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
-        if reader_scope is not None:
+        if evidence is not None and reader_scope is not None:
             from polisyos.core.contracts.runtime import ApiMeta
 
             try:
-                owner, _, created = self._control_store._read_control_job_creation_envelope(record)
-            except ControlJobExecutionAdmissionError:
-                raise KeyError(job_id) from None
-            try:
-                if "creator_evidence" in created or (owner.actor_subject or "").startswith(
-                    "org-user:"
-                ):
-                    with self._hold_job_creator(owner, created) as current:
-                        if to_canonical_bytes(current) != to_canonical_bytes(
-                            created.get("creator_evidence")
-                        ):
-                            raise ControlJobExecutionAdmissionError(
-                                "organization_job_creator_changed"
-                            )
-                self._require_job_source_binding(
-                    owner, created.get("source_use_binding"), reader_scope=reader_scope
-                )
+                with self._hold_recorded_output(*evidence, reader_scope) as binding:
+                    if binding is not None and enroll_output is not None:
+                        enroll_output(binding[0])
             except ControlJobExecutionAdmissionError as exc:
                 return ControlJobResponse(
                     meta=ApiMeta(request_id=request_id or "control-job"),

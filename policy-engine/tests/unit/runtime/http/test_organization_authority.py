@@ -900,6 +900,11 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             first_nl = enqueue_nl()
             job_id = enqueue_nl()
             assert first_nl != job_id
+            status_url = f"/api/v1/control/jobs/{job_id}"
+            current_status = client.get(status_url, headers=headers_a)
+            assert current_status.status_code == 200, current_status.text
+            assert current_status.json()["state"] == "pending"
+            assert current_status.json()["run_id"]
             created_event = service._control_store.get_job_created_event_payload(job_id)
             assert created_event["execution_scope"]["actor_subject"] == first.effective_subject
             assert service._control_store.get_job(job_id).state == "pending"
@@ -945,6 +950,12 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
             with pytest.raises(ControlJobExecutionAdmissionError) as withdrawn_worker:
                 service._verify_organization_job_actor(_control_job_admission_for(service, job_id))
             assert withdrawn_worker.value.code == "organization_appointment_not_current"
+            withdrawn_status = client.get(status_url, headers=headers_a)
+            assert withdrawn_status.status_code == 200, withdrawn_status.text
+            assert (
+                withdrawn_status.json()["error_message"] == "organization_appointment_not_current"
+            )
+            assert current_status.json()["run_id"] not in withdrawn_status.text
             renewed, renewed_source = appointment(
                 first, "appointment-a-launch", launch_allow, revision=4
             )

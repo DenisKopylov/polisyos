@@ -20,6 +20,7 @@ from polisyos.core.security import PolicyOSRole, action_commit_bound, hold_actio
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from contextlib import ExitStack
     from pathlib import Path
 
     from polisyos.core.security import UserIdentityClaims
@@ -513,6 +514,28 @@ class OrganizationAuthorityLedger:
         """Read current membership for the exact runtime actor and cell."""
         with self.connection() as connection:
             return self._require_active(connection, tenant_id, cell_id, subject)
+
+    @contextmanager
+    def share_delivery_reads(self, fence: ExitStack) -> Iterator[None]:
+        """Allow several membership checks to share one response's revision lock.
+
+        Admission runs synchronously. Only the database lock and its borrowers
+        survive until the response finishes, potentially in a different task.
+        """
+        if self._writer.get() is not None:
+            yield
+            return
+        fence.enter_context(self.connection(locked=True))
+        if self._writer.get() is not None:
+            yield
+            return
+        lifetime = _WriterLifetime()
+        fence.callback(lifetime.close)
+        token = self._writer.set(lifetime)
+        try:
+            yield
+        finally:
+            self._writer.reset(token)
 
     @contextmanager
     def hold_active_subject(

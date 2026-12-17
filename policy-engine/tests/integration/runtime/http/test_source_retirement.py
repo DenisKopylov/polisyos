@@ -66,12 +66,20 @@ from polisyos.fabric.ingestion.source_rights import (
 )
 from polisyos.fabric.security import DataClassification, RetentionPlanner, RetentionScope
 from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.authorization import DeploymentPrincipalGrantResolver
+from polisyos.runtime.http.deployment_security import ServicePrincipalGrant
+from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.services import source_retirement
 from polisyos.runtime.http.services.control_worker import ControlWorker
 from polisyos.runtime.http.services.source_recovery import LocalSourceRecovery
 from polisyos.runtime.http.services.source_retirement import (
     SourceDeliveryRefusedError,
     SourceRetirementService,
+)
+from polisyos.runtime.http.services.temporary_artifact_grants import (
+    ArtifactGrantRecipient,
+    LocalArtifactGrantStore,
+    TemporaryArtifactGrant,
 )
 from tests._helpers.candidate_holdout_resource import (
     EXPECTED_2023_TO_2024_CHANGE_USD,
@@ -304,7 +312,10 @@ def _write_egress_profile_before(
 async def test_revoked_source_stale_dependents_worker_and_restore(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    temporary = LocalArtifactGrantStore(tmp_path / "temporary.sqlite")
+    temporary.initialize()
     for name, value in {
+        "POLISYOS_LOCAL_ARTIFACT_GRANTS_DB": str(temporary.path),
         "POLISYOS_EXECUTION_PROFILE": "dev",
         "POLISYOS_CONTROL_WORKER_BACKEND": "external",
         "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
@@ -744,7 +755,28 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         source=reopened_source,
     )
     fresh.state.runtime_container.runtime_api_context.run_index.refresh(force=True)
-    with TestClient(fresh, headers=headers) as reader:
+    delivery_app = _runtime(
+        store,
+        replace(access, rights=reopened_journal),
+        provider=provider,
+        registry=registry,
+        source=reopened_source,
+    )
+    limited_reader = ServicePrincipalGrant(
+        issuer=issuer,
+        audience=audience,
+        subject=user.user_sub,
+        tenant_id=tenant_id,
+        cell_id=cell.cell_id,
+        permissions=frozenset({RuntimePermission.ARTIFACTS_TEMPORARY_READ}),
+    )
+    delivery_app.state.runtime_deployment_principal_grants = DeploymentPrincipalGrantResolver(
+        [(limited_reader.identity_key, limited_reader.permissions)]
+    )
+    with (
+        TestClient(fresh, headers=headers) as reader,
+        TestClient(delivery_app, headers=headers) as delivery_reader,
+    ):
         control = fresh.state._control_service
         worker = ControlWorker(
             store=control._control_store,
@@ -791,6 +823,70 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                 assert visible.status_code == 200, visible.text
                 active_job = visible.json()
                 assert active_job["state"] == "completed" and active_job["run_id"]
+                outcome_index = resumed.state.runtime_container.runtime_api_context.run_index
+                outcome_index.refresh(force=True)
+                core_run_id = active_job["progress"]["core_run_id"]
+                output_run = outcome_index.get_run(core_run_id)
+                assert output_run.summary.control_job_id == second_job_id
+                output_refs = output_run.details.root_artifacts
+                assert output_refs
+                internal_result = next(item for item in output_refs if item.manifest_profile_sha256)
+                producers = outcome_index.output_job_ids(
+                    internal_result, tenant_id=tenant_id, cell_id=cell.cell_id
+                )
+                assert second_job_id in producers
+                # The internal calculation has no publication authority. Only a
+                # separately admitted status projection is offered for download.
+                internal_download = _read(
+                    reopened_reader, internal_result, path="download", raw=True
+                )
+                assert internal_download.status_code == 409, internal_download.text[:360]
+                assert internal_download.json()["code"] == "authority_surface_admission_blocked"
+                output = _layer(
+                    tenant_store,
+                    user,
+                    "review_status",
+                    parent=internal_result,
+                    fields={"calculation_state": active_job["state"]},
+                )
+                _publish_roots(store, user, (output,), run_id="R_selected_status_projection")
+                temp_grant = TemporaryArtifactGrant(
+                    grant_id="current-job-result",
+                    recipient=ArtifactGrantRecipient(
+                        issuer=issuer,
+                        audience=audience,
+                        subject=user.user_sub,
+                        tenant_id=tenant_id,
+                        cell_id=cell.cell_id,
+                    ),
+                    artifact_ref=output,
+                    purpose=second_grant.purpose,
+                    issued_at=datetime.now(UTC) - timedelta(seconds=1),
+                    expires_at=expires,
+                    issued_by="local-research-office",
+                    appointment_ref="result-review",
+                    recipient_receipt_key_hex=user_signer.public_key().public_bytes_raw().hex(),
+                )
+                temporary.issue(temp_grant)
+
+                def result_download() -> Response:
+                    delivery_app.state.runtime_container.runtime_api_context.run_index.refresh(
+                        force=True
+                    )
+                    return delivery_reader.get(
+                        f"/api/v1/artifacts/{output.artifact_id}/download",
+                        params={"manifest_profile_sha256": output.manifest_profile_sha256},
+                        headers={
+                            "Accept": "application/octet-stream",
+                            "X-PolicyOS-Artifact-Grant": temp_grant.grant_id,
+                            "X-PolicyOS-Artifact-Purpose": temp_grant.purpose,
+                        },
+                    )
+
+                delivered = result_download()
+                assert delivered.status_code == 200, delivered.text[:400]
+                delivered_sha = sha256(delivered.content).hexdigest()
+                assert f"sha256:{delivered_sha}" == str(output.artifact_id)
                 restored_control = resumed.state._control_service
                 for sibling in (
                     replace(user, tenant_id="other-organization"),
@@ -821,9 +917,43 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
                     replace_creation(altered)
                     with pytest.raises(KeyError):
                         restored_control.get_job_status(second_job_id, reader_scope=user)
+                    assert result_download().status_code == 403
                 finally:
                     replace_creation(source_event)
                 assert reopened_reader.get(job_url).json()["run_id"] == active_job["run_id"]
+                # Alter both copies of the recipient, preserving the real holder receipt.
+                outbox = queue.get_job_created_outbox_event(second_job_id)
+                assert outbox is not None
+                wrong_binding = json.loads(json.dumps(source_receipt))
+                wrong_binding["grants"][0]["recipient"]["subject"] = other_reader.user_sub
+
+                def replace_both(binding: dict[str, object]) -> None:
+                    replace_creation({**source_event, "source_use_binding": binding})
+                    assert (
+                        queue._execute(
+                            "UPDATE control_outbox_events SET payload_json = ? WHERE job_id = ? AND topic = ?",
+                            (
+                                json.dumps({**outbox.payload, "source_use_binding": binding}),
+                                second_job_id,
+                                "control.job.created",
+                            ),
+                        )
+                        == 1
+                    )
+
+                try:
+                    replace_both(wrong_binding)
+                    masked = reopened_reader.get(job_url)
+                    assert masked.status_code == 200
+                    assert masked.json()["error_message"] == "control_job_source_binding_changed"
+                    assert active_job["run_id"] not in masked.text
+                    changed_output = result_download()
+                    assert changed_output.status_code == 403, changed_output.text[:250]
+                    assert changed_output.content != delivered.content
+                finally:
+                    replace_both(source_receipt)
+                recovered = result_download()
+                assert recovered.status_code == 200 and recovered.content == delivered.content
             waiting = reader.post(
                 "/api/v1/control/runs/nl",
                 json={
@@ -875,6 +1005,10 @@ async def test_revoked_source_stale_dependents_worker_and_restore(
         assert limited_job["error_message"] == "source_grant_revoked"
         assert not limited_job.get("run_id") and not limited_job.get("progress")
         assert active_job["run_id"] not in second_result.text
+        assert temporary.require_current(temp_grant.grant_id) == temp_grant
+        withheld_output = result_download()
+        assert withheld_output.status_code == 403, withheld_output.text[:240]
+        assert delivered.content != withheld_output.content
         late_result = reader.get(f"/api/v1/control/jobs/{late_job_id}")
         assert len(late_revocations) == 1
         assert late_result.status_code == 200, late_result.text

@@ -896,12 +896,15 @@ if router is not None:
         job_id: str,
         request: Request,
     ) -> ControlJobResponse:
+        from polisyos.runtime.http.services.source_retirement import prepare_job_status_delivery
+
         scope = require_access_scope(request)
         return _get_control_service(request).get_job_status(
             job_id,
             request_id=ensure_request_id(request),
             reader_scope=scope,
             allow_legacy_fixture_scope=allows_legacy_control_job_status_fixture(request),
+            enroll_output=lambda digest: prepare_job_status_delivery(request, job_id, digest),
         )
 
     @router.post(

@@ -16,6 +16,7 @@ from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, PutOptions, Sche
 from polisyos.core.artifacts.manifest import ProducerInfo
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.runtime.http.resilience import guard_runtime_cas
 from polisyos.runtime.http.services import run_index
 from polisyos.runtime.http.services.run_index import RunIndexService
 
@@ -65,6 +66,43 @@ def _persist_owned_run(
             writer="test_run_index_generation",
         )
     return run_id, str(ref.artifact_id)
+
+
+def _persist_control_job_run(
+    store: FileSystemCAS,
+    core_runs_root: Path,
+    registry_ref: ArtifactRef,
+    *,
+    run_id: str,
+    control_job_id: str | None,
+    outputs: tuple[ArtifactRef, ...] = (),
+    inputs: tuple[ArtifactRef, ...] = (),
+    tenant_id: str = TENANT_ID,
+    cell_id: str = CELL_ID,
+) -> None:
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        run = RunContext.start(
+            store,
+            registry_ref,
+            producer=ProducerInfo(component="tests.run_index_job_output", version="1.0"),
+            run_dir=core_runs_root / run_id,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        if control_job_id is not None:
+            run.update_manifest(control_job_id=control_job_id)
+        for ref in inputs:
+            run.add_input(ref)
+        for ref in outputs:
+            run.add_output(ref)
+        manifest_ref = run.finalize(status="completed")
+        store.record_artifact_owner(
+            manifest_ref.artifact_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            writer="test_run_index_job_output",
+        )
 
 
 def _store_and_registry(tmp_path: Path) -> tuple[FileSystemCAS, Path, ArtifactRef]:
@@ -469,3 +507,172 @@ def test_tenant_and_cell_filters_apply_before_run_pagination(tmp_path: Path) -> 
         "R_scope_a_cell_b_2",
     }
     assert other_cell_page.total == 2
+
+
+def test_output_job_ids_resolve_exact_persisted_outputs_in_scope(tmp_path: Path) -> None:
+    cas_root = tmp_path / "cas"
+    core_runs_root = tmp_path / "runs"
+    core_runs_root.mkdir()
+    base_store = FileSystemCAS(cas_root)
+    other_tenant = "tenant-run-index-other-output"
+    other_cell = "cell-run-index-other-output"
+    main_store = base_store.for_tenant(TENANT_ID, cell_id=CELL_ID)
+    other_tenant_store = base_store.for_tenant(other_tenant, cell_id=CELL_ID)
+    other_cell_store = base_store.for_tenant(TENANT_ID, cell_id=other_cell)
+
+    def publish_registry(store: FileSystemCAS, *, tenant_id: str, cell_id: str) -> ArtifactRef:
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            return store.put_json(
+                {"registry": {}},
+                PutOptions(
+                    kind="core.registry_bundle",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="core.registry_bundle", version="1.0"),
+                ),
+                return_selected_profile=True,
+            )
+
+    def publish_output(
+        store: FileSystemCAS, *, component: str, tenant_id: str, cell_id: str
+    ) -> ArtifactRef:
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            return store.put_json(
+                {"marker": "shared-job-output"},
+                PutOptions(
+                    kind="test.run_index.job_output",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="test.run_index.job_output", version="1.0"),
+                    producer=ProducerInfo(component=component, version="1.0"),
+                ),
+                return_selected_profile=True,
+            )
+
+    main_registry_ref = publish_registry(main_store, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    other_tenant_registry_ref = publish_registry(
+        other_tenant_store,
+        tenant_id=other_tenant,
+        cell_id=CELL_ID,
+    )
+    other_cell_registry_ref = publish_registry(
+        other_cell_store,
+        tenant_id=TENANT_ID,
+        cell_id=other_cell,
+    )
+    selected_ref = publish_output(
+        main_store,
+        component="tests.run_index.job_output.selected",
+        tenant_id=TENANT_ID,
+        cell_id=CELL_ID,
+    )
+    sibling_profile_ref = publish_output(
+        main_store,
+        component="tests.run_index.job_output.sibling",
+        tenant_id=TENANT_ID,
+        cell_id=CELL_ID,
+    )
+    other_tenant_ref = publish_output(
+        other_tenant_store,
+        component="tests.run_index.job_output.other_tenant",
+        tenant_id=other_tenant,
+        cell_id=CELL_ID,
+    )
+    other_cell_ref = publish_output(
+        other_cell_store,
+        component="tests.run_index.job_output.other_cell",
+        tenant_id=TENANT_ID,
+        cell_id=other_cell,
+    )
+    assert selected_ref.artifact_id == sibling_profile_ref.artifact_id
+    assert selected_ref.artifact_id == other_tenant_ref.artifact_id
+    assert selected_ref.artifact_id == other_cell_ref.artifact_id
+    assert selected_ref.manifest_profile_sha256 != sibling_profile_ref.manifest_profile_sha256
+    assert selected_ref.manifest_profile_sha256 != other_tenant_ref.manifest_profile_sha256
+    assert selected_ref.manifest_profile_sha256 != other_cell_ref.manifest_profile_sha256
+    for store, refs in (
+        (main_store, (main_registry_ref, selected_ref, sibling_profile_ref)),
+        (other_tenant_store, (other_tenant_registry_ref, other_tenant_ref)),
+        (other_cell_store, (other_cell_registry_ref, other_cell_ref)),
+    ):
+        for ref in refs:
+            assert store.verify(ref).ok
+
+    for run_id, job_id, outputs, inputs in (
+        ("R_job_output_alpha", "job-output-alpha", (selected_ref,), ()),
+        ("R_job_output_beta", "job-output-beta", (selected_ref,), ()),
+        ("R_job_output_sibling", "job-output-sibling", (sibling_profile_ref,), ()),
+        ("R_job_output_input_only", "job-output-input-only", (), (selected_ref,)),
+        ("R_job_output_legacy", None, (selected_ref,), ()),
+    ):
+        _persist_control_job_run(
+            main_store,
+            core_runs_root,
+            main_registry_ref,
+            run_id=run_id,
+            control_job_id=job_id,
+            outputs=outputs,
+            inputs=inputs,
+            tenant_id=TENANT_ID,
+            cell_id=CELL_ID,
+        )
+    _persist_control_job_run(
+        other_tenant_store,
+        core_runs_root,
+        other_tenant_registry_ref,
+        run_id="R_job_output_other_tenant",
+        control_job_id="job-output-other-tenant",
+        outputs=(other_tenant_ref,),
+        tenant_id=other_tenant,
+        cell_id=CELL_ID,
+    )
+    _persist_control_job_run(
+        other_cell_store,
+        core_runs_root,
+        other_cell_registry_ref,
+        run_id="R_job_output_other_cell",
+        control_job_id="job-output-other-cell",
+        outputs=(other_cell_ref,),
+        tenant_id=TENANT_ID,
+        cell_id=other_cell,
+    )
+
+    # Match the runtime's complete catalogue reader. Selected results are
+    # filtered to the caller's tenant and cell, independently of the ambient user.
+    index_store = guard_runtime_cas(FileSystemCAS(cas_root))
+    index = RunIndexService(store=index_store, core_runs_root=core_runs_root)
+    first = index.get_run_metadata("R_job_output_alpha")
+    assert first.details.control_job_id == "job-output-alpha", first.details
+    assert first.details.root_artifacts == [selected_ref]
+    assert index.output_job_ids(selected_ref, tenant_id=TENANT_ID, cell_id=CELL_ID) == (
+        "job-output-alpha",
+        "job-output-beta",
+    )
+    assert index.output_job_ids(sibling_profile_ref, tenant_id=TENANT_ID, cell_id=CELL_ID) == (
+        "job-output-sibling",
+    )
+    assert index.output_job_ids(
+        other_tenant_ref,
+        tenant_id=other_tenant,
+        cell_id=CELL_ID,
+    ) == ("job-output-other-tenant",)
+    assert index.output_job_ids(
+        other_cell_ref,
+        tenant_id=TENANT_ID,
+        cell_id=other_cell,
+    ) == ("job-output-other-cell",)
+    assert (
+        index.output_job_ids(
+            other_tenant_ref,
+            tenant_id=TENANT_ID,
+            cell_id=CELL_ID,
+        )
+        == ()
+    )
+    assert (
+        index.output_job_ids(
+            other_cell_ref,
+            tenant_id=TENANT_ID,
+            cell_id=CELL_ID,
+        )
+        == ()
+    )
+    assert index.get_run("R_job_output_legacy").details.control_job_id is None

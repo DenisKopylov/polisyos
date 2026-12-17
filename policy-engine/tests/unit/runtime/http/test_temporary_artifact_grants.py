@@ -226,18 +226,18 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
                     verification_key=directory_key.public_key().public_bytes_raw().hex(),
                     group_bindings=(
                         MembershipGroupBinding(group_id="observers", role=PolicyOSRole.VIEWER),
+                        MembershipGroupBinding(group_id="owners", role=PolicyOSRole.ADMIN),
                     ),
                 )
                 for tenant in (tenant_a, tenant_b)
             ),
         )
-        organization.create_organization(org_operator)
-        for principal in principals:
+        for principal in (org_operator, *principals):
             event = OrganizationMembershipEvent(
                 principal=principal,
                 revision=1,
                 state="active",
-                group_ids=frozenset({"observers"}),
+                group_ids=frozenset({"owners" if principal == org_operator else "observers"}),
                 event_at=now,
             )
             organization.apply_membership(
@@ -245,6 +245,7 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
                     event=event, signature=directory_key.sign(event.signature_payload()).hex()
                 )
             )
+        organization.create_organization(org_operator)
     config = runtime_api_env["app"].state.runtime_container.config
     app = create_runtime_api_app(
         cas_root=runtime_api_env["cas_root"],

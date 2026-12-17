@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from polisyos.core.artifacts import (
     ArtifactID,
     ArtifactRef,
+    artifact_ref_identity_key,
     with_ambient_ownership_enforcement_if_supported,
 )
 from polisyos.core.contracts.runtime import CursorPage, RunDetails, RunSummary, SourceKind
@@ -60,6 +61,15 @@ class _RunDirFingerprint:
 
 
 @dataclass(frozen=True)
+class _OutputJobProducer:
+    """Identify one persisted job output producer in its owner scope."""
+
+    tenant_id: str
+    cell_id: str
+    control_job_id: str
+
+
+@dataclass(frozen=True)
 class _RunIndexEntry:
     """Small complete-catalogue row retained independently from decoded details."""
 
@@ -68,6 +78,7 @@ class _RunIndexEntry:
     fingerprint: _RunDirFingerprint
     summary: RunSummary
     artifact_tenants: tuple[tuple[str, str], ...]
+    output_job_producers: tuple[tuple[tuple[str, str, str, str | None], _OutputJobProducer], ...]
     sort_mtime_ns: int
 
 
@@ -87,6 +98,7 @@ class _RunIndexSnapshot:
     entries_by_path: Mapping[Path, _RunIndexEntry]
     entries_by_id: Mapping[str, _RunIndexEntry]
     artifact_tenants: Mapping[str, frozenset[str]]
+    output_job_producers: Mapping[tuple[str, str, str, str | None], frozenset[_OutputJobProducer]]
     decoded_cache: OrderedDict[str, _CachedIndexedRun]
     decoded_cache_lock: Any
     built_at: float
@@ -125,6 +137,7 @@ class RunIndexService:
             entries_by_path=MappingProxyType({}),
             entries_by_id=MappingProxyType({}),
             artifact_tenants=MappingProxyType({}),
+            output_job_producers=MappingProxyType({}),
             decoded_cache=OrderedDict(),
             decoded_cache_lock=threading.RLock(),
             built_at=0.0,
@@ -327,6 +340,55 @@ class RunIndexService:
             return None
         return next(iter(tenant_ids))
 
+    def output_job_ids(
+        self,
+        ref: ArtifactRef,
+        *,
+        tenant_id: str,
+        cell_id: str,
+        dependencies: tuple[ArtifactRef, ...] = (),
+    ) -> tuple[str, ...]:
+        """Return every job whose persisted output exactly matches `ref` in scope.
+
+        Only committed Core run outputs with a persisted control-job id and an
+        established tenant/cell pair are eligible. Inputs and legacy runs remain
+        visible through their existing index surfaces, but do not establish a
+        job-output association.
+
+        Args:
+            ref: Exact selected artifact reference, including its manifest profile.
+            tenant_id: Required owner tenant for the lookup.
+            cell_id: Required owner cell for the lookup.
+            dependencies: Resolved producer views of an authorized derivative.
+
+        Returns:
+            Sorted unique control-job ids for matching persisted output producers.
+
+        Raises:
+            TypeError: If `ref` is not an `ArtifactRef`.
+        """
+        if type(ref) is not ArtifactRef:
+            raise TypeError("run_index_output_job_ref_invalid")
+        if not tenant_id or not cell_id:
+            return ()
+        self.refresh()
+        producers = self._snapshot.output_job_producers
+        job_ids = tuple(
+            sorted(
+                {
+                    producer.control_job_id
+                    for view in (ref, *dependencies)
+                    for producer in producers.get(artifact_ref_identity_key(view), ())
+                    if producer.tenant_id == tenant_id and producer.cell_id == cell_id
+                }
+            )
+        )
+        self._record_cache_event(
+            operation="lookup_output_job",
+            outcome="hit" if job_ids else "miss",
+        )
+        return job_ids
+
     def resolve_root_artifact_refs(
         self,
         run: IndexedRunRecord,
@@ -376,6 +438,7 @@ class RunIndexService:
         entries_by_path: dict[Path, _RunIndexEntry] = {}
         entries_by_id: dict[str, _RunIndexEntry] = {}
         artifact_tenants: dict[str, set[str]] = {}
+        output_job_producers: dict[tuple[str, str, str, str | None], set[_OutputJobProducer]] = {}
         decoded_cache = previous_decoded_cache
 
         if self._core_runs_root.exists():
@@ -419,6 +482,8 @@ class RunIndexService:
                 entries_by_id[entry.run_id] = entry
                 for artifact_id, tenant_id in entry.artifact_tenants:
                     artifact_tenants.setdefault(artifact_id, set()).add(tenant_id)
+                for ref_identity, producer in entry.output_job_producers:
+                    output_job_producers.setdefault(ref_identity, set()).add(producer)
 
         for run_id, cached in tuple(decoded_cache.items()):
             selected = entries_by_id.get(run_id)
@@ -438,6 +503,12 @@ class RunIndexService:
                 {
                     artifact_id: frozenset(tenant_ids)
                     for artifact_id, tenant_ids in artifact_tenants.items()
+                }
+            ),
+            output_job_producers=MappingProxyType(
+                {
+                    ref_identity: frozenset(producers)
+                    for ref_identity, producers in output_job_producers.items()
                 }
             ),
             decoded_cache=decoded_cache,
@@ -715,12 +786,28 @@ def _entry_from_record(
 ) -> _RunIndexEntry:
     artifact_tenants: dict[str, str] = {}
     _register_artifact_tenants(artifact_tenants, record)
+    output_job_producers: tuple[
+        tuple[tuple[str, str, str, str | None], _OutputJobProducer], ...
+    ] = ()
+    tenant_id = record.details.tenant_id
+    cell_id = record.details.cell_id
+    control_job_id = record.details.control_job_id
+    if tenant_id and cell_id and control_job_id:
+        producer = _OutputJobProducer(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            control_job_id=control_job_id,
+        )
+        output_job_producers = tuple(
+            (artifact_ref_identity_key(ref), producer) for ref in record.details.root_artifacts
+        )
     return _RunIndexEntry(
         run_id=record.run_id,
         run_dir=run_dir,
         fingerprint=fingerprint,
         summary=record.summary.model_copy(deep=True),
         artifact_tenants=tuple(artifact_tenants.items()),
+        output_job_producers=output_job_producers,
         sort_mtime_ns=record.sort_mtime_ns,
     )
 

@@ -17,7 +17,7 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.security import UserIdentityClaims
 
-from ..dependencies import require_access_scope
+from ..dependencies import get_access_scope, require_access_scope
 from ..errors import forbidden
 from .organization_authority import (
     OrganizationAuthorityDenied,
@@ -186,7 +186,12 @@ class SourceRetirementService:
     def _source_bindings_for(
         self, selected_ref: ArtifactRef, *, scope: AccessScope
     ) -> tuple[_BoundSource, ...]:
-        """Resolve exact signed source bindings from the selected CAS lineage."""
+        return self._source_lineage(selected_ref, scope=scope)[0]
+
+    def _source_lineage(
+        self, selected_ref: ArtifactRef, *, scope: AccessScope
+    ) -> tuple[tuple[_BoundSource, ...], tuple[ArtifactRef, ...]]:
+        """Resolve source grants and exact producer views in a single lineage walk."""
         if not self.covers(scope) or scope.cell_id is None:
             raise SourceDeliveryRefusedError("source_retirement_scope_not_established")
         root_profile = selected_ref.manifest_profile_sha256
@@ -221,6 +226,7 @@ class SourceRetirementService:
         pending: deque[_View] = deque([(str(selected_ref.artifact_id), root_profile)])
         visited: set[_View] = set()
         bindings: dict[str, _BoundSource] = {}
+        refs: list[ArtifactRef] = []
         while pending:
             view = pending.popleft()
             if view in visited:
@@ -235,6 +241,7 @@ class SourceRetirementService:
                 kind=node.manifest.kind,
                 media_type=node.manifest.media_type,
             )
+            refs.append(ref)
             try:
                 binding = self.rights.source_binding_for_ref(ref)
             except (JournalError, LookupError, OSError, ValueError) as exc:
@@ -256,7 +263,7 @@ class SourceRetirementService:
             if _source_owned(node.manifest):
                 raise SourceDeliveryRefusedError("source_retirement_expected_binding_missing")
             pending.extend(children[view])
-        return tuple(bindings[grant_id] for grant_id in sorted(bindings))
+        return tuple(bindings[grant_id] for grant_id in sorted(bindings)), tuple(refs)
 
     def dependencies_for(self, selected_ref: ArtifactRef, *, scope: AccessScope) -> tuple[str, ...]:
         """Recompute the source grants from selected CAS manifest inputs."""
@@ -365,6 +372,67 @@ class SourceRetirementService:
             yield fence
 
 
+@contextmanager
+def share_output_memberships(
+    request: Request, fence: ExitStack, scope: AccessScope, *, required: bool
+) -> Iterator[None]:
+    """Serialize the creator and recipient with one current directory snapshot."""
+    directory = getattr(request.app.state, "runtime_organization_authority", None)
+    if not required or type(directory) is not OrganizationAuthorityLedger:
+        yield
+        return
+    try:
+        if directory.applies_to(scope.tenant_id, scope.cell_id):
+            with directory.share_delivery_reads(fence):
+                yield
+        else:
+            yield
+    except (OrganizationAuthorityDenied, OrganizationAuthorityUnavailable) as exc:
+        raise SourceDeliveryRefusedError("job_output_membership_unavailable") from exc
+
+
+def _hold_output_jobs(
+    request: Request, stack: ExitStack, scope: AccessScope, job_ids: tuple[str, ...]
+) -> tuple[tuple[tuple[str, str], ...], tuple[ArtifactRef, ...]]:
+    """Return verified job receipts and the source roots to hold through delivery."""
+    from ..container import resolve_control_service
+    from .control_plane_store import ControlJobExecutionAdmissionError
+
+    control = resolve_control_service(request)
+    if control is None:
+        raise SourceDeliveryRefusedError("job_output_owner_unavailable")
+    receipts = []
+    sources = []
+    try:
+        for job_id in job_ids:
+            binding = stack.enter_context(control.hold_job_output(job_id, reader_scope=scope))
+            if binding is not None:
+                digest, source = binding
+                receipts.append((job_id, digest))
+                if source is not None:
+                    sources.append(source)
+    except (KeyError, ControlJobExecutionAdmissionError) as exc:
+        raise SourceDeliveryRefusedError("job_output_owner_not_current") from exc
+    return tuple(receipts), tuple(sources)
+
+
+def prepare_job_status_delivery(request: Request, job_id: str, digest: str) -> None:
+    """Reopen a protected status selection before any response body is emitted."""
+    scope = require_access_scope(request)
+    service = getattr(request.app.state, "source_retirement", None)
+    if type(service) is not SourceRetirementService or not service.covers(scope):
+        service = None
+    marker = SourceDeliveryMarker(
+        service=service,
+        scope=scope,
+        selected_refs=(),
+        purpose=None,
+        recipient_request=request,
+        output_receipts=((job_id, digest),),
+    )
+    setattr(request.state, _SOURCE_EGRESS_STATE, marker)
+
+
 @dataclass(frozen=True, slots=True)
 class SourceDeliveryMarker:
     """Carry a verified request scope and exact artifact to the last-byte fence."""
@@ -374,6 +442,7 @@ class SourceDeliveryMarker:
     selected_refs: tuple[ArtifactRef, ...]
     purpose: str | None
     recipient_request: Request | None = None
+    output_receipts: tuple[tuple[str, str], ...] = ()
 
     def admit_egress(self, stack: ExitStack) -> Callable[[], None]:
         """Acquire source rights and return their last-moment deadline check."""
@@ -382,10 +451,22 @@ class SourceDeliveryMarker:
             if self.recipient_request is not None
             else None
         )
+        roots: tuple[ArtifactRef, ...] = ()
+        if self.output_receipts:
+            if self.recipient_request is None:
+                raise SourceDeliveryRefusedError("job_output_reader_unavailable")
+            current, roots = _hold_output_jobs(
+                self.recipient_request,
+                stack,
+                self.scope,
+                tuple(job for job, _ in self.output_receipts),
+            )
+            if current != self.output_receipts or (roots and self.service is None):
+                raise SourceDeliveryRefusedError("job_output_binding_changed")
         fence = (
             stack.enter_context(
                 self.service.hold_current_deliveries(
-                    self.selected_refs, scope=self.scope, purpose=self.purpose
+                    (*self.selected_refs, *roots), scope=self.scope, purpose=self.purpose
                 )
             )
             if self.service is not None
@@ -440,25 +521,56 @@ def prepare_source_delivery(
     recheck_recipient: bool = False,
 ) -> SourceDeliveryMarker | None:
     """Admit selected lineage before loading content and enroll the final fence."""
+    from ..container import resolve_runtime_api_context
+
     service = getattr(request.app.state, "source_retirement", None)
-    if service is None and not recheck_recipient:
-        return None
-    scope = require_access_scope(request)
+    scope = get_access_scope(request)
+    if scope is None:
+        if service is None and not recheck_recipient:
+            return None
+        scope = require_access_scope(request)
     if service is not None and type(service) is not SourceRetirementService:
         raise forbidden(
             "Artifact source policy is unavailable", code="artifact_source_delivery_refused"
         )
     if service is not None and not service.covers(scope):
         service = None
-    if service is None and not recheck_recipient:
-        return None
+    context = resolve_runtime_api_context(request)
+    receipts: tuple[tuple[str, str], ...] = ()
+    roots: tuple[ArtifactRef, ...] = ()
     try:
-        with ExitStack() as stack:
+        lineage = (selected_ref,)
+        grants: set[str] = set()
+        if service is not None:
+            bindings, lineage = service._source_lineage(selected_ref, scope=scope)
+            grants = {item.grant_id for item in bindings}
+        jobs = ()
+        if context is not None and scope.cell_id and selected_ref.manifest_profile_sha256:
+            jobs = context.run_index.output_job_ids(
+                selected_ref,
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+                dependencies=lineage[1:],
+            )
+        with (
+            ExitStack() as stack,
+            share_output_memberships(request, stack, scope, required=bool(jobs)),
+        ):
+            if jobs:
+                receipts, roots = _hold_output_jobs(request, stack, scope, jobs)
+                recheck_recipient = recheck_recipient or bool(receipts)
+            if service is None and not recheck_recipient:
+                return None
             if recheck_recipient:
                 hold_source_recipient(request, stack, scope)
+            if roots and service is None:
+                raise SourceDeliveryRefusedError("job_output_source_unavailable")
             if service is not None:
+                for root in roots:
+                    if root not in lineage:
+                        grants.update(service.dependencies_for(root, scope=scope))
                 stack.enter_context(
-                    service.hold_current_delivery(selected_ref, scope=scope, purpose=purpose)
+                    service._hold_grants(grants, scope=scope, effect="release", purpose=purpose)
                 )
     except SourceDeliveryRefusedError as exc:
         raise forbidden(
@@ -475,6 +587,7 @@ def prepare_source_delivery(
                 code="artifact_source_delivery_refused",
             )
         refs = previous.selected_refs
+        receipts = tuple(dict.fromkeys((*previous.output_receipts, *receipts)))
         recipient_request = recipient_request or previous.recipient_request
     marker = SourceDeliveryMarker(
         service,
@@ -482,6 +595,7 @@ def prepare_source_delivery(
         refs if selected_ref in refs else (*refs, selected_ref),
         purpose,
         recipient_request,
+        receipts,
     )
     setattr(request.state, _SOURCE_EGRESS_STATE, marker)
     return marker

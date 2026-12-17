@@ -36,6 +36,7 @@ from polisyos.runtime.http.services.organization_authority import (
 from polisyos.runtime.http.services.source_retirement import (
     SourceDeliveryMarker,
     SourceDeliveryRefusedError,
+    share_output_memberships,
 )
 from polisyos.runtime.http.services.temporary_artifact_grants import (
     ArtifactDeliveryBinding,
@@ -357,16 +358,29 @@ class TemporaryArtifactEgressMiddleware:
                 )
 
         def admit() -> Callable[[], None] | None:
-            if delivery is not None:
-                delivery.authorization.admit_egress(fence)
-            if source is not None:
-                try:
-                    return source.admit_egress(fence)
-                except SourceDeliveryRefusedError as exc:
-                    raise forbidden(
-                        "A current source-use right is required",
-                        code="source_delivery_right_not_current",
-                    ) from exc
+            try:
+                with ExitStack() as checks:
+                    if (
+                        isinstance(source, SourceDeliveryMarker)
+                        and source.recipient_request is not None
+                    ):
+                        checks.enter_context(
+                            share_output_memberships(
+                                source.recipient_request,
+                                fence,
+                                source.scope,
+                                required=bool(source.output_receipts) or delivery is not None,
+                            )
+                        )
+                    if delivery is not None:
+                        delivery.authorization.admit_egress(fence)
+                    if source is not None:
+                        return source.admit_egress(fence)
+            except SourceDeliveryRefusedError as exc:
+                raise forbidden(
+                    "A current source-use right is required",
+                    code="source_delivery_right_not_current",
+                ) from exc
             return None
 
         async def guarded_send(message: Message) -> None:

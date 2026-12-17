@@ -523,26 +523,45 @@ def test_fake_request_with_copied_sealed_proof_and_invalid_bearer_is_refused(
     assert exc.value.code == "registered_sql_bearer_invalid"
 
 
-def _token_for(external, subject):
+def _token_for(
+    external,
+    subject: str,
+    *,
+    role: str = "polisyos_admin",
+    mfa_verified: bool = False,
+) -> str:
     now = int(time.time())
-    return external.encode(
-        {
-            "iss": "https://idp.example",
-            "aud": "polisyos-runtime",
-            "sub": subject,
-            "tenant_id": TENANT,
-            "cell_id": CELL,
-            "iat": now,
-            "exp": now + 3600,
-            "jti": "jwt-" + subject,
-            "realm_access": {"roles": ["polisyos_admin"]},
-        }
+    claims = {
+        "iss": "https://idp.example",
+        "aud": "polisyos-runtime",
+        "sub": subject,
+        "tenant_id": TENANT,
+        "cell_id": CELL,
+        "iat": now,
+        "exp": now + 3600,
+        "jti": "jwt-" + subject,
+        "realm_access": {"roles": [role]},
+    }
+    if mfa_verified:
+        claims["amr"] = ["mfa"]
+    return external.encode(claims)
+
+
+def test_admin_service_identity_without_mfa_is_rejected(source_grant_env):
+    external, _, client, _, _, _ = source_grant_env
+    token = _token_for(external, "admit-only")
+    response = client.post(
+        "/api/v1/control/registered-sql/registrations",
+        headers={"Authorization": f"Bearer {token}", "X-Tenant-ID": TENANT},
+        json={"slot_id": "admit-only", "event_id": "source-genesis-a"},
     )
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "mfa_required"
 
 
 def test_admit_only_service_cannot_create_genesis(source_grant_env):
     external, _, client, _, _, _ = source_grant_env
-    token = _token_for(external, "admit-only")
+    token = _token_for(external, "admit-only", mfa_verified=True)
     response = client.post(
         "/api/v1/control/registered-sql/registrations",
         headers={"Authorization": f"Bearer {token}", "X-Tenant-ID": TENANT},
@@ -554,7 +573,7 @@ def test_admit_only_service_cannot_create_genesis(source_grant_env):
 
 def test_register_only_service_cannot_withdraw(source_grant_env):
     external, _, client, _, body, _ = source_grant_env
-    token = _token_for(external, "register-only")
+    token = _token_for(external, "register-only", mfa_verified=True)
     target = {
         "tenant_id": TENANT,
         "cell_id": CELL,
@@ -583,7 +602,7 @@ def test_register_only_service_cannot_withdraw(source_grant_env):
 
 def test_withdraw_only_service_cannot_admit(source_grant_env):
     external, _, client, _, body, _ = source_grant_env
-    token = _token_for(external, "withdraw-only")
+    token = _token_for(external, "withdraw-only", mfa_verified=True)
     response = _post(client, token, {**body, "slot_id": "withdraw-only"})
     assert response.status_code == 403, response.text
     assert response.json()["code"] == "action_permission_denied"
@@ -682,7 +701,11 @@ def test_live_grant_retry_waits_for_timed_out_real_owner_admission(
         threading.Event(),
         threading.Event(),
     )
-    source_opens = []
+    # Pool checkout performs SELECT 1 on its own connection. Observe the
+    # driver's actual statements so a duplicate data read cannot hide in a
+    # reused connection, or be confused with the checkout health probe.
+    statements = []
+    expected_statements = ["SELECT 1", 'SELECT * FROM "policy_inputs" LIMIT 100']
     database = (tmp_path / "policy.sqlite").resolve()
 
     def delayed_admit(*args, **kwargs):
@@ -695,9 +718,10 @@ def test_live_grant_retry_waits_for_timed_out_real_owner_admission(
             completed.set()
 
     def counted_connect(path, *args, **kwargs):
+        connection = original_connect(path, *args, **kwargs)
         if Path(path).resolve() == database:
-            source_opens.append(str(path))
-        return original_connect(path, *args, **kwargs)
+            connection.set_trace_callback(statements.append)
+        return connection
 
     source._methods["admit"] = delayed_admit
     monkeypatch.setattr(sqlite3, "connect", counted_connect)
@@ -719,7 +743,7 @@ def test_live_grant_retry_waits_for_timed_out_real_owner_admission(
         assert entered.is_set()
         with pytest.raises(ValueError, match="source_admission_acquisition_busy"):
             attempt()
-        assert len(source_opens) == 1
+        assert statements == expected_statements
     finally:
         release.set()
     assert completed.wait(10)
@@ -736,7 +760,7 @@ def test_live_grant_retry_waits_for_timed_out_real_owner_admission(
         assert receipt.event_id == selected["event_id"]
         assert materialization.occurrence_id == selected["occurrence_id"]
         assert binding_ref.manifest_profile_sha256 is not None
-        assert len(source_opens) == 1
+        assert statements == expected_statements
     finally:
         source._methods["admit"] = original_admit
 

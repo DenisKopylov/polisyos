@@ -61,8 +61,10 @@ from polisyos.runtime.http.authorization import (
     route_optional_action_permission_dependencies,
 )
 from polisyos.runtime.http.errors import (
+    RuntimeDependencyError,
     RuntimeHTTPError,
     bad_request,
+    dependency_error_response,
     forbidden,
     problem_response,
 )
@@ -854,16 +856,10 @@ class AuthzMiddleware:
                                 matched_request.state.authz_action_dependency.check_bound_organization,
                                 matched_request,
                             )
-                    except RuntimeHTTPError as exc:
+                    except (RuntimeHTTPError, RuntimeDependencyError) as exc:
                         await self._send_failure(
                             matched_request,
-                            _AuthorizationFailure(
-                                response=_response_for_runtime_error(
-                                    matched_request,
-                                    exc,
-                                ),
-                                reason=exc.code or exc.error,
-                            ),
+                            _failure_for_runtime_error(matched_request, exc),
                             scope=scope,
                             receive=receive,
                             send=send,
@@ -1132,13 +1128,26 @@ class AuthzMiddleware:
                     send=send,
                 )
                 return
-            optional_result, optional_failure = await self._evaluate_optional_action(
-                request,
-                matched,
-                optional_action_dependency,
-                peer_spiffe_id=peer_spiffe_id,
-                base_authz_input=base_authz_input,
-            )
+            try:
+                optional_result, optional_failure = await self._evaluate_optional_action(
+                    request,
+                    matched,
+                    optional_action_dependency,
+                    peer_spiffe_id=peer_spiffe_id,
+                    base_authz_input=base_authz_input,
+                )
+            except RuntimeDependencyError as exc:
+                # A failed lookup cannot establish a permission denial or a run alias.
+                optional_result = None
+                optional_failure = await self._audit_optional_action(
+                    request,
+                    route=matched[0],
+                    child_scope=matched[1],
+                    requirement=optional_action_dependency.requirement,
+                    bound_resource=None,
+                    outcome=RuntimeAuthorizationOutcome.DENY,
+                    denial_reason=exc.code,
+                ) or _failure_for_runtime_error(request, exc)
             if optional_failure is not None:
                 await self._send_failure(
                     request,
@@ -1797,11 +1806,8 @@ class AuthzMiddleware:
             # One complete process-live quantity, rather than an exception-name
             # allowlist. Preserve a typed refusal; unexpected errors reveal no detail.
             failure = (
-                _AuthorizationFailure(
-                    response=_response_for_runtime_error(request, exc),
-                    reason=exc.code or exc.error,
-                )
-                if isinstance(exc, RuntimeHTTPError)
+                _failure_for_runtime_error(request, exc)
+                if isinstance(exc, (RuntimeHTTPError, RuntimeDependencyError))
                 else _AuthorizationFailure(
                     response=self._problem(
                         request,
@@ -1918,7 +1924,7 @@ class AuthzMiddleware:
                             max_body_bytes=self._body_ceiling,
                         )
                     )
-                except RuntimeHTTPError as exc:
+                except (RuntimeHTTPError, RuntimeDependencyError) as exc:
                     return deny(_response_for_runtime_error(request, exc), exc.code)
                 if current != binding:
                     return deny(
@@ -2618,7 +2624,20 @@ def _configured_body_ceiling() -> int:
     return ceiling
 
 
-def _response_for_runtime_error(request: Request, exc: RuntimeHTTPError) -> Response:
+def _failure_for_runtime_error(
+    request: Request, exc: RuntimeHTTPError | RuntimeDependencyError
+) -> _AuthorizationFailure:
+    return _AuthorizationFailure(
+        response=_response_for_runtime_error(request, exc),
+        reason=exc.code if isinstance(exc, RuntimeDependencyError) else exc.code or exc.error,
+    )
+
+
+def _response_for_runtime_error(
+    request: Request, exc: RuntimeHTTPError | RuntimeDependencyError
+) -> Response:
+    if isinstance(exc, RuntimeDependencyError):
+        return dependency_error_response(request, exc)
     return problem_response(
         status_code=exc.status_code,
         code=exc.code,

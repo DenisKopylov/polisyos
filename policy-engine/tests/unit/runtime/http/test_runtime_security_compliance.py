@@ -18,6 +18,7 @@ from polisyos.runtime.http.compliance import (
     summarize_runtime_audit,
     write_runtime_audit_report,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tools.ops_runners.runtime_cli import main
 
 if TYPE_CHECKING:
@@ -28,7 +29,10 @@ def test_cookie_authenticated_mutations_require_csrf_token(tmp_path: Path) -> No
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"enable_csrf_protection": True},
+        app_kwargs={
+            "enable_csrf_protection": True,
+            "catalog_source_selection": build_isolated_candidate_catalog(tmp_path),
+        },
     )
     client = env["client"]
     client.cookies.set("polisyos_session", "session-1")

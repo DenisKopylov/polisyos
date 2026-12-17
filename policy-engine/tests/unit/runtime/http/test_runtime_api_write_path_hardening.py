@@ -14,12 +14,15 @@ except ModuleNotFoundError:  # pragma: no cover
 
 from polisyos_tests_runtime_http_conftest import build_runtime_api_env
 
+from polisyos.runtime.http import authz_middleware
+from polisyos.runtime.http.errors import RuntimeDependencyTimeoutError
 from polisyos.runtime.http.mutation_policy import (
     MutationProtectionMiddleware,
     RuntimeIdempotencyStore,
     RuntimeMutationAuditTrail,
     RuntimeRateLimiter,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 
 
 def _launch_payload(env: dict[str, object]) -> dict[str, object]:
@@ -33,7 +36,11 @@ def test_control_run_launch_replays_idempotent_post(
     tmp_path,
 ) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "10")
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
     client = env["client"]
     headers = {"X-Idempotency-Key": "run-launch-idem-001"}
 
@@ -53,7 +60,11 @@ def test_control_run_launch_rate_limits_per_tenant(
 ) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "1")
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_WINDOW_SECONDS", "60")
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
     client = env["client"]
 
     first = client.post("/api/v1/control/runs", json=_launch_payload(env))
@@ -66,7 +77,11 @@ def test_control_run_launch_rate_limits_per_tenant(
 
 def test_control_mutations_append_audit_trail(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "10")
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
     client = env["client"]
 
     response = client.post(
@@ -93,7 +108,11 @@ def test_control_mutations_append_audit_trail(monkeypatch, tmp_path) -> None:
 
 def test_feedback_evaluate_mutation_is_audited(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "10")
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
     client = env["client"]
 
     response = client.post(
@@ -126,7 +145,11 @@ def test_control_store_timeout_opens_circuit_and_returns_503_or_504(
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "10")
     monkeypatch.setenv("POLISYOS_RUNTIME_CONTROL_STORE_TIMEOUT_SECONDS", "0.05")
     monkeypatch.setenv("POLISYOS_RUNTIME_CONTROL_STORE_BREAKER_FAILURE_THRESHOLD", "1")
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
     client = env["client"]
     app = env["app"]
 
@@ -155,13 +178,55 @@ def test_control_store_timeout_opens_circuit_and_returns_503_or_504(
     assert second.json()["code"] == "control_plane_store_unavailable"
 
 
+def test_job_binding_timeout_matches_route_and_stops_job_read(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
+    client = env["client"]
+    launch = client.post("/api/v1/control/runs", json=_launch_payload(env))
+    assert launch.status_code == 200
+    path = f"/api/v1/control/jobs/{launch.json()['job_id']}"
+    calls: list[str] = []
+
+    def route_timeout(*args, **kwargs):
+        calls.append("route")
+        raise RuntimeDependencyTimeoutError("control_plane_store")
+
+    def binding_timeout(*args, **kwargs):
+        calls.append("binding")
+        raise RuntimeDependencyTimeoutError("control_plane_store")
+
+    monkeypatch.setattr(env["app"].state._control_service, "get_job_status", route_timeout)
+    route = client.get(path)
+    assert calls == ["route"]
+    monkeypatch.setattr(authz_middleware, "bind_authorization_resource", binding_timeout)
+    binding = client.get(path)
+    assert calls == ["route", "binding"]
+    assert route.status_code == binding.status_code == 504
+    for response in (route, binding):
+        problem = response.json()
+        assert problem["code"] == "control_plane_store_timeout"
+        assert problem["error"] == "gateway_timeout"
+        assert problem["status"] == 504
+        assert problem["context"]["dependency"] == "control_plane_store"
+
+
 def test_feedback_evaluate_returns_504_when_cas_is_slow(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "10")
     monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "0.05")
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
     client = env["client"]
     app = env["app"]
 
@@ -182,7 +247,11 @@ def test_feedback_evaluate_returns_504_when_cas_is_slow(
 
 @pytest.mark.skipif(TestClient is None, reason="fastapi is not installed")
 def test_runtime_shutdown_cleans_up_worker_and_review_hub(tmp_path) -> None:
-    env = build_runtime_api_env(tmp_path, include_test_client=False)
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=False,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
     app = env["app"]
     control_service = app.state._control_service
 

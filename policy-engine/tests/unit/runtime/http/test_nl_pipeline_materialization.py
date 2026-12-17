@@ -201,25 +201,9 @@ class _EmptyRegistry:
 def _registry_providers(
     tmp_path: Path, *, metric_registry: MetricRegistry | None = None
 ) -> ControlRegistryProviders:
-    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
-    from tests._helpers.candidate_cycle_source_profile import (
-        build_candidate_cycle_catalog_serving_source,
-    )
+    from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 
-    catalog_owner_root = tmp_path / "catalog-owner"
-    catalog_owner_root.mkdir()
-    initial_selection, catalog_source = build_candidate_cycle_catalog_serving_source(
-        catalog_owner_root,
-    )
-    selected_catalog = CatalogServingSourceSelection(
-        snapshot_root=initial_selection.snapshot_root,
-        source_owner_root=catalog_owner_root,
-        catalog_run_profile=initial_selection.catalog_run_profile,
-    )
-    assert (
-        selected_catalog.snapshot_root / selected_catalog.database_relative_path
-        == catalog_source.database_path
-    )
+    selected_catalog = build_isolated_candidate_catalog(tmp_path)
     registry = _EmptyRegistry()
     return ControlRegistryProviders(
         connectors=registry,

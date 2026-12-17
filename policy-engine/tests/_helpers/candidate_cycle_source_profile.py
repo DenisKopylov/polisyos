@@ -690,6 +690,21 @@ def build_candidate_cycle_catalog_serving_source(
     return selection, source
 
 
+def build_isolated_candidate_catalog(tmp_path: Path) -> CatalogServingSourceSelection:
+    """Bind a test-owned candidate catalog while leaving the application code root intact."""
+    owner = tmp_path / "catalog-owner"
+    owner.mkdir()
+    selection, source = build_candidate_cycle_catalog_serving_source(owner)
+    selected = CatalogServingSourceSelection(
+        snapshot_root=selection.snapshot_root,
+        database_relative_path=selection.database_relative_path,
+        source_owner_root=owner,
+        catalog_run_profile=selection.catalog_run_profile,
+    )
+    assert selected.snapshot_root / selected.database_relative_path == source.database_path
+    return selected
+
+
 @contextmanager
 def candidate_cycle_catalog_registry_providers(
     selection: CatalogServingSourceSelection,

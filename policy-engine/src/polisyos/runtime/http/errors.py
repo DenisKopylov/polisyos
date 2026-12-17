@@ -630,6 +630,22 @@ def _log_blocking_wait_timeout(
         )
 
 
+def dependency_error_response(request: Any, exc: RuntimeDependencyError) -> _Response:
+    """Render the same dependency refusal at route and middleware boundaries."""
+    context = collect_error_context(request, exc)
+    _log_blocking_wait_timeout(exc, context=context)
+    error = "gateway_timeout" if exc.status_code == 504 else "service_unavailable"
+    return problem_response(
+        status_code=exc.status_code,
+        code=exc.code,
+        detail=exc.detail,
+        request_id=context.request_id,
+        instance=str(request.url.path),
+        error=error,
+        context=context,
+    )
+
+
 def install_exception_handlers(app: Any) -> None:
     """Install FastAPI exception handlers that preserve `request_id` and problem semantics."""
     json_response = _JSONResponse
@@ -651,18 +667,7 @@ def install_exception_handlers(app: Any) -> None:
         request: Any,
         exc: RuntimeDependencyError,
     ) -> Any:
-        context = collect_error_context(request, exc)
-        _log_blocking_wait_timeout(exc, context=context)
-        error = "gateway_timeout" if exc.status_code == 504 else "service_unavailable"
-        return problem_response(
-            status_code=exc.status_code,
-            code=exc.code,
-            detail=exc.detail,
-            request_id=context.request_id,
-            instance=str(request.url.path),
-            error=error,
-            context=context,
-        )
+        return dependency_error_response(request, exc)
 
     async def _handle_core_exception(request: Any, exc: BaseException) -> Any:
         context = collect_error_context(request, exc)

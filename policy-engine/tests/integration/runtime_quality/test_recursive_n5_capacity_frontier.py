@@ -31,14 +31,12 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
 
     from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
 
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         yield gateway
 
 
@@ -1233,10 +1231,11 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
         # A selected compiled artifact with the same bytes but no selected
         # manifest profile must not acquire a current/default profile on GET.
         run_index = reader_context.run_index
-        original_get_run = run_index.get_run
+        original_metadata = run_index.get_run_metadata
+        profileless_reads: list[str] = []
 
         def get_run_with_profileless_compiled_view(requested_run_id: str):
-            indexed = original_get_run(requested_run_id)
+            indexed = original_metadata(requested_run_id)
             if requested_run_id != run_id:
                 return indexed
             root_artifacts = tuple(
@@ -1246,14 +1245,19 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
                 for ref in indexed.details.root_artifacts
             )
             assert sum(ref.artifact_id == compiled_ref.artifact_id for ref in root_artifacts) == 1
+            profileless_reads.append(requested_run_id)
             return replace(
                 indexed,
                 details=indexed.details.model_copy(update={"root_artifacts": root_artifacts}),
             )
 
         with monkeypatch.context() as profileless_index:
-            profileless_index.setattr(run_index, "get_run", get_run_with_profileless_compiled_view)
+            profileless_index.setattr(
+                run_index, "get_run_metadata", get_run_with_profileless_compiled_view
+            )
             assert_historical_refusal(get_projection(reader, run_id))
+            assert set(profileless_reads) == {run_id}
+        assert get_projection(reader, run_id)["artifact_status"] == "resolved"
 
         def assert_missing_artifact_refusal(blob_path: Path, name: str) -> None:
             hidden_path = blob_path.with_name(f"{blob_path.name}.cyc05-held-{name}")

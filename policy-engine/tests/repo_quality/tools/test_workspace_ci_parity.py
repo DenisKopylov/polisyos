@@ -53,6 +53,7 @@ def test_workspace_verify_owns_fast_last_mile_gates(
     assert "build honest diagnostics coverage dashboard" in labels
     assert "check extension example contract coverage" in labels
     assert "check schemas pure-data closure" in labels
+    assert "check source and installed format retirement" in labels
     assert "Last-mile fail-fast gates:" in verify._build_parser().format_help()
 
 
@@ -70,6 +71,7 @@ def test_workspace_verify_owns_fast_last_mile_gate_labels(
     assert "build honest diagnostics coverage dashboard" in labels
     assert "check extension example contract coverage" in labels
     assert "check schemas pure-data closure" in labels
+    assert "check source and installed format retirement" in labels
     assert "Last-mile fail-fast gates:" in verify._build_parser().format_help()
 
 
@@ -122,7 +124,7 @@ def test_debt_ledger_reconciliation_is_reporting_only() -> None:
 
 def test_repository_sota_closeout_declares_final_acceptance_owners() -> None:
     owner_by_gate = {
-        gate["id"]: gate["owner"] for gate in repository_sota_closeout.LAST_MILE_GATE_OWNERSHIP
+        gate.id: gate.owner for gate in repository_sota_closeout.LAST_MILE_GATE_OWNERSHIP
     }
 
     assert {
@@ -140,6 +142,7 @@ def test_repository_sota_closeout_declares_final_acceptance_owners() -> None:
         "compatibility-release",
         "acceptance-audit",
     } <= set(owner_by_gate)
+    assert owner_by_gate["format-retirement"] == "workspace verify"
     assert owner_by_gate["repository-last-mile-inventory"] == "workspace verify"
     assert owner_by_gate["directory-health"] == "workspace ci-parity"
     assert owner_by_gate["operability-release"] == "release workflow"

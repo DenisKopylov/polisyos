@@ -109,6 +109,21 @@ LAST_MILE_GATE_OWNERSHIP: tuple[LastMileGateOwnership, ...] = (
         ),
     ),
     LastMileGateOwnership(
+        "format-retirement",
+        "workspace verify",
+        "tools/devx/workspace/verify.py",
+        (
+            "uv",
+            "run",
+            "--no-sync",
+            "python",
+            "-B",
+            "-m",
+            "tools.devx.workspace.verify",
+            "--formats-only",
+        ),
+    ),
+    LastMileGateOwnership(
         "repository-last-mile-inventory",
         "workspace verify",
         "tools/devx/workspace/verify.py",

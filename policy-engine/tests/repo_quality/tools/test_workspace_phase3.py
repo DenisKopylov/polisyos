@@ -214,6 +214,7 @@ def test_format_check_skip_frontend_skip_rego(monkeypatch: pytest.MonkeyPatch) -
     assert exit_code == 0
     assert [spec.label for spec in seen] == [
         "ruff format --check",
+        "ruff format --check current E02 evidence Python role",
         "shfmt authored shell",
         "taplo format check",
     ]
@@ -243,6 +244,7 @@ def test_lint_fast_default_sequence(monkeypatch: pytest.MonkeyPatch) -> None:
         "ruff check",
         "pnpm lint",
         "markdownlint authored docs",
+        "ruff check current E02 evidence Python role",
         "yamllint authored YAML",
         "shellcheck authored shell",
         "actionlint workflows",

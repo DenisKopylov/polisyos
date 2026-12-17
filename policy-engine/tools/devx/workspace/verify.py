@@ -7,6 +7,7 @@ import argparse
 import os
 import sys
 import textwrap
+from pathlib import Path
 
 from tools.lib.imports import ensure_repo_import_roots
 
@@ -33,6 +34,7 @@ Last-mile fail-fast gates:
   - Honest Diagnostics substrate anti-drift audit
   - check_extension_examples.py contract coverage without install/discovery/pytest
   - top-level schemas/** pure-data closure
+  - source and installed format retirement, including semantic reader probes
 """
 SCHEMA_PURITY_SNIPPET = """
 from pathlib import Path
@@ -62,6 +64,19 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Run the standard fast local gate.",
         epilog=textwrap.dedent(LAST_MILE_FAST_GATE_HELP).strip(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--formats-only",
+        action="store_true",
+        help="Run the backend format retirement gate in isolation.",
+    )
+    parser.add_argument(
+        "--format-site",
+        type=Path,
+        help="Use a dedicated noneditable target for --formats-only (default: build a local wheel offline).",
+    )
+    parser.add_argument(
+        "--format-report", type=Path, help="Full JSON read receipts for --formats-only."
     )
     parser.add_argument("--skip-doctor", action="store_true", help="Skip workstation preflight.")
     parser.add_argument("--backend-only", action="store_true", help="Skip frontend checks.")
@@ -337,6 +352,21 @@ def _backend_commands(*, pytest_workers: str | None, pytest_dist: str) -> list[C
             pytest_workers=pytest_workers,
             pytest_dist=pytest_dist,
         ),
+        CommandSpec(
+            label="check source and installed format retirement",
+            argv=(
+                *uv,
+                "run",
+                "--no-sync",
+                "python",
+                "-B",
+                "-m",
+                "tools.devx.workspace.verify",
+                "--formats-only",
+            ),
+            cwd=PRODUCT_ROOT,
+            env=PYTEST_NUMERICAL_ENV,
+        ),
     ]
 
 
@@ -367,6 +397,19 @@ def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.backend_only and args.frontend_only:
         raise SystemExit("--backend-only and --frontend-only are mutually exclusive.")
+    if args.formats_only:
+        if args.frontend_only or args.backend_only:
+            raise SystemExit("--formats-only is a separate backend selection.")
+        from tools.quality.validation.format_retirement import verify_formats
+
+        return verify_formats(
+            PRODUCT_ROOT,
+            site=args.format_site,
+            destination=args.format_report,
+            uv=uv_command(),
+        )
+    if args.format_site is not None or args.format_report is not None:
+        raise SystemExit("--format-site and --format-report require --formats-only.")
     pytest_workers = _resolve_pytest_workers(args.pytest_workers)
     pytest_dist = _resolve_pytest_dist()
 

@@ -96,6 +96,29 @@ workspace paths, so nested
 separate `benchmark-surfaces` gate owns top-level `benchmarks/**` and
 `tools/research/**`. CI composes both commands with `format-check`.
 
+## Checking current formats
+
+Run `uv run polisyos-tools workspace verify --formats-only` for the format
+gate that also runs in backend verification. It builds a wheel offline and
+installs it without dependencies into a temporary directory. Use
+`--format-site /absolute/path/to/target` to inspect an existing dedicated
+noneditable installation of that wheel. Do not point it at a shared environment.
+
+The summary names the full JSON report and its SHA-256. The default report
+is `_build/.tmp/last-mile/format-retirement.json`. Use `--format-report`
+with a new path to retain an individual result. Inspect the read set, file
+types, explicit exclusions, unresolved targets and selected consumer results
+on both sides before drawing a conclusion. Git and filesystem enumeration
+must agree. Distribution metadata and physical package bytes must reconcile
+with the declared wheel mapping, including forced resources.
+
+A confirmed legacy route or a failed semantic check exits 1. An unresolved
+dynamic target blocks the verdict with exit 2. An incomplete measurement
+exits 3 and reports `UNRUN`. A known failure remains visible when another
+part of the measurement could not run. Exit 0 covers only the stated
+selectors and actual consumer probes. It grants no migration, publication
+or rollout authority.
+
 ## Explicit candidate Ruff inputs
 
 For candidate handoff checks and import-only rewrites, use the internal

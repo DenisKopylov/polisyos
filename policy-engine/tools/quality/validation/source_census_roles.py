@@ -38,16 +38,16 @@ _SOURCE_SUFFIXES = (".py", ".pyi")
 
 
 @dataclass(frozen=True, slots=True)
-class PythonSourcePathCensus:
-    """Hold independently selected Git and filesystem Python path sets.
+class SourcePathCensus:
+    """Hold independently selected Git and filesystem source path sets.
 
     Attributes:
         product_root: Resolved product directory walked by the filesystem selector.
         git_root: Resolved worktree root used by the Git selectors.
         product_prefix: Exact product-root prefix relative to the Git root.
-        indexed_paths: Product-relative indexed Python paths, including ignored paths.
-        ignored_indexed_paths: Indexed Python paths matched by Git ignore rules.
-        git_paths: Product-relative indexed and nonignored-untracked Python paths.
+        indexed_paths: Product-relative indexed source paths, including ignored paths.
+        ignored_indexed_paths: Indexed source paths matched by Git ignore rules.
+        git_paths: Product-relative indexed and nonignored-untracked source paths.
         filesystem_paths: Product-relative paths independently found on disk, retaining
             tracked ignored files and excluding ignored untracked files.
     """
@@ -59,6 +59,12 @@ class PythonSourcePathCensus:
     ignored_indexed_paths: frozenset[str]
     git_paths: frozenset[str]
     filesystem_paths: frozenset[str]
+
+
+class PythonSourcePathCensus(SourcePathCensus):
+    """Record the original Python-only selector."""
+
+    __slots__ = ()
 
 
 def normalize_product_git_path(relative_path: str, product_prefix: str) -> str | None:
@@ -135,13 +141,13 @@ def _run_git(git_root: Path, *args: str, input_bytes: bytes | None = None) -> by
     return completed.stdout
 
 
-def _product_source_paths(paths: bytes, product_prefix: str) -> set[str]:
+def _product_source_paths(paths: bytes, product_prefix: str, suffixes: tuple[str, ...]) -> set[str]:
     selected: set[str] = set()
     for item in paths.split(b"\0"):
         if not item:
             continue
         product_path = normalize_product_git_path(item.decode(), product_prefix)
-        if product_path is not None and product_path.endswith(_SOURCE_SUFFIXES):
+        if product_path and product_path.endswith(suffixes):
             selected.add(product_path)
     return selected
 
@@ -172,6 +178,17 @@ def python_source_path_census(product_root: Path) -> PythonSourcePathCensus:
             filesystem enumeration cannot be completed.
     """
 
+    return _path_census(product_root, _SOURCE_SUFFIXES, PythonSourcePathCensus)
+
+
+def repository_path_census(product_root: Path) -> SourcePathCensus:
+    """Reconcile the same active Git and filesystem selectors for every file type."""
+    return _path_census(product_root, ("",), SourcePathCensus)
+
+
+def _path_census[T: SourcePathCensus](
+    product_root: Path, suffixes: tuple[str, ...], record: type[T]
+) -> T:
     resolved_product = product_root.resolve()
     git_root_result = subprocess.run(  # noqa: S603 - fixed read-only local Git query.
         ["git", "-C", str(resolved_product), "rev-parse", "--show-toplevel"],  # noqa: S607
@@ -188,7 +205,7 @@ def python_source_path_census(product_root: Path) -> PythonSourcePathCensus:
         product_prefix = ""
 
     indexed_paths = _product_source_paths(
-        _run_git(git_root, "ls-files", "--cached", "-z"), product_prefix
+        _run_git(git_root, "ls-files", "--cached", "-z"), product_prefix, suffixes
     )
     git_paths = _product_source_paths(
         _run_git(
@@ -200,6 +217,7 @@ def python_source_path_census(product_root: Path) -> PythonSourcePathCensus:
             "-z",
         ),
         product_prefix,
+        suffixes,
     )
     indexed_git_paths = [
         f"{product_prefix}/{path}" if product_prefix else path for path in sorted(indexed_paths)
@@ -215,7 +233,9 @@ def python_source_path_census(product_root: Path) -> PythonSourcePathCensus:
     )
     if ignored_indexed_result.returncode not in {0, 1}:
         raise AssertionError(ignored_indexed_result.stderr.decode(errors="replace"))
-    ignored_indexed_paths = _product_source_paths(ignored_indexed_result.stdout, product_prefix)
+    ignored_indexed_paths = _product_source_paths(
+        ignored_indexed_result.stdout, product_prefix, suffixes
+    )
     ignored_directories = {
         product_path
         for item in _run_git(
@@ -247,7 +267,7 @@ def python_source_path_census(product_root: Path) -> PythonSourcePathCensus:
         if child not in ignored_directories:
             return True
         # Keep ignored directories containing indexed source; skip ignored-only
-        # subtrees without indexed Python descendants.
+        # subtrees without indexed descendants.
         return child in indexed_parent_directories
 
     for directory, child_dirs, file_names in os.walk(
@@ -257,8 +277,10 @@ def python_source_path_census(product_root: Path) -> PythonSourcePathCensus:
         child_dirs[:] = [
             child_name for child_name in child_dirs if retain_child_directory(root, child_name)
         ]
+        # A symlink to a directory is a Git file, not a traversal boundary to follow.
+        file_names.extend(child for child in child_dirs if (root / child).is_symlink())
         for file_name in file_names:
-            if not file_name.endswith(_SOURCE_SUFFIXES):
+            if not file_name.endswith(suffixes):
                 continue
             relative_path = (root / file_name).relative_to(resolved_product).as_posix()
             discovered.add(relative_path)
@@ -277,10 +299,10 @@ def python_source_path_census(product_root: Path) -> PythonSourcePathCensus:
     )
     if ignored_result.returncode not in {0, 1}:
         raise AssertionError(ignored_result.stderr.decode(errors="replace"))
-    ignored_files = _product_source_paths(ignored_result.stdout, product_prefix)
+    ignored_files = _product_source_paths(ignored_result.stdout, product_prefix, suffixes)
     filesystem_paths = discovered - ignored_files
 
-    return PythonSourcePathCensus(
+    return record(
         product_root=resolved_product,
         git_root=git_root,
         product_prefix=product_prefix,

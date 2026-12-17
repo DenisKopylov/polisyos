@@ -54,6 +54,7 @@ from polisyos.runtime.http.services.organization_authority import (
     OrganizationPrincipal,
     SignedOrganizationMembership,
 )
+from polisyos.runtime.http.temporary_artifact_egress import TemporaryArtifactEgressMiddleware
 from polisyos.scientist.orchestration.engine.executor import NodeRunRecord, WorkflowReport
 
 
@@ -445,6 +446,19 @@ def test_governance_debug_binds_current_verified_reader_and_routed_cell(
             identity_provider=signer,
             organization_authority=ledger,
         )
+        app.state.runtime_container = runtime_app.state.runtime_container
+        withdraw_after_assembly = False
+        prepared_revisions: list[str] = []
+
+        @app.middleware("http")
+        async def withdraw_before_delivery(request, call_next):
+            response = await call_next(request)
+            if withdraw_after_assembly and response.status_code == 200:
+                prepared_revisions.append(response.headers["X-PolicyOS-Reader-Revision"])
+                change_membership(3, "removed", frozenset())
+            return response
+
+        app.add_middleware(TemporaryArtifactEgressMiddleware)
         run_id = runtime_env["core_run_id"]
         bearer = issue_bearer()
         request_headers = {"Authorization": f"Bearer {bearer}"}
@@ -477,7 +491,18 @@ def test_governance_debug_binds_current_verified_reader_and_routed_cell(
             assert current_debug.headers["X-PolicyOS-Reader-Revision"] == current_revision
             assert current_debug.headers["X-PolicyOS-Reader-Cell"] == cell.cell_id
 
-            change_membership(3, "removed", frozenset())
+            withdraw_after_assembly = True
+            withheld = client.get(
+                f"/api/v1/debug/runs/{run_id}/governance", headers=request_headers
+            )
+            assert prepared_revisions == [current_revision]
+            assert withheld.status_code == 403
+            assert withheld.json()["code"] == "source_delivery_right_not_current"
+            assert "debug" not in withheld.json()
+            assert "X-PolicyOS-Reader-Revision" not in withheld.headers
+            assert "X-PolicyOS-Reader-Cell" not in withheld.headers
+            assert withheld.headers["Cache-Control"] == "no-store"
+            withdraw_after_assembly = False
             revoked = client.get(
                 f"/api/v1/debug/runs/{run_id}/governance",
                 headers=request_headers,

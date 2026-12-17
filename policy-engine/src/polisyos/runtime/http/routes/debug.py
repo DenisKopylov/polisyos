@@ -19,6 +19,7 @@ from polisyos.runtime.http.dependencies import (
     enforce_run_tenant_access,
     get_runtime_api_context,
     record_data_access_audit,
+    require_access_scope,
     set_authz_resource,
 )
 from polisyos.runtime.http.errors import (
@@ -29,6 +30,11 @@ from polisyos.runtime.http.errors import (
 )
 from polisyos.runtime.http.routes.auth import _project_auth_me_identity
 from polisyos.runtime.http.services.debug import SimulationResultProjectionError
+from polisyos.runtime.http.services.source_retirement import (
+    hold_source_recipient,
+    prepare_source_delivery,
+)
+from polisyos.runtime.http.temporary_artifact_egress import mark_source_use_delivery
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, Depends, Request, Response
@@ -182,9 +188,22 @@ if router is not None:
         enforce_run_tenant_access(request, ctx=ctx, run=run)
         credential = getattr(request.state, "auth_me_verified_credential", None)
         routed_cell_id = getattr(request.state, "cell_id", None)
-        if isinstance(credential, str) and credential and isinstance(routed_cell_id, str):
+        verified = isinstance(credential, str) and bool(credential)
+        if verified:
             identity = _project_auth_me_identity(request)
-            if identity.auth_session_revision is not None and identity.cell_id == routed_cell_id:
+            scope = require_access_scope(request)
+            if (
+                scope.principal_type != "user"
+                or scope.delegation_jti
+                or scope.user_sub != identity.user_id
+                or scope.tenant_id != identity.tenant_id
+                or scope.cell_id != identity.cell_id
+                or (routed_cell_id is not None and identity.cell_id != routed_cell_id)
+            ):
+                raise forbidden(
+                    "Reader does not match this request", code="governance_reader_mismatch"
+                )
+            if identity.auth_session_revision is not None and isinstance(routed_cell_id, str):
                 response.headers["X-PolicyOS-Reader-Revision"] = identity.auth_session_revision
                 response.headers["X-PolicyOS-Reader-Cell"] = routed_cell_id
         set_authz_resource(
@@ -192,7 +211,19 @@ if router is not None:
             tenant_id=run.details.tenant_id,
             kind="runtime.governance_debug",
         )
+        # Both the report and the packet fallback can contribute to the same response.
+        selected = (run.experiment_state_ref, run.decision_packet_ref)
+        for ref in selected:
+            if ref is not None:
+                prepare_source_delivery(request, ref, recheck_recipient=verified)
         debug_view = ctx.debug.get_governance_debug(run)
+        if debug_view.report_ref is not None:
+            prepare_source_delivery(request, debug_view.report_ref, recheck_recipient=verified)
+        elif verified and not any(selected):
+            recipient = require_access_scope(request)
+            mark_source_use_delivery(
+                request, admit=lambda stack: hold_source_recipient(request, stack, recipient)
+            )
         return GovernanceDebugResponse(
             meta=build_meta(request, source_kinds=[run.source_kind]),
             debug=debug_view,

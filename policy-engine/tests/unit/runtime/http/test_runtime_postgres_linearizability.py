@@ -10,7 +10,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -30,7 +30,6 @@ from tests.unit.runtime.http import test_control_plane_store_evaluation_frontier
 
 if TYPE_CHECKING:
     from pathlib import Path
-
 
 _REPRO_COMMAND = (
     "POLISYOS_DS9_REQUIRE_PG=1 POLISYOS_TEST_PG_DSN='postgresql://...' "
@@ -57,31 +56,16 @@ def postgres_dsn() -> Iterator[str]:
         psycopg = importlib.import_module("psycopg")
     except ModuleNotFoundError:
         _blocked("psycopg is unavailable")
-    conninfo = importlib.import_module("psycopg.conninfo")
-    postgres_sql = importlib.import_module("psycopg.sql")
-    schema = f"ds20b_{uuid.uuid4().hex}"
-    identifier = postgres_sql.Identifier(schema)
-    try:
-        with (
-            psycopg.connect(dsn, autocommit=True) as connection,
-            connection.cursor() as cursor,
-        ):
-            cursor.execute(postgres_sql.SQL("CREATE SCHEMA {}").format(identifier))
-    except psycopg.Error:
-        _blocked("PostgreSQL connection/schema provisioning failed")
-    try:
-        parsed_conninfo = conninfo.conninfo_to_dict(dsn)
-        existing_options = str(parsed_conninfo.get("options") or "").strip()
-        schema_option = f"-csearch_path={schema}"
-        options = f"{existing_options} {schema_option}".strip()
-        isolated_dsn = conninfo.make_conninfo(dsn, options=options)
+    from tests._helpers.runtime_http import isolated_postgres_schema_dsn
+
+    with ExitStack() as stack:
+        try:
+            _schema, isolated_dsn = stack.enter_context(
+                isolated_postgres_schema_dsn(dsn, schema_prefix="ds20b")
+            )
+        except (psycopg.Error, RuntimeError):
+            _blocked("PostgreSQL connection/schema provisioning failed")
         yield isolated_dsn
-    finally:
-        with (
-            psycopg.connect(dsn, autocommit=True) as connection,
-            connection.cursor() as cursor,
-        ):
-            cursor.execute(postgres_sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
 
 
 def _configure_postgres_runtime(monkeypatch: pytest.MonkeyPatch, *, dsn: str) -> None:
@@ -91,10 +75,23 @@ def _configure_postgres_runtime(monkeypatch: pytest.MonkeyPatch, *, dsn: str) ->
     monkeypatch.setenv("POLISYOS_CONTROL_POSTGRES_DSN", dsn)
 
 
-def _scenario_quantity(runtime_api_env: dict[str, Any]) -> dict[str, Any]:
-    response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
-    )
+def _scenario_quantity(pg_catalog_runtime_api_env: dict[str, Any]) -> dict[str, Any]:
+    from tests.unit.runtime.http.test_runtime_api_authz import _AllowOPA, _fixture_bearer
+
+    # Use an authenticated reader in the registered cell, separately from the
+    # policy recorder/barrier clients that issue the mutation.
+    suffix = uuid.uuid4().hex
+    bearer = _fixture_bearer(f"postgres-quantity-reader-{suffix}")
+    with _authenticated_client(
+        pg_catalog_runtime_api_env,
+        opa_client=_AllowOPA(),
+        bearer=bearer,
+        jti=f"jwt-postgres-quantity-reader-{suffix}",
+    ) as reader:
+        response = reader.get(
+            f"/api/v1/runs/{pg_catalog_runtime_api_env['core_run_id']}/quantities",
+            headers=_authorization_headers(pg_catalog_runtime_api_env, bearer=bearer),
+        )
     assert response.status_code == 200, response.text
     return next(
         item for item in response.json()["quantities"] if item["metric_id"] == "policy_cost"
@@ -102,7 +99,7 @@ def _scenario_quantity(runtime_api_env: dict[str, Any]) -> dict[str, Any]:
 
 
 def _authenticated_client(
-    runtime_api_env: dict[str, Any],
+    pg_catalog_runtime_api_env: dict[str, Any],
     *,
     opa_client: Any,
     bearer: str,
@@ -112,7 +109,7 @@ def _authenticated_client(
     from tests.unit.runtime.http.test_runtime_api_authz import _build_secure_client, _claims
 
     client, cell, provider = _build_secure_client(
-        runtime_api_env,
+        pg_catalog_runtime_api_env,
         opa_client=opa_client,
         claims_by_token={},
         raise_server_exceptions=False,
@@ -121,7 +118,7 @@ def _authenticated_client(
     provider.put_claim(
         bearer,
         _claims(
-            tenant_id=runtime_api_env["tenant_a"],
+            tenant_id=pg_catalog_runtime_api_env["tenant_a"],
             cell_id=cell.cell_id,
             jti=jti,
         ),
@@ -129,10 +126,12 @@ def _authenticated_client(
     return client
 
 
-def _authorization_headers(runtime_api_env: dict[str, Any], *, bearer: str) -> dict[str, str]:
+def _authorization_headers(
+    pg_catalog_runtime_api_env: dict[str, Any], *, bearer: str
+) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {bearer}",
-        "X-Tenant-ID": runtime_api_env["tenant_a"],
+        "X-Tenant-ID": pg_catalog_runtime_api_env["tenant_a"],
     }
 
 
@@ -295,7 +294,7 @@ def test_human_decision_later_generation_postgres_loser_returns_typed_overlap(
 
 def test_postgres_scenario_cas_two_apps_allows_one_mutation_and_one_conflict(
     postgres_dsn: str,
-    runtime_api_env: dict[str, Any],
+    pg_catalog_runtime_api_env: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Prove two runtime apps cannot both claim the same scenario revision."""
@@ -311,29 +310,29 @@ def test_postgres_scenario_cas_two_apps_allows_one_mutation_and_one_conflict(
     second_opa = _BarrierOPA(barrier)
     suffix = uuid.uuid4().hex
     bearer = _fixture_bearer(f"postgres-scenario-race-{suffix}")
-    cell_spec = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
+    cell_spec = pg_catalog_runtime_api_env["test_registered_cell"]
     first_client = _authenticated_client(
-        runtime_api_env,
+        pg_catalog_runtime_api_env,
         opa_client=first_opa,
         bearer=bearer,
         jti=f"jwt-postgres-scenario-race-first-{suffix}",
         cell_spec=cell_spec,
     )
     second_client = _authenticated_client(
-        runtime_api_env,
+        pg_catalog_runtime_api_env,
         opa_client=second_opa,
         bearer=bearer,
         jti=f"jwt-postgres-scenario-race-second-{suffix}",
         cell_spec=cell_spec,
     )
-    quantity = _scenario_quantity(runtime_api_env)
+    quantity = _scenario_quantity(pg_catalog_runtime_api_env)
     scenario_id = f"scn_ds20b_pg_race_{suffix}"
     first_body = _scenario_create_body(scenario_id=scenario_id, quantity=quantity)
     first_body["policy_question"] = "First PostgreSQL contender"
     second_body = _scenario_create_body(scenario_id=scenario_id, quantity=quantity)
     second_body["policy_question"] = "Second PostgreSQL contender"
-    path = f"/api/v1/runs/{runtime_api_env['core_run_id']}/scenarios"
-    headers = _authorization_headers(runtime_api_env, bearer=bearer)
+    path = f"/api/v1/runs/{pg_catalog_runtime_api_env['core_run_id']}/scenarios"
+    headers = _authorization_headers(pg_catalog_runtime_api_env, bearer=bearer)
 
     def _post(client: Any, body: dict[str, Any]):
         return client.post(path, headers=headers, json=body)
@@ -366,7 +365,7 @@ def test_postgres_scenario_cas_two_apps_allows_one_mutation_and_one_conflict(
 
 def test_postgres_corrupted_scenario_head_is_denied_before_opa(
     postgres_dsn: str,
-    runtime_api_env: dict[str, Any],
+    pg_catalog_runtime_api_env: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Prove a PostgreSQL head that fails content binding cannot authorize mutation."""
@@ -382,17 +381,17 @@ def test_postgres_corrupted_scenario_head_is_denied_before_opa(
     bearer = _fixture_bearer(f"postgres-corrupted-head-{suffix}")
     opa = _CaptureOPA()
     client = _authenticated_client(
-        runtime_api_env,
+        pg_catalog_runtime_api_env,
         opa_client=opa,
         bearer=bearer,
         jti=f"jwt-postgres-corrupted-head-{suffix}",
     )
     body = _scenario_create_body(
         scenario_id=scenario_id,
-        quantity=_scenario_quantity(runtime_api_env),
+        quantity=_scenario_quantity(pg_catalog_runtime_api_env),
     )
-    path = f"/api/v1/runs/{runtime_api_env['core_run_id']}/scenarios"
-    headers = _authorization_headers(runtime_api_env, bearer=bearer)
+    path = f"/api/v1/runs/{pg_catalog_runtime_api_env['core_run_id']}/scenarios"
+    headers = _authorization_headers(pg_catalog_runtime_api_env, bearer=bearer)
 
     with client:
         store = _scenario_head_store(client)
@@ -424,7 +423,7 @@ def test_postgres_corrupted_scenario_head_is_denied_before_opa(
 
 def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
     postgres_dsn: str,
-    runtime_api_env: dict[str, Any],
+    pg_catalog_runtime_api_env: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Prove a fresh app selects only the PostgreSQL head, never a loose CAS artifact."""
@@ -439,9 +438,9 @@ def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
     suffix = uuid.uuid4().hex
     scenario_id = f"scn_ds20b_pg_unheaded_{suffix}"
     bearer = _fixture_bearer(f"postgres-unheaded-{suffix}")
-    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
+    cell = pg_catalog_runtime_api_env["test_registered_cell"]
     first_client = _authenticated_client(
-        runtime_api_env,
+        pg_catalog_runtime_api_env,
         opa_client=_AllowOPA(),
         bearer=bearer,
         jti=f"jwt-postgres-unheaded-first-{suffix}",
@@ -449,11 +448,11 @@ def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
     )
     body = _scenario_create_body(
         scenario_id=scenario_id,
-        quantity=_scenario_quantity(runtime_api_env),
+        quantity=_scenario_quantity(pg_catalog_runtime_api_env),
     )
     body["policy_question"] = "Authoritative PostgreSQL winner"
-    path = f"/api/v1/runs/{runtime_api_env['core_run_id']}/scenarios"
-    headers = _authorization_headers(runtime_api_env, bearer=bearer)
+    path = f"/api/v1/runs/{pg_catalog_runtime_api_env['core_run_id']}/scenarios"
+    headers = _authorization_headers(pg_catalog_runtime_api_env, bearer=bearer)
 
     with first_client:
         first_store = _scenario_head_store(first_client)
@@ -467,7 +466,7 @@ def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
     unheaded = _finalize_manifest_hash(
         winner.model_copy(update={"policy_question": "Unheaded PostgreSQL loser"})
     )
-    artifact_store = FileSystemCAS(runtime_api_env["cas_root"])
+    artifact_store = FileSystemCAS(pg_catalog_runtime_api_env["cas_root"])
     unheaded_ref = artifact_store.put_json(
         unheaded.model_dump(mode="json"),
         ArtifactWriteOptions(
@@ -480,7 +479,7 @@ def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
     assert str(unheaded_ref.artifact_id) != head.artifact_ref
 
     second_client = _authenticated_client(
-        runtime_api_env,
+        pg_catalog_runtime_api_env,
         opa_client=_AllowOPA(),
         bearer=bearer,
         jti=f"jwt-postgres-unheaded-second-{suffix}",
@@ -494,8 +493,12 @@ def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
         wrong_cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
         for denied_scope in (
             nullcontext(),
-            tenant_scope(None, tenant_id=runtime_api_env["tenant_b"], cell_id=cell.cell_id),
-            tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=wrong_cell.cell_id),
+            tenant_scope(
+                None, tenant_id=pg_catalog_runtime_api_env["tenant_b"], cell_id=cell.cell_id
+            ),
+            tenant_scope(
+                None, tenant_id=pg_catalog_runtime_api_env["tenant_a"], cell_id=wrong_cell.cell_id
+            ),
         ):
             with denied_scope, pytest.raises(RuntimeHTTPError) as denial:
                 scenario_service.get_persisted_manifest_for_head(head)

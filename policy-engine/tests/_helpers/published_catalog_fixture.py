@@ -89,6 +89,9 @@ class PublishedFixture:
 
 
 class _FixtureServer(ThreadingHTTPServer):
+    # The harvester can open six concurrent connections plus a serial source.
+    # Queue a full fixture wave even if the accept thread has not run yet.
+    request_queue_size = len(FIXTURE_SUPPORTED_SOURCE_IDS)
     daemon_threads = True
     allow_reuse_address = True
 

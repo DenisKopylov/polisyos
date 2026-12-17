@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -2363,6 +2364,42 @@ def runtime_api_env(tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: py
         close_runtime_api_env(env)
 
 
+@contextmanager
+def isolated_postgres_schema_dsn(dsn: str, *, schema_prefix: str) -> Iterator[tuple[str, str]]:
+    """Yield a DSN scoped to a new schema owned and removed by this context.
+
+    The result contains the schema name and scoped DSN. Only the unique schema
+    created here is dropped; connections through the DSN are checked to use it.
+    """
+    if re.fullmatch(r"[a-z][a-z0-9_]{0,19}", schema_prefix) is None:
+        raise ValueError("postgres_schema_prefix_invalid")
+
+    from psycopg import connect, sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    schema = f"{schema_prefix}_{uuid.uuid4().hex}"
+    identifier = sql.Identifier(schema)
+    schema_created = False
+    try:
+        with connect(dsn, autocommit=True) as connection, connection.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(identifier))
+            schema_created = True
+
+        existing_options = str(conninfo_to_dict(dsn).get("options") or "").strip()
+        options = f"{existing_options} -csearch_path={schema}".strip()
+        scoped_dsn = make_conninfo(dsn, options=options)
+        with connect(scoped_dsn, autocommit=True) as connection:
+            current_schema = connection.execute("SELECT current_schema()").fetchone()
+        if current_schema != (schema,):
+            raise RuntimeError("postgres_schema_search_path_mismatch")
+
+        yield schema, scoped_dsn
+    finally:
+        if schema_created:
+            with connect(dsn, autocommit=True) as connection, connection.cursor() as cursor:
+                cursor.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(identifier))
+
+
 @pytest.fixture
 def postgres_control_runtime_api_env(
     tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
@@ -2373,38 +2410,32 @@ def postgres_control_runtime_api_env(
     dsn = os.environ.get("POLISYOS_TEST_C57_DISPOSABLE_PG_DSN")
     if not dsn:
         pytest.skip("A disposable PostgreSQL control-plane schema is required")
-    from psycopg import connect, sql
-    from psycopg.conninfo import conninfo_to_dict, make_conninfo
-
     # A restart leaves one live claim on purpose. No later worker may inherit it.
-    schema = f"control_http_{uuid.uuid4().hex}"
-    with connect(dsn, autocommit=True) as connection:
-        connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-    options = conninfo_to_dict(dsn).get("options") or ""
-    dsn = make_conninfo(dsn, options=f"{options} -csearch_path={schema}".strip())
-    with connect(dsn) as connection:
-        assert connection.execute("SELECT current_schema()").fetchone() == (schema,)
-    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
-    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
-    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "postgres")
-    monkeypatch.setenv("POLISYOS_CONTROL_POSTGRES_DSN", dsn)
-    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "local-simulated-only")
-    env = build_runtime_api_env_with_fixture_catalog(
-        tmp_path,
-        include_test_client=True,
-        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
-        monkeypatch=monkeypatch,
-    )
-    try:
-        service = env["app"].state._control_service
-        assert service._control_store.backend == "postgres"
-        assert service._worker is None
-        env["control_schema"] = schema
-        yield env
-    finally:
-        close_runtime_api_env(env)
+    with isolated_postgres_schema_dsn(dsn, schema_prefix="control_http") as (
+        schema,
+        scoped_dsn,
+    ):
+        monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+        monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+        monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "postgres")
+        monkeypatch.setenv("POLISYOS_CONTROL_POSTGRES_DSN", scoped_dsn)
+        monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
+        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "local-simulated-only")
+        env = build_runtime_api_env_with_fixture_catalog(
+            tmp_path,
+            include_test_client=True,
+            app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+            monkeypatch=monkeypatch,
+        )
+        try:
+            service = env["app"].state._control_service
+            assert service._control_store.backend == "postgres"
+            assert service._worker is None
+            env["control_schema"] = schema
+            yield env
+        finally:
+            close_runtime_api_env(env)
 
 
 class _NoOpRetrievalService:

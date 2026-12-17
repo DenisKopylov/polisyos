@@ -30,3 +30,36 @@ def runtime_openapi_app(tmp_path: Path, pytestconfig: pytest.Config) -> Iterator
         yield app
     finally:
         asyncio.run(app.state.runtime_container.shutdown(app))
+
+
+@pytest.fixture
+def pg_catalog_runtime_api_env(
+    tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[dict[str, Any]]:
+    """Build runtime data against a complete test-owned catalog and registered cell."""
+    from polisyos.core.security.cell import CellSpec, CellTier
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
+
+    project_root = Path(pytestconfig.rootpath).resolve(strict=True)
+    registered_cell = CellSpec(
+        tier=CellTier.SHARED,
+        region="us-gov-west-1",
+        max_tenants=50,
+    )
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        app_kwargs={"repo_root": project_root},
+        monkeypatch=monkeypatch,
+        include_test_client=False,
+        cell_id=registered_cell.cell_id,
+    )
+    env["test_registered_cell"] = registered_cell
+    try:
+        if env["cell_a"] != registered_cell.cell_id:
+            raise AssertionError("runtime_api_fixture_cell_binding_mismatch")
+        yield env
+    finally:
+        close_runtime_api_env(env)

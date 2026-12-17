@@ -7,9 +7,11 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,6 +30,20 @@ from tests.unit.runtime.http.test_control_plane_store import (
 
 _DSN = os.getenv("POLISYOS_TEST_C57_DISPOSABLE_PG_DSN")
 pytestmark = pytest.mark.skipif(not _DSN, reason="disposable PostgreSQL DSN not supplied")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_c57_postgres_schema(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    dsn = _DSN
+    if not dsn:
+        yield
+        return
+
+    from tests._helpers.runtime_http import isolated_postgres_schema_dsn
+
+    with isolated_postgres_schema_dsn(dsn, schema_prefix="c57") as (_, scoped_dsn):
+        monkeypatch.setitem(globals(), "_DSN", scoped_dsn)
+        yield
 
 
 def _await_postgres_lock_wait(pid: int) -> None:
@@ -297,7 +313,10 @@ def test_pg_identical_cancel_retry_reconciles_the_committed_winner(tmp_path: Pat
 
 @pytest.mark.parametrize("first", ["complete", "cancel"])
 def test_pg_completion_and_cancellation_use_one_row_first_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    pg_catalog_runtime_api_env: dict[str, Any],
 ) -> None:
     import json
 
@@ -329,19 +348,14 @@ def test_pg_completion_and_cancellation_use_one_row_first_order(
     monkeypatch.setenv("POLISYOS_CONTROL_POSTGRES_DSN", _DSN)
     monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "unused.sqlite3"))
 
-    tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    other_tenant_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-    api_inputs = {
-        "cas_root": tmp_path / "runtime-api",
-        "tenant_a": tenant_id,
-        "tenant_b": other_tenant_id,
-    }
+    api_inputs = pg_catalog_runtime_api_env
+    tenant_id = api_inputs["tenant_a"]
+    other_tenant_id = api_inputs["tenant_b"]
     client, cell, provider = _build_secure_client(
         api_inputs,
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=False,
-        repo_root=Path(__file__).resolve().parents[4],
     )
     bearer = _fixture_bearer(f"pg-terminal-race-{uuid.uuid4().hex}")
     claims = _claims(

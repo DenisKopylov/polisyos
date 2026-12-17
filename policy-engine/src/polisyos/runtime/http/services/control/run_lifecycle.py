@@ -15970,7 +15970,6 @@ class ControlPlaneService(
         run_binding: BudgetLedgerProducerRunBinding,
     ) -> dict[str, Any]:
         """Reconcile compute accounting under the exact completed Control job."""
-        from polisyos.core.artifacts import FileSystemCAS
         from polisyos.scientist import (
             PaidMethodJobExecutor,
             PaidMethodJobUnresolvedError,
@@ -16019,12 +16018,14 @@ class ControlPlaneService(
         # Do not infer the CAS location from core-runs layout; deployments may separate them.
         cas_root = self._cas_root
 
-        def fresh_store_factory() -> FileSystemCAS:
-            return FileSystemCAS(
-                cas_root,
-                tenant_id=run_binding.tenant_id,
-                cell_id=run_binding.cell_id,
-                ownership_enforced=True,
+        def fresh_store_factory() -> CoreJSONArtifactStore:
+            return cast(
+                "CoreJSONArtifactStore",
+                build_artifact_store(
+                    ArtifactStoreConfig(backend="filesystem", root=str(cas_root)),
+                    tenant_id=run_binding.tenant_id,
+                    cell_id=run_binding.cell_id,
+                ),
             )
 
         events: list[dict[str, Any]] = []
@@ -20443,6 +20444,7 @@ class ControlPlaneService(
         *,
         job: ControlJobRecord | None = None,
     ) -> _LegacyScientistWorkflowRun:
+        from polisyos.runtime.quality.substrate_registry import run_catalog_source_call
         from polisyos.scientist.api import run_experiment
 
         execution_payload = dict(state_payload)
@@ -20526,7 +20528,9 @@ class ControlPlaneService(
                     execution_kwargs["protected_promotion"] = protected_promotion
                 if stress_selection is not None:
                     execution_kwargs["stress_intent_owner"] = self
-                final_state = run_experiment(
+                final_state = run_catalog_source_call(
+                    self._catalog_serving_source,
+                    run_experiment,
                     execution_payload,
                     store=self._artifact_store,
                     foundry=foundry_capture,

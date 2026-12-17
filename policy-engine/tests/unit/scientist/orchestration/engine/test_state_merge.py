@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import BaseModel
 
+from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -193,6 +194,30 @@ class TestMergeParallelOutcomes:
         assert result.state.params.get("key_a") == "a"
         assert result.state.artifacts_index.get("art_b") == "ref_b"
         assert result.conflicts == []
+
+    def test_successful_merge_returns_canonical_artifact_refs(self, base_state):
+        source = base_state.model_copy(update={"artifacts_index": {}})
+        ref = _artifact_ref("a")
+        branch = branch_state(
+            source,
+            write_paths=("artifacts_index",),
+            enforce_write_scope=True,
+        )
+        branch.state.artifacts_index["produced"] = ref
+        assert type(branch.state.artifacts_index["produced"]) is not ArtifactRef
+
+        result = merge_parallel_outcomes(
+            source,
+            {"node_a": _ok_outcome(branch.state)},
+            {"node_a": ["artifacts_index"]},
+        )
+
+        assert result.applied is True
+        selected = result.state.artifacts_index["produced"]
+        assert type(selected) is ArtifactRef
+        assert type(selected.artifact_id) is ArtifactID
+        assert selected == ref
+        assert source.artifacts_index == {}
 
     def test_overlapping_dict_keys_conflict(self, base_state):
         outcome_a = _ok_outcome(base_state, params={"shared": "from_a"})

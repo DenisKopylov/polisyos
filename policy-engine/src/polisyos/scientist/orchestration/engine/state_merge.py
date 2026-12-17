@@ -25,6 +25,7 @@ from polisyos.scientist.orchestration.engine.state_branching import (
     StateMutationJournal,
     StateMutationTargetKind,
     StateMutationTargetPresence,
+    _completed_producer_state,
     _state_path_contains,
     _state_paths_may_overlap,
     branch_state,
@@ -158,6 +159,7 @@ def merge_parallel_outcomes(
     merged = branch_state(
         base_state,
         write_paths=(write.path for write in accepted),
+        enforce_write_scope=True,
     ).state
     applied_targets: set[tuple[str, int, int, str | None]] = set()
     for write in sorted(accepted, key=_write_order_key):
@@ -178,8 +180,11 @@ def merge_parallel_outcomes(
         _apply_staged_write(merged, write)
 
     _validate_protected_membership(base_state, merged)
+    # The merge branch has completed; remove its process-local journal wrappers
+    # before this state crosses into later workflow or owner boundaries.
+    completed_state = _completed_producer_state(merged)
     return MergeResult(
-        state=merged,
+        state=completed_state,
         resolved_conflicts=resolved_conflicts,
         applied_paths=sorted(write.path for write in accepted),
     )

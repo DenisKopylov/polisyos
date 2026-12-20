@@ -4147,13 +4147,16 @@ def test_retained_producer_request_default_factories(monkeypatch: pytest.MonkeyP
     )
 
     def route(
-        name: str, recorded: ledger._N5LockedOptionalImports | None = observed
+        name: str,
+        recorded: ledger._N5LockedOptionalImports | None = observed,
+        *,
+        owner: types.ModuleType = source,
     ) -> tuple[str, str, str | None] | None:
         token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
         try:
             return ledger._source_module_import_route(
                 root,
-                source.__name__,
+                owner.__name__,
                 name,
                 directory_entries={},
                 source_index=ledger._AuthorityImportClosureSourceIndex(
@@ -4179,9 +4182,39 @@ def test_retained_producer_request_default_factories(monkeypatch: pytest.MonkeyP
     assert namespace["_issued"].default_factory is dict
     assert namespace["_lock"].default_factory is source.RLock is provider.RLock
     expected = ("symbol", source.__name__, "_ProducerBinding")
-    assert route("_ProducerBinding") == expected
-    for sibling in ("_ActiveRequest", "_PayloadCapture"):
-        assert route(sibling) == ("symbol", source.__name__, sibling)
+    with pytest.raises(
+        ledger.ConfidenceLedgerError,
+        match=r"package initializer namespace effect is unresolved: .*\._ProducerBinding",
+    ):
+        route("_ProducerBinding")
+    assert route("ProducerRequestBinding", owner=public) == expected
+    assert route("_ProducerBinding", owner=consumer) == expected
+    prepared = source._PreparedEmission
+    assert public.PreparedProducerEmission is prepared
+    assert route("PreparedProducerEmission", owner=public) == (
+        "symbol",
+        source.__name__,
+        "_PreparedEmission",
+    )
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        for sibling in ("_ActiveRequest", "_PayloadCapture"):
+            candidate = ledger._source_module_import_route_candidate(
+                root,
+                source.__name__,
+                sibling,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=observed
+                ),
+            )
+            assert candidate.route == ("symbol", source.__name__, sibling)
+            assert candidate.binding_basis == "direct"
+            assert candidate.package_initializer_effect_unknown
+            with pytest.raises(ledger.ConfidenceLedgerError, match="package initializer namespace"):
+                route(sibling)
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
     first = project()
     _assert_retained_dataclass_refuses_shadow(
         source,
@@ -4255,7 +4288,8 @@ def test_retained_producer_request_default_factories(monkeypatch: pytest.MonkeyP
         mutation.setattr(source, "_ProducerBinding", wrong)
         with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
             route("_ProducerBinding")
-    assert route("_ProducerBinding") == expected
+    assert route("ProducerRequestBinding", owner=public) == expected
+    assert route("_ProducerBinding", owner=consumer) == expected
     assert project() == first
 
 
@@ -7251,8 +7285,9 @@ def test_retained_common_migration_native_type_aliases(
 
     public = importlib.import_module("polisyos.common.migrations")
     base = importlib.import_module(f"{public.__name__}.base")
-    manifest = importlib.import_module(f"{public.__name__}.manifest")
     engine = importlib.import_module(f"{public.__name__}._engine")
+    fabric_manifest = importlib.import_module("polisyos.fabric.identity.manifest")
+    fabric_migrations = importlib.import_module("polisyos.fabric.identity.migrations")
     ir = importlib.import_module("polisyos.ir.migrations")
     ir_base = importlib.import_module(f"{ir.__name__}.base")
     host.handoff_if_ready()
@@ -7301,7 +7336,13 @@ def test_retained_common_migration_native_type_aliases(
             ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
     selected = observed.capture.completed_binding(base.__name__, "ArtifactPayload")
-    assert selected is base.ArtifactPayload is public.ArtifactPayload is manifest.ArtifactPayload
+    assert selected is base.ArtifactPayload is public.ArtifactPayload
+    assert fabric_migrations.MANIFEST_CURRENT_VERSION is fabric_manifest.MANIFEST_CURRENT_VERSION
+    assert route("MANIFEST_CURRENT_VERSION", owner=fabric_migrations) == (
+        "symbol",
+        fabric_manifest.__name__,
+        "MANIFEST_CURRENT_VERSION",
+    )
     assert typing.get_origin(selected) is dict and typing.get_args(selected) == (str, object)
     expected = ("symbol", base.__name__, "ArtifactPayload")
     with monkeypatch.context() as mutation:
@@ -7310,7 +7351,7 @@ def test_retained_common_migration_native_type_aliases(
             ledger.ConfidenceLedgerError, match=r"side-effecting .*\.ArtifactPayload"
         ):
             route("ArtifactPayload", recorded=None)
-    for owner in (base, public, manifest):
+    for owner in (base, public):
         assert route("ArtifactPayload", owner) == expected
     assert route("MigrationFn") == ("symbol", base.__name__, "MigrationFn")
     # This unselected internal alias uses string forward references; its RHS is
@@ -7318,14 +7359,33 @@ def test_retained_common_migration_native_type_aliases(
     with pytest.raises(ledger.ConfidenceLedgerError, match=r"side-effecting .*MigrationDecorator"):
         route("MigrationDecorator")
 
-    first = project(public, base, manifest, engine)
+    first = project(public, base, fabric_manifest, fabric_migrations, engine)
     original = {"schema_version": "0.9", "datasetName": "atlas", "rawHash": "m1"}
-    assert public.migrate_artifact(original, "dataset_manifest", "1.0") == {
+    assert "dataset_manifest" not in base._MIGRATIONS
+    with pytest.raises(ValueError, match="No migrator"):
+        public.migrate_artifact(
+            original,
+            "dataset_manifest",
+            fabric_migrations.MANIFEST_CURRENT_VERSION,
+        )
+    migrated = public.migrate_artifact(
+        original,
+        "dataset_manifest",
+        fabric_migrations.MANIFEST_CURRENT_VERSION,
+        selected_edges={
+            "0.9": (
+                fabric_migrations.MANIFEST_CURRENT_VERSION,
+                fabric_migrations.migrate_manifest_0_9_to_1_0,
+            )
+        },
+    )
+    assert migrated == {
         "schema_version": "1.0",
         "dataset_name": "atlas",
         "raw_hash": "m1",
     }
     assert original["schema_version"] == "0.9" and "datasetName" in original
+    assert "dataset_manifest" not in base._MIGRATIONS
 
     calls = []
 
@@ -7337,7 +7397,7 @@ def test_retained_common_migration_native_type_aliases(
     refused = r"selected source type metadata differs: .*\.ArtifactPayload"
     for wrong in (types.GenericAlias(ForeignOrigin, (str, object)), dict[str, int]):
         with monkeypatch.context() as mutation:
-            for owner in (base, public, manifest):
+            for owner in (base, public):
                 mutation.setattr(owner, "ArtifactPayload", wrong)
             with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
                 route("ArtifactPayload")
@@ -7350,7 +7410,7 @@ def test_retained_common_migration_native_type_aliases(
         with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
             route("ArtifactPayload")
     assert calls == []
-    assert project(public, base, manifest, engine) == first
+    assert project(public, base, fabric_manifest, fabric_migrations, engine) == first
 
     selected_ir = observed.capture.completed_binding(ir_base.__name__, "MigrationFn")
     assert selected_ir is ir_base.MigrationFn is ir.MigrationFn

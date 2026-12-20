@@ -185,10 +185,12 @@ def test_retained_security_proxy_binds_runtime_access_scope(
 
     facade = importlib.import_module("polisyos.core.security")
     provider = importlib.import_module("polisyos.core.security.access_scope")
+    tenant_context = importlib.import_module("polisyos.core.security.tenant_context")
     wrapper = importlib.import_module("polisyos.runtime.http.dependencies")
     consumer = importlib.import_module("polisyos.runtime.http.authorization")
     projection_modules = (
         facade,
+        tenant_context,
         provider,
         wrapper,
         consumer,
@@ -211,9 +213,17 @@ def test_retained_security_proxy_binds_runtime_access_scope(
         (module.__name__, Path(module.__file__).relative_to(root).as_posix())
         for module in projection_modules
     )
+    tenant_context_source = (
+        tenant_context.__name__,
+        Path(tenant_context.__file__).relative_to(root).as_posix(),
+    )
+    assert tenant_context_source in closure
     expected = ("symbol", provider.__name__, "AccessScope")
 
-    def verify(recorded: ledger._N5LockedOptionalImports | None) -> str:
+    def verify(
+        recorded: ledger._N5LockedOptionalImports | None,
+        source_closure: tuple[tuple[str, str], ...] = closure,
+    ) -> str:
         token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
         try:
             for discovery_only in (True, False):
@@ -232,7 +242,7 @@ def test_retained_security_proxy_binds_runtime_access_scope(
                     == expected
                 )
             projected, _additional = ledger._source_facade_runtime_projection(
-                root, closure, n5_recorded_optional_imports=recorded
+                root, source_closure, n5_recorded_optional_imports=recorded
             )
             analysis.assert_sources_unchanged()
             return projected
@@ -242,7 +252,30 @@ def test_retained_security_proxy_binds_runtime_access_scope(
     with pytest.raises(ledger.ConfidenceLedgerError, match="initializer namespace effect"):
         verify(None)
 
+    incomplete_closure = tuple(item for item in closure if item != tenant_context_source)
+    with pytest.raises(
+        ledger.ConfidenceLedgerError,
+        match=r"selected source facade provider is outside closure: polisyos\.core\.security\.tenant_context",
+    ):
+        verify(observed, incomplete_closure)
+
     first = verify(observed)
+    assert any(
+        importer["owner"] == "bind_organization_action"
+        and importer["scope"] == "function_local"
+        and importer["module"] == consumer.__name__
+        for row in json.loads(first)["bindings"]
+        if row["export"] == "bind_action_commit" and row["provider"] == tenant_context.__name__
+        for importer in row["importers"]
+    )
+    with monkeypatch.context() as mutation:
+        mutation.setattr(consumer.bind_organization_action, "__wrapped__", lambda request: None)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match="selected importer owner differs from pinned source",
+        ):
+            verify(observed)
+    assert verify(observed) == first
     assert any(
         row["facade"] == wrapper.__name__
         and row["export"] == "RuntimeAccessScope"

@@ -129,6 +129,7 @@ _SPEC = NodeSpec(
         "params.reconciliation_max_lag_depth",
         "params.reconciliation_max_lagged_edges",
         "params.reconciliation_max_cycles_to_resolve",
+        f"artifacts_index.{ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF}",
         f"artifacts_index.{ARTIFACT_ALIGNMENT_REPORT_REF}",
         f"artifacts_index.{ARTIFACT_INTERFACE_MAPPING_REF}",
     ],

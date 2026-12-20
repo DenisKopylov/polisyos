@@ -36,6 +36,7 @@ _SPEC = NodeSpec(
     state_reads=[
         "legal_candidate_pack_ref",
         f"artifacts_index.{ARTIFACT_LEGAL_CANDIDATE_PACK_REF}",
+        f"artifacts_index.{ARTIFACT_LEGAL_SOURCE_PACK_REF}",
         "params.max_source_docs",
         "params.max_reference_hops",
     ],

@@ -37,6 +37,8 @@ _SPEC = NodeSpec(
         "params.policy_request_as_of",
         "params.policy_request_domain",
         "params.research_dag_enabled",
+        # The dotted flag name is a flat key, so its literal path needs this bucket.
+        "params",
         "artifacts_index",
     ],
     state_writes=[

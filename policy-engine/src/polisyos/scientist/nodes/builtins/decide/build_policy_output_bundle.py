@@ -139,6 +139,7 @@ _SPEC = NodeSpec(
         "run_id",
         "params.workflow_id",
         "params.policy_mode",
+        "params.policy_loop_id",
         "params.policy_candidate_schema",
         "params.policy_candidate_ref",
         "params.policy_candidate_id",

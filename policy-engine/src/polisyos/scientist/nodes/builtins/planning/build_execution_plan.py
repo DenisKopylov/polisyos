@@ -46,10 +46,13 @@ _SPEC = NodeSpec(
     state_reads=[
         "run_id",
         "params.execution_plan",
+        "params.execution_plan_ref",
+        "params.data_needs",
         "params.stop_criteria",
         "params.governance_constraints",
         "params.expected_outputs",
         f"inputs.{INPUT_TRINITY_BUNDLE_REF}",
+        f"inputs.{INPUT_EXECUTION_PLAN_REF}",
     ],
     state_writes=[
         "params.execution_plan_ref",
@@ -150,7 +153,9 @@ class BuildExecutionPlanNode:
                     )
                 )
         else:
-            data_needs, invalid_data_needs = _data_needs_from_params(state.params)
+            data_needs, invalid_data_needs = _data_needs_from_params(
+                {"data_needs": state.params.get("data_needs")}
+            )
             plan = build_default_execution_plan(
                 run_id=state.run_id,
                 data_needs=data_needs,

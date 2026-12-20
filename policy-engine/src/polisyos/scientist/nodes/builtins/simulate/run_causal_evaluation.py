@@ -135,6 +135,8 @@ _SPEC = OutputAwareNodeSpec(
         "causal_method_fqn",
         "causal_method_params",
         "params.random_seed",
+        # The flat dotted flag key cannot be expressed as one dot-delimited state path.
+        "params",
         "params.causal_method_fqn",
         "params.causal_method_params",
         "params.enable_causal_refutation",

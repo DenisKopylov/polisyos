@@ -92,6 +92,13 @@ _SPEC = NodeSpec(
         "params.discovery_s_nodes",
         "params.discovery_benchmark_reports",
         "params.evidence_sources",
+        "params.academic_db_path",
+        "params.academic_index_dir",
+        "params.datasets_db_path",
+        "params.legal_db_path",
+        "params.benchmark_suite_path",
+        "params.benchmark_report_path",
+        "params.academic_demand_backlog_path",
     ],
     state_writes=[
         "params.graph_prior_bundle_ref",
@@ -134,7 +141,17 @@ class RunDiscoveryBlueprintRuntimeNode:
     ) -> PreparedSKGRead | None:
         """Prepare the academic rows used by discovery prior mining."""
         del ctx
-        evidence_sources = normalize_evidence_sources_config(state.params)
+        evidence_source_params = {
+            "academic_db_path": state.params.get("academic_db_path"),
+            "academic_index_dir": state.params.get("academic_index_dir"),
+            "datasets_db_path": state.params.get("datasets_db_path"),
+            "legal_db_path": state.params.get("legal_db_path"),
+            "benchmark_suite_path": state.params.get("benchmark_suite_path"),
+            "benchmark_report_path": state.params.get("benchmark_report_path"),
+            "academic_demand_backlog_path": state.params.get("academic_demand_backlog_path"),
+            "evidence_sources": state.params.get("evidence_sources"),
+        }
+        evidence_sources = normalize_evidence_sources_config(evidence_source_params)
         db_path_raw = str(evidence_sources.academic_db_path or "").strip()
         if not db_path_raw:
             return None
@@ -175,7 +192,17 @@ class RunDiscoveryBlueprintRuntimeNode:
             )
 
         discovery_state = _discovery_state_from_params(state)
-        evidence_sources = normalize_evidence_sources_config(state.params)
+        evidence_source_params = {
+            "academic_db_path": state.params.get("academic_db_path"),
+            "academic_index_dir": state.params.get("academic_index_dir"),
+            "datasets_db_path": state.params.get("datasets_db_path"),
+            "legal_db_path": state.params.get("legal_db_path"),
+            "benchmark_suite_path": state.params.get("benchmark_suite_path"),
+            "benchmark_report_path": state.params.get("benchmark_report_path"),
+            "academic_demand_backlog_path": state.params.get("academic_demand_backlog_path"),
+            "evidence_sources": state.params.get("evidence_sources"),
+        }
+        evidence_sources = normalize_evidence_sources_config(evidence_source_params)
         try:
             causal_query = _resolve_causal_query(state, variable_names)
         except ValueError as exc:

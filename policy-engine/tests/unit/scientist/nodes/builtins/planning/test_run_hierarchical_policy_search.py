@@ -38,7 +38,6 @@ from polisyos.lex import (
     LexPolicyBundleInput,
     LexProvisionDirective,
 )
-from polisyos.scientist.agent.vector_memory import VectorMemoryStore
 from polisyos.scientist.methods.autotune.models import BayesianSourceProfile
 from polisyos.scientist.methods.search.contracts import (
     ParetoBasisScope,
@@ -314,18 +313,21 @@ def test_run_hierarchical_policy_search_adapter_assertion_is_not_swallowed(
 ) -> None:
     candidate = MagicMock()
 
-    with (
-        patch(
-            "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search._resolve_search_candidate",
-            return_value=candidate,
-        ),
-        patch(
-            "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search.HierarchicalPolicySearchAdapter.run_search",
-            side_effect=AssertionError("search invariant"),
-        ),
-    ):
-        with pytest.raises(AssertionError, match="search invariant"):
-            RunHierarchicalPolicySearchNode().execute(execution_context, minimal_state)
+    try:
+        with (
+            patch(
+                "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search._resolve_search_candidate",
+                return_value=candidate,
+            ),
+            patch(
+                "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search.HierarchicalPolicySearchAdapter.run_search",
+                side_effect=AssertionError("search invariant"),
+            ),
+        ):
+            with pytest.raises(AssertionError, match="search invariant"):
+                RunHierarchicalPolicySearchNode().execute(execution_context, minimal_state)
+    finally:
+        execution_context.run.finalize(status="failed")
 
 
 def test_run_hierarchical_policy_search_uses_branch_state_for_final_outputs(
@@ -740,7 +742,7 @@ def test_registered_policy_vector_transfer_refuses_unbound_source_units(
     # binding for these axes. A value/name/RunFingerprint self-claim cannot stand
     # in for that missing measurement basis, so reject before persisting history.
     assert source_fingerprint.objective_names
-    vector_index = VectorMemoryStore(dim=2)
+    vector_index = MagicMock()
     transfer_manager = TransferLearningManager(execution_context.store, vector_index)
     with patch.object(
         execution_context.store, "put_json", wraps=execution_context.store.put_json
@@ -748,6 +750,7 @@ def test_registered_policy_vector_transfer_refuses_unbound_source_units(
         with pytest.raises(ValueError, match="explicitly supplied complete run fingerprint"):
             transfer_manager.register_run(source_fingerprint, [source_evaluation])
     persist_history.assert_not_called()
+    vector_index.add.assert_not_called()
 
 
 def _candidate_transfer_intent_payload(*, index_kind: str) -> dict[str, object]:
@@ -883,8 +886,16 @@ def test_hierarchical_candidate_ranking_omits_no_score_records_and_empty_fallbac
     unavailable = PolicyCandidateSchema.from_trinity_bundle(
         _bundle(), candidate_id="unavailable_candidate"
     )
-    source = {"gdp_change": 0.0, "budget_deficit": 0.0}
-    assessment = _assess_default_search_objective(source).score_assessment
+    source = {
+        "gdp_change": 0.0,
+        "budget_deficit": 0.0,
+        "budget_deficit_objective_usable": True,
+        "budget_deficit_objective_value": 0.0,
+        "metric_units": {"gdp_change": "usd", "budget_deficit": "usd"},
+    }
+    assessment_result = _assess_default_search_objective(source, expected_unit="usd")
+    assert assessment_result.score_status is ObjectiveScoreStatus.AVAILABLE
+    assessment = assessment_result.score_assessment
     available_iteration = SimpleNamespace(
         score_status=ObjectiveScoreStatus.AVAILABLE,
         score_assessment=assessment,
@@ -930,6 +941,79 @@ def test_hierarchical_candidate_ranking_omits_no_score_records_and_empty_fallbac
     assert records[0].objective_value == 0.0
     assert records[1].objective_value is None
     assert _select_champion_candidate(search_result).candidate_id == "available_candidate"
+
+    # A legacy scalar remains admissible only when its exact source replay
+    # matches. Changing the underlying observation removes it from ranking.
+    changed_source_iteration = SimpleNamespace(
+        score_status=ObjectiveScoreStatus.AVAILABLE,
+        score_assessment=assessment,
+        objective_value=0.0,
+        candidate=available.model_dump(mode="json"),
+        stage_b_result={"simulation_results": {**source, "gdp_change": 1.0}},
+        policy_evaluation=None,
+        is_promising=True,
+    )
+    changed_source_result = SimpleNamespace(
+        state=SimpleNamespace(
+            parameter_search_results={
+                "changed": SimpleNamespace(history=[changed_source_iteration]),
+            },
+            structure_candidates=[],
+        )
+    )
+    assert _iter_candidate_records(changed_source_result) == []
+    assert _select_champion_candidate(changed_source_result) is None
+
+    for invalid_payload, invalid_status in (
+        (None, "invalid"),
+        ({"schema_version": "unrecognized"}, "missing"),
+        (None, "valid"),
+        (None, "source_unverified"),
+    ):
+        lifecycle_blocked_iteration = SimpleNamespace(
+            score_status=ObjectiveScoreStatus.AVAILABLE,
+            score_assessment=assessment,
+            objective_value=0.0,
+            candidate=available.model_dump(mode="json"),
+            stage_b_result={"simulation_results": source},
+            policy_evaluation=invalid_payload,
+            policy_evaluation_status=invalid_status,
+            is_promising=True,
+        )
+        lifecycle_blocked_result = SimpleNamespace(
+            state=SimpleNamespace(
+                parameter_search_results={
+                    "blocked": SimpleNamespace(history=[lifecycle_blocked_iteration]),
+                },
+                structure_candidates=[],
+            )
+        )
+        assert _iter_candidate_records(lifecycle_blocked_result) == []
+        assert _select_champion_candidate(lifecycle_blocked_result) is None
+
+    embedded_invalid_iteration = SimpleNamespace(
+        score_status=ObjectiveScoreStatus.AVAILABLE,
+        score_assessment=assessment,
+        objective_value=0.0,
+        candidate=available.model_dump(mode="json"),
+        stage_b_result={
+            "simulation_results": source,
+            "policy_evaluation": {"schema_version": "unrecognized"},
+        },
+        policy_evaluation=None,
+        policy_evaluation_status="missing",
+        is_promising=True,
+    )
+    embedded_invalid_result = SimpleNamespace(
+        state=SimpleNamespace(
+            parameter_search_results={
+                "embedded-invalid": SimpleNamespace(history=[embedded_invalid_iteration]),
+            },
+            structure_candidates=[],
+        )
+    )
+    assert _iter_candidate_records(embedded_invalid_result) == []
+    assert _select_champion_candidate(embedded_invalid_result) is None
 
     all_unavailable = SimpleNamespace(
         state=SimpleNamespace(
@@ -1039,7 +1123,7 @@ def test_legacy_candidate_transfer_continues_cold_with_persisted_limitation(
     pytest.importorskip("hnswlib")
     import polisyos.scientist.agent.vector_memory as vector_module
 
-    source = VectorMemoryStore(dim=2, max_elements=4)
+    source = vector_module.VectorMemoryStore(dim=2, max_elements=4)
     source.add("source", [1.0, 0.0], {"source": "fixture"})
     legacy = source.save_to_artifact(execution_context.store)
     candidate = PolicyCandidateSchema.from_trinity_bundle(_bundle(), candidate_id="cold-target")

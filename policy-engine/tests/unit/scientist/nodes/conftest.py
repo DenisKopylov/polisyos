@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 
 import pytest
 
@@ -19,9 +20,15 @@ def registry_bundle_ref(cas_store):
 
 
 @pytest.fixture
-def execution_context(cas_store, registry_bundle_ref) -> ExecutionContext:
+def execution_context(cas_store, registry_bundle_ref) -> Iterator[ExecutionContext]:
     run = RunContext.start(store=cas_store, registry_bundle=registry_bundle_ref, run_id="R_test")
-    return ExecutionContext(store=cas_store, run=run, logger=logging.getLogger("test.nodes"))
+    context = ExecutionContext(store=cas_store, run=run, logger=logging.getLogger("test.nodes"))
+    try:
+        yield context
+    finally:
+        if run._active_lease is not None:
+            # An unfinished test context has no observed terminal outcome.
+            run.suspend_for_resume()
 
 
 @pytest.fixture

@@ -64,6 +64,7 @@ _METADATA = ComponentMetadata(
 _SPEC = NodeSpec(
     metadata=_METADATA,
     state_reads=[
+        "run_id",
         "params.workflow_id",
         "params.policy_mode",
         "params.policy_candidate_schema",

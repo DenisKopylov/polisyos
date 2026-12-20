@@ -52,6 +52,7 @@ from polisyos.scientist.methods.search.contracts import (
     ParetoBasisScope,
     ParetoViewAssessment,
     ParetoViewProjection,
+    _policy_result_allows_score,
 )
 from polisyos.scientist.methods.search.frontier import (
     invoke_candidate_evaluator,
@@ -188,6 +189,7 @@ _SPEC = NodeSpec(
     state_reads=[
         "run_id",
         "params.policy_candidate_schema",
+        "params.policy_candidate_ref",
         "params.lex_policy_bundle_input",
         "params.policy_loop_id",
         "params.policy_search_config",
@@ -1538,8 +1540,20 @@ def _iter_candidate_records(
                 else None
             )
             assessment = getattr(iteration, "score_assessment", None)
-            evaluation = _coerce_policy_evaluation(getattr(iteration, "policy_evaluation", None))
-            if not verify_policy_evaluation_source(
+            raw_evaluation = getattr(iteration, "policy_evaluation", None)
+            evaluation_status = getattr(iteration, "policy_evaluation_status", None)
+            evaluation = _coerce_policy_evaluation(raw_evaluation)
+            if evaluation is None:
+                if (
+                    raw_evaluation is not None
+                    or evaluation_status not in (None, "missing")
+                    or not _policy_result_allows_score(
+                        evaluation_status,
+                        source_payload if isinstance(source_payload, Mapping) else None,
+                    )
+                ):
+                    continue
+            elif evaluation_status not in (None, "valid") or not verify_policy_evaluation_source(
                 source_store,
                 getattr(iteration, "candidate_proposal", None),
                 evaluation,

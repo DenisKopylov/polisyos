@@ -38,6 +38,7 @@ _SPEC = NodeSpec(
         "policy_request_ref",
         f"artifacts_index.{ARTIFACT_POLICY_REQUEST_FRAME_REF}",
         f"artifacts_index.{ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF}",
+        f"artifacts_index.{ARTIFACT_LEGAL_CANDIDATE_PACK_REF}",
         "params.max_candidate_queries",
     ],
     state_writes=[

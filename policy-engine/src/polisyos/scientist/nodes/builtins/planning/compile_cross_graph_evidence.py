@@ -106,6 +106,13 @@ _SPEC = NodeSpec(
         "policy_request_ref",
         "params.cross_graph_evidence_config",
         "params.evidence_sources",
+        "params.academic_db_path",
+        "params.academic_index_dir",
+        "params.datasets_db_path",
+        "params.legal_db_path",
+        "params.benchmark_suite_path",
+        "params.benchmark_report_path",
+        "params.academic_demand_backlog_path",
         "params.target_context",
         "params.governance_profile",
     ],
@@ -169,7 +176,12 @@ class CompileCrossGraphEvidenceNode:
         """Bind cache lookup to the source database selected by cross-graph config."""
         del ctx
         try:
-            config_payload = _cross_graph_config_payload(state.params)
+            config_params = (
+                {"cross_graph_evidence_config": state.params["cross_graph_evidence_config"]}
+                if "cross_graph_evidence_config" in state.params
+                else {}
+            )
+            config_payload = _cross_graph_config_payload(config_params)
         except ValueError:
             return None
         if (
@@ -182,7 +194,19 @@ class CompileCrossGraphEvidenceNode:
         try:
             from polisyos.scientist.cross_graph.compiler import CrossGraphEvidenceConfig
 
-            evidence_sources = normalize_evidence_sources_config(state.params, config_payload)
+            evidence_source_params = {
+                "academic_db_path": state.params.get("academic_db_path"),
+                "academic_index_dir": state.params.get("academic_index_dir"),
+                "datasets_db_path": state.params.get("datasets_db_path"),
+                "legal_db_path": state.params.get("legal_db_path"),
+                "benchmark_suite_path": state.params.get("benchmark_suite_path"),
+                "benchmark_report_path": state.params.get("benchmark_report_path"),
+                "academic_demand_backlog_path": state.params.get("academic_demand_backlog_path"),
+                "evidence_sources": state.params.get("evidence_sources"),
+            }
+            evidence_sources = normalize_evidence_sources_config(
+                evidence_source_params, config_payload
+            )
             config = CrossGraphEvidenceConfig.model_validate(
                 merge_evidence_sources_payload(config_payload, evidence_sources)
             )
@@ -202,7 +226,12 @@ class CompileCrossGraphEvidenceNode:
 
         new_state = branch_state(state, write_paths=_SPEC.state_writes).state
         try:
-            config_payload = _cross_graph_config_payload(state.params)
+            config_params = (
+                {"cross_graph_evidence_config": state.params["cross_graph_evidence_config"]}
+                if "cross_graph_evidence_config" in state.params
+                else {}
+            )
+            config_payload = _cross_graph_config_payload(config_params)
         except ValueError as exc:
             return NodeOutcome(
                 status="fail",
@@ -212,7 +241,17 @@ class CompileCrossGraphEvidenceNode:
                     message=str(exc),
                 ),
             )
-        evidence_sources = normalize_evidence_sources_config(state.params, config_payload)
+        evidence_source_params = {
+            "academic_db_path": state.params.get("academic_db_path"),
+            "academic_index_dir": state.params.get("academic_index_dir"),
+            "datasets_db_path": state.params.get("datasets_db_path"),
+            "legal_db_path": state.params.get("legal_db_path"),
+            "benchmark_suite_path": state.params.get("benchmark_suite_path"),
+            "benchmark_report_path": state.params.get("benchmark_report_path"),
+            "academic_demand_backlog_path": state.params.get("academic_demand_backlog_path"),
+            "evidence_sources": state.params.get("evidence_sources"),
+        }
+        evidence_sources = normalize_evidence_sources_config(evidence_source_params, config_payload)
         governance_profile = str(state.params.get("governance_profile", "")).strip().lower()
         expected = config_payload is not None and config_payload.get("enabled", True) is True
         new_state.params["cross_graph_evidence_expected"] = expected

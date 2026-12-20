@@ -134,7 +134,11 @@ class RunEvaluatorNode:
         raw_filtered = state.params.get("retrieval_candidates_filtered")
         filtered = _coerce_json_int(raw_filtered) if raw_filtered else 0
         retrieval_quality = 1.0 if filtered == 0 else max(0.0, 1.0 - min(1.0, filtered / 100.0))
-        budget_remaining_ratio = _budget_remaining_ratio(state.params)
+        budget_params = {
+            "run_budget_usd": state.params.get("run_budget_usd"),
+            "run_cost_usd": state.params.get("run_cost_usd"),
+        }
+        budget_remaining_ratio = _budget_remaining_ratio(budget_params)
         evaluator_report = evaluate_iteration(
             issue_count=issue_count,
             verdict=governance_verdict,

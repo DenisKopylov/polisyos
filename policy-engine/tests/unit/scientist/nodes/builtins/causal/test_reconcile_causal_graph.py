@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+import polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph as reconcile_causal_graph_module
 from polisyos.ir.analytics.causal_graph import CausalGraphModel
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
@@ -159,7 +160,7 @@ def test_reconcile_literature_prior_assertion_is_not_swallowed(
         del args, kwargs
         raise AssertionError("literature prior invariant")
 
-    monkeypatch.setattr(execution_context.store, "get_manifest", _boom)
+    monkeypatch.setattr(reconcile_causal_graph_module, "load_literature_causal_prior", _boom)
 
     with pytest.raises(AssertionError, match="literature prior invariant"):
         ReconcileCausalGraphNode().execute(execution_context, state)

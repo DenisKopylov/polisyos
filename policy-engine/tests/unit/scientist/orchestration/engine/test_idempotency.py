@@ -17,8 +17,16 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, from_canonical_bytes
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.registry import build_default_registry_bundle
+from polisyos.scientist.evidence.claims.validators import CLAIM_SPINE_FLAG, is_claim_spine_enabled
+from polisyos.scientist.methods.research_dag.projections import RESEARCH_DAG_FEATURE_FLAG
 from polisyos.scientist.nodes.builtins import builtin_nodes as scientist_builtin_nodes
 from polisyos.scientist.nodes.builtins.governance.data_plane_gate import DataPlaneGateNode
+from polisyos.scientist.nodes.builtins.planning.compile_cross_graph_evidence import (
+    _SPEC as COMPILE_CROSS_GRAPH_SPEC,
+)
+from polisyos.scientist.nodes.builtins.planning.plan_policy_request import (
+    _SPEC as PLAN_POLICY_REQUEST_SPEC,
+)
 from polisyos.scientist.nodes.builtins.simulate.run_simulation import RunSimulationNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_EXEC_PLAN_REF,
@@ -125,6 +133,60 @@ def test_input_aware_list_read_binds_actual_indexed_values_without_stale_reuse(t
         "presence": "present",
         "value": 0,
     }
+
+
+def test_dotted_feature_flag_keys_bind_to_the_params_bucket() -> None:
+    metadata = _read_contract_spec(NodeInputRule(path="params.value")).metadata
+    normalized_key = CLAIM_SPINE_FLAG.replace(".", "_")
+    exact_alias_spec = NodeSpec(
+        metadata=metadata,
+        state_reads=[f"params.{normalized_key}"],
+    )
+    bucket_spec = NodeSpec(metadata=metadata, state_reads=["params"])
+    empty = ExperimentState(run_id="R_claim_flag", params={})
+    dotted = ExperimentState(run_id="R_claim_flag", params={CLAIM_SPINE_FLAG: False})
+    normalized = ExperimentState(run_id="R_claim_flag", params={normalized_key: False})
+
+    assert is_claim_spine_enabled(dotted.params) is False
+    assert is_claim_spine_enabled(normalized.params) is False
+
+    # A nested path cannot bind the flat dotted key, but it binds the
+    # underscore-compatible key. The bucket declaration covers both real forms.
+    assert compute_idempotency_key(exact_alias_spec, empty) == compute_idempotency_key(
+        exact_alias_spec, dotted
+    )
+    assert compute_idempotency_key(exact_alias_spec, empty) != compute_idempotency_key(
+        exact_alias_spec, normalized
+    )
+    base_bucket_key = compute_idempotency_key(bucket_spec, empty)
+    assert base_bucket_key != compute_idempotency_key(bucket_spec, dotted)
+    assert base_bucket_key != compute_idempotency_key(bucket_spec, normalized)
+
+
+def test_source_params_and_flat_dotted_flag_bind_only_declared_inputs() -> None:
+    run_id = "R_state_read_bindings"
+    source_a = ExperimentState(run_id=run_id, params={"academic_db_path": "/a.duckdb"})
+    source_b = ExperimentState(run_id=run_id, params={"academic_db_path": "/b.duckdb"})
+    unrelated = ExperimentState(
+        run_id=run_id,
+        params={"academic_db_path": "/a.duckdb", "unrelated": "ignored"},
+    )
+    source_key = compute_idempotency_key(COMPILE_CROSS_GRAPH_SPEC, source_a)
+    assert source_key != compute_idempotency_key(COMPILE_CROSS_GRAPH_SPEC, source_b)
+    assert source_key == compute_idempotency_key(COMPILE_CROSS_GRAPH_SPEC, unrelated)
+
+    flat_false = ExperimentState(run_id=run_id, params={RESEARCH_DAG_FEATURE_FLAG: False})
+    flat_true = ExperimentState(run_id=run_id, params={RESEARCH_DAG_FEATURE_FLAG: True})
+    exact_paths = [path for path in PLAN_POLICY_REQUEST_SPEC.state_reads if path != "params"]
+    exact_only_spec = PLAN_POLICY_REQUEST_SPEC.model_copy(
+        update={"state_reads": [*exact_paths, f"params.{RESEARCH_DAG_FEATURE_FLAG}"]}
+    )
+    assert compute_idempotency_key(exact_only_spec, flat_false) == compute_idempotency_key(
+        exact_only_spec, flat_true
+    )
+    assert compute_idempotency_key(PLAN_POLICY_REQUEST_SPEC, flat_false) != compute_idempotency_key(
+        PLAN_POLICY_REQUEST_SPEC, flat_true
+    )
 
 
 @pytest.mark.parametrize("change", ["availability", "allow_null"])

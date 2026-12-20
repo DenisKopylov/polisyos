@@ -108,6 +108,7 @@ _SPEC = NodeSpec(
         "params.abstraction_preserved_queries",
         f"artifacts_index.{ARTIFACT_CAUSAL_REPORT_REF}",
         f"artifacts_index.{ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF}",
+        f"artifacts_index.{ARTIFACT_ABM_ALIGNMENT_REPORT_REF}",
     ],
     state_writes=[
         f"artifacts_index.{ARTIFACT_ABM_ALIGNMENT_REPORT_REF}",

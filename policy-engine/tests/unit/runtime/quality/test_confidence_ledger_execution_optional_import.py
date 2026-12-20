@@ -1261,7 +1261,7 @@ def test_retained_artifact_store_protocol_uses_captured_source(
 
 @pytest.mark.integration
 def test_retained_callable_foundry_method_replacement(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reject a changed package method even if all 52 lazy targets are intact."""
+    """Reject a changed package method even if all 53 lazy targets are intact."""
     host = sys.modules.get("_polisyos_early_host")
     if host is None:
         pytest.skip("requires the selected early authority launcher")
@@ -1275,7 +1275,7 @@ def test_retained_callable_foundry_method_replacement(monkeypatch: pytest.Monkey
     tree = analysis.source_tree(root / path)
     assert observed.callable_facade_effect_view(execute.__name__, path, tree) is not None
     before = dict(vars(execute)["_LAZY_IMPORTS"])
-    assert len(before) == 52
+    assert len(before) == 53
     original = vars(type(execute))["__call__"]
 
     def replacement(self: object, *args: object, **kwargs: object) -> None:
@@ -1327,7 +1327,7 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
         row["module"]: len(row["maps"]["_LAZY_IMPORTS"]["$dict"])
         for row in first["facades"]
         if row.get("callable_installation_sha256")
-    } == {compile_package.__name__: 7, execute.__name__: 52}
+    } == {compile_package.__name__: 7, execute.__name__: 53}
     for row in first["facades"]:
         entries = row["map_owners"]
         assert len(entries) == len(row["maps"]["_LAZY_IMPORTS"]["$dict"])

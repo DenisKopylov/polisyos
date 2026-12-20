@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import suppress
 from dataclasses import replace
 from decimal import Decimal
@@ -295,7 +296,7 @@ class _MonetarySimulatedProvider:
             model=model,
             supported_model_ids=(model, "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"),
         )
-        self._costs: tuple[float | None, ...] = (0.0, None, -1.0)
+        self._costs: tuple[float | None, ...] = (0.0, None, 0.0, 0.0, -1.0)
         self.calls = 0
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
@@ -320,7 +321,32 @@ class _MonetarySimulatedProvider:
             self._block_next = False
             self.entered.set()
             await self.release.wait()
+        prompt_parts = [
+            str(kwargs.get("system") or ""),
+            str(kwargs.get("user") or ""),
+        ]
+        messages = kwargs.get("messages")
+        if isinstance(messages, list):
+            prompt_parts.extend(
+                str(message.get("content") or "")
+                for message in messages
+                if isinstance(message, dict)
+            )
+        prompt = "\n".join(part for part in prompt_parts if part)
         response = await self._client.generate(**kwargs)
+        if response.raw and response.raw.get("response_kind") == "draft":
+            payload = json.loads(response.content)
+            interventions = payload.get("interventions")
+            if isinstance(interventions, list):
+                for index, intervention in enumerate(interventions):
+                    if not isinstance(intervention, dict):
+                        continue
+                    target = intervention.get("target")
+                    if isinstance(target, dict):
+                        target["value"] = f"simulated_target_{index}"
+            response.content = json.dumps(payload)
+        if "Policy Side-Effects Reviewer" in prompt or "Policy Constraint Auditor" in prompt:
+            response.content = json.dumps({"findings": [], "confidence_adjustment": 0.0})
         cost = self._costs[call_number % len(self._costs)]
         response.usage.cost_usd = cost
         response.usage.cost_status = (
@@ -406,6 +432,11 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
             ttl_s=30,
             inflight_timeout_s=10,
         )
+        from functools import partial
+
+        from polisyos.scientist.orchestration.llm import factory as llm_factory
+
+        reuse_scope = llm_factory._GATEWAY_CACHE_REUSE_SCOPE.get()
         client = _CancelCacheOwnerOnce(
             cache,
             provider,
@@ -417,6 +448,19 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
             metrics=kwargs.get("metrics"),
             producer_settlement_store=kwargs.get("producer_settlement_store"),
             producer_budget_key=str(kwargs.get("producer_budget_key", "run")),
+            producer_admission_guard=(
+                partial(llm_factory._current_producer_admission, reuse_scope)
+                if reuse_scope is not None
+                else None
+            ),
+            producer_begin_executor=(
+                partial(llm_factory._current_producer_begin_executor, reuse_scope)
+                if reuse_scope is not None
+                else None
+            ),
+            producer_intent_observer=(
+                reuse_scope.intent_observer if reuse_scope is not None else None
+            ),
         )
         monetary_clients.append(client)
         return client
@@ -520,8 +564,11 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
     original_put_json = artifact_store.put_json
     original_get_bytes = artifact_store.get_bytes
     original_get_manifest = artifact_store.get_manifest
+    original_get_raw_manifest_bytes = artifact_store.get_raw_manifest_bytes
+    original_get_manifest_by_profile = artifact_store.get_manifest_by_profile
     original_run_blocking_async = nl_pipeline_module.run_blocking_async
     authority_envelope_pairs: list[tuple[ArtifactRef, ArtifactRef]] = []
+    authority_envelope_tenant_contexts: list[ArtifactTenantContextInfo] = []
     authority_envelope_reads: list[object] = []
     authority_envelope_puts: list[ArtifactRef] = []
     authority_envelope_default_views: list[ArtifactRef] = []
@@ -606,6 +653,8 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
             authority_write_options.append((result, writer_options))
             if selected_id not in observed_authority_ids:
                 manifest = original_get_manifest(selected_ref)
+                assert type(manifest.tenant_context) is ArtifactTenantContextInfo
+                authority_envelope_tenant_contexts.append(manifest.tenant_context)
                 payload_bytes = original_get_bytes(selected_ref)
                 sibling_ref = artifact_store.put_bytes(
                     payload_bytes,
@@ -616,10 +665,7 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
                             name=manifest.artifact_schema.name,
                             version=f"{manifest.artifact_schema.version}.sibling",
                         ),
-                        tenant_context=ArtifactTenantContextInfo(
-                            tenant_id="tenant-sibling",
-                            cell_id="cell-sibling",
-                        ),
+                        tenant_context=manifest.tenant_context,
                     ),
                 )
                 authority_envelope_pairs.append((selected_ref, sibling_ref))
@@ -756,7 +802,16 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
         default_ref = authority_envelope_default_views[0]
         assert default_ref.artifact_id == first_selected_ref.artifact_id
         assert default_ref.manifest_profile_sha256 is None
-        wrong_default_manifest = original_get_manifest(default_ref)
+        from polisyos.core.security.tenant_context import tenant_scope
+
+        first_tenant_context = authority_envelope_tenant_contexts[0]
+        assert type(first_tenant_context) is ArtifactTenantContextInfo
+        with tenant_scope(
+            None,
+            tenant_id=first_tenant_context.tenant_id,
+            cell_id=first_tenant_context.cell_id,
+        ):
+            wrong_default_manifest = original_get_manifest(default_ref)
         assert wrong_default_manifest.artifact_schema is not None
         assert wrong_default_manifest.artifact_schema.version.endswith(".sibling")
 
@@ -767,7 +822,19 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
             *,
             default_manifest_override=None,
         ):
-            payload_manifest = original_get_manifest(result.cas_ref)
+            tenant_context = authority_envelope_tenant_contexts[0]
+            assert type(tenant_context) is ArtifactTenantContextInfo
+            with tenant_scope(
+                None, tenant_id=tenant_context.tenant_id, cell_id=tenant_context.cell_id
+            ):
+                payload_manifest = original_get_manifest(result.cas_ref)
+                payload_bytes = original_get_bytes(result.cas_ref)
+                envelope_bytes = original_get_bytes(result.authority_envelope_ref)
+            assert hashlib.sha256(payload_bytes).hexdigest() == result.cas_ref.artifact_id.hex
+            assert (
+                hashlib.sha256(envelope_bytes).hexdigest()
+                == result.authority_envelope_ref.artifact_id.hex
+            )
             authority = payload_manifest.authority
             assert authority is not None
             linked_authority = authority.model_copy(
@@ -776,7 +843,16 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
             linked_payload_manifest = payload_manifest.model_copy(
                 update={"authority": linked_authority}
             )
+            # The authority pointer is a manifest field. Keep the exact CAS payload
+            # bytes for its content ID and expose the matching synthetic raw/typed
+            # manifest view through this read-only test facade.
+            linked_payload_manifest_bytes = linked_payload_manifest.model_dump_json().encode(
+                "utf-8"
+            )
             envelope_id = str(result.authority_envelope_ref.artifact_id)
+            payload_id = str(result.cas_ref.artifact_id)
+            envelope_manifest_reads: list[object] = []
+            envelope_byte_reads: list[object] = []
 
             class _ManifestLinkStore:
                 def __getattr__(self, name):
@@ -784,36 +860,85 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
 
                 def get_manifest(self, selector):
                     selector_id = str(getattr(selector, "artifact_id", selector))
-                    if selector_id == str(result.cas_ref.artifact_id):
+                    if selector_id == payload_id:
                         return linked_payload_manifest
-                    if (
-                        profile_sha256 is None
-                        and default_manifest_override is not None
-                        and selector_id == envelope_id
-                    ):
-                        return default_manifest_override
+                    if selector_id == envelope_id:
+                        envelope_manifest_reads.append(selector)
+                        if profile_sha256 is None and default_manifest_override is not None:
+                            return default_manifest_override
                     return original_get_manifest(selector)
 
-            return verify_runtime_authority_artifact_identity(
-                _ManifestLinkStore(),
-                artifact_id=result.cas_ref.artifact_id,
-                opts=options,
-                expected_context=result.identity_context,
-            )
+                def get_manifest_by_profile(self, artifact_id, selected_profile_sha256):
+                    if str(artifact_id) == envelope_id:
+                        envelope_manifest_reads.append((artifact_id, selected_profile_sha256))
+                    return original_get_manifest_by_profile(artifact_id, selected_profile_sha256)
 
-        with pytest.raises(ValueError):
-            _verify_with_linked_profile(
-                first_result,
-                first_options,
-                first_sibling_ref.manifest_profile_sha256,
-            )
-        with pytest.raises(ValueError):
-            _verify_with_linked_profile(
-                first_result,
-                first_options,
-                None,
-                default_manifest_override=wrong_default_manifest,
-            )
+                def get_raw_manifest_bytes(self, selector, *, manifest_profile_sha256=None):
+                    selector_id = str(getattr(selector, "artifact_id", selector))
+                    if selector_id == payload_id:
+                        return linked_payload_manifest_bytes
+                    if (
+                        selector_id == envelope_id
+                        and manifest_profile_sha256 is None
+                        and default_manifest_override is not None
+                    ):
+                        return default_manifest_override.model_dump_json().encode("utf-8")
+                    return original_get_raw_manifest_bytes(
+                        selector, manifest_profile_sha256=manifest_profile_sha256
+                    )
+
+                def get_bytes(self, selector):
+                    selector_id = str(getattr(selector, "artifact_id", selector))
+                    if selector_id == payload_id:
+                        return payload_bytes
+                    if selector_id == envelope_id:
+                        envelope_byte_reads.append(selector)
+                        return envelope_bytes
+                    return original_get_bytes(selector)
+
+            link_store = _ManifestLinkStore()
+            with (
+                tenant_scope(
+                    None, tenant_id=tenant_context.tenant_id, cell_id=tenant_context.cell_id
+                ),
+                pytest.raises(ValueError) as refusal,
+            ):
+                verify_runtime_authority_artifact_identity(
+                    link_store,
+                    # The test facade selects its synthetic default manifest
+                    # view by artifact ID; the blob remains the original CAS blob.
+                    artifact_id=result.cas_ref.artifact_id,
+                    opts=options,
+                    expected_context=result.identity_context,
+                )
+            assert envelope_manifest_reads
+            assert str(refusal.value) == "existing authority identity mismatch"
+            cause = refusal.value.__cause__
+            assert cause is not None
+            assert str(cause) == "authority_envelope_manifest_contract_mismatch"
+            if profile_sha256 is not None:
+                assert envelope_byte_reads
+                assert all(
+                    hashlib.sha256(envelope_bytes).hexdigest()
+                    == result.authority_envelope_ref.artifact_id.hex
+                    for _selector in envelope_byte_reads
+                )
+            return envelope_manifest_reads, envelope_byte_reads
+
+        sibling_manifest_reads, sibling_byte_reads = _verify_with_linked_profile(
+            first_result,
+            first_options,
+            first_sibling_ref.manifest_profile_sha256,
+        )
+        default_manifest_reads, default_byte_reads = _verify_with_linked_profile(
+            first_result,
+            first_options,
+            None,
+            default_manifest_override=wrong_default_manifest,
+        )
+        assert sibling_manifest_reads and sibling_byte_reads
+        assert default_manifest_reads
+        assert default_byte_reads == []
     finally:
         service.close()
         monkeypatch.setattr(
@@ -878,6 +1003,7 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
         "reuse",
     }
     assert authority_envelope_pairs
+    assert authority_envelope_tenant_contexts
     assert authority_envelope_default_views
     assert authority_envelope_puts
     selected_envelope_refs = [selected for selected, _sibling in authority_envelope_pairs]
@@ -1074,8 +1200,6 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import json
-
     from polisyos.core.contracts.runtime import AgentPipelineResponse
     from polisyos.scientist.orchestration.engine.budget import BudgetState
     from polisyos.scientist.orchestration.engine.budget_ledger import (
@@ -1091,10 +1215,12 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
     _forbid_real_gateway_network(monkeypatch)
     monetary_providers: list[_MonetarySimulatedProvider] = []
     monetary_clients: list[_CancelCacheOwnerOnce] = []
+    monetary_cost_sequence: list[tuple[float | None, ...]] = [(0.0, None, 0.0, 0.0, 0.0)]
 
     def _build_monetary_client(**kwargs: Any) -> _CancelCacheOwnerOnce:
         model = str(kwargs["model_name"])
         provider = _MonetarySimulatedProvider(model)
+        provider._costs = monetary_cost_sequence[0]
         monetary_providers.append(provider)
         cache = CachingLLMClient(
             provider,
@@ -1103,6 +1229,11 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
             ttl_s=30,
             inflight_timeout_s=10,
         )
+        from functools import partial
+
+        from polisyos.scientist.orchestration.llm import factory as llm_factory
+
+        reuse_scope = llm_factory._GATEWAY_CACHE_REUSE_SCOPE.get()
         client = _CancelCacheOwnerOnce(
             cache,
             provider,
@@ -1114,6 +1245,19 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
             metrics=kwargs.get("metrics"),
             producer_settlement_store=kwargs.get("producer_settlement_store"),
             producer_budget_key=str(kwargs.get("producer_budget_key", "run")),
+            producer_admission_guard=(
+                partial(llm_factory._current_producer_admission, reuse_scope)
+                if reuse_scope is not None
+                else None
+            ),
+            producer_begin_executor=(
+                partial(llm_factory._current_producer_begin_executor, reuse_scope)
+                if reuse_scope is not None
+                else None
+            ),
+            producer_intent_observer=(
+                reuse_scope.intent_observer if reuse_scope is not None else None
+            ),
         )
         monetary_clients.append(client)
         return client
@@ -1547,6 +1691,9 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
                 candidate_run_index.get_run(core_run_id)
             stale_run_index_misses.append(core_run_id)
 
+        # Keep the sibling run as the four-origin projection witness. The first
+        # ordinary run stays fully settled until its later terminal-unknown case.
+        monetary_cost_sequence[0] = (0.0, None, 0.0, 0.0, -1.0)
         sibling_run = submit_ordinary_nl_post(
             env,
             request="Compare a sibling liquidity-support execution.",
@@ -1566,18 +1713,25 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
         # source binding and may add a typed refusal projection without mutating either
         # durable source.
         assert sibling_record.progress == sibling_outbox.payload["progress"]
-        sibling_normative_projection_fields = {
+        sibling_served_projection_fields = {
             "normative_head_limitation",
             "normative_disposition",
             "normative_disposition_ref",
+            "cost_events",
+            "producer_cost_projection_status",
+            "producer_cost_basis",
+            "methodjob_compute_cost_projection_status",
+            "methodjob_compute_cost_projection_limitation_code",
+            "methodjob_compute_cost_authority_purpose",
+            "methodjob_compute_cost_may_not_use_for",
         }
-        assert sibling_normative_projection_fields.isdisjoint(sibling_record.progress)
+        assert sibling_served_projection_fields.isdisjoint(sibling_record.progress)
         assert (
             set(sibling_job.progress) - set(sibling_record.progress)
-            == sibling_normative_projection_fields
+            == sibling_served_projection_fields
         )
         assert set(sibling_job.progress) == (
-            set(sibling_record.progress) | sibling_normative_projection_fields
+            set(sibling_record.progress) | sibling_served_projection_fields
         )
         assert {
             key: sibling_job.progress[key] for key in sibling_record.progress
@@ -1586,6 +1740,30 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
             sibling_job.progress["normative_head_limitation"]
             == "normative_evidence_owned_run_source_mismatch"
         )
+        assert sibling_job.progress["producer_cost_projection_status"] == "reconciled"
+        assert sibling_job.progress["producer_cost_basis"] == "core_trace_producer_intents"
+        served_cost_events = sibling_job.progress["cost_events"]
+        assert isinstance(served_cost_events, list) and served_cost_events
+        assert {event["cost_origin"] for event in served_cost_events} == {
+            "reported",
+            "estimated",
+            "unknown",
+            "reuse",
+        }
+        assert sibling_job.progress["methodjob_compute_cost_projection_status"] == "not_established"
+        assert (
+            sibling_job.progress["methodjob_compute_cost_projection_limitation_code"]
+            == "compute_reservations_missing"
+        )
+        assert (
+            sibling_job.progress["methodjob_compute_cost_authority_purpose"]
+            == "candidate_only_compute_accounting"
+        )
+        assert sibling_job.progress["methodjob_compute_cost_may_not_use_for"] == [
+            "provider_invoice",
+            "method_selection",
+            "policy_decision",
+        ]
         sibling_disposition = sibling_job.progress["normative_disposition"]
         assert isinstance(sibling_disposition, dict)
         assert sibling_disposition["authorization_status"] == "blocked"
@@ -1818,7 +1996,7 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
         assert any(client._used for client in n4_producer_clients)
         assert monetary_providers
         actual_origins = {record.cost_origin for record in records}
-        assert actual_origins == {"reported", "estimated", "unknown", "reuse"}
+        assert actual_origins == {"reported", "estimated", "reuse"}
         assert all(
             record.status == ("unknown" if record.cost_origin == "unknown" else "committed")
             for record in records
@@ -1845,7 +2023,7 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
             and record.amount > Decimal(0)
             for record in records
         )
-        assert any(record.cost_origin == "unknown" and record.amount is None for record in records)
+        assert not any(record.cost_origin == "unknown" for record in records)
         assert details.root_artifacts
 
         ledger_path = Path(env["cas_root"]) / "runs" / ".runtime" / "llm-cost-ledger.json"
@@ -1966,29 +2144,25 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
             retry_event.event_id
         }
 
-        # This durable begin is the exact crash boundary: the provider intent
-        # is written under the admitted run owner and no terminal settlement
-        # follows before the ledger is reopened and read by a fresh GET.
-        with reopened.producer_run_binding_scope(binding, control_job_attempt=job.attempt):
-            pending = reopened.begin_producer_event_safe(
-                "crash-after-begin:ordinary-nl-route",
-                "a" * 64,
-                key=f"nl-run:{job.run_id}",
-                model="simulated-qwen",
-                provider="simulated_gateway",
-            )
-        assert pending.status == "pending" and pending.amount is None
-
         # Exercise a real TTL cache producer after the ordinary route has issued
-        # this exact run binding. Expiry must create a second provider settlement,
-        # then survive a fresh reader of the same durable ledger.
+        # this exact run binding. A local monotonic clock makes expiry deterministic.
+        from polisyos.scientist.orchestration.llm import prompt_cache as prompt_cache_module
+
+        expiry_clock = [100.0]
+        original_prompt_cache_time = prompt_cache_module.time
+        monkeypatch.setattr(
+            prompt_cache_module,
+            "time",
+            SimpleNamespace(monotonic=lambda: expiry_clock[0]),
+        )
+        expiry_ttl_s = 30.0
         expiry_provider = _MonetarySimulatedProvider("simulated-qwen")
-        expiry_cache = InMemoryPromptCache(maxsize=8, default_ttl_s=0.5)
+        expiry_cache = InMemoryPromptCache(maxsize=8, default_ttl_s=expiry_ttl_s)
         expiry_cached_client = CachingLLMClient(
             expiry_provider,
             cache=expiry_cache,
             model="simulated-qwen",
-            ttl_s=0.5,
+            ttl_s=expiry_ttl_s,
             inflight_timeout_s=10,
         )
         expiry_traced_client = TracedLLMClient(
@@ -2002,14 +2176,18 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
 
         async def _run_cache_expiry() -> tuple[Any, Any, Any]:
             with reopened.producer_run_binding_scope(binding, control_job_attempt=job.attempt):
-                request = {"user": "R3 TTL expiry witness for the selected ordinary run."}
+                request = {
+                    "user": "R3 TTL expiry witness for the selected ordinary run.",
+                    "temperature": 0,
+                }
                 first = await expiry_traced_client.generate(**request)
                 reuse = await expiry_traced_client.generate(**request)
-                await asyncio.sleep(0.6)
+                expiry_clock[0] += expiry_ttl_s + 0.1
                 expired = await expiry_traced_client.generate(**request)
             return first, reuse, expired
 
         expiry_first, expiry_reuse, expiry_second_provider = asyncio.run(_run_cache_expiry())
+        monkeypatch.setattr(prompt_cache_module, "time", original_prompt_cache_time)
         expiry_first_event = expiry_first.settlement.event
         expiry_reuse_event = expiry_reuse.settlement.event
         expiry_second_event = expiry_second_provider.settlement.event
@@ -2048,6 +2226,124 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
         assert all(
             expiry_rows_by_id[event_id].run_binding == binding for event_id in expiry_event_ids
         )
+
+        from polisyos.runtime.http.services.control.run_lifecycle import (
+            _build_control_nl_producer_budget_reconciler,
+        )
+        from polisyos.runtime.quality.generation_cycle import (
+            GenerationCycleController,
+            GenerationCycleError,
+        )
+        from polisyos.scientist.methods.search.voi_scheduler import SimpleVOIScheduler
+        from polisyos.scientist.orchestration.engine.budget import (
+            BudgetLimit,
+            BudgetState,
+        )
+        from polisyos.scientist.orchestration.engine.producer_budget import (
+            ProducerBudgetSourceError,
+        )
+
+        n6_available_reader = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
+        n6_available_records = n6_available_reader.list_producer_events_for_run_safe(binding)
+        assert n6_available_records
+        assert all(record.status == "committed" for record in n6_available_records)
+        n6_available_state = BudgetState(
+            limits={"run": BudgetLimit(key="run", max_usd=Decimal("1"))}
+        )
+        n6_available_observer = _build_control_nl_producer_budget_reconciler(
+            settlement_store=n6_available_reader,
+            producer_run_binding=binding,
+            budget_state=n6_available_state,
+        )
+        n6_available_observation = n6_available_observer.observe()
+        assert {event[0] for event in n6_available_observation.producer_events} == {
+            record.event_id for record in n6_available_records
+        }
+
+        # Finish the terminal-unknown provider and its zero-cost cache reuse before
+        # checking N6, then add the independent pending-intent crash-boundary row.
+        unknown_store = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
+        unknown_provider = _MonetarySimulatedProvider("simulated-qwen")
+        unknown_provider._costs = (-1.0,)
+        unknown_cache = CachingLLMClient(
+            unknown_provider,
+            cache=InMemoryPromptCache(maxsize=4, default_ttl_s=30),
+            model="simulated-qwen",
+            ttl_s=30,
+            inflight_timeout_s=10,
+        )
+        unknown_client = TracedLLMClient(
+            unknown_cache,
+            model_name="simulated-qwen",
+            run_id=str(job.run_id),
+            provider_name="simulated_gateway",
+            producer_settlement_store=unknown_store,
+            producer_budget_key=f"nl-run:{job.run_id}",
+        )
+
+        async def _run_unknown_origin_reuse() -> tuple[Any, Any]:
+            request = {
+                "user": "R3 terminal-unknown origin cache reuse witness.",
+                "temperature": 0,
+            }
+            with unknown_store.producer_run_binding_scope(binding, control_job_attempt=job.attempt):
+                physical = await unknown_client.generate(**request)
+                reuse = await unknown_client.generate(**request)
+            return physical, reuse
+
+        unknown_physical, unknown_reuse = asyncio.run(_run_unknown_origin_reuse())
+        unknown_physical_event = unknown_physical.settlement.event
+        unknown_reuse_event = unknown_reuse.settlement.event
+
+        n6_reader = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
+        n6_records = n6_reader.list_producer_events_for_run_safe(binding)
+        n6_records_by_id = {record.event_id: record for record in n6_records}
+        assert n6_records_by_id[unknown_physical_event.event_id].status == "unknown"
+        assert n6_records_by_id[unknown_reuse_event.event_id].status == "committed"
+        assert n6_records_by_id[unknown_reuse_event.event_id].cost_origin == "reuse"
+        assert {record.event_id for record in n6_records if record.status != "committed"} == {
+            unknown_physical_event.event_id
+        }
+        n6_state = BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("1"))})
+        n6_observer = _build_control_nl_producer_budget_reconciler(
+            settlement_store=n6_reader,
+            producer_run_binding=binding,
+            budget_state=n6_state,
+        )
+        with pytest.raises(
+            ProducerBudgetSourceError,
+            match="control_nl_budget_producer_event_not_settled",
+        ):
+            n6_observer.observe()
+        n6_controller = GenerationCycleController(
+            model_id="n6-unknown-origin-cache-reuse",
+            authority_scope="contract_testing",
+            voi_scheduler=SimpleVOIScheduler(stage_costs={3: 0.01}, min_roi_threshold=0.0),
+            _producer_budget_reconciler=n6_observer,
+        )
+        with pytest.raises(
+            GenerationCycleError, match="control_nl_budget_producer_event_not_settled"
+        ):
+            n6_controller._schedule_candidate_for_execution(
+                candidate_id="unknown-origin-cache-reuse",
+                proxy_score=1.0,
+                voi_estimate=1.0,
+                budget_state=n6_state,
+            )
+        assert n6_state.spent == {}
+
+        # This durable begin is the exact crash boundary: the provider intent
+        # is written under the admitted run owner and no terminal settlement
+        # follows before the ledger is reopened and read by a fresh GET.
+        with reopened.producer_run_binding_scope(binding, control_job_attempt=job.attempt):
+            pending = reopened.begin_producer_event_safe(
+                "crash-after-begin:ordinary-nl-route",
+                "a" * 64,
+                key=f"nl-run:{job.run_id}",
+                model="simulated-qwen",
+                provider="simulated_gateway",
+            )
+        assert pending.status == "pending" and pending.amount is None
 
         fresh_reader = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
         assert fresh_reader is not reopened
@@ -2691,54 +2987,8 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
             monkeypatch.setattr(run_index, "get_run", original_get_run)
 
         # A terminal unknown physical amount may still have a separately recorded
-        # zero-increment cache reuse. Append that pair to the selected run's durable
-        # ledger, reopen its owner, and prove the fresh API projection keeps the
-        # physical total unknown.
-        from polisyos.runtime.http.services.control.run_lifecycle import (
-            _build_control_nl_producer_budget_reconciler,
-        )
-        from polisyos.runtime.quality.generation_cycle import (
-            GenerationCycleController,
-            GenerationCycleError,
-        )
-        from polisyos.scientist.methods.search.voi_scheduler import SimpleVOIScheduler
-        from polisyos.scientist.orchestration.engine.budget import (
-            BudgetLimit,
-            BudgetState,
-        )
-
-        unknown_store = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
-        unknown_provider = _MonetarySimulatedProvider("simulated-qwen")
-        unknown_provider._costs = (-1.0,)
-        unknown_cache = CachingLLMClient(
-            unknown_provider,
-            cache=InMemoryPromptCache(maxsize=4, default_ttl_s=30),
-            model="simulated-qwen",
-            ttl_s=30,
-            inflight_timeout_s=10,
-        )
-        unknown_client = TracedLLMClient(
-            unknown_cache,
-            model_name="simulated-qwen",
-            run_id=str(job.run_id),
-            provider_name="simulated_gateway",
-            producer_settlement_store=unknown_store,
-            producer_budget_key=f"nl-run:{job.run_id}",
-        )
-
-        async def _run_unknown_origin_reuse() -> tuple[Any, Any]:
-            request = {
-                "user": "R3 terminal-unknown origin cache reuse witness.",
-                "temperature": 0,
-            }
-            with unknown_store.producer_run_binding_scope(binding, control_job_attempt=job.attempt):
-                physical = await unknown_client.generate(**request)
-                reuse = await unknown_client.generate(**request)
-            return physical, reuse
-
-        unknown_physical, unknown_reuse = asyncio.run(_run_unknown_origin_reuse())
-        unknown_physical_event = unknown_physical.settlement.event
-        unknown_reuse_event = unknown_reuse.settlement.event
+        # zero-increment cache reuse. Reopen the post-crash ledger and prove the fresh
+        # API projection keeps the physical total unknown.
         unknown_reader = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
         unknown_records = unknown_reader.list_producer_events_for_run_safe(binding)
         unknown_records_by_id = {record.event_id: record for record in unknown_records}
@@ -2785,28 +3035,6 @@ def test_ordinary_nl_post_persists_and_serves_durable_cost_events_after_reopen(
             unknown_physical_event.event_id
         )
         assert unknown_pipeline.cost_usd is None
-
-        n6_state = BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("1"))})
-        n6_controller = GenerationCycleController(
-            model_id="n6-unknown-origin-cache-reuse",
-            authority_scope="contract_testing",
-            voi_scheduler=SimpleVOIScheduler(stage_costs={3: 0.01}, min_roi_threshold=0.0),
-            _producer_budget_reconciler=_build_control_nl_producer_budget_reconciler(
-                settlement_store=unknown_reader,
-                producer_run_binding=binding,
-                budget_state=n6_state,
-            ),
-        )
-        with pytest.raises(
-            GenerationCycleError, match="control_nl_budget_producer_event_not_settled"
-        ):
-            n6_controller._schedule_candidate_for_execution(
-                candidate_id="unknown-origin-cache-reuse",
-                proxy_score=1.0,
-                voi_estimate=1.0,
-                budget_state=n6_state,
-            )
-        assert n6_state.spent == {}
     finally:
         if client_entered:
             client_context.__exit__(None, None, None)

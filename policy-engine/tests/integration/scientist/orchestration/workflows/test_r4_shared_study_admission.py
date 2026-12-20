@@ -71,21 +71,12 @@ from polisyos.scientist.nodes.builtins import state_keys
 _REPO_ROOT = Path(__file__).resolve().parents[5]
 _R4_RAW_ROOT = _REPO_ROOT / "docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw"
 _R4_SLOW_PAYLOAD_BUDGET_BYTES = 25 * 1024 * 1024
+_R4_FAILED_GUARD_CALL_LIMIT = 8
 _TENANT_IDS = (
     "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
     "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
 )
 _CELL_IDS = ("cell-a", "cell-b")
-_PRINCIPALS = tuple(
-    RuntimePrincipal(
-        subject=f"r4-native-workload-fixture-{study_index}",
-        authenticated=True,
-        tenant_id=tenant_id,
-        cell_id=_CELL_IDS[study_index],
-        roles=frozenset({"analyst"}),
-    )
-    for study_index, tenant_id in enumerate(_TENANT_IDS)
-)
 _METHOD_PARAMS: dict[str, Any] = {
     "propensity_backend": "logistic",
     "outcome_backend": "linear",
@@ -559,9 +550,11 @@ def _run_child(
     )
     from polisyos.foundry.methods.backends.protocol import MethodTiming
     from polisyos.foundry.methods.base import ComputeBackend
+    from polisyos.runtime.http import dev_identity_middleware
     from polisyos.runtime.http.resilience import (
         BlockingDependencyGuard,
         GuardedDependencyProxy,
+        _BlockingDependencyWaitTimeoutError,
     )
     from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
     from polisyos.runtime.quality.workspace.foundry_consumption import (
@@ -573,6 +566,19 @@ def _run_child(
         close_runtime_api_env,
     )
 
+    # The internal enqueue and subsequent HTTP read must identify the same
+    # analyst and issuer. A tenant header alone cannot establish either.
+    study_claims = tuple(
+        dev_identity_middleware.build_fixture_identity_claims().model_copy(
+            update={
+                "sub": f"r4-native-workload-fixture-{index}",
+                "tenant_id": tenant,
+                "cell_id": _CELL_IDS[index],
+                "jti": f"r4-fixture-request-{index}",
+            }
+        )
+        for index, tenant in enumerate(_TENANT_IDS)
+    )
     revision = f"r4-native-method-cap-{capacity}-v1"
     expected_profile = async_tools.SharedExecutorProfile(
         capacity=capacity,
@@ -705,6 +711,7 @@ def _run_child(
     try:
         with pytest.MonkeyPatch.context() as environment_patch:
             environment_patch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(control_store_path))
+            environment_patch.setenv("POLISYOS_RUNTIME_CONTROL_STORE_EXECUTOR_MAX_WORKERS", "4")
             app_kwargs = {
                 "process_worker_capacity": capacity,
                 "process_worker_profile_revision": revision,
@@ -766,12 +773,23 @@ def _run_child(
                     guard = guarded_store._guard
                     assert isinstance(guard, BlockingDependencyGuard)
                     assert guard._dependency_name == dependency_name
-                    assert guard._executor is physical_executor
+                    if dependency_name == "content_addressed_storage":
+                        assert guard._executor is physical_executor
+                        assert guard._owns_executor is False
+                    else:
+                        assert dependency_name == "control_plane_store"
+                        # Lease renewal and fencing use their bounded reserved
+                        # executor so saturated candidate work cannot block them.
+                        assert guard._executor is not physical_executor
+                        assert guard._owns_executor is True
+                        assert guard._executor._max_workers == 4
                     guard_owner_by_id[id(guard)] = {
                         "runtime_index": runtime_index,
                         "dependency_name": dependency_name,
                         "guard_object_id": id(guard),
                         "executor_object_id": id(guard._executor),
+                        "executor_owned": guard._owns_executor,
+                        "executor_max_workers": guard._executor._max_workers,
                         "proxy_object_id": id(guarded_store),
                     }
                 assert service._artifact_store is container.runtime_api_context.store
@@ -827,9 +845,29 @@ def _run_child(
                 and row["control_store_backend"] == "sqlite"
                 for row in worker_runtime_bindings
             )
-            for worker in workers:
+            from polisyos.runtime.http.services.control_worker import ControlWorker
+
+            manual_workers: list[ControlWorker] = []
+            for service, worker in zip(services, workers, strict=True):
                 assert worker is not None
-                worker.stop()
+                assert worker.stop(), (
+                    "background ControlWorker did not stop before single-shot dispatch"
+                )
+                manual_worker = ControlWorker(
+                    store=service._control_store,
+                    handler=service._process_control_job,
+                    poll_interval_s=worker._poll_interval_s,
+                    lease_seconds=worker._lease_seconds,
+                    worker_id=worker.worker_id,
+                    execution_profile=worker._execution_profile,
+                    maintenance_callback=worker._maintenance_callback,
+                    maintenance_interval_s=worker._maintenance_interval_s,
+                    monotonic_clock=worker._monotonic_clock,
+                )
+                assert manual_worker._thread is None
+                service._worker = manual_worker
+                manual_workers.append(manual_worker)
+            workers = manual_workers
 
             assert async_tools.get_shared_executor() is physical_executor
             assert physical_executor._work_queue is observed_work_queue
@@ -923,7 +961,9 @@ def _run_child(
                                 version=trinity_bundle.schema_version,
                             ),
                         ),
+                        return_selected_profile=True,
                     )
+                    assert trinity_ref.manifest_profile_sha256 is not None
                     rng = np.random.default_rng(811 + study_index)
                     n_obs = 240
                     covariates = rng.normal(size=(n_obs, 2))
@@ -1355,6 +1395,9 @@ def _run_child(
                     pending_guard_operations = active_guard_operations
                 if failure_profile:
                     pending_executor_submissions = observed_work_queue.pending_observations()
+                    failed_calls = [
+                        row for row in guard_calls if row.get("call_outcome") not in (None, "ok")
+                    ]
                     return {
                         "capacity": capacity,
                         "bypass": bypass,
@@ -1379,7 +1422,20 @@ def _run_child(
                         ),
                         "slow_canonical_put_json_payloads": [],
                         "instrumentation_errors": list(cas_instrumentation_errors),
-                        "detail_retention": "count_only_for_bounded_failure_profile",
+                        "failed_guard_call_count": len(failed_calls),
+                        "first_failed_guard_calls": [
+                            {
+                                "dependency_name": row["dependency_name"],
+                                "operation_name": row["operation_name"][:160],
+                                "study_index": row["study_index"],
+                                "call_outcome": row["call_outcome"][:160],
+                                "call_elapsed_ns": row.get("call_elapsed_ns"),
+                                "operation_elapsed_ns": row.get("operation_elapsed_ns"),
+                                "timeout_diagnostic": row.get("timeout_diagnostic"),
+                            }
+                            for row in failed_calls[:_R4_FAILED_GUARD_CALL_LIMIT]
+                        ],
+                        "detail_retention": "bounded_failed_calls_for_failure_profile",
                     }
                 return {
                     "capacity": capacity,
@@ -1613,7 +1669,15 @@ def _run_child(
                         **kwargs,
                     )
                 except BaseException as exc:
-                    update_guard_row(row, call_outcome=type(exc).__name__)
+                    update_guard_row(
+                        row,
+                        call_outcome=type(exc).__name__,
+                        timeout_diagnostic=(
+                            exc.diagnostic()
+                            if type(exc) is _BlockingDependencyWaitTimeoutError
+                            else None
+                        ),
+                    )
                     raise
                 else:
                     update_guard_row(row, call_outcome="ok")
@@ -1658,7 +1722,7 @@ def _run_child(
                         policy = service._resolve_execution_policy(
                             requested_profile="dev",
                             policy_flags=PolicyFlags(),
-                            principal=_PRINCIPALS[study_index],
+                            principal=RuntimePrincipal.from_user_claims(study_claims[study_index]),
                         )
                         state_payload = {
                             "run_id": run_id,
@@ -2171,10 +2235,24 @@ def _run_child(
                 if failure_profile:
                     for study_index, job in enumerate(terminal_jobs):
                         assert job is not None
-                        status_response = clients[study_index].get(
-                            f"/api/v1/control/jobs/{job.job_id}",
-                            headers={"X-Tenant-ID": _TENANT_IDS[study_index]},
-                        )
+                        claims = study_claims[study_index]
+                        assert job.submitted_by == claims.sub
+                        with pytest.MonkeyPatch.context() as identity:
+                            identity.setattr(
+                                dev_identity_middleware,
+                                "build_fixture_identity_claims",
+                                lambda current=claims: current,
+                            )
+                            headers = {"X-Tenant-ID": claims.tenant_id}
+                            status_response = clients[study_index].get(
+                                f"/api/v1/control/jobs/{job.job_id}", headers=headers
+                            )
+                            other = terminal_jobs[1 - study_index]
+                            assert other is not None
+                            foreign = clients[study_index].get(
+                                f"/api/v1/control/jobs/{other.job_id}", headers=headers
+                            )
+                            assert foreign.status_code == 404
                         assert status_response.status_code == 200, status_response.text
                         status_payload = status_response.json()
                         assert status_payload["job_id"] == job.job_id
@@ -2661,6 +2739,7 @@ def _invoke_child(
         "-o",
         "tmp_path_retention_count=1",
         f"--benchmark-storage={child_benchmark_storage.as_uri()}",
+        f"--junitxml={receipt_directory / 'child.xml'}",
         "--basetemp",
         str(receipt_directory / "pytest-tmp"),
         "-q",
@@ -3056,12 +3135,36 @@ def test_runtime_control_worker_shared_method_admission_and_removal_probe() -> N
         assert len(profile["executor_queue_wait_observations"]) == 2
     for profile in (cap_one, cap_two, no_bridge):
         diagnostic = profile["cas_guard_diagnostic"]
-        assert diagnostic["shared_executor_object_id"]
-        assert len(diagnostic["guard_bindings"]) == 4
+        shared_executor_id = diagnostic["shared_executor_object_id"]
+        assert shared_executor_id
+        bindings = diagnostic["guard_bindings"]
+        assert len(bindings) == 4
+        cas_bindings = [
+            binding
+            for binding in bindings
+            if binding["dependency_name"] == "content_addressed_storage"
+        ]
+        control_bindings = [
+            binding for binding in bindings if binding["dependency_name"] == "control_plane_store"
+        ]
+        assert len(cas_bindings) == len(control_bindings) == 2
+        assert all(
+            binding["executor_object_id"] == shared_executor_id
+            and binding["executor_owned"] is False
+            and binding["executor_max_workers"] == profile["capacity"]
+            for binding in cas_bindings
+        )
+        assert all(
+            binding["executor_object_id"] != shared_executor_id
+            and binding["executor_owned"] is True
+            and binding["executor_max_workers"] == 4
+            for binding in control_bindings
+        )
         assert set(diagnostic["guard_count_by_dependency"]) == {
             "content_addressed_storage",
             "control_plane_store",
         }
+        assert diagnostic["guard_count_by_dependency"]["control_plane_store"] > 0
         assert diagnostic["executor_queue_submissions"]
     assert cap_one["completed_jobs"] == cap_two["completed_jobs"] == 2
     assert cap_one["failed_jobs"] == cap_two["failed_jobs"] == 0

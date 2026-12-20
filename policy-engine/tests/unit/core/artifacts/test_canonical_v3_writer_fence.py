@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator, Mapping
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import fields
 from decimal import Decimal
 from typing import ClassVar
@@ -26,6 +26,7 @@ from polisyos.core.artifacts.backends.s3_store import S3ArtifactStore
 from polisyos.core.artifacts.ir_adapter import CoreToIRArtifactStoreAdapter
 from polisyos.core.canon import CanonSpec, CanonViolation, to_canonical_bytes
 from polisyos.core.security.namespace import NamespacedArtifactStore
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.storage.tenant_cas import TenantScopedCAS
 from polisyos.ir.artifacts.io import put_json_artifact
 from polisyos.ir.model_layer.canon import CanonSpec as IRCanonSpec
@@ -217,6 +218,17 @@ def test_callback_cannot_change_the_admitted_writer_profile(owner: str, tmp_path
     assert fresh.get_manifest(ref).canon.version == "0.2.0"
 
 
+@contextmanager
+def _writer_scope(store: object) -> Iterator[None]:
+    """Exercise writer admission after the tenant wrapper's real scope check."""
+    if isinstance(store, TenantScopedCAS):
+        store.tenant_id = "test"
+        with tenant_scope(None, tenant_id=store.tenant_id, cell_id="writer-cell"):
+            yield
+    else:
+        yield
+
+
 @pytest.mark.parametrize("wrapper", ["cache", "namespace", "tenant"])
 def test_sync_wrappers_refuse_v3_before_their_wrapped_store(wrapper: str) -> None:
     sink = _Sink()
@@ -225,9 +237,12 @@ def test_sync_wrappers_refuse_v3_before_their_wrapped_store(wrapper: str) -> Non
     elif wrapper == "namespace":
         store = NamespacedArtifactStore(sink, tenant_id="test")
     else:
-        # The refusal must occur before quota admission needs any tenant state.
+        # No quota state is installed. Writer admission must refuse before quota.
         store = TenantScopedCAS.__new__(TenantScopedCAS)
-    with pytest.raises(CanonViolation, match="canonical_writer_profile_unavailable"):
+    with (
+        _writer_scope(store),
+        pytest.raises(CanonViolation, match="canonical_writer_profile_unavailable"),
+    ):
         store.put_json(
             _ProjectionSpy(value=7),
             PutOptions(kind="test.wrapper", media_type="application/json"),
@@ -291,7 +306,7 @@ def test_forwarders_freeze_the_admitted_spec_before_wrapped_preflight(
     else:
         store = AsyncFileSystemArtifactStore(store=wrapped)
 
-    with pytest.raises(_EmissionReachedError):
+    with _writer_scope(store), pytest.raises(_EmissionReachedError):
         result = store.put_json({"value": 7}, options, spec, return_selected_profile=True)
         if wrapper in {"async", "async-fs"}:
             asyncio.run(result)
@@ -365,7 +380,7 @@ def test_unadmitted_writer_spec_never_calls_untrusted_carriers(
     else:
         store = AsyncFileSystemArtifactStore(store=sink)
 
-    with pytest.raises(ValueError, match=expected_error):
+    with _writer_scope(store), pytest.raises(ValueError, match=expected_error):
         if surface == "ir-io":
             put_json_artifact(
                 store,

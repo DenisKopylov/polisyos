@@ -101,9 +101,9 @@ def test_tenant_scoped_cas_refuses_profile_mismatch_before_serializing(
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     with tenant_scope(None, tenant_id=tenant_id, cell_id="scale-out-test-cell"):
         store = TenantScopedCAS(tmp_path / ".polisyos", tenant_id=tenant_id)
-        serialization = Mock(wraps=store_module.to_canonical_bytes)
+        serialization = Mock(wraps=store_module._encode_core_canonical_bytes_raw)
         writer = Mock(wraps=store._cas.put_json)
-        monkeypatch.setattr(store_module, "to_canonical_bytes", serialization)
+        monkeypatch.setattr(store_module, "_encode_core_canonical_bytes_raw", serialization)
         monkeypatch.setattr(store._cas, "put_json", writer)
         with pytest.raises(CanonViolation, match="canon metadata must match"):
             store.put_json(

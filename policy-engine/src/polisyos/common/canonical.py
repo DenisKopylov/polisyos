@@ -397,6 +397,19 @@ def _canonicalize_obj(
 ) -> _CanonicalValue:
     _check_depth(depth, spec.max_depth, violation_type)
 
+    # Most large evidence trees contain plain JSON leaves. Exact types
+    # preserve richer encodings for subclasses and the float policy below.
+    if obj is None or type(obj) is str or type(obj) is int or type(obj) is bool:
+        return obj
+    if type(obj) is dict:
+        return _canonicalize_mapping(
+            obj,
+            spec,
+            depth if _uses_v3_grammar(spec) else depth + 1,
+            violation_type=violation_type,
+            canonical_types=canonical_types,
+        )
+
     if type(obj) is BytesHexRepresentation:
         _require_carrier_profile("bytes_hex", spec, canonical_types, violation_type)
         return {"_type": "bytes_hex", "value": obj.value}
@@ -899,7 +912,15 @@ def from_canonical_obj(
     if version not in ("0.2.0", "0.3.0"):
         _raise_violation(violation_type, "unsupported_canonical_codec_version")
     _check_depth(_depth, max_depth, violation_type)
-    if isinstance(obj, Mapping):
+    if (
+        obj is None
+        or type(obj) is str
+        or type(obj) is int
+        or type(obj) is bool
+        or type(obj) is float
+    ):
+        return obj
+    if type(obj) is dict or isinstance(obj, Mapping):
         if "_type" in obj:
             kind = obj.get("_type")
             if version == "0.3.0" and kind == _RAW_MAPPING_TYPE:

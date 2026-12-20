@@ -69,6 +69,62 @@ def test_filesystem_json_writer_refuses_nonconformant_tags_before_persistence(
     assert _stored_files(root) == before
 
 
+@pytest.mark.parametrize("return_selected_profile", [False, True])
+def test_filesystem_json_writer_checks_the_stored_bytes_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    return_selected_profile: bool,
+) -> None:
+    from unittest.mock import Mock
+
+    from polisyos.core.canon import canon_json
+
+    store = FileSystemCAS(tmp_path / "cas")
+    spec = CanonSpec(forbid_floats=False, exclude_none=False)
+    observe = Mock(wraps=canon_json._decode_and_reencode_profiled_bytes)
+    monkeypatch.setattr(canon_json, "_decode_and_reencode_profiled_bytes", observe)
+
+    ref = store.put_json(
+        {"ratio": 1.25, "source": None},
+        _profiled_options(spec),
+        canon_spec=spec,
+        return_selected_profile=return_selected_profile,
+    )
+    stored = store.get_bytes(ref)
+    # The writer checks transaction and ownership records separately.
+    payload_checks = [call for call in observe.call_args_list if call.args[0] == stored]
+    assert len(payload_checks) == 1
+    assert payload_checks[0].kwargs["spec"] == spec
+    assert (ref.manifest_profile_sha256 is not None) == return_selected_profile
+
+
+@pytest.mark.parametrize("return_selected_profile", [False, True])
+def test_filesystem_json_writer_rejects_parseable_noncanonical_output_before_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    return_selected_profile: bool,
+) -> None:
+    from polisyos.core.artifacts import store as store_module
+
+    root = tmp_path / "cas"
+    store = FileSystemCAS(root)
+    spec = CanonSpec()
+    before = _stored_files(root)
+    monkeypatch.setattr(
+        store_module, "_encode_core_canonical_bytes_raw", lambda value, profile: b'{"count": 1}'
+    )
+    with pytest.raises(CanonicalProfileRefusalError) as refusal:
+        store.put_json(
+            {"count": 1},
+            _profiled_options(spec),
+            canon_spec=spec,
+            return_selected_profile=return_selected_profile,
+        )
+    assert isinstance(refusal.value, CanonViolation)
+    assert refusal.value.code == "canon_profile_payload_nonconformant"
+    assert _stored_files(root) == before
+
+
 def test_filesystem_json_writer_emits_roundtrippable_native_values(tmp_path: Path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     spec = CanonSpec(forbid_floats=False, exclude_none=False)

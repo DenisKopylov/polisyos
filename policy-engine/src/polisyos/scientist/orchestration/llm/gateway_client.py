@@ -179,6 +179,22 @@ _TRANSPORT_ERRORS = (
 )
 
 
+def _read_response_header(headers: Any, name: str) -> str | None:
+    """Read a response header without relying on mapping key casing."""
+    getter = getattr(headers, "get", None)
+    if callable(getter):
+        value = getter(name)
+        if value is not None:
+            return str(value)
+    items = getattr(headers, "items", None)
+    if callable(items):
+        normalized_name = name.casefold()
+        for key, value in items():
+            if str(key).casefold() == normalized_name:
+                return str(value)
+    return None
+
+
 def _gateway_degraded(
     *,
     operation: str,
@@ -718,9 +734,9 @@ class GatewayLLMClient:
                         response_headers = getattr(response, "headers", {}) or {}
                         error_code = _extract_error_code(raw_text)
                         retry_after_s = _parse_retry_after_seconds(
-                            response_headers.get("Retry-After"),
+                            _read_response_header(response_headers, "Retry-After"),
                         )
-                        request_id = response_headers.get("x-request-id")
+                        request_id = _read_response_header(response_headers, "x-request-id")
                         if request_id:
                             logger.warning(
                                 "Gateway request failed status={} code={} request_id={}",
@@ -786,11 +802,10 @@ class GatewayLLMClient:
                             str(key): str(value)
                             for key, value in (getattr(response, "headers", {}) or {}).items()
                         }
-                        decoded.setdefault(
-                            "_gateway_request_id",
-                            response_headers.get("x-request-id"),
+                        decoded["_gateway_request_id"] = _read_response_header(
+                            response_headers, "x-request-id"
                         )
-                        decoded.setdefault("_gateway_response_headers", response_headers)
+                        decoded["_gateway_response_headers"] = response_headers
                         return decoded
                     return {}
             except _HTTPError as exc:

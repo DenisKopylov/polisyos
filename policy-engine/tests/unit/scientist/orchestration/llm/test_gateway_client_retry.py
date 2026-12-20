@@ -328,7 +328,7 @@ class TestIntelligentRetry:
 
         class _FakeResp:
             status = 429
-            headers = {"x-request-id": "req-123", "Retry-After": "10"}
+            headers = {"X-Request-ID": "req-123", "Retry-After": "10"}
 
             async def text(self):
                 nonlocal call_count
@@ -368,6 +368,60 @@ class TestIntelligentRetry:
         client._session = None
 
     @pytest.mark.asyncio
+    async def test_success_request_id_reads_case_insensitive_provider_header(self):
+        client = GatewayLLMClient(
+            base_url="http://test.local",
+            api_key="key",
+            model="m",
+            max_retries=0,
+        )
+
+        class _FakeResp:
+            status = 200
+            headers = {"X-Request-ID": "provider-header-id"}
+
+            async def text(self):
+                return json.dumps(
+                    {
+                        "id": "response-body-id-is-not-authority",
+                        "_gateway_request_id": "body-spoofed-request-id",
+                        "_gateway_response_headers": {
+                            "X-Request-ID": "body-spoofed-header-id",
+                            "X-Private-Body": "must-not-survive",
+                        },
+                        "choices": [{"message": {"content": "ok"}}],
+                    }
+                )
+
+        class _AsyncCtx:
+            def __init__(self, resp):
+                self._resp = resp
+
+            async def __aenter__(self):
+                return self._resp
+
+            async def __aexit__(self, *args):
+                pass
+
+        class _FakeSession:
+            closed = False
+
+            def post(self, *a, **kw):
+                return _AsyncCtx(_FakeResp())
+
+            async def close(self):
+                pass
+
+        client._session = _FakeSession()
+        response = await client.generate(user="probe")
+
+        assert response.request_id == "provider-header-id"
+        assert response.response_headers == {"X-Request-ID": "provider-header-id"}
+        assert response.raw is not None
+        assert response.raw["id"] == "response-body-id-is-not-authority"
+        client._session = None
+
+    @pytest.mark.asyncio
     async def test_retry_after_header_and_idempotency_key_are_reused(self):
         client = GatewayLLMClient(
             base_url="http://test.local",
@@ -395,7 +449,7 @@ class TestIntelligentRetry:
                 nonlocal call_count
                 seen_idempotency_keys.append(kw["headers"]["x-idempotency-key"])
                 status = 429 if call_count == 0 else 200
-                headers = {"Retry-After": "1.5"} if status == 429 else {}
+                headers = {"rEtRy-AfTeR": "1.5"} if status == 429 else {}
                 call_count += 1
                 return _AsyncCtx(_FakeResp(status, headers))
 

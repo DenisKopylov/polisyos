@@ -23,14 +23,15 @@ from polisyos.runtime.http.services.acquisition_action_service import (
     AcquisitionActionService,
     AcquisitionActionServiceError,
     AcquisitionOwnerExecutionResult,
+    AcquisitionRouteMutationRequest,
+    AcquisitionRouteReplayPins,
     _ValidatedAcquisitionMutation,
 )
 from polisyos.runtime.http.services.acquisition_surface_execution import (
     WorldBankWDIAcquisitionExecutionPort,
     build_production_world_bank_wdi_execution_port,
 )
-from polisyos.runtime.http.services.control.run_lifecycle import AcquisitionRouteLoopAuthoritySink
-from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
+from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
 from polisyos.runtime.quality import acquisition_executor as acquisition_executor_module
 from polisyos.runtime.quality.acquisition_executor import (
     LiveAcquisitionExecutionError,
@@ -40,7 +41,6 @@ from polisyos.runtime.quality.acquisition_world_growth import (
     AcquisitionWorldGrowthBridge,
     AcquisitionWorldGrowthConfig,
 )
-from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
 from polisyos.runtime.quality.open_world_risk import PromotionRuntime
 from tests._helpers.acquisition_production import (
     _ATTEMPT_ID,
@@ -51,7 +51,9 @@ from tests._helpers.acquisition_production import (
     _write_family_receipt,
     intercepted_wdi_transport,
 )
-from tests.unit.runtime.quality.test_live_acquisition_executor import _route_closure
+from tests.unit.runtime.quality.test_live_acquisition_executor import (
+    _route_closure as _base_route_closure,
+)
 
 
 class _ExecutorObserver:
@@ -87,6 +89,26 @@ class _FixturePort:
         return "fixture-resume"
 
 
+def _route_closure(
+    *,
+    variable_id: str = "government.balance",
+    region: str = "UKR",
+    data_time: str = "2024",
+) -> object:
+    """Extend the base fixture with the closure's current optional fields."""
+    route = _base_route_closure(
+        variable_id=variable_id,
+        region=region,
+        data_time=data_time,
+    )
+    return SimpleNamespace(
+        **vars(route),
+        native_derivation_leaf_scope=None,
+        ordinary_offer=None,
+        prior_paid_input_admission=None,
+    )
+
+
 def _projection_closure(
     *,
     variable_id: str = "government.balance",
@@ -103,8 +125,12 @@ def _projection_closure(
         cell_id=route.cell_id,
         run_id=route.run_id,
         route_id=route.route_id,
+        current_projection_hash=route.route_id,
         design_problem=route.design_problem,
         design_problem_basis=route.design_problem_basis,
+        native_derivation_leaf_scope=route.native_derivation_leaf_scope,
+        ordinary_offer=route.ordinary_offer,
+        prior_paid_input_admission=route.prior_paid_input_admission,
         planner_report={"run_id": "planner-run"},
         planner_record=SimpleNamespace(
             **{
@@ -269,12 +295,37 @@ def _validated_mutation_result(closure: Any) -> _ValidatedAcquisitionMutation:
     return _ValidatedAcquisitionMutation(closure=closure, job_id="test-acquisition-job")
 
 
+def _projection_request(
+    closure: Any,
+    *,
+    idempotency_key: str,
+) -> AcquisitionRouteMutationRequest:
+    """Build a typed mutation request for projection-only refusal tests."""
+    from polisyos.runtime.quality.agent_action_authority import agent_action_content_hash
+
+    return AcquisitionRouteMutationRequest(
+        route_projection_hash=closure.route_id,
+        planner_report_hash=agent_action_content_hash(closure.planner_report),
+        replay_pins=AcquisitionRouteReplayPins(
+            source_job_id=closure.source_job_id,
+            compiled_ref=closure.compiled_ref,
+            compiled_content_hash=closure.compiled_content_hash,
+            terminal_event_id=closure.terminal_event_id,
+            design_problem_ref=closure.design_problem_ref,
+            cost_basis_hash=closure.cost_basis_hash,
+        ),
+        idempotency_key=idempotency_key,
+    )
+
+
 def _production_factory_context(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     foreign_promotion_store: bool = False,
-) -> tuple[SimpleNamespace, FileSystemCAS, PromotionRuntime]:
+) -> tuple[ControlPlaneService, FileSystemCAS, PromotionRuntime]:
+    from tests._helpers.runtime_http import _build_control_service
+
     repo_root = tmp_path / "repo"
     entry = _entry()
     receipt_provisions = (
@@ -290,41 +341,26 @@ def _production_factory_context(
         authority_entry=entry,
         live_harness_receipts=receipt_provisions,
     )
-    runtime_state_root = tmp_path / "runtime-state"
+    runtime_state_root = tmp_path / ".polisyos"
     artifact_store = FileSystemCAS(runtime_state_root)
+    control_service = _build_control_service(
+        tmp_path,
+        artifact_store=artifact_store,
+        repo_root=repo_root,
+    )
+    # Keep the production-only factory branch while retaining real service owners.
+    control_service._policy_resolver = SimpleNamespace(default_profile="production")
     promotion_store = (
         FileSystemCAS(tmp_path / "foreign-promotion-cas")
         if foreign_promotion_store
         else artifact_store
     )
     promotion_runtime = PromotionRuntime(store=promotion_store)
-    control_store = ControlPlaneStore(
-        backend="sqlite",
-        sqlite_path=tmp_path / "control.sqlite3",
-    )
-    diagnostic_event_log = RuntimeDiagnosticEventLog(
-        store=control_store,
-        artifact_store=artifact_store,
-    )
-    acquisition_route_sink = AcquisitionRouteLoopAuthoritySink(
-        artifact_store=artifact_store,
-        event_log=diagnostic_event_log,
-        control_store=control_store,
-    )
+    control_service._promotion_runtime = promotion_runtime
     monkeypatch.setattr(
         acquisition_surface_execution_module,
         "__file__",
         str(repo_root / "src/polisyos/runtime/http/services/acquisition_surface_execution.py"),
-    )
-    control_service = SimpleNamespace(
-        _policy_resolver=SimpleNamespace(default_profile="production"),
-        _cas_root=runtime_state_root,
-        _artifact_store=artifact_store,
-        _diagnostic_event_log=diagnostic_event_log,
-        _promotion_runtime=promotion_runtime,
-        _cycle_substrate_context_admission_owner=None,
-        _control_store=control_store,
-        acquisition_route_sink=acquisition_route_sink,
     )
     return control_service, artifact_store, promotion_runtime
 
@@ -639,7 +675,7 @@ def test_paid_route_rechecks_leased_authorization_after_claim(
 ) -> None:
     """A different recomputed request after reservation cannot reach the journal or HTTP."""
     port, _, _ = _port_fixture(tmp_path, use_default_executor=True)
-    closure = SimpleNamespace(**vars(_route_closure()), native_derivation_leaf_scope=None)
+    closure = _route_closure()
     transport_calls = intercepted_wdi_transport(monkeypatch)
     binding = port.reserve_route_binding(closure)
     lease_path = port._lease_path(binding)
@@ -779,7 +815,7 @@ def test_fixture_port_stays_missing_and_public_route_refuses_before_provider(
             cell_id="cell-a",
             run_id="run-acquisition",
             route_id=closure.route_id,
-            request=object(),
+            request=_projection_request(closure, idempotency_key="missing-authority-owner"),
             bound_permission=object(),
             request_id=None,
             principal=None,
@@ -813,7 +849,7 @@ def test_missing_authority_owner_refuses_before_attempt_reservation(
             cell_id="cell-a",
             run_id="run-acquisition",
             route_id=closure.route_id,
-            request=object(),
+            request=_projection_request(closure, idempotency_key="fixture-port-missing"),
             bound_permission=object(),
             request_id=None,
             principal=None,
@@ -875,6 +911,7 @@ def test_public_route_binding_gaps_refuse_before_authority_provider(
         replay_pins=SimpleNamespace(model_dump=lambda **_kwargs: {}),
         idempotency_key=f"route-gap-{gap}",
         human_decision_record_ref=None,
+        custody_recovery=None,
     )
 
     projection = service._projection(closure)

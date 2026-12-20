@@ -89,6 +89,205 @@ def load_served_wdi_generation_recording(
     )
 
 
+def served_wdi_candidate_scope_profile(problem: Any) -> Mapping[str, object] | None:
+    """Return the explicit WDI scope fixture for the typed problem under test."""
+    from polisyos.runtime.quality.design_problem import DesignProblem
+
+    if type(problem) is not DesignProblem:
+        raise TypeError("served_wdi_candidate_scope_problem_untyped")
+    raw_profile = problem.runtime_hints.get("n7_scope_profile")
+    if raw_profile is not None:
+        if not isinstance(raw_profile, Mapping):
+            raise TypeError("served_wdi_candidate_scope_profile_untyped")
+        return dict(raw_profile)
+
+    target = problem.outcome_of_interest.target_variable
+    population = {
+        "global.tax_rate": "general_government",
+        "global.unemployment_rate": "total_labor_force",
+    }.get(target)
+    if population is None:
+        return None
+    year = problem.jurisdiction_time.data_time
+    if not isinstance(year, str) or len(year) != 4 or not year.isdigit():
+        raise ValueError("served_wdi_candidate_scope_year_unresolved")
+    return {
+        "profile_id": f"served_wdi_{target.replace('.', '_')}_{year}",
+        "jurisdiction": problem.jurisdiction_time.region,
+        "population": population,
+        "entity_scope": "country",
+        "time_window": {"start": f"{year}-01-01", "end": f"{year}-12-31"},
+        "time_role": "observation_time",
+        "granularity": "annual",
+        "required_constructs": [target],
+    }
+
+
+def _served_wdi_candidate_intent(problem: Any, *, scope_profile: Mapping[str, object]) -> Any:
+    """Build one request-bound candidate intent from the selected WDI fixture scope."""
+    from polisyos.runtime.quality.design_problem import (
+        CandidateAcquisitionCoordinateV1,
+        CandidateAcquisitionIntentEnvelopeV1,
+        CandidateAcquisitionIntentV1,
+        CandidateAcquisitionTimeRoleV1,
+    )
+
+    needs = tuple(
+        need for need in problem.evidence_acquisition_needs.needs if need.status == "required"
+    )
+    if len(needs) != 1:
+        raise ValueError("served_wdi_candidate_need_not_unique")
+    raw_request = problem.nl_provenance.raw_request
+    target = problem.outcome_of_interest.target_variable
+    jurisdiction = scope_profile.get("jurisdiction")
+    population = scope_profile.get("population")
+    time_window = scope_profile.get("time_window")
+    time_role = scope_profile.get("time_role")
+    granularity = scope_profile.get("granularity")
+    entity_scope = scope_profile.get("entity_scope")
+    if (
+        not isinstance(jurisdiction, str)
+        or not jurisdiction.strip()
+        or not isinstance(population, str)
+        or not population.strip()
+        or not isinstance(time_window, Mapping)
+        or not isinstance(time_role, str)
+        or not isinstance(granularity, str)
+    ):
+        raise TypeError("served_wdi_candidate_scope_profile_incomplete")
+    if time_role != "observation_time":
+        raise ValueError("served_wdi_candidate_time_role_not_routable")
+    country_excerpt = {"USA": "USA", "US": "USA", "UKR": "Ukraine", "UA": "Ukraine"}.get(
+        jurisdiction.upper()
+    )
+    if country_excerpt is None:
+        raise ValueError("served_wdi_candidate_geography_unresolved")
+    start = time_window.get("start")
+    end = time_window.get("end")
+    if not isinstance(start, str) or not isinstance(end, str):
+        raise TypeError("served_wdi_candidate_time_window_untyped")
+    if target not in raw_request:
+        raise ValueError("served_wdi_candidate_construct_not_request_bound")
+    intent = CandidateAcquisitionIntentV1(
+        need_id=needs[0].need_id,
+        construct_ref=CandidateAcquisitionCoordinateV1(value=target, source_excerpt=target),
+        geography=CandidateAcquisitionCoordinateV1(
+            value=jurisdiction,
+            source_excerpt=country_excerpt,
+        ),
+        population=CandidateAcquisitionCoordinateV1(
+            value=population,
+            source_excerpt=population.replace("_", " "),
+        ),
+        time_start=CandidateAcquisitionCoordinateV1(value=start, source_excerpt=start),
+        time_end=CandidateAcquisitionCoordinateV1(value=end, source_excerpt=end),
+        time_role=CandidateAcquisitionTimeRoleV1(
+            value=time_role,
+            source_excerpt="observation time",
+        ),
+        granularity=CandidateAcquisitionCoordinateV1(
+            value=granularity,
+            source_excerpt=granularity.replace("_", " "),
+        ),
+        entity_scope=(
+            CandidateAcquisitionCoordinateV1(value=entity_scope, source_excerpt=entity_scope)
+            if isinstance(entity_scope, str)
+            else None
+        ),
+    )
+    intent.validate_request_support(raw_request)
+    return CandidateAcquisitionIntentEnvelopeV1(intents=(intent,))
+
+
+def served_wdi_compiler_reply_problem(
+    problem: Any, *, owner_scope_profile: Mapping[str, object] | None = None
+) -> Any:
+    """Return the expected product with a typed, request-bound candidate-intent sidecar.
+
+    The original problem is retained as owner fixture evidence. Its legacy
+    N7 scope is never included in model output; the separate sidecar is checked
+    against the request and bound to the verified NL job and required need.
+    """
+    from polisyos.runtime.quality.design_problem import (
+        DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY,
+        CandidateAcquisitionIntentEnvelopeV1,
+        DesignProblem,
+    )
+
+    if type(problem) is not DesignProblem:
+        raise TypeError("served_wdi_compiler_reply_problem_untyped")
+    payload = problem.model_dump(mode="json")
+    runtime_hints = payload.get("runtime_hints")
+    if not isinstance(runtime_hints, dict):
+        raise TypeError("served_wdi_compiler_reply_runtime_hints_untyped")
+    runtime_hints.pop("n7_scope_profile", None)
+    raw_envelope = runtime_hints.get(DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY)
+    if raw_envelope is None and owner_scope_profile is not None:
+        envelope = _served_wdi_candidate_intent(problem, scope_profile=owner_scope_profile)
+        runtime_hints[DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY] = envelope.model_dump(
+            mode="json"
+        )
+    elif raw_envelope is not None:
+        envelope = CandidateAcquisitionIntentEnvelopeV1.model_validate(raw_envelope)
+        for intent in envelope.intents:
+            intent.validate_request_support(problem.nl_provenance.raw_request)
+    compiler_problem = DesignProblem.model_validate(payload)
+    if "n7_scope_profile" in compiler_problem.runtime_hints:
+        raise ValueError("served_wdi_compiler_reply_owner_scope_retained")
+    return compiler_problem
+
+
+def served_wdi_compiler_tool_reply(problem: Any) -> dict[str, object]:
+    """Move a typed candidate intent into the dedicated compiler reply field."""
+    from polisyos.runtime.quality.design_problem import (
+        DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY,
+        NL_COMPILER_CANDIDATE_ACQUISITION_FIELD,
+        CandidateAcquisitionIntentEnvelopeV1,
+        DesignProblem,
+    )
+
+    if type(problem) is not DesignProblem:
+        raise TypeError("served_wdi_compiler_tool_reply_untyped")
+    payload = problem.model_dump(mode="json")
+    runtime_hints = payload.get("runtime_hints")
+    if not isinstance(runtime_hints, dict) or "n7_scope_profile" in runtime_hints:
+        raise ValueError("served_wdi_compiler_tool_reply_owner_scope_invalid")
+    raw_envelope = runtime_hints.pop(DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY, None)
+    if raw_envelope is not None:
+        envelope = CandidateAcquisitionIntentEnvelopeV1.model_validate(raw_envelope)
+        for intent in envelope.intents:
+            intent.validate_request_support(problem.nl_provenance.raw_request)
+        payload[NL_COMPILER_CANDIDATE_ACQUISITION_FIELD] = envelope.model_dump(mode="json")
+    return payload
+
+
+def served_wdi_compiler_reply_factory(
+    problem: Any,
+) -> Callable[[Mapping[str, object]], Mapping[str, object]]:
+    """Bind the synthetic tool reply to the one raw request selected by this fixture."""
+
+    def factory(request_body: Mapping[str, object]) -> Mapping[str, object]:
+        messages = request_body.get("messages")
+        if not isinstance(messages, list):
+            raise TypeError("served_wdi_compiler_request_messages_untyped")
+        user_messages = [
+            row.get("content")
+            for row in messages
+            if isinstance(row, Mapping) and row.get("role") == "user"
+        ]
+        if len(user_messages) != 1 or not isinstance(user_messages[0], str):
+            raise ValueError("served_wdi_compiler_request_user_message_unresolved")
+        compiler_request = json.loads(user_messages[0])
+        if (
+            not isinstance(compiler_request, Mapping)
+            or compiler_request.get("raw_request") != problem.nl_provenance.raw_request
+        ):
+            raise ValueError("served_wdi_compiler_request_scope_mismatch")
+        return served_wdi_compiler_tool_reply(problem)
+
+    return factory
+
+
 def controlled_served_wdi_generation_recording(
     recording: dict[str, Any], *, outcome_variable: str, labor_problem: Any | None = None
 ) -> dict[str, Any]:

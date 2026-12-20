@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.acquisition_measurement_handoff import (
         MeasurementAcquisitionOutcome,
     )
+    from polisyos.runtime.quality.acquisition_planner import AcquisitionActionRecord
     from polisyos.runtime.quality.acquisition_route_loop import (
         NativeDerivationInputsPending,
         NativePaidInputAdmissionSelection,
@@ -418,6 +419,52 @@ def _resolve_world_bank_wdi_source_attempts(
     return variable_id, entry.entry_id, constraints, tuple(attempts)
 
 
+def _require_n7_generic_fallback_variable_route(
+    closure: _LiveVariableSource, record: AcquisitionActionRecord
+) -> str:
+    """Replay the selected L1 source through its N7 generic planner fallback."""
+    from polisyos.runtime.quality.acquisition_route_loop import (
+        VerifiedAcquisitionRouteClosure,
+    )
+    from polisyos.runtime.quality.generation_cycle import (
+        _n7_generic_fallback_source_record_matches,
+        _n7_requirement_family,
+    )
+
+    if type(closure) is not VerifiedAcquisitionRouteClosure:
+        raise LiveAcquisitionExecutionError("live_route_generic_fallback_owner_unverified")
+
+    source_cycle = closure.route_source_cycle
+    requirement = source_cycle.value_port.acquisition_requirement
+    if requirement is None:
+        raise LiveAcquisitionExecutionError("live_route_generic_fallback_source_missing")
+    requirement_gap_type = getattr(requirement.gap_type, "value", requirement.gap_type)
+    requirement_family = getattr(
+        requirement.requirement_family, "value", requirement.requirement_family
+    )
+    if (
+        requirement.requirement_schema_version != "policyos.runtime.l1_variable_availability_gap.v1"
+        or requirement_gap_type != "data_snapshot_release"
+        or requirement_family != "data_requirement"
+        # This generic scenario-family row is executed by the public registry
+        # connector; the direct L1 route keeps its snapshot-build strategy gate.
+        or getattr(record.recommended_strategy, "value", record.recommended_strategy)
+        != "public_registry"
+    ):
+        raise LiveAcquisitionExecutionError("live_route_generic_fallback_source_shape_invalid")
+
+    family = _n7_requirement_family(requirement)
+    if family is None or not _n7_generic_fallback_source_record_matches(requirement, record):
+        raise LiveAcquisitionExecutionError("live_route_generic_fallback_source_unbound")
+
+    report = source_cycle.acquisition_routing_report
+    if report is None or report != closure.planner_report:
+        raise LiveAcquisitionExecutionError("live_route_generic_fallback_report_mismatch")
+    if sum(row == record for row in report.acquisition_records) != 1:
+        raise LiveAcquisitionExecutionError("live_route_generic_fallback_record_not_selected")
+    return family
+
+
 def _require_live_variable_route(
     closure: _LiveVariableSource, *, artifact_store: ArtifactStore | None = None
 ) -> str:
@@ -432,16 +479,30 @@ def _require_live_variable_route(
         record.requirement_schema_version
         == "policyos.runtime.registered_derivation_role_input_gap.v1"
     )
+    generic_fallback = (
+        record.requirement_schema_version == "policyos.data_requirement_spec.v1"
+        and gap_type == "scenario_source_family"
+        and record.requirement_family == "data_requirement"
+    )
+    if generic_fallback:
+        return _require_n7_generic_fallback_variable_route(closure, record)
+    invalid_shape_fields: list[str] = []
+    if gap_type != "data_snapshot_release":
+        invalid_shape_fields.append("gap_type")
+    if record.requirement_family != "data_requirement":
+        invalid_shape_fields.append("requirement_family")
     if (
-        gap_type != "data_snapshot_release"
-        or record.requirement_family != "data_requirement"
-        or (
-            record.requirement_schema_version != "policyos.runtime.l1_variable_availability_gap.v1"
-            and not role_gap
-        )
-        or recommended_strategy != "production_snapshot_build"
+        record.requirement_schema_version != "policyos.runtime.l1_variable_availability_gap.v1"
+        and not role_gap
     ):
-        raise LiveAcquisitionExecutionError("live_route_requirement_shape_invalid")
+        invalid_shape_fields.append("requirement_schema_version")
+    if recommended_strategy != "production_snapshot_build":
+        invalid_shape_fields.append("recommended_strategy")
+    if invalid_shape_fields:
+        raise LiveAcquisitionExecutionError(
+            "live_route_requirement_shape_invalid",
+            f"invalid_fields={','.join(invalid_shape_fields)}",
+        )
     fields = tuple(record.missing_requirement_fields)
     prefix = "canonical_variable_observations:"
     if len(fields) != 1 or not fields[0].startswith(prefix):

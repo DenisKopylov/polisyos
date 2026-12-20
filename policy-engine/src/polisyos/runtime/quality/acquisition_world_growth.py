@@ -1914,10 +1914,15 @@ def admitted_membership_delta(
 class AcquisitionWorldGrowthNoGrowthReceipt(_Strict):
     """Persist a verified repeat action whose current owner membership did not grow."""
 
+    ARTIFACT_KIND: ClassVar[str] = _NO_GROWTH_KIND
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.AcquisitionWorldGrowthNoGrowthReceipt"
+
     schema_version: Literal[
+        "polisyos.runtime.AcquisitionWorldGrowthNoGrowthReceipt@1.0",
+        "polisyos.runtime.AcquisitionWorldGrowthNoGrowthReceipt@1.1",
         "AcquisitionWorldGrowthNoGrowthReceipt@1.0",
         "AcquisitionWorldGrowthNoGrowthReceipt@1.1",
-    ] = "AcquisitionWorldGrowthNoGrowthReceipt@1.1"
+    ] = "polisyos.runtime.AcquisitionWorldGrowthNoGrowthReceipt@1.1"
     selection: AcquisitionWorldGrowthRoute
     growth_receipt_ref: str = Field(pattern=_SHA)
     attempt_ref: str = Field(pattern=_SHA)
@@ -6045,7 +6050,7 @@ class AcquisitionWorldGrowthBridge:
                 closure,
                 receipt.model_dump(mode="json"),
                 _NO_GROWTH_KIND,
-                "polisyos.runtime.AcquisitionWorldGrowthNoGrowthReceipt",
+                AcquisitionWorldGrowthNoGrowthReceipt.ARTIFACT_SCHEMA_NAME,
                 "admission_no_growth",
             )
             verified_receipt = AcquisitionWorldGrowthNoGrowthReceipt.model_validate(
@@ -7694,7 +7699,7 @@ class AcquisitionWorldGrowthBridge:
             _ATTEMPT_KIND: "AcquisitionWorldGrowthAttempt",
             _GROWTH_KIND: AcquisitionWorldGrowthReceipt.ARTIFACT_SCHEMA_NAME,
             _DEFERRAL_KIND: "AcquisitionWorldGrowthDeferral",
-            _NO_GROWTH_KIND: "polisyos.runtime.AcquisitionWorldGrowthNoGrowthReceipt",
+            _NO_GROWTH_KIND: AcquisitionWorldGrowthNoGrowthReceipt.ARTIFACT_SCHEMA_NAME,
             _REENTRY_KIND: "polisyos.runtime.AcquisitionOverlayReentryReceipt",
             _CANDIDATE_ACTION_KIND: "polisyos.runtime.CandidateAcquisitionActionReceipt",
             _CANDIDATE_WORLD_INTENT_KIND: "polisyos.runtime.CandidateAcquisitionWorldIntent",
@@ -7766,11 +7771,18 @@ class AcquisitionWorldGrowthBridge:
         if report.durable_event_id is None:
             raise ValueError("acquisition_world_growth_receipt_unverified")
         value = load_core_json_artifact(artifact_store, selected_ref, raw_payload_bytes=payload)
-        if (
-            kind in (_GROWTH_KIND, _NO_GROWTH_KIND, _DEFERRAL_KIND)
-            and schema is not None
-            and value.get("schema_version") != f"{schema_name}@{schema.version}"
-        ) or (
+        if kind in (_GROWTH_KIND, _NO_GROWTH_KIND, _DEFERRAL_KIND) and schema is not None:
+            expected_payload_schema_versions = (f"{schema_name}@{schema.version}",)
+            if kind == _NO_GROWTH_KIND:
+                # Earlier typed payloads used the short class name while their
+                # manifest schema was runtime-qualified. Keep that exact legacy
+                # spelling readable; new receipts use the qualified identity.
+                expected_payload_schema_versions += (
+                    f"AcquisitionWorldGrowthNoGrowthReceipt@{schema.version}",
+                )
+            if value.get("schema_version") not in expected_payload_schema_versions:
+                raise ValueError("acquisition_world_growth_receipt_schema_mismatch")
+        elif (
             kind == _CANDIDATE_WORLD_CHECKPOINT_KIND
             and schema is not None
             and schema.name == "polisyos.runtime.NativeModelInputUseWorldCheckpoint"

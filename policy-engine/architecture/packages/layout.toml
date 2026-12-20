@@ -59,13 +59,6 @@ reason = "Legacy IR trinity shell package is time-boxed until Wave 3 semantic gr
 
 
 
-
-[[root_file_exception]]
-path = "src/polisyos/runtime/replay.py"
-owner = "team-runtime"
-sunset = "2026-07-31"
-reason = "Runtime replay facade remains root-level while replay state migration policy is exercised."
-
 [[package]]
 name = "berl"
 current_status = "active"

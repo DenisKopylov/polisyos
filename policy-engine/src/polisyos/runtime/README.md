@@ -10,7 +10,7 @@ clients, dashboards, and operator tooling.
 ## Where to Start
 
 - `src/polisyos/runtime/__init__.py` for the stable replay facade.
-- `src/polisyos/runtime/replay.py` only for the legacy compatibility facade; the
+- `src/polisyos/runtime/replay/__init__.py` only for the legacy compatibility facade; the
   canonical replay implementation is
   `src/polisyos/scientist/replay/deterministic.py`.
 - `src/polisyos/runtime/quality/closeout_reader.py` for the fail-closed
@@ -81,7 +81,7 @@ ownership or grants cross-package private imports.
 
 ## Internal Layout
 
-- `__init__.py` and `replay.py` preserve the root compatibility facade; the
+- `__init__.py` and `replay/__init__.py` preserve the root compatibility facade; the
   canonical implementation is Scientist-owned in
   `polisyos.scientist.replay.deterministic`.
 - [`quality/`](quality/) owns runtime quality contracts, including the W1.D

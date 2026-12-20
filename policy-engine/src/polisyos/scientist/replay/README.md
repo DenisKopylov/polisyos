@@ -26,13 +26,12 @@ sample, not a production run corpus or a converter between those owners.
 
 The finite export denominator is the Python `__all__` in
 [Runtime root](../../runtime/__init__.py) (10 names) and
-[Runtime replay facade](../../runtime/replay.py) (20 names).
+[Runtime replay facade](../../runtime/replay/__init__.py) (20 names).
 [The REP-01 compatibility tests](../../../../tests/unit/remediation/test_rep_01.py)
 spell out both complete name sets and require object identity with the Scientist
 owner; these are export counts, not caller counts. Both interfaces remain supported
-until a separately approved API retirement and caller window. The dated package-layout
-exception below is a separate policy. A source move or successful installed run does
-not authorize removal.
+until a separately approved API retirement and caller window. The package layout
+follows its active contract, while both import surfaces remain supported.
 
 ### First-party release census
 
@@ -96,11 +95,10 @@ Paths below are relative to `policy-engine/` except `.github/...`.
 | Monkeypatch/reflective consumers | The reviewed REP-01/Core CLI tests patch the delayed importer, stream boundary or default-workflow selector. Those test seams do not establish external monkeypatch compatibility with the moved API. Arbitrarily computed/aliased targets remain unresolved by this static pass. |
 | Package/entrypoint selection | `pyproject.toml` scripts and every declared plugin group, `hatch.toml` wheel/sdist/force-include rules, and selected package/app manifests/generated clients were read. The wheel includes `src/polisyos` and `tools`; `polisyos` routes to `tools.ops_runners.runtime_cli:main`, and `polisyos-tools` to `tools.cli:main`. File selection is separate from actual installed origin/import/consumer qualification. |
 
-`architecture/packages/layout.toml` retains the `team-runtime` root-file exception
-for `src/polisyos/runtime/replay.py`, with `sunset = "2026-07-31"` and the reason
-that the facade remains while replay state migration policy is exercised. That
-dated package-layout policy is distinct from API/shim retirement approval; this
-record grants neither removal nor a replacement retirement window.
+`the Runtime compatibility facade now lives in
+`src/polisyos/runtime/replay/__init__.py`. The `polisyos.runtime.replay` import
+continues to expose the same twenty aliases. Changes to that compatibility surface
+require separate API retirement approval.
 
 Unresolved by construction: computed FQNs, arbitrary alias/dataflow/reflection,
 `__getattr__` beyond the enumerated exports, loaded third-party entrypoint

@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import subprocess
 import tomllib
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,18 @@ from tools.quality.validation import (
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE_ROOT = REPO_ROOT.parent
+
+
+def _freeze_import_gate_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tools.quality.validation import package_import_root_gates
+
+    class FrozenDate(date):
+        @classmethod
+        def today(cls) -> FrozenDate:
+            return cls(2026, 6, 1)
+
+    monkeypatch.setattr(package_import_root_gates, "date", FrozenDate)
+
 
 PHASE6_1_GATE_IDS = {
     "root-facade-package-layout",
@@ -603,7 +616,10 @@ def test_phase7_runtime_and_schema_sources_leave_only_supported_root_rows() -> N
     root_exception_paths = {row["path"] for row in layout.get("root_file_exception", [])}
     assert "src/polisyos/runtime/manifest.py" not in root_exception_paths
     assert "src/polisyos/schemas/abi_models.py" not in root_exception_paths
-    assert "src/polisyos/runtime/replay.py" in root_exception_paths
+    assert "src/polisyos/runtime/replay.py" not in root_exception_paths
+    replay_package = REPO_ROOT / "src" / "polisyos" / "runtime" / "replay"
+    assert (replay_package / "__init__.py").is_file()
+    assert not (REPO_ROOT / "src" / "polisyos" / "runtime" / "replay.py").exists()
 
     runtime_package = REPO_ROOT / "src" / "polisyos" / "runtime" / "manifest"
     assert not (REPO_ROOT / "src" / "polisyos" / "runtime" / "manifest.py").exists()
@@ -658,6 +674,68 @@ def test_phase7_registered_root_path_does_not_admit_the_same_basename(
     findings = check_package_import_gates._check_root_file_exceptions(tmp_path)
 
     assert [finding.subject for finding in findings] == [unrelated]
+
+
+@pytest.mark.parametrize(
+    ("sunset", "active"),
+    [
+        ("2026-05-31", False),
+        ("2026-06-01", True),
+        ("2026-07-31", True),
+        ("2026-13-01", False),
+        ("2026-W23-1", False),
+    ],
+)
+def test_phase7_root_file_exception_sunset_controls_both_consumers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sunset: str,
+    active: bool,
+) -> None:
+    _freeze_import_gate_today(monkeypatch)
+    relative = "src/polisyos/demo/legacy.py"
+    source = tmp_path / relative
+    source.parent.mkdir(parents=True)
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    _write_minimal_package_layout(
+        tmp_path,
+        extra_lines=[
+            "",
+            "[[root_file_exception]]",
+            f'path = "{relative}"',
+            'owner = "team-demo"',
+            f'sunset = "{sunset}"',
+            'reason = "Temporary package-root compatibility."',
+        ],
+    )
+
+    findings = check_package_import_gates._check_root_file_exceptions(tmp_path)
+    exception_paths = check_package_import_gates._root_file_exception_paths(tmp_path)
+
+    if active:
+        assert findings == []
+        assert exception_paths == {relative}
+        return
+
+    assert (
+        check_package_import_gates.Finding(
+            "root-file-exception",
+            relative,
+            "root-file exception sunset is expired or invalid",
+            sunset,
+        )
+        in findings
+    )
+    assert (
+        check_package_import_gates.Finding(
+            "root-file-exception",
+            relative,
+            "package root Python file is neither an allowed facade, registered shim, "
+            "nor dated root-file exception",
+        )
+        in findings
+    )
+    assert relative not in exception_paths
 
 
 def test_phase7_unregistered_scientist_first_level_root_fails(tmp_path: Path) -> None:
@@ -892,7 +970,9 @@ def test_phase1_1_single_file_shell_package_local_readme_allows_intentional_modu
 
 def test_phase1_1_single_file_shell_exception_requires_migration_target_and_smoke_test(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _freeze_import_gate_today(monkeypatch)
     shell_package = tmp_path / "src" / "polisyos" / "fabric" / "legacy_helper"
     shell_package.mkdir(parents=True)
     (shell_package / "__init__.py").write_text(
@@ -929,7 +1009,9 @@ def test_phase1_1_single_file_shell_exception_requires_migration_target_and_smok
 
 def test_phase1_1_wrapper_only_shell_exception_cannot_outlive_wave3(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _freeze_import_gate_today(monkeypatch)
     shell_package = tmp_path / "src" / "polisyos" / "fabric" / "legacy_helper"
     shell_package.mkdir(parents=True)
     (shell_package / "__init__.py").write_text(
@@ -973,7 +1055,9 @@ def test_phase1_1_wrapper_only_shell_exception_cannot_outlive_wave3(
 
 def test_phase1_1_shell_exception_smoke_import_test_nodeid_must_exist(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _freeze_import_gate_today(monkeypatch)
     shell_package = tmp_path / "src" / "polisyos" / "fabric" / "legacy_helper"
     shell_package.mkdir(parents=True)
     (shell_package / "__init__.py").write_text(
@@ -1011,7 +1095,9 @@ def test_phase1_1_shell_exception_smoke_import_test_nodeid_must_exist(
 
 def test_phase1_1_shell_exception_smoke_import_test_must_cover_package(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _freeze_import_gate_today(monkeypatch)
     shell_package = tmp_path / "src" / "polisyos" / "fabric" / "legacy_helper"
     shell_package.mkdir(parents=True)
     (shell_package / "__init__.py").write_text(
@@ -1051,7 +1137,9 @@ def test_phase1_1_shell_exception_smoke_import_test_must_cover_package(
 
 def test_phase0_2_single_file_shell_package_dated_exception_is_allowed(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _freeze_import_gate_today(monkeypatch)
     shell_package = tmp_path / "src" / "polisyos" / "fabric" / "legacy_helper"
     shell_package.mkdir(parents=True)
     (shell_package / "__init__.py").write_text(

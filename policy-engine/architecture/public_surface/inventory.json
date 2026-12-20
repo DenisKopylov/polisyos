@@ -14705,6 +14705,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/foundry/methods/artifacts/_path_io.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/foundry/methods/artifacts/_records.py",
                 "operation": "is_file",
                 "status": "present",
@@ -15243,6 +15249,18 @@
               },
               {
                 "path": "src/polisyos/foundry/methods/causal/_facade.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/foundry/methods/causal/_source_identity.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/foundry/methods/causal/_worker_process.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -19761,8 +19779,8 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/runtime/replay.py",
-                "operation": "is_file",
+                "path": "src/polisyos/runtime/replay",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               }
@@ -26502,8 +26520,8 @@
                 "path": "src/polisyos/data_forge/read_api/ukraine.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 58267,
-                "sha256": "d3c1c18d366388ed7c1f878c59caa8059a18ee7595290820f125d351bdb58109"
+                "bytes": 58291,
+                "sha256": "27ec32e2a4acb5a38d5f7bffd9d6f602be04c2706b36eae8116c211d85c46aba"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",

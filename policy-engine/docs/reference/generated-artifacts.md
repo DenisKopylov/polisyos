@@ -2000,7 +2000,7 @@ uv run --extra test python tools/quality/validation/check_layer3_gy_n13b_acquisi
 Canonical regeneration commands:
 
 ```bash
-uv run python tools/quality/validation/check_layer3_gy_value_gate_contract.py --write-dependency-discriminant architecture/policy_design_case/layer3_gy_n8_dependency_discriminant.json --write --expected-source-freeze 32442a2fe41a3b8daa74b6350a256ac06f4239cf
+uv run python tools/quality/validation/check_layer3_gy_value_gate_contract.py --write-dependency-discriminant architecture/policy_design_case/layer3_gy_n8_dependency_discriminant.json --write --expected-source-freeze 2e3e5fd6f9ebef3560648871c90123b04a528f0e
 ```
 
 ## `Policy Design Case Layer 3 GY-N11 anytime-valid confidence ledger`

@@ -13,8 +13,8 @@ from polisyos.core.canon import content_hash
 from polisyos.core.canon.canon_json import (
     CanonSpec,
     CanonViolation,
-    _validate_core_json_payload_conformance,
-    to_canonical_bytes,
+    _checked_core_json_output,
+    _encode_core_canonical_bytes_raw,
 )
 from polisyos.core.observability import get_metrics
 
@@ -414,8 +414,9 @@ class S3ArtifactStore:
             canon_spec, CanonSpec, violation_type=CanonViolation, artifact_writer=True
         )
         canon = _canon_info_for_spec(canon_spec, opts.canon, violation_type=CanonViolation)
-        data = to_canonical_bytes(obj, canon_spec)
-        _validate_core_json_payload_conformance(data, canon_spec)
+        data = _checked_core_json_output(
+            _encode_core_canonical_bytes_raw(obj, canon_spec), canon_spec
+        )
         opts2 = PutOptions(
             kind=opts.kind,
             media_type="application/json",

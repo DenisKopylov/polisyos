@@ -1159,9 +1159,9 @@ def test_runtime_cas_guard_logs_stock_json_write_phase_on_timeout(
         executor=executor,
     )
     store = FileSystemCAS(tmp_path / "write-phase-cas")
-    original_canonicalize = store_module.to_canonical_bytes
+    original_canonicalize = store_module._encode_core_canonical_bytes_raw
 
-    def delayed_canonicalize(obj: object, canon_spec: CanonSpec | None = None) -> bytes:
+    def delayed_canonicalize(obj: object, canon_spec: CanonSpec) -> bytes:
         entered.set()
         try:
             if not release.wait(timeout=5):
@@ -1172,7 +1172,7 @@ def test_runtime_cas_guard_logs_stock_json_write_phase_on_timeout(
         finally:
             completed.set()
 
-    monkeypatch.setattr(store_module, "to_canonical_bytes", delayed_canonicalize)
+    monkeypatch.setattr(store_module, "_encode_core_canonical_bytes_raw", delayed_canonicalize)
     try:
         with pytest.raises(RuntimeDependencyTimeoutError) as caught:
             guard.run(

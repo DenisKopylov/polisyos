@@ -77,15 +77,20 @@ def _encode_core_canonical_bytes_raw(obj: Any, spec: CanonSpec) -> bytes:
     )
 
 
+def _checked_core_json_output(data: bytes, spec: CanonSpec) -> bytes:
+    """Require one round trip of the exact bytes before emission or storage."""
+    try:
+        _validate_core_json_payload_conformance(data, spec)
+    except CanonicalProfileRefusalError as exc:
+        raise _CoreCanonicalProfileError(exc.code) from exc
+    return data
+
+
 def to_canonical_bytes(obj: Any, spec: CanonSpec | None = None) -> bytes:
     """Emit only bytes that round-trip under Core's selected canonical profile."""
     selected_spec = _admit_canon_spec(spec, CanonSpec, violation_type=CanonViolation)
     data = _encode_core_canonical_bytes_raw(obj, selected_spec)
-    try:
-        _validate_core_json_payload_conformance(data, selected_spec)
-    except CanonicalProfileRefusalError as exc:
-        raise _CoreCanonicalProfileError(exc.code) from exc
-    return data
+    return _checked_core_json_output(data, selected_spec)
 
 
 def to_bounded_canonical_bytes(obj: Any, spec: CanonSpec, limits: CanonicalResourceLimits) -> bytes:
@@ -98,11 +103,7 @@ def to_bounded_canonical_bytes(obj: Any, spec: CanonSpec, limits: CanonicalResou
         violation_type=CanonViolation,
         canonical_types=_CANONICAL_TYPES,
     )
-    try:
-        _validate_core_json_payload_conformance(data, selected_spec)
-    except CanonicalProfileRefusalError as exc:
-        raise _CoreCanonicalProfileError(exc.code) from exc
-    return data
+    return _checked_core_json_output(data, selected_spec)
 
 
 def from_canonical_obj(

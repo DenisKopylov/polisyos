@@ -617,17 +617,25 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
             get_response = client.get(f"/api/v1/runs/{core_run_id}/agents", headers=headers)
             assert get_response.status_code == 200, get_response.text
             pipeline = get_response.json()["pipeline"]
-            served_events = [
+            attempt_step_events = [
                 event
                 for attempt in pipeline["attempts"]
                 for step in attempt["steps"]
                 for event in step.get("cost_events", [])
             ]
-            served_by_id = {event["event_id"]: event for event in served_events}
-            assert len(served_by_id) == len(served_events)
-            assert set(by_id).issubset(served_by_id)
+            attempt_step_events_by_id = {event["event_id"]: event for event in attempt_step_events}
+            assert len(attempt_step_events_by_id) == len(attempt_step_events)
+            pre_admission_events = pipeline["unattributed_cost_events"]
+            pre_admission_by_id = {event["event_id"]: event for event in pre_admission_events}
+            assert len(pre_admission_by_id) == len(pre_admission_events)
+            expected_event_ids = set(by_id)
+            assert expected_event_ids == set(attempt_history["producer_event_ids"])
+            assert expected_event_ids == set(pre_admission_by_id)
+            assert expected_event_ids.isdisjoint(attempt_step_events_by_id)
             for record in records:
-                served = served_by_id[record.event_id]
+                served = pre_admission_by_id[record.event_id]
+                assert record.control_job_attempt is None
+                assert record.pre_admission_attempt_id == attempt_id
                 assert served["origin_event_id"] == record.origin_event_id
                 assert served["cost_origin"] == record.cost_origin
                 assert served["settlement_status"] == record.status
@@ -641,6 +649,8 @@ def test_actual_nl_post_gateway_settlement_reopens_and_serves_same_run(
                 assert served["payload_digest"] == record.payload_digest
                 assert served["model"] == record.model
                 assert served["provider"] == record.provider
+                assert served["control_job_attempt"] is None
+                assert served["pre_admission_attempt_id"] == attempt_id
 
             if remove_settlement:
                 original_snapshot = FileBudgetLedger(ledger_path).snapshot()

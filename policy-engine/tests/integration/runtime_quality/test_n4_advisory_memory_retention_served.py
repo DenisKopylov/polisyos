@@ -266,6 +266,7 @@ async def test_external_advisory_memory_maintenance_waits_for_runtime_startup(
     )
     from polisyos.scientist.methods.search.lessons import LessonRegistry
     from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+    from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 
     for name, value in {
         "POLISYOS_EXECUTION_PROFILE": "dev",
@@ -308,6 +309,7 @@ async def test_external_advisory_memory_maintenance_waits_for_runtime_startup(
         cas_root=cas_root,
         core_runs_root=tmp_path / "runs",
         allow_fixture_identity=True,
+        catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
         container_overrides=RuntimeContainerOverrides(
             control_registry_providers=resolve_control_registry_providers(
                 advisory_memory_profiles=(profile,),
@@ -344,15 +346,12 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     """Route local compiler and N4 calls through the selected recording gateway."""
     from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
 
-    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
-    monkeypatch.setenv("POLISYOS_LLM_FALLBACK_URLS", "")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         yield gateway
 
 

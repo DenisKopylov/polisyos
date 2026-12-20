@@ -407,12 +407,13 @@ def _run_current_job_real_method_world(
                     assert len(prepared) == 1
                     input_ref, input_record, current = prepared[0]
                     assert input_record.job_id == job_id
-                    assert (
-                        GenericCycleSimulationAdmissionOwner(
-                            profiles=(), store=control._artifact_store
-                        ).resolve_n5_input(input_ref, expected=input_record)
-                        == input_record
-                    )
+                    with tenant_scope(None, tenant_id=served.TENANT, cell_id=served.CELL):
+                        assert (
+                            GenericCycleSimulationAdmissionOwner(
+                                profiles=(), store=control._artifact_store
+                            ).resolve_n5_input(input_ref, expected=input_record)
+                            == input_record
+                        )
                     assert current.preflight.invocation.context.run_id == input_record.run_id
                     assert kernel_entries == []
                     assert not (

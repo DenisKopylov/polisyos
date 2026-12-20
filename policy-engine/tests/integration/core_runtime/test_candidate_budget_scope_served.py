@@ -33,6 +33,9 @@ from polisyos.runtime.quality.candidate_experiment_policy_issuer import (
 )
 from polisyos.scientist.orchestration.engine import BudgetInvocationQuotaPolicy
 from tests._helpers import acquisition_served_history as fixture
+from tests._helpers.acquisition_chain import (
+    install_served_candidate_global_unemployment_descriptor,
+)
 from tests._helpers.candidate_cycle_source_profile import (
     build_candidate_cycle_substrate_route_inputs,
     complete_candidate_cycle_catalog_source,
@@ -52,6 +55,12 @@ def test_served_experiment_intent_replays_original_job_and_refuses_source_remova
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, served_recorded_candidate_gateway
 ) -> None:
     """A real explicit request is not inherited by foreign or missing source bytes."""
+    from polisyos.runtime.quality import generation_cycle
+
+    # This test issues a policy from the configured candidate source, which is
+    # emitted only by the current N7 semantic route.
+    monkeypatch.setattr(generation_cycle, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", True)
+    install_served_candidate_global_unemployment_descriptor(monkeypatch)
     source = build_candidate_cycle_substrate_route_inputs(
         tmp_path / "scope-source", include_owner_slot_manifest=True
     )

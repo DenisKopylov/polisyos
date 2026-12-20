@@ -70,6 +70,112 @@ SERVED_WDI_FISCAL_SCOPE_SOURCE = (
 SERVED_WDI_CANDIDATE_ONLY_SOURCE = (
     "All proposals remain candidate-only until independent evidence supports any measured effect."
 )
+
+
+def install_served_candidate_global_unemployment_descriptor(
+    monkeypatch: Any,
+) -> None:
+    """Install one candidate-only global-slot descriptor for an isolated served N7 fixture."""
+    from polisyos.core.contracts import ScenarioFamilyConstructRow
+    from polisyos.data_requirement import compiler as requirement_compiler
+    from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
+
+    original_governed_fixture = RequirementToCapabilityResolver.governed_fixture
+
+    def governed_fixture_with_global_unemployment(cls, repo_root=None):
+        del cls
+        resolver = original_governed_fixture(repo_root)
+        source = next(
+            capability
+            for capability in resolver.capabilities
+            if capability.construct_id == "labor.unemployment_rate"
+            and capability.capability_id == "capability:worldbank_wdi_unemployment_source_candidate"
+        )
+        asset = source.source_assets[0]
+        metadata = dict(asset.metadata)
+        metadata.update(
+            {
+                "canonical_unit": "ratio",
+                "catalog_fetch_binding": {
+                    "metric_id": "labor.unemployment_rate",
+                    "connector_id": "worldbank.wdi",
+                    "dataset_id": "SL.UEM.TOTL.ZS",
+                    "profile_id": "worldbank_wdi",
+                },
+                "indicator_id": "SL.UEM.TOTL.ZS",
+                "observation_provenance": "model_output",
+                "population_scope": "total_labor_force",
+                "source_release": "not_established",
+                "target_world_slot": "global.unemployment_rate",
+                "temporal_granularity": "annual",
+                "fixture_descriptor_ref": "fixture://served-candidate/global-unemployment-rate/descriptor-1",
+            }
+        )
+        candidate_asset = asset.model_copy(
+            update={
+                "ref": "fixture://served-candidate/global-unemployment-rate/descriptor-1",
+                "path": "fixture://served-candidate/catalog-candidate-descriptor",
+                "table": "candidate_source_descriptors",
+                "fields": ("country_code", "year", "value"),
+                "metadata": metadata,
+            }
+        )
+        candidate_payload = source.model_dump(mode="json", by_alias=False)
+        candidate_payload.update(
+            {
+                "capability_id": "capability:fixture_global_unemployment_source_candidate",
+                "construct_id": "global.unemployment_rate",
+                "concept_spine_refs": ("concept:global.unemployment_rate",),
+                "source_assets": (candidate_asset.model_dump(mode="json"),),
+                "lineage_refs": (
+                    "fixture://served-candidate/catalog/fixture-global-unemployment-rate",
+                ),
+                "metadata": {
+                    **source.metadata,
+                    "fixture_provenance": (
+                        "test-owned descriptor for a source family whose L1 observations remain unavailable"
+                    ),
+                },
+            }
+        )
+        from polisyos.runtime.quality.capability_index import EvidenceCapability
+
+        candidate = EvidenceCapability.model_validate(candidate_payload)
+        return RequirementToCapabilityResolver(
+            capabilities=(*resolver.capabilities, candidate),
+            failure_modes=resolver.failure_modes,
+            acquisition_strategies=resolver.acquisition_strategies,
+            conflicts=resolver.conflicts,
+            capability_index_ref="capability-index:fixture-global-unemployment-source",
+        )
+
+    monkeypatch.setattr(
+        RequirementToCapabilityResolver,
+        "governed_fixture",
+        classmethod(governed_fixture_with_global_unemployment),
+    )
+    original_family_rows = requirement_compiler._load_governed_scenario_family_construct_rows
+
+    def family_rows_with_global_unemployment():
+        rows = original_family_rows()
+        if any(row.construct == "global.unemployment_rate" for row in rows):
+            raise AssertionError("served_candidate_family_row_not_fresh")
+        return (
+            *rows,
+            ScenarioFamilyConstructRow(
+                construct="global.unemployment_rate",
+                producer_ref="fixture://served-candidate/scenario-family/global-unemployment-rate",
+                scenario_family="global.unemployment_rate",
+            ),
+        )
+
+    monkeypatch.setattr(
+        requirement_compiler,
+        "_load_governed_scenario_family_construct_rows",
+        family_rows_with_global_unemployment,
+    )
+
+
 SERVED_WDI_FISCAL_REQUEST = f"{SERVED_WDI_FISCAL_SCOPE_SOURCE} {SERVED_WDI_CANDIDATE_ONLY_SOURCE}"
 
 

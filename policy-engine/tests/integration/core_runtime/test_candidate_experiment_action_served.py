@@ -177,9 +177,9 @@ def _install_candidate_mandate(
 ):
     """Sign exact candidate action/currentness inputs through existing fixture owners.
 
-    ``authority_valid_until`` aligns the signed envelope and current-mandate
-    evidence for a bounded long-running test; omitted values keep the existing
-    one-hour fixture window.
+    ``authority_valid_until`` is one per-invocation deadline shared by the signed envelope,
+    current-mandate evidence, and the DS9 record for a slow test-owned N7 replay.
+    Expiry refusal remains covered by the real human-decision service control.
     """
     from polisyos.runtime.http import deployment_security as security
     from polisyos.runtime.http.services.acquisition_action_service import (
@@ -1485,6 +1485,7 @@ def run_genuine_candidate_experiment_scenario(
     """Serve the genuine source and first candidate action; optionally continue inline."""
     from dataclasses import replace
 
+    from polisyos.runtime.quality import generation_cycle
     from polisyos.runtime.quality.acquisition_unpriced_candidate_policy import (
         read_candidate_unpriced_policy,
         resolve_current_candidate_unpriced_policy,
@@ -1494,6 +1495,9 @@ def run_genuine_candidate_experiment_scenario(
     )
     from polisyos.scientist.orchestration.engine import BudgetInvocationQuotaPolicy
     from tests._helpers import acquisition_served_history as served
+    from tests._helpers.acquisition_chain import (
+        install_served_candidate_global_unemployment_descriptor,
+    )
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
         complete_candidate_cycle_catalog_source,
@@ -1503,6 +1507,8 @@ def run_genuine_candidate_experiment_scenario(
         candidate_experiment_served_execution_owner,
     )
 
+    monkeypatch.setattr(generation_cycle, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", True)
+    install_served_candidate_global_unemployment_descriptor(monkeypatch)
     monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "3")
     source = build_candidate_cycle_substrate_route_inputs(
         tmp_path / "labor-source", include_owner_slot_manifest=True
@@ -1766,4 +1772,5 @@ def test_genuine_labor_policy_gets_signed_candidate_decision_and_fresh_replay(
         monkeypatch,
         served_recorded_candidate_gateway,
         total_units=5,
+        authority_valid_until=lambda: datetime.now(UTC) + timedelta(hours=4),
     )

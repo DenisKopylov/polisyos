@@ -826,7 +826,7 @@ def _continue_genuine_candidate_experiment_generations(
 
     def run_reuse(*, generation: int, predecessor: object) -> object:
         request = reuse_request(predecessor=predecessor, generation=generation)
-        authority_valid_until = datetime.now(UTC) + timedelta(minutes=90)
+        authority_valid_until = datetime.now(UTC) + timedelta(hours=8)
         body = request.model_dump(mode="json")
         heads_before = control._control_store.list_acquisition_action_heads_for_source(
             **action_heads_scope
@@ -1227,7 +1227,7 @@ def _continue_genuine_candidate_experiment_generations(
 
     def run_changed_source() -> object:
         result: dict[str, object] = {}
-        authority_valid_until = datetime.now(UTC) + timedelta(minutes=90)
+        authority_valid_until = datetime.now(UTC) + timedelta(hours=8)
 
         def execute_after_replay(**action_values: object) -> None:
             assert_independently(
@@ -1945,7 +1945,7 @@ def test_genuine_candidate_experiment_generations_retain_then_advance_frontier(
         total_units=7,
         subsequent_attempt_ids=("lane01-generation-c",),
         after_execution=after_first_execution,
-        authority_valid_until=lambda: datetime.now(UTC) + timedelta(minutes=90),
+        authority_valid_until=lambda: datetime.now(UTC) + timedelta(hours=8),
         before_action_observer=initial_a_observer,
     )
     assert scenario["source_status"] == "completed"

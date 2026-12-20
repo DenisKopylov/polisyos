@@ -107,10 +107,35 @@ def test_candidate_bridge_uses_selected_catalog_root_not_issuer_root(
                     )
 
 
+@pytest.fixture
+def terminal_recovery_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Provide a complete catalog whose files belong to this test."""
+
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_substrate_route_inputs,
+        candidate_cycle_catalog_registry_providers,
+        complete_candidate_cycle_catalog_source,
+    )
+
+    source_inputs = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "candidate-source", include_owner_slot_manifest=True
+    )
+    with (
+        complete_candidate_cycle_catalog_source(
+            source_inputs.root,
+            monkeypatch,
+            synthetic_usa_labor_scope=True,
+        ) as (selection, selected_source, _substrate_registry),
+        candidate_cycle_catalog_registry_providers(selection, selected_source) as providers,
+    ):
+        yield source_inputs.root, selection, providers
+
+
 @pytest.mark.integration
 def test_candidate_execution_port_factory_reopens_service_without_n5(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    terminal_recovery_catalog,
 ) -> None:
     """A fresh actual action service delegates to its native no-port dev profile."""
     from decimal import Decimal
@@ -131,6 +156,7 @@ def test_candidate_execution_port_factory_reopens_service_without_n5(
     )
     from tests._helpers.lane01_candidate_action_served import build_candidate_experiment_issuer_port
 
+    source_root, catalog_selection, catalog_providers = terminal_recovery_catalog
     cas_root = tmp_path / "cas"
     sqlite_path = tmp_path / "control.sqlite3"
     for name, value in (
@@ -143,16 +169,17 @@ def test_candidate_execution_port_factory_reopens_service_without_n5(
         monkeypatch.setenv(name, value)
 
     def app(*, providers=None):
+        selected_providers = catalog_providers if providers is None else providers
         return create_runtime_api_app(
             cas_root=cas_root,
             core_runs_root=cas_root / "runs",
             enable_security_middlewares=False,
             enable_csrf_protection=False,
-            repo_root=Path.cwd(),
-            container_overrides=(
-                RuntimeContainerOverrides(control_registry_providers=providers)
-                if providers is not None
-                else None
+            repo_root=source_root,
+            catalog_source_selection=catalog_selection,
+            catalog_run_profile=catalog_selection.catalog_run_profile,
+            container_overrides=RuntimeContainerOverrides(
+                control_registry_providers=selected_providers
             ),
         )
 
@@ -254,6 +281,7 @@ def test_candidate_terminal_cas_crash_reuses_timestamp_and_n5(
 ) -> None:
     """A writer crash reuses terminal CAS without N5, including blocked B reuse."""
     from polisyos.runtime.http.services.control import run_lifecycle
+    from polisyos.runtime.quality import generation_cycle
     from polisyos.runtime.quality.acquisition_route_loop import (
         AcquisitionCandidateExperimentTerminalReceipt,
     )
@@ -267,6 +295,9 @@ def test_candidate_terminal_cas_crash_reuses_timestamp_and_n5(
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
     from polisyos.scientist.orchestration.engine import BudgetInvocationQuotaPolicy
     from tests._helpers import acquisition_served_history as served
+    from tests._helpers.acquisition_chain import (
+        install_served_candidate_global_unemployment_descriptor,
+    )
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
         complete_candidate_cycle_catalog_source,
@@ -285,6 +316,8 @@ def test_candidate_terminal_cas_crash_reuses_timestamp_and_n5(
         run_candidate_experiment_action_oracle,
     )
 
+    monkeypatch.setattr(generation_cycle, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", True)
+    install_served_candidate_global_unemployment_descriptor(monkeypatch)
     monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "3")
     source = build_candidate_cycle_substrate_route_inputs(
         tmp_path / "labor-source", include_owner_slot_manifest=True
@@ -1059,6 +1092,7 @@ def test_candidate_terminal_cas_crash_reuses_timestamp_and_n5(
                     policy_ref=policy_ref,
                     monkeypatch=monkeypatch,
                     after_replay=execute_after_replay,
+                    authority_valid_until=datetime.now(UTC) + timedelta(hours=4),
                 )
             )
             assert observed["source_status"] == "completed"
@@ -1099,6 +1133,7 @@ def test_candidate_n5_checkpoint_crash_reuses_exact_result_in_fresh_worker(
     from time import sleep
 
     from polisyos.core import artifacts
+    from polisyos.runtime.quality import generation_cycle
     from polisyos.runtime.quality.acquisition_route_loop import (
         AcquisitionCandidateExperimentTerminalReceipt,
     )
@@ -1116,6 +1151,9 @@ def test_candidate_n5_checkpoint_crash_reuses_exact_result_in_fresh_worker(
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
     from polisyos.scientist.orchestration.engine import BudgetInvocationQuotaPolicy
     from tests._helpers import acquisition_served_history as served
+    from tests._helpers.acquisition_chain import (
+        install_served_candidate_global_unemployment_descriptor,
+    )
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
         complete_candidate_cycle_catalog_source,
@@ -1135,6 +1173,8 @@ def test_candidate_n5_checkpoint_crash_reuses_exact_result_in_fresh_worker(
         run_candidate_experiment_action_oracle,
     )
 
+    monkeypatch.setattr(generation_cycle, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", True)
+    install_served_candidate_global_unemployment_descriptor(monkeypatch)
     monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "3")
     source = build_candidate_cycle_substrate_route_inputs(
         tmp_path / "labor-source", include_owner_slot_manifest=True
@@ -1778,7 +1818,7 @@ def test_candidate_n5_checkpoint_crash_reuses_exact_result_in_fresh_worker(
                     policy_ref=policy_ref,
                     monkeypatch=monkeypatch,
                     after_replay=finish_checkpoint_recovery,
-                    authority_valid_until=datetime.now(UTC) + timedelta(minutes=90),
+                    authority_valid_until=datetime.now(UTC) + timedelta(hours=4),
                 )
             )
             if observed["source_status"] != "completed":

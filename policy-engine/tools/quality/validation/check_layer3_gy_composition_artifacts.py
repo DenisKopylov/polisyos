@@ -273,29 +273,37 @@ def validate(
     live_payload = _normalise_payload_for_artifact(
         build_live_composition_artifacts(repo_root)[CERTIFICATES_PATH]
     )
-    _validate_certificate_payload(live_payload, issues, path="$live")
-    if write:
+    live_comparison = _checked_comparison_payload(live_payload, issues, path="$live")
+    if write and not issues:
         output_path = repo_root / CERTIFICATES_PATH
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(
             json.dumps(live_payload, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-    else:
+    elif not write:
         committed = _read_json(repo_root / CERTIFICATES_PATH, issues)
         if committed:
-            _validate_certificate_payload(committed, issues, path="$committed")
-            if committed != live_payload:
+            committed_comparison = _checked_comparison_payload(committed, issues, path="$committed")
+            if (
+                committed_comparison is not None
+                and live_comparison is not None
+                and committed_comparison != live_comparison
+            ):
                 issues.append(
                     {
                         "code": "layer3_gy_composition_certificate_drift",
                         "path": CERTIFICATES_PATH,
                     }
                 )
-            if corrupt_field_drift_check:
+            if (
+                corrupt_field_drift_check
+                and committed_comparison is not None
+                and (live_comparison is not None)
+            ):
                 corrupt = json.loads(json.dumps(committed))
                 corrupt["certificates"][0]["certificate_id"] = "composition-certificate-corrupt"
-                if corrupt != live_payload:
+                if comparison_payload(corrupt) != live_comparison:
                     issues.append({"code": "layer3_gy_composition_corrupt_field_drift_detected"})
                 else:
                     issues.append({"code": "layer3_gy_composition_corrupt_field_not_detected"})
@@ -509,8 +517,10 @@ def _build_lane0_depth_n_run(
     import asyncio
     from decimal import Decimal
     from importlib import import_module
+    from tempfile import TemporaryDirectory
     from types import SimpleNamespace
 
+    from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.pdc import SearchTerminalKind, SearchTerminalState, gy_content_hash
     from polisyos.runtime.quality.design_axes.coupling_composition import (
         derive_recursive_design_graph,
@@ -520,13 +530,13 @@ def _build_lane0_depth_n_run(
         CandidateGroundingObservation,
         GenerationCycleController,
         PendingN8ValuePort,
-        PromotionPortObservation,
         SimulationPortObservation,
     )
     from polisyos.runtime.quality.intervention_atom_binding import (
         InterventionAtomBinding,
         intervention_atom_content_hash,
     )
+    from polisyos.runtime.quality.promotion_sequence import CanonicalN9PromotionPort
     from polisyos.runtime.quality.recursive_generation_cycle import (
         RecursiveCycleBudget,
         RecursiveGenerationCycleController,
@@ -541,30 +551,38 @@ def _build_lane0_depth_n_run(
     )["design_problem"]
 
     class _Lane0GenerationPort:
+        def __init__(self, node_ref: str) -> None:
+            self._node_ref = node_ref
+
         async def __call__(
             self,
             problem: DesignProblem,
             *,
             cycle_index: int,
         ) -> SimpleNamespace:
-            del problem, cycle_index
+            del problem
+            node_slug = self._node_ref.rsplit("/", 1)[-1]
+            candidate_id = f"candidate_lane0_depth_n_{node_slug}_{cycle_index}"
+            identity = hashlib.sha256(f"{self._node_ref}:{cycle_index}".encode()).hexdigest()
             atom = SimpleNamespace(
-                intervention_id="lane0_depth_n_intervention",
-                content_hash="sha256:" + "4" * 64,
+                intervention_id=f"lane0_depth_n_intervention_{node_slug}_{cycle_index}",
+                content_hash=f"sha256:{identity}",
                 status="candidate_unverified",
-                world_model_record_ref="world_model_record_lane0_depth_n",
+                world_model_record_ref=f"world_model_record_lane0_depth_n_{node_slug}_{cycle_index}",
                 target_world_slots=("final_queue_length",),
             )
             candidate = SimpleNamespace(
-                candidate_id="candidate_lane0_depth_n",
+                candidate_id=candidate_id,
                 atom=atom,
-                diversity_key=("queue", "claims", "lane0", "depth-n"),
+                diversity_key=("queue", "claims", "lane0", node_slug, str(cycle_index)),
                 status="candidate_unverified",
             )
             ranking = SimpleNamespace(
                 candidate_id=candidate.candidate_id,
                 score=0.2,
-                voi_estimate=0.1,
+                # The scripted leaf has no additional evidence to acquire.
+                # Give the scheduler that input and let it decide whether to stop.
+                voi_estimate=0.0,
                 trust_level="search_guiding",
                 promotion_allowed=False,
             )
@@ -605,30 +623,11 @@ def _build_lane0_depth_n_run(
                 authority_blockers=("lane0_joint_request_not_leaf_owned",),
             )
 
-    class _Lane0PromotionPort:
-        def __call__(self, **kwargs: Any) -> PromotionPortObservation:
-            del kwargs
-            return PromotionPortObservation()
-
-    def _lane0_leaf_controller(
-        node_ref: str,
-        problem: DesignProblem,
-    ) -> GenerationCycleController:
-        del node_ref, problem
-        return GenerationCycleController(
-            generation_port=_Lane0GenerationPort(),
-            grounding_port=_Lane0GroundingPort(),
-            simulation_port=_Lane0SimulationPort(),
-            value_port=PendingN8ValuePort(),
-            promotion_port=_Lane0PromotionPort(),
-            repo_root=repo_root,
-            authority_scope="contract_testing",
-        )
-
     leaf_terminal = SearchTerminalState(
         kind=SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED,
         reason="Terminal emitted by the canonical generation-cycle owner.",
-        blocking_obligations=["lane0_grounding_gap", "value_gate_pending_n8"],
+        # The scheduler stops before N8 when there is no information gain.
+        blocking_obligations=["lane0_grounding_gap", "roi_below_threshold"],
     )
 
     root = "design://gy-n10/depth/root"
@@ -676,7 +675,7 @@ def _build_lane0_depth_n_run(
     request_graph = request.coupling_graph
     if request_graph is None:
         raise AssertionError("lane0_coupled_request_missing_graph")
-    request_edges = tuple(
+    request_edges = [
         edge.model_copy(
             update={
                 "source_module_ref": leaves[0],
@@ -684,7 +683,7 @@ def _build_lane0_depth_n_run(
             }
         )
         for edge in request_graph.interaction_edges
-    )
+    ]
     branch_problem_ref = gy_content_hash(problems[branch].model_dump(mode="json"))
     request_atoms: list[InterventionAtomBinding] = []
     for atom in request.intervention_atoms:
@@ -705,7 +704,7 @@ def _build_lane0_depth_n_run(
             "coupling_graph": request_graph.model_copy(
                 update={
                     "design_ref": branch,
-                    "module_refs": leaves,
+                    "module_refs": list(leaves),
                     "interaction_edges": request_edges,
                     "evidence_state": "observed",
                 }
@@ -727,27 +726,47 @@ def _build_lane0_depth_n_run(
         )
         for child, leaf_ref in zip(subdesigns, leaves, strict=True)
     )
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_leaf_controller,
-        repo_root=repo_root,
-    )
-    return asyncio.run(
-        controller.run(
-            graph,
-            problems_by_node=problems,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            recursive_budget=RecursiveCycleBudget(
-                max_depth=3,
-                max_nodes=5,
-                min_cycles_per_leaf=1,
-                max_cycles_per_leaf=2,
-            ),
-            joint_simulation_requests_by_node={branch: request},
-            subdesign_contracts_by_node={branch: bound_subdesigns},
+    with TemporaryDirectory(prefix="policyos-gyg-lane0-cas-") as cas_root:
+        candidate_store = FileSystemCAS(Path(cas_root) / "candidate-cas")
+
+        def _lane0_leaf_controller(
+            node_ref: str,
+            problem: DesignProblem,
+        ) -> GenerationCycleController:
+            del problem
+            return GenerationCycleController(
+                generation_port=_Lane0GenerationPort(node_ref),
+                grounding_port=_Lane0GroundingPort(),
+                simulation_port=_Lane0SimulationPort(),
+                value_port=PendingN8ValuePort(),
+                promotion_port=CanonicalN9PromotionPort(repo_root=repo_root),
+                repo_root=repo_root,
+                authority_scope="contract_testing",
+                artifact_store=candidate_store,
+            )
+
+        controller = RecursiveGenerationCycleController.for_contract_testing(
+            cycle_controller_factory=_lane0_leaf_controller,
+            repo_root=repo_root,
+            artifact_store=candidate_store,
         )
-    )
+        return asyncio.run(
+            controller.run(
+                graph,
+                problems_by_node=problems,
+                budget_state=BudgetState(
+                    limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
+                ),
+                recursive_budget=RecursiveCycleBudget(
+                    max_depth=3,
+                    max_nodes=5,
+                    min_cycles_per_leaf=1,
+                    max_cycles_per_leaf=2,
+                ),
+                joint_simulation_requests_by_node={branch: request},
+                subdesign_contracts_by_node={branch: bound_subdesigns},
+            )
+        )
 
 
 def _unique_records_by_id(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1244,6 +1263,72 @@ def _normalise_generated_at(value: Any, *, in_planner_report: bool) -> None:
             _normalise_generated_at(child, in_planner_report=in_planner_report)
 
 
+def comparison_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Project a validated candidate run for replay with fresh N5 work records.
+
+    Keep the recorded evidence intact. Verify the original recursive hash and
+    the address of the embedded result before comparing fresh simulations.
+    """
+    from polisyos.core.canon import content_hash
+    from polisyos.core.canon.canon_json import CanonSpec, to_canonical_bytes
+    from polisyos.runtime.quality.n5_replay_numerical_projection import (
+        project_n5_diagnostic_freshness_bytes,
+    )
+    from polisyos.runtime.quality.recursive_generation_cycle import (
+        RecursiveGenerationCycleRun,
+    )
+
+    projected = json.loads(json.dumps(payload))
+    spec = CanonSpec(forbid_floats=False, forbid_nan_inf=True)
+    for raw_run in projected["recursive_runs"]:
+        run = RecursiveGenerationCycleRun.model_validate(raw_run)
+        if run.authority_scope != "contract_testing":
+            raise ValueError("layer3_gy_composition_candidate_run_required")
+        # The full run hash already bound the emission-specific CAS address.
+        del raw_run["content_hash"]
+        for raw_node, node in zip(raw_run["nodes"], run.nodes, strict=True):
+            simulation = node.joint_simulation
+            if simulation is None:
+                continue
+            selector = node.joint_simulation_ref
+            if (
+                selector is None
+                or selector.manifest_profile_sha256 is None
+                or node.joint_simulation_request is None
+            ):
+                raise ValueError("layer3_gy_composition_n5_selected_input_missing")
+            encoded = to_canonical_bytes(raw_node["joint_simulation"], spec)
+            if str(selector.artifact_id) != "sha256:" + content_hash(encoded):
+                raise ValueError("layer3_gy_composition_n5_cas_binding_invalid")
+            raw_node["joint_simulation"] = project_n5_diagnostic_freshness_bytes(simulation).decode(
+                "utf-8"
+            )
+            # The media, kind and manifest profile remain subject to exact comparison.
+            del raw_node["joint_simulation_ref"]["artifact_id"]
+            del raw_node["joint_simulation_request"]["world_model_record"]["created_at"]
+    return projected
+
+
+def _checked_comparison_payload(
+    payload: dict[str, Any], issues: list[dict[str, str]], *, path: str
+) -> dict[str, Any] | None:
+    before = len(issues)
+    _validate_certificate_payload(payload, issues, path=path)
+    if len(issues) != before:
+        return None
+    try:
+        return comparison_payload(payload)
+    except (KeyError, TypeError, ValueError) as exc:
+        issues.append(
+            {
+                "code": "layer3_gy_composition_comparison_invalid",
+                "path": path,
+                "error": str(exc),
+            }
+        )
+        return None
+
+
 def _validate_certificate_payload(
     payload: dict[str, Any],
     issues: list[dict[str, str]],
@@ -1307,13 +1392,48 @@ def _validate_certificate_payload(
         )
 
         for index, item in enumerate(recursive_runs):
+            run_path = f"{path}.recursive_runs[{index}]"
+            if isinstance(item, dict):
+                if item.get("authority_scope") != "contract_testing":
+                    issues.append(
+                        {
+                            "code": "layer3_gy_recursive_run_authority_scope_invalid",
+                            "path": f"{run_path}.authority_scope",
+                        }
+                    )
+                for node_index, node in enumerate(item.get("nodes") or []):
+                    if not isinstance(node, dict) or node.get("child_refs"):
+                        continue
+                    cycle_run = node.get("cycle_run")
+                    promotion_port = (
+                        cycle_run.get("promotion_port") if isinstance(cycle_run, dict) else None
+                    )
+                    if not isinstance(promotion_port, dict):
+                        issues.append(
+                            {
+                                "code": "layer3_gy_recursive_n9_observation_missing",
+                                "path": f"{run_path}.nodes[{node_index}].cycle_run.promotion_port",
+                            }
+                        )
+                        continue
+                    if (
+                        promotion_port.get("status") == "certified_current_valid"
+                        or promotion_port.get("certified_candidate_ids")
+                        or promotion_port.get("receipts")
+                    ):
+                        issues.append(
+                            {
+                                "code": "layer3_gy_recursive_n9_authority_leaked",
+                                "path": f"{run_path}.nodes[{node_index}].cycle_run.promotion_port",
+                            }
+                        )
             try:
                 RecursiveGenerationCycleRun.model_validate(item)
             except ValueError as exc:
                 issues.append(
                     {
                         "code": "layer3_gy_recursive_run_semantically_invalid",
-                        "path": f"{path}.recursive_runs[{index}]",
+                        "path": run_path,
                         "error": str(exc),
                     }
                 )

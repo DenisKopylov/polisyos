@@ -1621,9 +1621,9 @@ def test_candidate_route_operation_scopes_real_cas_reads_and_resets_on_refusal(
     )
 
     fixture = Path(__file__).resolve().parents[5] / (
-        "architecture/policy_design_case/layer3_gy_composition_certificates.json"
+        "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
     )
-    payload = json.loads(fixture.read_text())["recursive_runs"][0]["nodes"][2]["joint_simulation"]
+    payload = json.loads(fixture.read_text())["nodes"][2]["joint_simulation"]
     store = artifacts.FileSystemCAS(tmp_path / "operation-cas")
     ref = store.put_json(
         payload,

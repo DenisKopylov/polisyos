@@ -181,6 +181,8 @@ def validate_gy_lifecycle_registry(repo_root: Path) -> dict[str, Any]:
             "registered_artifacts": [],
             "registered_outputs": [],
             "output_root_files": [],
+            "output_root_non_gy_allowlisted_files": [],
+            "finder_metadata_output_root_paths": [],
             "source_input_read_paths": [],
             "unaccounted_output_root_files": [],
             "registered_artifact_count": 0,
@@ -238,11 +240,17 @@ def validate_gy_lifecycle_registry(repo_root: Path) -> dict[str, Any]:
     discovered = sorted(
         producer_declared_outputs | source_committed_outputs | marker_detected_outputs
     )
+    finder_metadata_output_root_paths = _untracked_finder_ds_store_output_root_paths(
+        repo_root,
+        raw_output_root_files,
+        gy_paths=producer_declared_outputs | source_committed_outputs | marker_detected_outputs,
+    )
     owned_non_gy_allowlist = _owned_non_gy_allowlist(
         repo_root,
         gy_paths=producer_declared_outputs | source_committed_outputs | marker_detected_outputs,
         issues=issues,
         scope_exclusions=marker_scan_exclusions,
+        additional_paths=finder_metadata_output_root_paths,
     )
     output_root_files = raw_output_root_files - owned_non_gy_allowlist
     source_input_read_paths = _verified_source_input_read_paths(
@@ -386,6 +394,10 @@ def validate_gy_lifecycle_registry(repo_root: Path) -> dict[str, Any]:
         "marker_scan_excluded_paths": sorted(marker_scan_exclusions[0]),
         "marker_scan_excluded_directories": sorted(marker_scan_exclusions[1]),
         "output_root_files": sorted(output_root_files),
+        "output_root_non_gy_allowlisted_files": sorted(
+            raw_output_root_files & owned_non_gy_allowlist
+        ),
+        "finder_metadata_output_root_paths": sorted(finder_metadata_output_root_paths),
         "source_input_read_paths": sorted(source_input_read_paths),
         "unaccounted_output_root_files": sorted(output_root_files - accounted_output_root_files),
         "registered_artifacts": registered_artifacts,
@@ -1690,8 +1702,9 @@ def _owned_non_gy_allowlist(
     gy_paths: set[str],
     issues: list[dict[str, Any]] | None = None,
     scope_exclusions: ScanExclusions,
+    additional_paths: Iterable[str] = (),
 ) -> set[str]:
-    allowed: set[str] = set()
+    allowed: set[str] = set(additional_paths)
     allowed.update(
         _policy_design_case_inventory_non_gy_paths(
             repo_root,
@@ -1710,6 +1723,202 @@ def _owned_non_gy_allowlist(
     )
     allowed.update(_public_surface_contract_non_gy_paths(repo_root, gy_paths=gy_paths))
     return allowed
+
+
+def _untracked_finder_ds_store_output_root_paths(
+    repo_root: Path,
+    output_root_files: set[str],
+    *,
+    gy_paths: set[str],
+) -> set[str]:
+    """Classify only untracked Finder metadata inside selected output roots."""
+    candidates = {
+        path
+        for path in output_root_files
+        if PurePosixPath(path).name == ".DS_Store" and path not in gy_paths
+    }
+    if not candidates:
+        return set()
+
+    try:
+        prefix = _git_worktree_prefix(repo_root)
+        prefix_with_separator = f"{prefix}/" if prefix else ""
+        tracked: set[str] = set()
+        for git_path in iter_git_paths(repo_root, "ls-files", "--cached", "--full-name"):
+            if prefix:
+                if not git_path.startswith(prefix_with_separator):
+                    continue
+                relative = git_path[len(prefix_with_separator) :]
+            else:
+                relative = git_path
+            if relative in candidates:
+                tracked.add(relative)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return set()
+
+    return {
+        path
+        for path in candidates - tracked
+        if _is_finder_ds_store_file(repo_root, path)
+        and not _artifact_has_gy_provenance(repo_root / path)
+    }
+
+
+def _finder_single_leaf_metadata(data: bytes) -> bool:
+    """Recognize the bounded three-block Finder layout, failing closed on other layouts."""
+    import struct
+
+    if len(data) < 4 + 2048:
+        return False
+    version, magic, offset, size, repeated = struct.unpack_from(">I4sIII", data)
+    if (
+        (version, magic, size) != (1, b"Bud1", 2048)
+        or offset != repeated
+        or offset % size
+        or offset + size + 4 != len(data)
+    ):
+        return False
+    root = offset + 4
+    count, reserved, allocator, database, leaf = struct.unpack_from(">5I", data, root)
+    if (count, reserved, allocator, database) != (3, 0, offset | 11, 64 | 5):
+        return False
+    # The padded 256-entry block map is followed by one named DSDB record.
+    if any(data[root + 20 : root + 1032]) or struct.unpack_from(">I5sI", data, root + 1032) != (
+        1,
+        b"\x04DSDB",
+        1,
+    ):
+        return False
+    leaf_offset, leaf_size = leaf & ~31, 1 << (leaf & 31)
+    if (
+        leaf_size < 32
+        or leaf_offset < 96
+        or leaf_offset % leaf_size
+        or leaf_offset + leaf_size > offset
+    ):
+        return False
+    node, levels, records, nodes, page = struct.unpack_from(">5I", data, 68)
+    if (node, levels, nodes, page) != (2, 0, 1, 4096) or records > (leaf_size - 8) // 12:
+        return False
+    start = leaf_offset + 4
+    if struct.unpack_from(">2I", data, start) != (0, records):
+        return False
+    return _finder_directory_records(data[start + 8 : start + leaf_size], records)
+
+
+def _finder_directory_records(body: bytes, count: int) -> bool:
+    """Accept only the observed size/time records and zero-filled leaf padding.
+
+    This is a deliberately narrow Finder directory-cache profile. It does
+    not interpret other Finder record types or unused allocator pages.
+    """
+    tags = (b"lg1Scomp", b"moDDblob", b"modDblob", b"ph1Scomp")
+    if count % len(tags):
+        return False
+    position = 0
+    names: set[str] = set()
+    for _ in range(count // len(tags)):
+        directory = None
+        for tag in tags:
+            units = int.from_bytes(body[position : position + 4], "big")
+            position += 4
+            if not 0 < units <= 255 or position + 2 * units + 16 > len(body):
+                return False
+            try:
+                name = body[position : position + 2 * units].decode("utf-16-be")
+            except UnicodeDecodeError:
+                return False
+            if directory is None:
+                if name in names or name in {".", ".."} or "/" in name or not name.isprintable():
+                    return False
+                directory = name
+                names.add(name)
+            if name != directory:
+                return False
+            position += 2 * units
+            if body[position : position + 8] != tag:
+                return False
+            position += 8
+            if tag.endswith(b"blob"):
+                if body[position : position + 4] != b"\x00\x00\x00\x08":
+                    return False
+                position += 4
+            position += 8
+            if position > len(body):
+                return False
+    return not any(body[position:])
+
+
+def _is_finder_ds_store_file(repo_root: Path, relative: str) -> bool:
+    """Validate a bounded Finder layout through a stable regular-file read."""
+    observed = _repo_path_lstat(repo_root, relative)
+    if observed is None:
+        return False
+    path, before = observed
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or not 2052 <= before.st_size <= 65540
+        or before.st_nlink != 1
+    ):
+        return False
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    if nofollow is None:
+        return False
+    try:
+        descriptor = os.open(
+            path,
+            os.O_RDONLY | nofollow | getattr(os, "O_CLOEXEC", 0),
+        )
+    except OSError:
+        return False
+    try:
+        opened = os.fstat(descriptor)
+        identity = (
+            before.st_dev,
+            before.st_ino,
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_ctime_ns,
+        )
+        opened_identity = (
+            opened.st_dev,
+            opened.st_ino,
+            opened.st_size,
+            opened.st_mtime_ns,
+            opened.st_ctime_ns,
+        )
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or opened_identity != identity:
+            return False
+        data = os.read(descriptor, opened.st_size + 1)
+        after = os.fstat(descriptor)
+        after_identity = (
+            after.st_dev,
+            after.st_ino,
+            after.st_size,
+            after.st_mtime_ns,
+            after.st_ctime_ns,
+        )
+        try:
+            after_path = path.lstat()
+        except OSError:
+            return False
+        after_path_identity = (
+            after_path.st_dev,
+            after_path.st_ino,
+            after_path.st_size,
+            after_path.st_mtime_ns,
+            after_path.st_ctime_ns,
+        )
+        return (
+            len(data) == opened.st_size
+            and _finder_single_leaf_metadata(data)
+            and after_identity == identity
+            and after_path_identity == identity
+        )
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
 
 
 def _policy_design_case_inventory_non_gy_paths(

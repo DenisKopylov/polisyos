@@ -86,9 +86,9 @@ def test_legacy_recursive_v1_without_n5_cas_ref_reopens_without_new_evidence() -
 
     artifact_path = (
         Path(__file__).resolve().parents[3]
-        / "architecture/policy_design_case/layer3_gy_composition_certificates.json"
+        / "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
     )
-    payload = json.loads(artifact_path.read_text(encoding="utf-8"))["recursive_runs"][0]
+    payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     legacy_hash = payload["content_hash"]
 
     parsed = RecursiveGenerationCycleRun.model_validate(payload)
@@ -173,12 +173,33 @@ def test_legacy_recursive_v1_allowlist_covers_tracked_sources() -> None:
         for document in documents:
             collect(document)
 
-    discovered_hashes = {str(item["content_hash"]) for item in discovered}
-    assert len(discovered) == 7
-    assert discovered_hashes == _AUTHENTIC_LEGACY_RECURSIVE_V1_CONTENT_HASHES
-    assert all(_is_authenticated_legacy_v1(item) for item in discovered)
+    # Recursive v1 also carries current CAS-backed runs. Classify by the
+    # on-disk wire, independently of which identities the reader accepts.
+    legacy = []
+    current = []
+    for item in discovered:
+        nodes = item["nodes"]
+        assert isinstance(nodes, list) and nodes
+        if all("joint_simulation_ref" not in node for node in nodes):
+            legacy.append(item)
+        else:
+            assert not _is_authenticated_legacy_v1(item)
+            parsed = RecursiveGenerationCycleRun.model_validate(item)
+            assert parsed.content_hash == item["content_hash"]
+            assert all(
+                node.joint_simulation_ref is not None
+                for node in parsed.nodes
+                if node.joint_simulation is not None
+            )
+            current.append(parsed)
+    assert any(node.joint_simulation_ref for run in current for node in run.nodes)
+    assert len(legacy) == 7
+    assert {
+        str(item["content_hash"]) for item in legacy
+    } == _AUTHENTIC_LEGACY_RECURSIVE_V1_CONTENT_HASHES
+    assert all(_is_authenticated_legacy_v1(item) for item in legacy)
 
-    invalid = json.loads(json.dumps(discovered[0]))
+    invalid = json.loads(json.dumps(legacy[0]))
     invalid["run_id"] = "recursive:untrusted-recomputed-v1"
     invalid["content_hash"] = gy_content_hash(
         {key: value for key, value in invalid.items() if key != "content_hash"}

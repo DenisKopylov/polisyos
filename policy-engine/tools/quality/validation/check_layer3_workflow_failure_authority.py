@@ -169,8 +169,13 @@ def _run_durable_authority_surface_proof(scenario: str) -> dict[str, Any]:
     from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
     from polisyos.core.canon import CanonSpec
     from polisyos.core.contracts.control import WorkflowRunRequest
+    from polisyos.core.security import tenant_scope
     from polisyos.data_forge.read_api.catalog import build_slice0_fixture_catalog_graph
-    from polisyos.runtime.http.execution_policy import RuntimeExecutionPolicyResolver
+    from polisyos.runtime.http.execution_policy import (
+        RuntimeExecutionPolicyResolver,
+        RuntimePrincipal,
+    )
+    from polisyos.runtime.http.security import build_fixture_identity_claims
     from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
     from polisyos.runtime.http.services.control_registry_providers import (
         resolve_control_registry_providers,
@@ -183,7 +188,8 @@ def _run_durable_authority_surface_proof(scenario: str) -> dict[str, Any]:
         root = Path(tmp)
         cas_root = root / ".polisyos"
         store = FileSystemCAS(cas_root)
-        root_ref = store.put_json(
+        route_store = store.for_tenant(FIXTURE_TENANT_ID, FIXTURE_CELL_ID)
+        root_ref = route_store.put_json(
             {"fixture_id": scenario, "root": True},
             PutOptions(
                 kind="workflow.failure.authority.root",
@@ -219,15 +225,20 @@ def _run_durable_authority_surface_proof(scenario: str) -> dict[str, Any]:
                 if scenario == "legacy_shadow_candidate"
                 else {"slice0_fixture_id": "workflow_failure_missing_fixture"}
             )
-            launch = service.launch_workflow_run(
-                WorkflowRunRequest(
-                    data_source={"data_snapshot_ref": str(root_ref.artifact_id)},
-                    params=params,
+            principal = RuntimePrincipal.from_user_claims(build_fixture_identity_claims())
+            with tenant_scope(None, tenant_id=FIXTURE_TENANT_ID, cell_id=FIXTURE_CELL_ID):
+                launch = service.launch_workflow_run(
+                    WorkflowRunRequest(
+                        data_source={"data_snapshot_ref": str(root_ref.artifact_id)},
+                        params=params,
+                    ),
+                    principal=principal,
                 )
-            )
             response = _await_terminal_response(service, launch.job_id)
             progress = dict(response.progress)
-            progress_ref = store.put_json(
+            # The HTTP reader resolves both the default and its exact profile.
+            # Emit them under the same tenant/cell that performs the readback.
+            progress_ref = route_store.put_json(
                 progress,
                 PutOptions(
                     kind=f"workflow.failure.authority.progress.{scenario}",
@@ -283,7 +294,7 @@ def _run_durable_authority_surface_proof(scenario: str) -> dict[str, Any]:
                 if scenario == "legacy_shadow_candidate"
                 else None
             )
-            _claim_route_fixture_owner(store, progress_ref.artifact_id)
+            _claim_route_fixture_owner(route_store, progress_ref.artifact_id)
             readbacks = _surface_readbacks(
                 cas_root=cas_root,
                 progress=progress,
@@ -338,7 +349,9 @@ def _run_durable_authority_surface_proof(scenario: str) -> dict[str, Any]:
             service.close()
 
 
-def _read_cas_json(store: Any, ref: str, *, kind: str, schema_name: str) -> dict[str, Any]:
+def _read_cas_json(
+    store: Any, ref: str, *, kind: str, schema_name: str, schema_version: str = "1.0"
+) -> dict[str, Any]:
     from polisyos.core.artifacts.manifest import CanonInfo, SchemaInfo
     from polisyos.core.canon import CanonSpec, from_canonical_bytes
 
@@ -353,7 +366,7 @@ def _read_cas_json(store: Any, ref: str, *, kind: str, schema_name: str) -> dict
         or manifest.media_type != "application/json"
         or manifest.canon
         != CanonInfo.from_spec(CanonSpec(forbid_floats=kind == "scientist.workflow_report"))
-        or manifest.artifact_schema != SchemaInfo(name=schema_name, version="1.0")
+        or manifest.artifact_schema != SchemaInfo(name=schema_name, version=schema_version)
     ):
         raise ValueError("workflow_source_custody_invalid")
     value = from_canonical_bytes(raw)
@@ -362,26 +375,66 @@ def _read_cas_json(store: Any, ref: str, *, kind: str, schema_name: str) -> dict
     return value
 
 
+def _workflow_manifest_population(store: Any) -> tuple[int, dict[str, list[str]]]:
+    """Reconcile every on-disk manifest with its verified local view.
+
+    The execution reader uses bare IDs and cannot select a profile. A selected mirror
+    of the same manifest bytes is not a second execution. A different report
+    or spec profile cannot certify the bare-ID read.
+    """
+    from polisyos.core.artifacts import ArtifactRef
+
+    snapshot = store.inventory_snapshot()
+    if snapshot.verdict != "pass":
+        raise ValueError(f"workflow_report_cas_population_incomplete:{snapshot.reason}")
+    expected: dict[Path, str] = {}
+    selected: dict[str, list[str]] = {
+        "scientist.workflow_report": [],
+        "scientist.workflow_spec": [],
+    }
+    default_manifests = {
+        str(item.artifact_ref): item.manifest_sha256
+        for item in snapshot.entries
+        if not isinstance(item.artifact_ref, ArtifactRef)
+    }
+    for entry in snapshot.entries:
+        ref = entry.artifact_ref
+        artifact_id = entry.manifest.artifact_id
+        digest = artifact_id.hex
+        name = digest
+        if isinstance(ref, ArtifactRef):
+            profile = ref.manifest_profile_sha256
+            if not profile or ref.artifact_id != artifact_id:
+                raise ValueError("workflow_report_cas_population_incomplete")
+            name += ".view." + profile.removeprefix("sha256:")
+        elif ref != artifact_id:
+            raise ValueError("workflow_report_cas_population_incomplete")
+        path = store.base / digest[:2] / digest[2:4] / f"{name}.manifest.json"
+        expected[path] = entry.manifest_sha256
+        if entry.manifest.kind in selected:
+            if isinstance(ref, ArtifactRef):
+                if default_manifests.get(str(artifact_id)) != entry.manifest_sha256:
+                    raise ValueError("workflow_report_execution_not_established")
+                continue
+            selected[entry.manifest.kind].append(str(artifact_id))
+    observed = {
+        path: "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in store.base.rglob("*.manifest.json")
+    }
+    if len(expected) != len(snapshot.entries) or observed != expected:
+        raise ValueError("workflow_report_cas_population_incomplete")
+    return len(expected), selected
+
+
 def _read_workflow_execution(store: Any, *, run_id: str) -> dict[str, Any]:
     from polisyos.scientist.orchestration.engine.executor import WorkflowReport
     from polisyos.scientist.orchestration.engine.workflow_spec import WorkflowSpec
     from polisyos.scientist.orchestration.workflows.discovery import discovery_workflow_spec
 
-    identities = store.iter_artifact_ids()
-    independent = {
-        "sha256:" + path.name.removesuffix(".manifest.json")
-        for path in store.base.rglob("*.manifest.json")
-    }
-    if set(map(str, identities)) != independent:
-        raise ValueError("workflow_report_cas_population_incomplete")
-    selected = {"scientist.workflow_report": [], "scientist.workflow_spec": []}
-    for identity in identities:
-        kind = store.get_manifest(identity).kind
-        if kind in selected:
-            selected[kind].append(str(identity))
+    denominator, selected = _workflow_manifest_population(store)
     if any(len(refs) != 1 for refs in selected.values()):
         raise ValueError("workflow_report_execution_not_established")
-    result: dict[str, Any] = {"cas_manifest_denominator": len(identities)}
+    result: dict[str, Any] = {"cas_manifest_denominator": denominator}
     for suffix, schema in (("report", "WorkflowReport"), ("spec", "WorkflowSpec")):
         ref = selected[f"scientist.workflow_{suffix}"][0]
         result[f"workflow_{suffix}_ref"] = ref
@@ -469,10 +522,21 @@ def _validate_recorded_proof(value: dict[str, Any], *, store: Any = None) -> Non
     claim = proof.worker_claim
     claimed_at = _utc_coordinate(claim.created_at)
     expires_at = _utc_coordinate(claim.payload["lease_expires_at"])
-    if not times[0] <= claimed_at <= times[-1] or expires_at <= claimed_at:
+    if not times[0] <= claimed_at <= times[-1] < expires_at:
         raise ValueError("workflow_worker_claim_time_invalid")
+    binding = progress.get("execution_owner_binding")
     if (
-        claim.payload["job_id"] != proof.job_id
+        not isinstance(binding, dict)
+        or binding.get("job_id") != proof.job_id
+        or binding.get("run_id") != proof.run_id
+        or binding.get("lease_owner") != proof.worker_id
+        or binding.get("tenant_id") != FIXTURE_TENANT_ID
+        or binding.get("cell_id") != FIXTURE_CELL_ID
+        or type(binding.get("attempt")) is not int
+        or binding["attempt"] != claim.payload["attempt"]
+        or binding.get("effective_execution_profile")
+        != claim.payload["effective_execution_profile"]
+        or claim.payload["job_id"] != proof.job_id
         or claim.payload["run_id"] != proof.run_id
         or claim.payload["job_kind"] != proof.job_kind
         or claim.payload["state"] != "running"
@@ -584,7 +648,7 @@ def _validate_progress_reference_closure(
     if len(loop.output_cas_refs) != len(outputs):
         raise ValueError("workflow_progress_output_population_mismatch")
     records = [
-        (ref, body, kind, schema)
+        (ref, body, kind, schema, "1.0")
         for ref, (body, kind, schema) in zip(loop.output_cas_refs, outputs, strict=True)
     ]
     records.append(
@@ -593,13 +657,18 @@ def _validate_progress_reference_closure(
             raw_loop,
             "pdc.gy.production_loop_run_proof",
             "polisyos.runtime.ProductionLoopRunProof",
+            {
+                "policyos.policy_design_case.layer3_gy_loop.v1": "1.0",
+                "policyos.policy_design_case.layer3_gy_loop.v2": "2.0",
+            }[loop.schema_version],
         )
     )
-    for ref, body, kind, schema in records:
+    for ref, body, kind, schema, version in records:
         decoded = _verified_recorded_payload(body, ref)
         if (
             store is not None
-            and _read_cas_json(store, ref, kind=kind, schema_name=schema) != decoded
+            and _read_cas_json(store, ref, kind=kind, schema_name=schema, schema_version=version)
+            != decoded
         ):
             raise ValueError("workflow_progress_record_content_mismatch")
     if (
@@ -666,6 +735,9 @@ def _project_recorded_progress(
     """Project the complete content-bound quantity, including repeated identities."""
 
     result = _replace_bound_values(progress, {run_id: "{run_id}", boundary: projected})
+    # These two coordinates were matched to the durable worker claim above.
+    result["execution_owner_binding"]["job_id"] = "{job_id}"
+    result["execution_owner_binding"]["lease_owner"] = "{worker_id}"
     if "production_loop_run_proof" not in result:
         return result
     loop = result["production_loop_run_proof"]
@@ -754,6 +826,11 @@ def comparison_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     if decision.authority_boundary_ref != boundary:
                         raise ValueError("workflow_surface_boundary_mismatch")
                     item["decision"]["authority_boundary_ref"] = projected_boundary
+                    for contributor in item["decision"]["authority_contributors"]:
+                        if contributor["basis"] == "base_surface":
+                            if contributor.get("authority_boundary_ref") != boundary:
+                                raise ValueError("workflow_contributor_boundary_mismatch")
+                            contributor["authority_boundary_ref"] = projected_boundary
                 for key, child in item.items():
                     if key != "decision":
                         project_decisions(child)
@@ -897,13 +974,16 @@ def _surface_readbacks(
                 client.post(path, **kwargs) if method == "POST" else client.get(path, **kwargs)
             )
             body = response.json()
+            extensions = body.get("extensions") if isinstance(body, dict) else None
             if (
-                response.status_code != 409
+                not isinstance(extensions, dict)
+                or response.status_code != 409
                 or body.get("code") != "authority_surface_admission_blocked"
-                or body.get("artifact_ref_or_route") != path
+                or extensions.get("artifact_ref_or_route") != path
+                or not isinstance(extensions.get("authority_surface_decision"), dict)
             ):
                 raise ValueError("workflow_http_authority_response_invalid")
-            decision = _validated_surface_decision(body["authority_surface_decision"])
+            decision = _validated_surface_decision(extensions["authority_surface_decision"])
             if decision["surface"] != surface:
                 raise ValueError("workflow_http_authority_surface_mismatch")
             readbacks.append(
@@ -912,7 +992,7 @@ def _surface_readbacks(
                     "read_method": f"{method} {path}",
                     "status_code": response.status_code,
                     "response_code": body["code"],
-                    "response_artifact_ref_or_route": body["artifact_ref_or_route"],
+                    "response_artifact_ref_or_route": extensions["artifact_ref_or_route"],
                     "decision": decision,
                 }
             )

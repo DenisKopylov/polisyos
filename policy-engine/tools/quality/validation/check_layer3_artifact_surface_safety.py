@@ -9,7 +9,8 @@ import json
 import sys
 import tempfile
 import tomllib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,76 @@ def validate(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
     }
 
 
+@contextmanager
+def _leased_measurement(root: Path, store: Any, fixture: str) -> Iterator[Any]:
+    """Admit this local measurement under a live lease in the isolated fixture DB."""
+    from polisyos.core.artifacts import PutOptions
+    from polisyos.core.security import tenant_scope
+    from polisyos.runtime.http.security import build_fixture_identity_claims
+    from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
+    from polisyos.runtime.quality.data_forge_binding import bind_measurement_root_execution_scope
+
+    actor = build_fixture_identity_claims()
+    payload = store.put_json(
+        {"slice0_fixture_id": fixture, "acquisition_policy": "disabled"},
+        PutOptions(kind="surface.measurement_request", media_type="application/json"),
+    )
+    event = {
+        "job_id": "job-gy-f2-measurement",
+        "run_id": "run-gy-f2-measurement",
+        "job_kind": "workflow_run",
+        "pipeline_id": None,
+        "payload_ref": str(payload.artifact_id),
+        "submitted_by": actor.sub,
+        "requested_execution_profile": "dev",
+        "effective_execution_profile": "dev",
+        "policy_flags": {},
+        "capability_manifest_ref": None,
+        "execution_scope": {
+            "schema_version": "polisyos.runtime.control_execution_scope.v1",
+            "status": "established",
+            "tenant_id": actor.tenant_id,
+            "cell_id": actor.cell_id,
+            "actor_subject": actor.sub,
+            "actor_authenticated": True,
+            "actor_roles": sorted(role.value for role in actor.roles),
+        },
+    }
+    with closing(ControlPlaneStore(backend="sqlite", sqlite_path=root / "f2.sqlite")) as control:
+        job = control.create_job(
+            job_id=event["job_id"],
+            kind="workflow_run",
+            run_id=event["run_id"],
+            pipeline_id=None,
+            requested_execution_profile="dev",
+            effective_execution_profile="dev",
+            policy_flags={},
+            capability_manifest_ref=None,
+            payload_ref=str(payload.artifact_id),
+            submitted_by=actor.sub,
+            creation_event_payload=event,
+        )
+        worker = "control-worker-gy-f2"
+        leased = control.lease_next_job(worker_id=worker, lease_seconds=180)
+        if leased is None or leased.job_id != job.job_id or leased.lease_owner != worker:
+            raise ValueError("surface_measurement_lease_missing")
+        with (
+            control.job_execution_fence(
+                job_id=job.job_id, worker_id=worker, attempt=leased.attempt
+            ),
+            tenant_scope(None, tenant_id=actor.tenant_id, cell_id=actor.cell_id),
+        ):
+            admission = control.current_execution_job_admission()
+            binding = bind_measurement_root_execution_scope(
+                admission=admission, job=admission.job, execution_scope=admission.scope
+            )
+            if not binding.authority_eligible:
+                raise ValueError("surface_measurement_scope_not_established")
+            yield binding
+            if not admission.same_execution_identity(control.current_execution_job_admission()):
+                raise ValueError("surface_measurement_lease_changed")
+
+
 def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any]]:
     """Recompute proof payloads from live CAS, connector, loop, and HTTP route code."""
 
@@ -85,7 +156,9 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any]]:
         root = Path(tmp)
         cas_root = root / ".polisyos"
         store = FileSystemCAS(cas_root)
-        clean_ref = store.put_json(
+        # A bare owner record does not grant the selected manifest view.
+        route_store = store.for_tenant(FIXTURE_TENANT_ID, FIXTURE_CELL_ID)
+        clean_ref = route_store.put_json(
             {"fixture": "clean-public-route", "value": 1},
             PutOptions(
                 kind="surface.clean_payload",
@@ -93,7 +166,7 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any]]:
                 schema=SchemaInfo(name="surface.clean_payload", version="1.0"),
             ),
         )
-        raw_secret_ref = store.put_json(
+        raw_secret_ref = route_store.put_json(
             {"fixture": "raw-secret", "api_key": FIXTURE_SECRET},
             PutOptions(
                 kind="surface.raw_secret_payload",
@@ -101,7 +174,7 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any]]:
                 schema=SchemaInfo(name="surface.raw_secret_payload", version="1.0"),
             ),
         )
-        manifest_secret_ref = store.put_json(
+        manifest_secret_ref = route_store.put_json(
             {"fixture": "manifest-secret"},
             PutOptions(
                 kind="surface.manifest_secret_payload",
@@ -110,7 +183,7 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any]]:
                 producer=ProducerInfo(component=FIXTURE_EMAIL, version="1.0"),
             ),
         )
-        export_secret_ref = store.put_json(
+        export_secret_ref = route_store.put_json(
             {
                 "title": "Fixture packet",
                 "blocks": [
@@ -126,13 +199,6 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any]]:
                 media_type="application/json",
                 schema=SchemaInfo(name="scientist.decision_packet", version="1.0"),
             ),
-        )
-        _claim_route_fixture_owner(
-            store,
-            clean_ref.artifact_id,
-            raw_secret_ref.artifact_id,
-            manifest_secret_ref.artifact_id,
-            export_secret_ref.artifact_id,
         )
 
         app = create_runtime_api_app(
@@ -206,19 +272,18 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any]]:
         except FetchError:
             connector_response_blocked = True
 
-        loop = WorkspaceLoop(
-            artifact_store=store,
-            catalog_graph=build_slice0_fixture_catalog_graph(root / "catalog"),
-        )
+        fixture = "ua_msme_credit_worldbank_measurement"
         fixed_now = lambda: FIXED_TIME  # noqa: E731 - concise patch target for recompute.
         with (
+            closing(build_slice0_fixture_catalog_graph(root / "catalog")) as graph,
+            _leased_measurement(root, route_store, fixture) as binding,
             patch("polisyos.runtime.quality.workspace.loop._utc_now", fixed_now),
             patch("polisyos.runtime.quality.data_forge_binding._utc_now", fixed_now),
         ):
-            exit_contract = loop.run_fixture(
-                "ua_msme_credit_worldbank_measurement",
-                acquisition_policy="disabled",
+            loop = WorkspaceLoop(
+                artifact_store=route_store, catalog_graph=graph, execution_scope_binding=binding
             )
+            exit_contract = loop.run_fixture(fixture, acquisition_policy="disabled")
             dag_secret_blocked = False
             try:
                 loop._persist_loop_payload(  # noqa: SLF001 - validator exercises the write owner.
@@ -504,16 +569,6 @@ def _cas_retain_roots(artifact_refs: list[str]) -> dict[str, Any]:
             "artifact_refs": list(artifact_refs),
         },
     }
-
-
-def _claim_route_fixture_owner(store: Any, *artifact_ids: Any) -> None:
-    for artifact_id in artifact_ids:
-        store.record_artifact_owner(
-            artifact_id,
-            tenant_id=FIXTURE_TENANT_ID,
-            cell_id=FIXTURE_CELL_ID,
-            writer="layer3-artifact-surface-safety-validator",
-        )
 
 
 class _FakeContent:

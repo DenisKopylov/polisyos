@@ -56,7 +56,6 @@ from polisyos.runtime.quality.generation_cycle import (
     CandidateSummary,
     GenerationCycleController,
     PendingN8ValuePort,
-    PromotionPortObservation,
     SimulationPortObservation,
     ValuePortObservation,
 )  # noqa: E402
@@ -69,6 +68,7 @@ from polisyos.runtime.quality.intervention_atom_binding import (
     intervention_atom_content_hash,
 )  # noqa: E402
 from polisyos.runtime.quality.open_world_risk import PromotionRuntime  # noqa: E402
+from polisyos.runtime.quality.promotion_sequence import CanonicalN9PromotionPort  # noqa: E402
 from polisyos.runtime.quality.recursive_generation_cycle import (
     RecursiveCycleBudget,
     RecursiveGenerationCycleController,
@@ -116,24 +116,28 @@ class _Lane0GenerationPort:
         *,
         cycle_index: int,
     ) -> SimpleNamespace:
-        del problem, cycle_index
+        identity = gy_content_hash(
+            {"problem": problem.model_dump(mode="json"), "cycle_index": cycle_index}
+        )
+        suffix = identity.removeprefix("sha256:")[:16]
         atom = SimpleNamespace(
-            intervention_id="lane0_intervention",
-            content_hash="sha256:" + "4" * 64,
+            intervention_id=f"lane0_intervention_{suffix}",
+            content_hash=identity,
             status="candidate_unverified",
-            world_model_record_ref="world_model_record_lane0",
+            world_model_record_ref=f"world_model_record_lane0_{suffix}",
             target_world_slots=("final_queue_length",),
         )
         candidate = SimpleNamespace(
-            candidate_id="candidate_lane0_recursive",
+            candidate_id=f"candidate_lane0_recursive_{suffix}",
             atom=atom,
-            diversity_key=("queue", "claims", "lane0", "baseline"),
+            diversity_key=("queue", "claims", "lane0", suffix),
             status="candidate_unverified",
         )
         ranking = SimpleNamespace(
             candidate_id=candidate.candidate_id,
             score=0.2,
-            voi_estimate=0.1,
+            # This scripted leaf offers no new evidence for a retry.
+            voi_estimate=0.0,
             trust_level="search_guiding",
             promotion_allowed=False,
         )
@@ -167,25 +171,27 @@ class _Lane0SimulationPort:
         )
 
 
-class _Lane0PromotionPort:
-    def __call__(self, **kwargs: Any) -> PromotionPortObservation:
-        del kwargs
-        return PromotionPortObservation()
+@pytest.fixture
+def lane0_recursive_controller(tmp_path: Path) -> RecursiveGenerationCycleController:
+    candidate_store = FileSystemCAS(tmp_path / "lane0-candidate-cas")
 
+    def make_leaf(node_ref: str, problem: DesignProblem) -> GenerationCycleController:
+        del node_ref, problem
+        return GenerationCycleController(
+            generation_port=_Lane0GenerationPort(),
+            grounding_port=_Lane0GroundingPort(),
+            simulation_port=_Lane0SimulationPort(),
+            value_port=PendingN8ValuePort(),
+            promotion_port=CanonicalN9PromotionPort(repo_root=REPO_ROOT),
+            repo_root=REPO_ROOT,
+            authority_scope="contract_testing",
+            artifact_store=candidate_store,
+        )
 
-def _lane0_cycle_controller_factory(
-    node_ref: str,
-    problem: DesignProblem,
-) -> GenerationCycleController:
-    del node_ref, problem
-    return GenerationCycleController(
-        generation_port=_Lane0GenerationPort(),
-        grounding_port=_Lane0GroundingPort(),
-        simulation_port=_Lane0SimulationPort(),
-        value_port=PendingN8ValuePort(),
-        promotion_port=_Lane0PromotionPort(),
-        authority_scope="contract_testing",
+    return RecursiveGenerationCycleController.for_contract_testing(
+        cycle_controller_factory=make_leaf,
         repo_root=REPO_ROOT,
+        artifact_store=candidate_store,
     )
 
 
@@ -193,7 +199,7 @@ def _lane0_leaf_terminal() -> SearchTerminalState:
     return SearchTerminalState(
         kind=SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED,
         reason="Terminal emitted by the canonical generation-cycle owner.",
-        blocking_obligations=["lane0_grounding_gap", "value_gate_pending_n8"],
+        blocking_obligations=["lane0_grounding_gap", "roi_below_threshold"],
     )
 
 
@@ -213,7 +219,7 @@ def _lane0_coupled_request(
     request = cast("Any", module)._coupled_request()
     graph = request.coupling_graph
     assert graph is not None
-    edges = tuple(
+    edges = [
         edge.model_copy(
             update={
                 "source_module_ref": child_refs[0],
@@ -221,7 +227,7 @@ def _lane0_coupled_request(
             }
         )
         for edge in graph.interaction_edges
-    )
+    ]
     problem_ref = gy_content_hash(problem.model_dump(mode="json"))
     atoms: list[InterventionAtomBinding] = []
     for atom in request.intervention_atoms:
@@ -240,7 +246,7 @@ def _lane0_coupled_request(
             "coupling_graph": graph.model_copy(
                 update={
                     "design_ref": parent_ref,
-                    "module_refs": child_refs,
+                    "module_refs": list(child_refs),
                     "interaction_edges": edges,
                     "evidence_state": "observed",
                 }
@@ -302,7 +308,9 @@ def test_missing_coupling_evidence_defaults_toward_entanglement() -> None:
 
 
 @pytest.mark.asyncio
-async def test_coupled_parent_runs_real_n5_and_records_interactions() -> None:
+async def test_coupled_parent_runs_real_n5_and_records_interactions(
+    lane0_recursive_controller: RecursiveGenerationCycleController,
+) -> None:
     root = "design://coupled/root"
     child_refs = ("design://coupled/a", "design://coupled/b")
     graph = derive_recursive_design_graph(
@@ -317,12 +325,7 @@ async def test_coupled_parent_runs_real_n5_and_records_interactions() -> None:
         child_refs=child_refs,
         problem=problems[root],
     )
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_cycle_controller_factory,
-        repo_root=REPO_ROOT,
-    )
-
-    result = await controller.run(
+    result = await lane0_recursive_controller.run(
         graph,
         problems_by_node=problems,
         budget_state=_recursive_budget_state(),
@@ -358,7 +361,15 @@ async def test_coupled_parent_runs_real_n5_and_records_interactions() -> None:
 
     missing_n5 = result.model_dump(mode="json")
     missing_n5_root = next(node for node in missing_n5["nodes"] if node["node_ref"] == root)
-    missing_n5_root["joint_simulation"] = None
+    # Remove the simulation together with its selected result and input binding.
+    # The certificate itself must still refuse a composition without N5.
+    for field in (
+        "joint_simulation",
+        "joint_simulation_ref",
+        "joint_simulation_request",
+        "joint_simulation_request_content_hash",
+    ):
+        missing_n5_root[field] = None
     missing_n5_content = {key: value for key, value in missing_n5.items() if key != "content_hash"}
     missing_n5["content_hash"] = gy_content_hash(missing_n5_content)
     with pytest.raises(
@@ -397,7 +408,9 @@ async def test_coupled_parent_runs_real_n5_and_records_interactions() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cross_branch_n5_evidence_is_refused_before_owner_run() -> None:
+async def test_cross_branch_n5_evidence_is_refused_before_owner_run(
+    lane0_recursive_controller: RecursiveGenerationCycleController,
+) -> None:
     root = "design://binding/root"
     child_refs = ("design://binding/a", "design://binding/b")
     graph = derive_recursive_design_graph(
@@ -412,12 +425,7 @@ async def test_cross_branch_n5_evidence_is_refused_before_owner_run() -> None:
         child_refs=child_refs,
         problem=problems[root],
     )
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_cycle_controller_factory,
-        repo_root=REPO_ROOT,
-    )
-
-    result = await controller.run(
+    result = await lane0_recursive_controller.run(
         graph,
         problems_by_node=problems,
         budget_state=_recursive_budget_state(),
@@ -440,7 +448,9 @@ async def test_cross_branch_n5_evidence_is_refused_before_owner_run() -> None:
 
 
 @pytest.mark.asyncio
-async def test_missing_subdesign_denominator_refuses_before_n5() -> None:
+async def test_missing_subdesign_denominator_refuses_before_n5(
+    lane0_recursive_controller: RecursiveGenerationCycleController,
+) -> None:
     root = "design://missing-subdesign/root"
     child_refs = (
         "design://missing-subdesign/a",
@@ -458,12 +468,7 @@ async def test_missing_subdesign_denominator_refuses_before_n5() -> None:
         child_refs=child_refs,
         problem=problems[root],
     )
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_cycle_controller_factory,
-        repo_root=REPO_ROOT,
-    )
-
-    result = await controller.run(
+    result = await lane0_recursive_controller.run(
         graph,
         problems_by_node=problems,
         budget_state=_recursive_budget_state(),
@@ -486,28 +491,16 @@ async def test_missing_subdesign_denominator_refuses_before_n5() -> None:
 @pytest.mark.asyncio
 async def test_contract_testing_leaf_cannot_drop_verified_substrate_context(
     tmp_path: Path,
+    lane0_recursive_controller: RecursiveGenerationCycleController,
 ) -> None:
-    from tests._helpers.selected_substrate_source_context import (
-        select_substrate_source_context,
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_substrate_owner_fixture,
     )
 
-    second_domain_pack = import_module(
-        "tools.quality.validation.check_layer3_gy_second_domain_pack"
-    )
-    source_workspace = tmp_path / "contract-context-wmr-workspace"
-    source_workspace.mkdir()
-    source_context = select_substrate_source_context(
-        REPO_ROOT,
-        workspace_root=source_workspace,
-    )
-    bundle = cast("Any", second_domain_pack)._load_frozen_bundle(REPO_ROOT)
-    problem = DesignProblem.model_validate(bundle["smoke_problem"]["design_problem"])
-    context = cast("Any", second_domain_pack)._build_frozen_cycle_substrate_context(
-        REPO_ROOT,
-        bundle=bundle,
-        design_problem=problem,
-        source_context=source_context,
-    )
+    # Exercise the context-consumption guard with current owner-issued bytes.
+    # The contract does not require re-admitting the historical GY-N10a pack.
+    fixture = build_candidate_cycle_substrate_owner_fixture(tmp_path / "verified-context")
+    problem, context = fixture.problem, fixture.context
     root = "design://context/root"
     graph = derive_recursive_design_graph(
         design_ref=root,
@@ -515,16 +508,11 @@ async def test_contract_testing_leaf_cannot_drop_verified_substrate_context(
         parent_child_edges=(),
         rule_version_ref="repo://rules/gy-n10-context",
     )
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_cycle_controller_factory,
-        repo_root=REPO_ROOT,
-    )
-
     with pytest.raises(
         RecursiveGenerationCycleError,
         match="recursive_contract_testing_context_not_consumed",
     ):
-        await controller.run(
+        await lane0_recursive_controller.run(
             graph,
             problems_by_node={root: problem},
             budget_state=_recursive_budget_state(),
@@ -539,7 +527,9 @@ async def test_contract_testing_leaf_cannot_drop_verified_substrate_context(
 
 
 @pytest.mark.asyncio
-async def test_unsupported_n5_coupling_folds_to_typed_recursive_block() -> None:
+async def test_unsupported_n5_coupling_folds_to_typed_recursive_block(
+    lane0_recursive_controller: RecursiveGenerationCycleController,
+) -> None:
     root = "design://unsupported/root"
     child_refs = ("design://unsupported/a", "design://unsupported/b")
     graph = derive_recursive_design_graph(
@@ -560,12 +550,7 @@ async def test_unsupported_n5_coupling_folds_to_typed_recursive_block() -> None:
     unsupported = request.model_copy(
         update={"engine_plan": cast("Any", n5_contract)._request().engine_plan}
     )
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_cycle_controller_factory,
-        repo_root=REPO_ROOT,
-    )
-
-    result = await controller.run(
+    result = await lane0_recursive_controller.run(
         graph,
         problems_by_node=problems,
         budget_state=_recursive_budget_state(),
@@ -793,7 +778,9 @@ def test_governed_depth_n_controller_uses_isolated_verification_promotion(
 
 
 @pytest.mark.asyncio
-async def test_recursive_router_executes_observed_depth_above_two() -> None:
+async def test_recursive_router_executes_observed_depth_above_two(
+    lane0_recursive_controller: RecursiveGenerationCycleController,
+) -> None:
     root = "design://depth/root"
     node_refs = (
         root,
@@ -808,12 +795,7 @@ async def test_recursive_router_executes_observed_depth_above_two() -> None:
         rule_version_ref="repo://rules/gy-n10-depth",
     )
     problems = {node_ref: _recursive_problem(node_ref) for node_ref in node_refs}
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_cycle_controller_factory,
-        repo_root=REPO_ROOT,
-    )
-
-    result = await controller.run(
+    result = await lane0_recursive_controller.run(
         graph,
         problems_by_node=problems,
         budget_state=_recursive_budget_state(),
@@ -873,7 +855,9 @@ async def test_recursive_router_executes_observed_depth_above_two() -> None:
 
 
 @pytest.mark.asyncio
-async def test_recursive_content_hash_excludes_nested_operational_clocks() -> None:
+async def test_recursive_content_hash_excludes_nested_operational_clocks(
+    lane0_recursive_controller: RecursiveGenerationCycleController,
+) -> None:
     """Keep N7/generated-at and N8 wall times outside recursive semantic identity."""
 
     root = "design://clock/root"
@@ -884,11 +868,7 @@ async def test_recursive_content_hash_excludes_nested_operational_clocks() -> No
         rule_version_ref="repo://rules/gy-n10-clock",
     )
     problem = _recursive_problem(root)
-    controller = RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=_lane0_cycle_controller_factory,
-        repo_root=REPO_ROOT,
-    )
-    result = await controller.run(
+    result = await lane0_recursive_controller.run(
         graph,
         problems_by_node={root: problem},
         budget_state=_recursive_budget_state(),
@@ -1184,8 +1164,11 @@ def test_selected_depth_capture_refuses_escaping_workspace_child_symlinks(
     link.parent.mkdir(parents=True, exist_ok=True)
     try:
         link.symlink_to(outside, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
 
     context = candidate_source_context_for_entrypoint(
         code_root,
@@ -1243,8 +1226,11 @@ def test_selected_n10a_capture_refuses_escaping_workspace_child_symlinks(
     link.parent.mkdir(parents=True, exist_ok=True)
     try:
         link.symlink_to(outside, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
 
     context = candidate_source_context_for_entrypoint(
         code_root,

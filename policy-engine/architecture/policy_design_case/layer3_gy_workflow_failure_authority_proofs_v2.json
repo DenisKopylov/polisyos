@@ -22,25 +22,25 @@
   "proof_source": "durable_worker_surface_readback_recompute",
   "proofs": [
     {
-      "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+      "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
       "authority_path": "workflow_failure",
       "authority_result": "repair_required",
-      "control_event_denominator": 4,
+      "control_event_denominator": 3,
       "control_store_state_transitions": [
         "pending",
         "running",
         "failed"
       ],
       "endpoint": "/api/v1/control/runs",
-      "enqueued_at": "2026-09-09T06:09:41Z",
-      "finished_at": "2026-09-09T06:09:43Z",
+      "enqueued_at": "2026-12-17T18:57:43Z",
+      "finished_at": "2026-12-17T18:57:43Z",
       "input_artifacts": [
         "sha256:484bbaffaf04af94909c68cfa6a8aa22ffca535e76ff184d8c7c73bd10d208d4"
       ],
-      "job_id": "ada14494c1eb46d5ae606626a720cf6b",
+      "job_id": "fb66d0c3a8534c869b1169c51dd91ebb",
       "job_kind": "workflow_run",
       "legacy_path_disposition": "blocked_workflow_failure_ring2_withheld",
-      "progress_artifact_ref": "sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf",
+      "progress_artifact_ref": "sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9",
       "progress_payload": {
         "approval_projection": {
           "eligible": false,
@@ -52,7 +52,7 @@
         "artifact_projection": {
           "authority_result": "blocked",
           "boundary_source": "AuthorityBoundary",
-          "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+          "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
           "decision_grade": "unsupported",
           "evidence_kind": "elicitation",
           "may_not_use_for": [
@@ -69,16 +69,16 @@
           "surface": "artifact"
         },
         "artifacts_index": {
-          "authority_boundary": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+          "authority_boundary": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
           "authority_surface_packet": "progress.authority_surface_packet",
-          "production_loop_run_proof_ref": "sha256:e638425489a4aad82a4323b1e001fe616ad0a0c861e71e70679901226b66f221",
-          "workflow_failure_ref": "sha256:cb3c994cdd2fe90a4ee3fec7ca06515dd68d581de46f2184d2911e6ea9014c4a"
+          "production_loop_run_proof_ref": "sha256:fec1e4b6d703cb47db36f736c3d8a6735fce8f1b16f05f24226046e077718994",
+          "workflow_failure_ref": "sha256:03342083408d10f33afb423186f27b002d4dd349cd52b0f218782516d99e7113"
         },
         "authority_boundary": {
           "authoritative_for": [
             "runtime_surface_downgrade"
           ],
-          "boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+          "boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
           "decision_grade": "unsupported",
           "evidence_basis": {
             "calibration_refs": [],
@@ -116,7 +116,7 @@
             "authoritative_for": [
               "runtime_surface_downgrade"
             ],
-            "boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_basis": {
               "calibration_refs": [],
@@ -153,7 +153,7 @@
             "artifact": {
               "authority_result": "blocked",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -172,7 +172,7 @@
             "dashboard": {
               "authority_result": "blocked",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -191,7 +191,7 @@
             "export": {
               "authority_result": "blocked",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -210,7 +210,7 @@
             "lineage": {
               "authority_result": "blocked",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -229,7 +229,7 @@
             "public_packet": {
               "authority_result": "blocked",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -248,7 +248,7 @@
             "run": {
               "authority_result": "blocked",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+              "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -266,10 +266,20 @@
             }
           }
         },
+        "execution_owner_binding": {
+          "attempt": 1,
+          "cell_id": "cell-a",
+          "effective_execution_profile": "dev",
+          "job_id": "fb66d0c3a8534c869b1169c51dd91ebb",
+          "lease_owner": "control-worker-67434f40185f40a8",
+          "requested_execution_profile": null,
+          "run_id": "R_4bdcc552c7dd2ef6",
+          "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        },
         "export_projection": {
           "authority_result": "blocked",
           "boundary_source": "AuthorityBoundary",
-          "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+          "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
           "decision_grade": "unsupported",
           "evidence_kind": "elicitation",
           "may_not_use_for": [
@@ -288,7 +298,7 @@
         "failure": {
           "artifact_refs": {},
           "authority_refs": {
-            "authority_boundary": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b"
+            "authority_boundary": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb"
           },
           "code": "workspace_loop_failed_non_authority",
           "layer": "scientist_workflow",
@@ -301,7 +311,7 @@
         "lineage_projection": {
           "authority_result": "blocked",
           "boundary_source": "AuthorityBoundary",
-          "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+          "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
           "decision_grade": "unsupported",
           "evidence_kind": "elicitation",
           "may_not_use_for": [
@@ -319,7 +329,7 @@
         },
         "phase": "workspace_loop_failed",
         "production_loop_run_proof": {
-          "_execute_workflow_invocation_id": "execute-workflow-4e1ed9017a9042ff",
+          "_execute_workflow_invocation_id": "execute-workflow-4a8396cb61c049cb",
           "artifacts_index_refs": [
             "workflow_failure_ref",
             "authority_boundary",
@@ -330,38 +340,40 @@
             "running"
           ],
           "endpoint": "/api/v1/control/runs",
-          "enqueued_at": "2026-09-09T06:09:41+00:00",
-          "http_request_id": "control-job:ada14494c1eb46d5ae606626a720cf6b",
+          "enqueued_at": "2026-12-17T18:57:43+00:00",
+          "http_request_id": "control-job:fb66d0c3a8534c869b1169c51dd91ebb",
           "input_artifacts": [
             "sha256:484bbaffaf04af94909c68cfa6a8aa22ffca535e76ff184d8c7c73bd10d208d4"
           ],
-          "job_id": "ada14494c1eb46d5ae606626a720cf6b",
+          "job_id": "fb66d0c3a8534c869b1169c51dd91ebb",
           "job_kind": "workflow_run",
           "legacy_path_disposition": "blocked_workflow_failure_ring2_withheld",
+          "output_cas_manifest_profiles": [],
           "output_cas_refs": [
-            "sha256:cb3c994cdd2fe90a4ee3fec7ca06515dd68d581de46f2184d2911e6ea9014c4a",
-            "sha256:d6a424f7b97f6f8b810d0f64979af49ed1ec7f8b48315d3221ea1d4246f9d7c3",
-            "sha256:75e5e7ebafb205350e5ab9ce05aac10307052a7aed33d8d7ab3f9add6b42bb8e"
+            "sha256:03342083408d10f33afb423186f27b002d4dd349cd52b0f218782516d99e7113",
+            "sha256:302e847e8bc3cb5d371965699ccefd6c8b474351293bce0a1b68212766b3868c",
+            "sha256:7e912d4c2e737ff26b1a73326fa5712508caaa9cb746f5440771dd56be41446d"
           ],
           "output_replay_proof_ref": null,
-          "output_search_exit_contract_ref": "sha256:cb3c994cdd2fe90a4ee3fec7ca06515dd68d581de46f2184d2911e6ea9014c4a",
-          "run_id": "R_2fde98ca6de231be",
-          "schema_version": "policyos.policy_design_case.layer3_gy_loop.v1",
+          "output_search_exit_contract_ref": "sha256:03342083408d10f33afb423186f27b002d4dd349cd52b0f218782516d99e7113",
+          "run_id": "R_4bdcc552c7dd2ef6",
+          "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
           "surface_readbacks": [],
           "surface_reads_checked": [
-            "control_worker_precompletion"
+            "control_worker_precompletion",
+            "served_control_job_status_not_established"
           ],
-          "worker_id": "control-worker-1fdbab2f14404c9d",
-          "worker_lease_id": "control-worker-1fdbab2f14404c9d",
-          "workspace_loop_invocation_id": "workspace-loop-fe1867087b2c409c"
+          "worker_id": "control-worker-67434f40185f40a8",
+          "worker_lease_id": "control-worker-67434f40185f40a8",
+          "workspace_loop_invocation_id": "workspace-loop-3ea10a2614264df5"
         },
-        "production_loop_run_proof_ref": "sha256:e638425489a4aad82a4323b1e001fe616ad0a0c861e71e70679901226b66f221",
+        "production_loop_run_proof_ref": "sha256:fec1e4b6d703cb47db36f736c3d8a6735fce8f1b16f05f24226046e077718994",
         "public_packet": {
           "authority_boundary": {
             "authoritative_for": [
               "runtime_surface_downgrade"
             ],
-            "boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_basis": {
               "calibration_refs": [],
@@ -394,7 +406,7 @@
           "projection": {
             "authority_result": "blocked",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -418,7 +430,7 @@
             "authoritative_for": [
               "runtime_surface_downgrade"
             ],
-            "boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_basis": {
               "calibration_refs": [],
@@ -454,7 +466,7 @@
               "authoritative_for": [
                 "runtime_surface_downgrade"
               ],
-              "boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+              "boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
               "decision_grade": "unsupported",
               "evidence_basis": {
                 "calibration_refs": [],
@@ -491,7 +503,7 @@
               "artifact": {
                 "authority_result": "blocked",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -510,7 +522,7 @@
               "dashboard": {
                 "authority_result": "blocked",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -529,7 +541,7 @@
               "export": {
                 "authority_result": "blocked",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -548,7 +560,7 @@
               "lineage": {
                 "authority_result": "blocked",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -567,7 +579,7 @@
               "public_packet": {
                 "authority_result": "blocked",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -586,7 +598,7 @@
               "run": {
                 "authority_result": "blocked",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -607,7 +619,7 @@
           "blocking_quality_failures": [
             {
               "authority_refs": {
-                "authority_boundary": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b"
+                "authority_boundary": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb"
               },
               "code": "workspace_loop_failed_non_authority",
               "gate": "workspace_loop_failed_non_authority",
@@ -618,13 +630,13 @@
             }
           ],
           "evidence_refs": {
-            "production_loop_run_proof_ref": "sha256:e638425489a4aad82a4323b1e001fe616ad0a0c861e71e70679901226b66f221",
-            "workflow_failure_ref": "sha256:cb3c994cdd2fe90a4ee3fec7ca06515dd68d581de46f2184d2911e6ea9014c4a"
+            "production_loop_run_proof_ref": "sha256:fec1e4b6d703cb47db36f736c3d8a6735fce8f1b16f05f24226046e077718994",
+            "workflow_failure_ref": "sha256:03342083408d10f33afb423186f27b002d4dd349cd52b0f218782516d99e7113"
           },
           "quality_gates": [
             {
               "authority_refs": {
-                "authority_boundary": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b"
+                "authority_boundary": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb"
               },
               "blocking": true,
               "code": "workspace_loop_failed_non_authority",
@@ -639,16 +651,16 @@
             }
           ],
           "quality_status": "fail",
-          "run_id": "R_2fde98ca6de231be"
+          "run_id": "R_4bdcc552c7dd2ef6"
         },
-        "run_id": "R_2fde98ca6de231be",
+        "run_id": "R_4bdcc552c7dd2ef6",
         "runtime_state": "blocked",
         "state": "failed",
         "surface_authority": {
           "artifact": {
             "authority_result": "blocked",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -667,7 +679,7 @@
           "dashboard": {
             "authority_result": "blocked",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -686,7 +698,7 @@
           "export": {
             "authority_result": "blocked",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -705,7 +717,7 @@
           "lineage": {
             "authority_result": "blocked",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -724,7 +736,7 @@
           "public_packet": {
             "authority_result": "blocked",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -743,7 +755,7 @@
           "run": {
             "authority_result": "blocked",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "consumed_boundary_id": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -761,17 +773,18 @@
           }
         }
       },
-      "request_artifact_ref": "sha256:59fdf2e4937ba773ced4a6832ee96d6c602acf86d9461eb2be22f20ec0ed0017",
+      "request_artifact_ref": "sha256:d7391ac41c4c410f148fc0908238ad81d3c6061f7bce6a32be6213df4ec6e812",
       "request_payload": {
         "_telemetry": {
           "runtime_trace": {
             "parent_span_id": null,
-            "span_id": "span_3f16db551b8845d9",
-            "trace_id": "trace_a9e9b7c90a304cfa82a32b3bc9a91767"
+            "span_id": "span_bf8b77a3f78a4c96",
+            "trace_id": "trace_3d848537a2974d079911cc47c6ca9dd1"
           }
         },
+        "cell_id": "cell-a",
         "checkpoint_policy": "strict",
-        "run_id": "R_2fde98ca6de231be",
+        "run_id": "R_4bdcc552c7dd2ef6",
         "state_payload": {
           "inputs": {
             "data_snapshot_ref": {
@@ -783,16 +796,40 @@
           "params": {
             "slice0_fixture_id": "workflow_failure_missing_fixture"
           },
-          "run_id": "R_2fde98ca6de231be"
-        }
+          "run_id": "R_4bdcc552c7dd2ef6"
+        },
+        "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
       },
-      "run_id": "R_2fde98ca6de231be",
+      "run_id": "R_4bdcc552c7dd2ef6",
       "scenario": "workflow_failure",
-      "started_at": "2026-09-09T06:09:41Z",
+      "started_at": "2026-12-17T18:57:43Z",
       "surface_readbacks": [
         {
           "decision": {
-            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                "authority_result": "blocked",
+                "basis": "base_surface",
+                "blocking": true,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "workflow_failure_or_blocked_disposition",
+                "resolution_error": null,
+                "status": "blocked",
+                "transition_disposition": "blocked_workflow_failure_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "blocked",
             "blocking": true,
             "candidate_firewall_issue_codes": [],
@@ -831,7 +868,30 @@
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                "authority_result": "blocked",
+                "basis": "base_surface",
+                "blocking": true,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "workflow_failure_or_blocked_disposition",
+                "resolution_error": null,
+                "status": "blocked",
+                "transition_disposition": "blocked_workflow_failure_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "blocked",
             "blocking": true,
             "candidate_firewall_issue_codes": [],
@@ -858,22 +918,47 @@
             "purpose": "runtime_closeout_authority",
             "reason": "workflow_failure_or_blocked_disposition",
             "s12_issue_codes": [],
-            "secret_pii_finding_kinds": [],
+            "secret_pii_finding_kinds": [
+              "keyed_secret"
+            ],
             "status": "blocked",
             "surface": "artifact",
             "time_source_dispositions": [],
             "transition_disposition": "blocked_workflow_failure_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "GET /api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/content",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/content",
+          "read_method": "GET /api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/content",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/content",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "artifact"
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                "authority_result": "blocked",
+                "basis": "base_surface",
+                "blocking": true,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "workflow_failure_or_blocked_disposition",
+                "resolution_error": null,
+                "status": "blocked",
+                "transition_disposition": "blocked_workflow_failure_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "blocked",
             "blocking": true,
             "candidate_firewall_issue_codes": [],
@@ -907,15 +992,38 @@
             "transition_disposition": "blocked_workflow_failure_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "GET /api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/lineage",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/lineage",
+          "read_method": "GET /api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/lineage",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/lineage",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "lineage"
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                "authority_result": "blocked",
+                "basis": "base_surface",
+                "blocking": true,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "workflow_failure_or_blocked_disposition",
+                "resolution_error": null,
+                "status": "blocked",
+                "transition_disposition": "blocked_workflow_failure_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "blocked",
             "blocking": true,
             "candidate_firewall_issue_codes": [],
@@ -949,15 +1057,38 @@
             "transition_disposition": "blocked_workflow_failure_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "GET /api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/export",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/export",
+          "read_method": "GET /api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/export",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/export",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "export"
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+            "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                "authority_result": "blocked",
+                "basis": "base_surface",
+                "blocking": true,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "workflow_failure_or_blocked_disposition",
+                "resolution_error": null,
+                "status": "blocked",
+                "transition_disposition": "blocked_workflow_failure_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "blocked",
             "blocking": true,
             "candidate_firewall_issue_codes": [],
@@ -991,8 +1122,8 @@
             "transition_disposition": "blocked_workflow_failure_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "POST /api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/render",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:42036c71fa41a3cc31f44dc649b77e720a2c07e656317dd3e5116c855f7a18cf/render",
+          "read_method": "POST /api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/render",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:59d8f6ea7cba5b193c262d17c7c38c6fd3fae1ac849e07c522dce3344cf33fc9/render",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "dashboard"
@@ -1003,7 +1134,30 @@
             {
               "artifact_key": "progress",
               "decision": {
-                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                "authority_contributors": [
+                  {
+                    "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                    "authority_result": "blocked",
+                    "basis": "base_surface",
+                    "blocking": true,
+                    "consumed_authority_boundary": true,
+                    "may_not_use_for": [
+                      "approval_authority",
+                      "decision_authority",
+                      "design_recommendation_authority",
+                      "publication_authority",
+                      "runtime_closeout_authority",
+                      "scorecard_authority",
+                      "workflow_success_authority"
+                    ],
+                    "reason": "workflow_failure_or_blocked_disposition",
+                    "resolution_error": null,
+                    "status": "blocked",
+                    "transition_disposition": "blocked_workflow_failure_ring2_withheld",
+                    "visible_downgrade": true
+                  }
+                ],
                 "authority_result": "blocked",
                 "blocking": true,
                 "candidate_firewall_issue_codes": [],
@@ -1029,7 +1183,9 @@
                 "purpose": "publication",
                 "reason": "workflow_failure_or_blocked_disposition",
                 "s12_issue_codes": [],
-                "secret_pii_finding_kinds": [],
+                "secret_pii_finding_kinds": [
+                  "keyed_secret"
+                ],
                 "status": "blocked",
                 "surface": "export",
                 "time_source_dispositions": [],
@@ -1040,7 +1196,30 @@
             {
               "artifact_key": "progress",
               "decision": {
-                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.ada14494c1eb46d5ae606626a720cf6b",
+                "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                "authority_contributors": [
+                  {
+                    "authority_boundary_ref": "runtime.workspace_loop_failed_non_authority.fb66d0c3a8534c869b1169c51dd91ebb",
+                    "authority_result": "blocked",
+                    "basis": "base_surface",
+                    "blocking": true,
+                    "consumed_authority_boundary": true,
+                    "may_not_use_for": [
+                      "approval_authority",
+                      "decision_authority",
+                      "design_recommendation_authority",
+                      "publication_authority",
+                      "runtime_closeout_authority",
+                      "scorecard_authority",
+                      "workflow_success_authority"
+                    ],
+                    "reason": "workflow_failure_or_blocked_disposition",
+                    "resolution_error": null,
+                    "status": "blocked",
+                    "transition_disposition": "blocked_workflow_failure_ring2_withheld",
+                    "visible_downgrade": true
+                  }
+                ],
                 "authority_result": "blocked",
                 "blocking": true,
                 "candidate_firewall_issue_codes": [],
@@ -1066,7 +1245,9 @@
                 "purpose": "publication",
                 "reason": "workflow_failure_or_blocked_disposition",
                 "s12_issue_codes": [],
-                "secret_pii_finding_kinds": [],
+                "secret_pii_finding_kinds": [
+                  "keyed_secret"
+                ],
                 "status": "blocked",
                 "surface": "public_packet",
                 "time_source_dispositions": [],
@@ -1098,42 +1279,43 @@
       ],
       "terminal_job_state": "failed",
       "worker_claim": {
-        "created_at": "2026-09-09T06:09:41Z",
-        "event_id": "outbox_bc59cd8a04a2489d",
+        "created_at": "2026-12-17T18:57:43Z",
+        "event_id": "outbox_2fbcc10337404994",
         "payload": {
+          "attempt": 1,
           "effective_execution_profile": "dev",
-          "job_id": "ada14494c1eb46d5ae606626a720cf6b",
+          "job_id": "fb66d0c3a8534c869b1169c51dd91ebb",
           "job_kind": "workflow_run",
-          "lease_expires_at": "2026-09-09T06:10:41+00:00",
-          "lease_owner": "control-worker-1fdbab2f14404c9d",
+          "lease_expires_at": "2026-12-17T18:58:43+00:00",
+          "lease_owner": "control-worker-67434f40185f40a8",
           "pipeline_id": null,
-          "run_id": "R_2fde98ca6de231be",
+          "run_id": "R_4bdcc552c7dd2ef6",
           "state": "running"
         }
       },
-      "worker_id": "control-worker-1fdbab2f14404c9d",
+      "worker_id": "control-worker-67434f40185f40a8",
       "workflow_execution": null
     },
     {
-      "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+      "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
       "authority_path": "legacy_shadow",
       "authority_result": "candidate_only",
-      "control_event_denominator": 4,
+      "control_event_denominator": 3,
       "control_store_state_transitions": [
         "pending",
         "running",
         "completed"
       ],
       "endpoint": "/api/v1/control/runs",
-      "enqueued_at": "2026-09-09T06:09:47Z",
-      "finished_at": "2026-09-09T06:09:48Z",
+      "enqueued_at": "2026-12-17T18:57:52Z",
+      "finished_at": "2026-12-17T18:57:53Z",
       "input_artifacts": [
         "sha256:89b9f2f13db0444692e045c232849f46d775f2336f7c7ed2afe8f461bf35d63f"
       ],
-      "job_id": "5d4c803dcb724ffb8c3acd4003f08c1b",
+      "job_id": "2b4636864e934363b2d7e472153745ed",
       "job_kind": "workflow_run",
       "legacy_path_disposition": "candidate_only_ring2_withheld",
-      "progress_artifact_ref": "sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd",
+      "progress_artifact_ref": "sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052",
       "progress_payload": {
         "approval_projection": {
           "eligible": false,
@@ -1145,7 +1327,7 @@
         "artifact_projection": {
           "authority_result": "candidate_only",
           "boundary_source": "AuthorityBoundary",
-          "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+          "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
           "decision_grade": "unsupported",
           "evidence_kind": "elicitation",
           "may_not_use_for": [
@@ -1162,14 +1344,14 @@
           "surface": "artifact"
         },
         "artifacts_index": {
-          "authority_boundary": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+          "authority_boundary": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
           "authority_surface_packet": "progress.authority_surface_packet"
         },
         "authority_boundary": {
           "authoritative_for": [
             "runtime_surface_downgrade"
           ],
-          "boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+          "boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
           "decision_grade": "unsupported",
           "evidence_basis": {
             "calibration_refs": [],
@@ -1207,7 +1389,7 @@
             "authoritative_for": [
               "runtime_surface_downgrade"
             ],
-            "boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_basis": {
               "calibration_refs": [],
@@ -1244,7 +1426,7 @@
             "artifact": {
               "authority_result": "candidate_only",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -1263,7 +1445,7 @@
             "dashboard": {
               "authority_result": "candidate_only",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -1282,7 +1464,7 @@
             "export": {
               "authority_result": "candidate_only",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -1301,7 +1483,7 @@
             "lineage": {
               "authority_result": "candidate_only",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -1320,7 +1502,7 @@
             "public_packet": {
               "authority_result": "candidate_only",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -1339,7 +1521,7 @@
             "run": {
               "authority_result": "candidate_only",
               "boundary_source": "AuthorityBoundary",
-              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+              "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
               "decision_grade": "unsupported",
               "evidence_kind": "elicitation",
               "may_not_use_for": [
@@ -1357,10 +1539,20 @@
             }
           }
         },
+        "execution_owner_binding": {
+          "attempt": 1,
+          "cell_id": "cell-a",
+          "effective_execution_profile": "dev",
+          "job_id": "2b4636864e934363b2d7e472153745ed",
+          "lease_owner": "control-worker-31db4ac302a341c2",
+          "requested_execution_profile": null,
+          "run_id": "R_1d8c063f47debabb",
+          "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        },
         "export_projection": {
           "authority_result": "candidate_only",
           "boundary_source": "AuthorityBoundary",
-          "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+          "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
           "decision_grade": "unsupported",
           "evidence_kind": "elicitation",
           "may_not_use_for": [
@@ -1380,7 +1572,7 @@
         "lineage_projection": {
           "authority_result": "candidate_only",
           "boundary_source": "AuthorityBoundary",
-          "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+          "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
           "decision_grade": "unsupported",
           "evidence_kind": "elicitation",
           "may_not_use_for": [
@@ -1402,7 +1594,7 @@
             "authoritative_for": [
               "runtime_surface_downgrade"
             ],
-            "boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_basis": {
               "calibration_refs": [],
@@ -1435,7 +1627,7 @@
           "projection": {
             "authority_result": "candidate_only",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -1459,7 +1651,7 @@
             "authoritative_for": [
               "runtime_surface_downgrade"
             ],
-            "boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_basis": {
               "calibration_refs": [],
@@ -1495,7 +1687,7 @@
               "authoritative_for": [
                 "runtime_surface_downgrade"
               ],
-              "boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+              "boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
               "decision_grade": "unsupported",
               "evidence_basis": {
                 "calibration_refs": [],
@@ -1532,7 +1724,7 @@
               "artifact": {
                 "authority_result": "candidate_only",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -1551,7 +1743,7 @@
               "dashboard": {
                 "authority_result": "candidate_only",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -1570,7 +1762,7 @@
               "export": {
                 "authority_result": "candidate_only",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -1589,7 +1781,7 @@
               "lineage": {
                 "authority_result": "candidate_only",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -1608,7 +1800,7 @@
               "public_packet": {
                 "authority_result": "candidate_only",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -1627,7 +1819,7 @@
               "run": {
                 "authority_result": "candidate_only",
                 "boundary_source": "AuthorityBoundary",
-                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
                 "decision_grade": "unsupported",
                 "evidence_kind": "elicitation",
                 "may_not_use_for": [
@@ -1648,7 +1840,7 @@
           "blocking_quality_failures": [
             {
               "authority_refs": {
-                "authority_boundary": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b"
+                "authority_boundary": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed"
               },
               "code": "legacy_shadow_candidate_only",
               "gate": "legacy_shadow_candidate_only",
@@ -1662,7 +1854,7 @@
           "quality_gates": [
             {
               "authority_refs": {
-                "authority_boundary": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b"
+                "authority_boundary": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed"
               },
               "blocking": true,
               "code": "legacy_shadow_candidate_only",
@@ -1677,16 +1869,16 @@
             }
           ],
           "quality_status": "fail",
-          "run_id": "R_b0754889660527b7"
+          "run_id": "R_1d8c063f47debabb"
         },
-        "run_id": "R_b0754889660527b7",
+        "run_id": "R_1d8c063f47debabb",
         "runtime_state": "candidate_only",
         "state": "completed",
         "surface_authority": {
           "artifact": {
             "authority_result": "candidate_only",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -1705,7 +1897,7 @@
           "dashboard": {
             "authority_result": "candidate_only",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -1724,7 +1916,7 @@
           "export": {
             "authority_result": "candidate_only",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -1743,7 +1935,7 @@
           "lineage": {
             "authority_result": "candidate_only",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -1762,7 +1954,7 @@
           "public_packet": {
             "authority_result": "candidate_only",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -1781,7 +1973,7 @@
           "run": {
             "authority_result": "candidate_only",
             "boundary_source": "AuthorityBoundary",
-            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "consumed_boundary_id": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
             "decision_grade": "unsupported",
             "evidence_kind": "elicitation",
             "may_not_use_for": [
@@ -1799,17 +1991,18 @@
           }
         }
       },
-      "request_artifact_ref": "sha256:f8fae55ff6f98faea98b1e8546e2a36170860234f89bfa7972b9171bce058648",
+      "request_artifact_ref": "sha256:5d8c0753ec337e161a54e4ca8e71c0048ecf5004bcd97456c6a84f1e042d00aa",
       "request_payload": {
         "_telemetry": {
           "runtime_trace": {
             "parent_span_id": null,
-            "span_id": "span_264f3ebe69fb4427",
-            "trace_id": "trace_15778bd583c34bb5856da51016f94a01"
+            "span_id": "span_9fca7afa12574cd8",
+            "trace_id": "trace_e9efb24393e648c7946c62a49d4a912b"
           }
         },
+        "cell_id": "cell-a",
         "checkpoint_policy": "strict",
-        "run_id": "R_b0754889660527b7",
+        "run_id": "R_1d8c063f47debabb",
         "state_payload": {
           "inputs": {
             "data_snapshot_ref": {
@@ -1822,16 +2015,40 @@
             "control_plane_transition": "legacy_shadow",
             "workflow_id": "scientist_discovery"
           },
-          "run_id": "R_b0754889660527b7"
-        }
+          "run_id": "R_1d8c063f47debabb"
+        },
+        "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
       },
-      "run_id": "R_b0754889660527b7",
+      "run_id": "R_1d8c063f47debabb",
       "scenario": "legacy_shadow_candidate",
-      "started_at": "2026-09-09T06:09:47Z",
+      "started_at": "2026-12-17T18:57:52Z",
       "surface_readbacks": [
         {
           "decision": {
-            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                "authority_result": "candidate_only",
+                "basis": "base_surface",
+                "blocking": false,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "candidate_or_legacy_shadow_disposition",
+                "resolution_error": null,
+                "status": "candidate_only",
+                "transition_disposition": "candidate_only_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "candidate_only",
             "blocking": false,
             "candidate_firewall_issue_codes": [],
@@ -1870,9 +2087,32 @@
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                "authority_result": "candidate_only",
+                "basis": "base_surface",
+                "blocking": false,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "candidate_or_legacy_shadow_disposition",
+                "resolution_error": null,
+                "status": "candidate_only",
+                "transition_disposition": "candidate_only_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "candidate_only",
-            "blocking": false,
+            "blocking": true,
             "candidate_firewall_issue_codes": [],
             "composed_gate_inputs": [
               "authority_boundary",
@@ -1895,24 +2135,49 @@
               "workflow_success_authority"
             ],
             "purpose": "runtime_closeout_authority",
-            "reason": "candidate_or_legacy_shadow_disposition",
+            "reason": "secret_pii_surface_blocked",
             "s12_issue_codes": [],
-            "secret_pii_finding_kinds": [],
-            "status": "candidate_only",
+            "secret_pii_finding_kinds": [
+              "keyed_secret"
+            ],
+            "status": "blocked",
             "surface": "artifact",
             "time_source_dispositions": [],
             "transition_disposition": "candidate_only_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "GET /api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/content",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/content",
+          "read_method": "GET /api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/content",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/content",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "artifact"
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                "authority_result": "candidate_only",
+                "basis": "base_surface",
+                "blocking": false,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "candidate_or_legacy_shadow_disposition",
+                "resolution_error": null,
+                "status": "candidate_only",
+                "transition_disposition": "candidate_only_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "candidate_only",
             "blocking": false,
             "candidate_firewall_issue_codes": [],
@@ -1946,15 +2211,38 @@
             "transition_disposition": "candidate_only_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "GET /api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/lineage",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/lineage",
+          "read_method": "GET /api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/lineage",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/lineage",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "lineage"
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                "authority_result": "candidate_only",
+                "basis": "base_surface",
+                "blocking": false,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "candidate_or_legacy_shadow_disposition",
+                "resolution_error": null,
+                "status": "candidate_only",
+                "transition_disposition": "candidate_only_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "candidate_only",
             "blocking": false,
             "candidate_firewall_issue_codes": [],
@@ -1988,15 +2276,38 @@
             "transition_disposition": "candidate_only_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "GET /api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/export",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/export",
+          "read_method": "GET /api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/export",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/export",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "export"
         },
         {
           "decision": {
-            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+            "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+            "authority_contributors": [
+              {
+                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                "authority_result": "candidate_only",
+                "basis": "base_surface",
+                "blocking": false,
+                "consumed_authority_boundary": true,
+                "may_not_use_for": [
+                  "approval_authority",
+                  "decision_authority",
+                  "design_recommendation_authority",
+                  "publication_authority",
+                  "runtime_closeout_authority",
+                  "scorecard_authority",
+                  "workflow_success_authority"
+                ],
+                "reason": "candidate_or_legacy_shadow_disposition",
+                "resolution_error": null,
+                "status": "candidate_only",
+                "transition_disposition": "candidate_only_ring2_withheld",
+                "visible_downgrade": true
+              }
+            ],
             "authority_result": "candidate_only",
             "blocking": false,
             "candidate_firewall_issue_codes": [],
@@ -2030,8 +2341,8 @@
             "transition_disposition": "candidate_only_ring2_withheld",
             "visible_downgrade": true
           },
-          "read_method": "POST /api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/render",
-          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:c15ccdebcaf45b4faaadabdc44f917f57e6fa45b01399c3be51e862587a6a2cd/render",
+          "read_method": "POST /api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/render",
+          "response_artifact_ref_or_route": "/api/v1/artifacts/sha256:605ad086eb2dc52fee964bcc6438b08f65262795c6d9143d16ffc34aff503052/render",
           "response_code": "authority_surface_admission_blocked",
           "status_code": 409,
           "surface": "dashboard"
@@ -2042,7 +2353,30 @@
             {
               "artifact_key": "progress",
               "decision": {
-                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                "authority_contributors": [
+                  {
+                    "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                    "authority_result": "candidate_only",
+                    "basis": "base_surface",
+                    "blocking": false,
+                    "consumed_authority_boundary": true,
+                    "may_not_use_for": [
+                      "approval_authority",
+                      "decision_authority",
+                      "design_recommendation_authority",
+                      "publication_authority",
+                      "runtime_closeout_authority",
+                      "scorecard_authority",
+                      "workflow_success_authority"
+                    ],
+                    "reason": "candidate_or_legacy_shadow_disposition",
+                    "resolution_error": null,
+                    "status": "candidate_only",
+                    "transition_disposition": "candidate_only_ring2_withheld",
+                    "visible_downgrade": true
+                  }
+                ],
                 "authority_result": "candidate_only",
                 "blocking": false,
                 "candidate_firewall_issue_codes": [],
@@ -2068,7 +2402,9 @@
                 "purpose": "publication",
                 "reason": "candidate_or_legacy_shadow_disposition",
                 "s12_issue_codes": [],
-                "secret_pii_finding_kinds": [],
+                "secret_pii_finding_kinds": [
+                  "keyed_secret"
+                ],
                 "status": "candidate_only",
                 "surface": "export",
                 "time_source_dispositions": [],
@@ -2079,7 +2415,30 @@
             {
               "artifact_key": "progress",
               "decision": {
-                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.5d4c803dcb724ffb8c3acd4003f08c1b",
+                "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                "authority_contributors": [
+                  {
+                    "authority_boundary_ref": "runtime.legacy_shadow_candidate_only.2b4636864e934363b2d7e472153745ed",
+                    "authority_result": "candidate_only",
+                    "basis": "base_surface",
+                    "blocking": false,
+                    "consumed_authority_boundary": true,
+                    "may_not_use_for": [
+                      "approval_authority",
+                      "decision_authority",
+                      "design_recommendation_authority",
+                      "publication_authority",
+                      "runtime_closeout_authority",
+                      "scorecard_authority",
+                      "workflow_success_authority"
+                    ],
+                    "reason": "candidate_or_legacy_shadow_disposition",
+                    "resolution_error": null,
+                    "status": "candidate_only",
+                    "transition_disposition": "candidate_only_ring2_withheld",
+                    "visible_downgrade": true
+                  }
+                ],
                 "authority_result": "candidate_only",
                 "blocking": false,
                 "candidate_firewall_issue_codes": [],
@@ -2105,7 +2464,9 @@
                 "purpose": "publication",
                 "reason": "candidate_or_legacy_shadow_disposition",
                 "s12_issue_codes": [],
-                "secret_pii_finding_kinds": [],
+                "secret_pii_finding_kinds": [
+                  "keyed_secret"
+                ],
                 "status": "candidate_only",
                 "surface": "public_packet",
                 "time_source_dispositions": [],
@@ -2136,29 +2497,30 @@
       ],
       "terminal_job_state": "completed",
       "worker_claim": {
-        "created_at": "2026-09-09T06:09:47Z",
-        "event_id": "outbox_e8a4677c772a4300",
+        "created_at": "2026-12-17T18:57:52Z",
+        "event_id": "outbox_4a7239142249468c",
         "payload": {
+          "attempt": 1,
           "effective_execution_profile": "dev",
-          "job_id": "5d4c803dcb724ffb8c3acd4003f08c1b",
+          "job_id": "2b4636864e934363b2d7e472153745ed",
           "job_kind": "workflow_run",
-          "lease_expires_at": "2026-09-09T06:10:47+00:00",
-          "lease_owner": "control-worker-fe20ae0ff9884133",
+          "lease_expires_at": "2026-12-17T18:58:52+00:00",
+          "lease_owner": "control-worker-31db4ac302a341c2",
           "pipeline_id": null,
-          "run_id": "R_b0754889660527b7",
+          "run_id": "R_1d8c063f47debabb",
           "state": "running"
         }
       },
-      "worker_id": "control-worker-fe20ae0ff9884133",
+      "worker_id": "control-worker-31db4ac302a341c2",
       "workflow_execution": {
-        "cas_manifest_denominator": 20,
+        "cas_manifest_denominator": 68,
         "workflow_report": {
           "error_policy": "continue",
           "nodes": [
             {
               "alias": "start",
               "artifacts": [],
-              "duration_ms": 0,
+              "duration_ms": 225,
               "error": null,
               "node_id": "scientist.node_noop@1.0.0",
               "skip_blocker": null,
@@ -2168,7 +2530,7 @@
             {
               "alias": "run_discovery_blueprint_runtime",
               "artifacts": [],
-              "duration_ms": 0,
+              "duration_ms": 281,
               "error": null,
               "node_id": "scientist.node_run_discovery_blueprint_runtime@1.0.0",
               "skip_blocker": {
@@ -2178,7 +2540,7 @@
                 "blocker_code": "skipped_analytic_node_blocks_scorecard",
                 "closeout_blocking_policy": "blocks_serious_closeout",
                 "downstream_impact": "Skipped node run_discovery_blueprint_runtime did not produce its declared workflow evidence.",
-                "generated_at": "2026-09-09T06:09:48Z",
+                "generated_at": "2026-12-17T18:57:53Z",
                 "missing_input": "node_inputs",
                 "next_action": "Provide the missing input or explicitly downgrade the execution profile.",
                 "node_id": "scientist.node_run_discovery_blueprint_runtime@1.0.0",
@@ -2195,12 +2557,12 @@
               "status": "skip"
             }
           ],
-          "run_id": "R_b0754889660527b7",
+          "run_id": "R_1d8c063f47debabb",
           "schema_version": "1.0",
           "status": "ok",
           "workflow_id": "scientist_discovery"
         },
-        "workflow_report_ref": "sha256:e68231998dcf12ec35bc685fb4951936a3262ab6e88c13e28befc964ebff7e59",
+        "workflow_report_ref": "sha256:f8a0992e8fce12f4b6a63b7032f45a350976499f93bda389bf2afacb850d5232",
         "workflow_spec": {
           "error_policy": "continue",
           "nodes": [

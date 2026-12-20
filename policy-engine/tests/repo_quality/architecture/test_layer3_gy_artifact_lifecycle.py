@@ -77,12 +77,12 @@ def _assert_live_payloads_match_declared_outputs(
         assert check_layer3_gy_generated_public_lifecycle_audit._contains_gy_provenance(payload)
 
 
-def test_layer3_gy_generated_artifact_lifecycle_is_scan_based() -> None:
-    report = check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry(
-        REPO_ROOT
-    )
+def test_layer3_gy_generated_artifact_lifecycle_is_scan_based(
+    tmp_path: Path, gy_lifecycle_registry_report
+) -> None:
+    report = gy_lifecycle_registry_report
 
-    assert report["status"] == "pass"
+    assert report["status"] == "pass", report["issues"]
     discovered = set(report["discovered_artifacts"])
     assert set(report["discovered_artifacts"]) == set(report["producer_declared_outputs"]) | set(
         report["source_committed_outputs"]
@@ -97,6 +97,126 @@ def test_layer3_gy_generated_artifact_lifecycle_is_scan_based() -> None:
     assert report["phantom_output_count"] == 0
     assert report["duplicate_claim_count"] == 0
     assert report["registered_artifact_count"] == len(discovered)
+
+    probe_root = tmp_path / "finder-output-root"
+    probe_root.mkdir()
+    _init_git_repo(probe_root)
+    anchor = "architecture/policy_design_case/gy_finder_metadata_anchor.json"
+    anchor_path = probe_root / anchor
+    anchor_path.parent.mkdir(parents=True)
+    anchor_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "policyos.policy_design_case.layer3_gy_probe.v1",
+                "producer": "policyos.policy_design_case.layer3_gy_probe",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    workflow = "tools/quality/validation/check_probe_family.py"
+    _write_declaring_workflow(probe_root, workflow_path=workflow, outputs=[anchor])
+    (probe_root / "architecture/generated_artifacts.toml").write_text(
+        f"""
+[[family]]
+id = "policy-design-case-layer3-gy-finder-metadata-probe"
+gy_lifecycle_family = true
+lifecycle = "generated_committed"
+owner = "team-runtime-quality"
+stale_output_behavior = "fail"
+drift_gate = "automated"
+workflow = "{workflow}"
+regenerate_commands = ["python {workflow} --write"]
+check_command = ["python", "{workflow}", "--check"]
+outputs = ["{anchor}"]
+""".lstrip(),
+        encoding="utf-8",
+    )
+    ds_store = "architecture/policy_design_case/.DS_Store"
+    import struct
+
+    metadata = bytearray(6148)
+    struct.pack_into(">I4sIII", metadata, 0, 1, b"Bud1", 4096, 2048, 4096)
+    struct.pack_into(">5I", metadata, 68, 2, 0, 0, 1, 4096)
+    struct.pack_into(">5I", metadata, 4100, 3, 0, 4096 | 11, 64 | 5, 512 | 9)
+    struct.pack_into(">I5sI", metadata, 4100 + 1032, 1, b"\x04DSDB", 1)
+    hidden_output = metadata.copy()
+    hidden_output[524:536] = b'{"extra": 1}'
+    directory_cache = metadata.copy()
+    for index in (76, 520):
+        struct.pack_into(">I", directory_cache, index, 4)
+    offset = 524
+    for tag in (b"lg1Scomp", b"moDDblob", b"modDblob", b"ph1Scomp"):
+        name = "reports"
+        raw = struct.pack(">I", len(name)) + name.encode("utf-16-be") + tag
+        if tag.endswith(b"blob"):
+            raw += struct.pack(">I", 8)
+        raw += bytes(8)
+        directory_cache[offset : offset + len(raw)] = raw
+        offset += len(raw)
+    bad_property = directory_cache.replace(b"lg1Scomp", b"lg1Stext")
+    truncated_records = directory_cache.copy()
+    struct.pack_into(">I", truncated_records, 524, 255)
+    nonzero_tail = directory_cache.copy()
+    nonzero_tail[1027] = 1
+    for malformed in (
+        metadata[:12],
+        metadata[:16] + bytes(4) + metadata[20:],
+        metadata + b"x",
+        hidden_output,
+        bad_property,
+        truncated_records,
+        nonzero_tail,
+    ):
+        (probe_root / ds_store).write_bytes(malformed)
+        rejected = check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry(
+            probe_root
+        )
+        assert rejected["status"] == "fail"
+        assert not rejected["finder_metadata_output_root_paths"]
+        assert {"code": "layer3_gy_unaccounted_output_root_file", "path": ds_store} in rejected[
+            "issues"
+        ]
+    (probe_root / ds_store).write_bytes(directory_cache)
+    outside_ds_store = "architecture/unowned_scope/.DS_Store"
+    (probe_root / outside_ds_store).parent.mkdir(parents=True)
+    (probe_root / outside_ds_store).write_bytes(metadata)
+
+    finder_report = check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry(
+        probe_root
+    )
+    assert finder_report["status"] == "pass", finder_report["issues"]
+    assert finder_report["finder_metadata_output_root_paths"] == [ds_store]
+    assert finder_report["output_root_non_gy_allowlisted_files"] == [ds_store]
+    assert outside_ds_store not in finder_report["finder_metadata_output_root_paths"]
+
+    for relative, content in (
+        (
+            "architecture/policy_design_case/.DS_Store.json",
+            '{"producer":"unmarked-extension-probe"}\n',
+        ),
+        ("architecture/policy_design_case/unmarked_stray.bin", "unmarked arbitrary bytes"),
+    ):
+        (probe_root / relative).write_text(content, encoding="utf-8")
+
+    refused_report = (
+        check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry(probe_root)
+    )
+    assert refused_report["status"] == "fail"
+    assert refused_report["finder_metadata_output_root_paths"] == [ds_store]
+    for relative in (
+        "architecture/policy_design_case/.DS_Store.json",
+        "architecture/policy_design_case/unmarked_stray.bin",
+    ):
+        assert relative in refused_report["output_root_files"]
+        assert {
+            "code": "layer3_gy_unaccounted_output_root_file",
+            "path": relative,
+        } in refused_report["issues"]
+        assert {
+            "code": "layer3_gy_artifact_not_registered",
+            "path": relative,
+        } in refused_report["issues"]
 
 
 def test_layer3_gy_design_problem_contract_recomputes_schema() -> None:
@@ -1535,32 +1655,73 @@ outputs = ["{output}"]
     } in result["issues"]
 
 
-def test_layer3_gy_registered_artifact_families_have_lifecycle_metadata() -> None:
-    payload = tomllib.loads((REPO_ROOT / "architecture/generated_artifacts.toml").read_text())
-    families = {family["id"]: family for family in payload["family"]}
-    report = check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry(
+@pytest.fixture(scope="module")
+def gy_lifecycle_registry_report():
+    """Run the real registry census once for the read-only metadata checks."""
+    return check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry(
         REPO_ROOT
     )
 
-    assert report["status"] == "pass"
+
+def test_layer3_gy_registered_artifact_families_have_lifecycle_metadata(
+    gy_lifecycle_registry_report,
+) -> None:
+    payload = tomllib.loads((REPO_ROOT / "architecture/generated_artifacts.toml").read_text())
+    families = {family["id"]: family for family in payload["family"]}
+    report = gy_lifecycle_registry_report
+
+    assert report["status"] == "pass", report["issues"]
     assert "policy-design-case-layer3-gy-task0-audit-artifacts" in report["family_ids"]
     assert "policy-design-case-layer3-gy-loop-source-artifacts" in report["family_ids"]
+    scoped_owners = {
+        "policy-design-case-layer3-gx-report-documentation": "team-runtime",
+        "policy-design-case-layer3-gy-control-plane-inventory": "team-architecture",
+        "policy-design-case-layer3-gy-n8-dependency-discriminant": "team-foundry",
+    }
+    assert scoped_owners.keys() <= set(report["family_ids"])
     for family_id in report["family_ids"]:
         family = families[family_id]
-        assert family["owner"] == "team-runtime-quality"
+        assert family["owner"] == scoped_owners.get(family_id, "team-runtime-quality")
         assert family["lifecycle"] in {"generated_committed", "source_committed"}
         assert family["gy_lifecycle_family"] is True
         assert family["stale_output_behavior"] == "fail"
         assert family["drift_gate"] == "automated"
         assert family["outputs"]
         assert family["regenerate_commands"]
-        assert "--check" in list(family["check_command"])
+        command = family["check_command"]
+        if family_id == "policy-design-case-layer3-gy-historical-credal-test-input":
+            assert command == [
+                ".venv/bin/python",
+                "-m",
+                "pytest",
+                "tests/repo_quality/tools/test_layer3_gy_promotion_contract.py",
+                "-q",
+            ]
+        elif family_id == "policy-design-case-layer3-gy-n8-dependency-discriminant":
+            assert command[:7] == [
+                "uv",
+                "run",
+                "python",
+                "tools/quality/validation/check_layer3_gy_value_gate_contract.py",
+                "--check-dependency-discriminant",
+                *family["outputs"],
+                "--expected-source-freeze",
+            ]
+            assert len(command) == 8 and re.fullmatch(r"[a-f0-9]{40}", command[7])
+            assert (
+                command[7]
+                == json.loads((REPO_ROOT / family["outputs"][0]).read_text())["source_freeze"]
+            )
+        else:
+            assert "--check" in command
         for output in family["outputs"]:
             assert output in report["registered_outputs"]
             assert (REPO_ROOT / output).is_file()
 
 
-def test_layer3_gy_n11_confidence_ledger_has_one_frozen_lifecycle_owner() -> None:
+def test_layer3_gy_n11_confidence_ledger_has_one_frozen_lifecycle_owner(
+    gy_lifecycle_registry_report,
+) -> None:
     family_id = "policy-design-case-layer3-gy-n11-confidence-ledger"
     output = "architecture/policy_design_case/layer3_gy_confidence_ledger_contract.json"
     catalog_path = "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb"
@@ -1579,34 +1740,31 @@ def test_layer3_gy_n11_confidence_ledger_has_one_frozen_lifecycle_owner() -> Non
     assert family["drift_gate"] == "automated"
     assert family["outputs"] == [output]
     assert family["regenerate_commands"] == [
-        "JAX_PLATFORMS=cpu uv run --extra analytics --extra solvers --extra test "
-        "python tools/quality/validation/check_layer3_gy_confidence_ledger.py --write "
-        f"--catalog-path {catalog_path} --l5-path {l5_path}"
+        'tools/authority --wheel-dir "${POLICYOS_N11_WHEEL_DIRECTORY:?select the retained '
+        'N11 provider wheel directory}" --native-profile locked-wheel-providers '
+        f"confidence-ledger --write --catalog-path {catalog_path} --l5-path {l5_path}"
     ]
     assert family["workflow"] == ("tools/quality/validation/check_layer3_gy_confidence_ledger.py")
     assert family["check_command"] == [
-        "env",
-        "JAX_PLATFORMS=cpu",
-        "uv",
-        "run",
-        "--extra",
-        "analytics",
-        "--extra",
-        "solvers",
-        "--extra",
-        "test",
-        "python",
-        "tools/quality/validation/check_layer3_gy_confidence_ledger.py",
+        "sh",
+        "-c",
+        'exec tools/authority --wheel-dir "${POLICYOS_N11_WHEEL_DIRECTORY:?select the retained '
+        'N11 provider wheel directory}" --native-profile locked-wheel-providers '
+        'confidence-ledger "$@"',
+        "n11-confidence-ledger-check",
         "--check",
         "--catalog-path",
         catalog_path,
         "--l5-path",
         l5_path,
     ]
-
-    report = check_layer3_gy_generated_public_lifecycle_audit.validate_gy_lifecycle_registry(
-        REPO_ROOT
+    assert "--write" not in family["check_command"]
+    assert (
+        "check_layer3_gy_generated_public_lifecycle_audit.py"
+        not in (family["regenerate_commands"][0])
     )
+
+    report = gy_lifecycle_registry_report
     n11_issues = [
         issue
         for issue in report["issues"]
@@ -1672,8 +1830,10 @@ def test_layer3_gy_loop_source_artifacts_fail_closed_on_integrity_drift() -> Non
             path.write_text(text, encoding="utf-8")
 
 
-def test_layer3_gy_loop_validator_recomputes_durable_worker_proofs() -> None:
-    live_payloads = check_layer3_gy_loop_artifacts.build_live_loop_artifacts(REPO_ROOT)
+def test_layer3_gy_loop_validator_recomputes_durable_worker_proofs(
+    gy_l_complete_live_population,
+) -> None:
+    live_payloads, _, _ = gy_l_complete_live_population
     _assert_live_payloads_match_declared_outputs(
         check_layer3_gy_loop_artifacts,
         live_payloads,
@@ -1862,11 +2022,18 @@ def test_layer3_gy_loop_validator_recomputes_graded_outcome_routing_report(
     } == expected_pairs
 
 
-def test_layer3_gy_loop_graded_outcome_corrupt_field_self_check_fails_closed() -> None:
-    report = check_layer3_gy_loop_artifacts.validate(
-        REPO_ROOT,
-        corrupt_field_drift_check=True,
-    )
+def test_layer3_gy_loop_graded_outcome_corrupt_field_self_check_fails_closed(
+    gy_l_complete_live_population,
+) -> None:
+    from unittest.mock import patch
+
+    owner = check_layer3_gy_loop_artifacts
+    family, _, _ = gy_l_complete_live_population
+    # Reuse the real post-GX family from this module only. The validator still
+    # reopens the committed family and independently runs its recorded GX.
+    with patch.object(owner, "build_live_loop_artifacts", return_value=family) as build:
+        report = owner.validate(REPO_ROOT, corrupt_field_drift_check=True)
+        build.assert_called_once_with(REPO_ROOT)
 
     assert report["status"] == "fail"
     assert {"code": "layer3_gy_graded_outcome_corrupt_field_drift_detected"} in report["issues"]
@@ -1886,17 +2053,44 @@ def test_layer3_gy_composition_validator_recomputes_certificates() -> None:
         ).read_text(encoding="utf-8")
     )
 
-    assert (
-        committed
-        == live_payloads["architecture/policy_design_case/layer3_gy_composition_certificates.json"]
+    owner = check_layer3_gy_composition_artifacts
+    assert owner.comparison_payload(committed) == owner.comparison_payload(
+        live_payloads[owner.CERTIFICATES_PATH]
     )
-    assert any(
-        run.get("terminal_state", {}).get("kind") == "grounded_partial_admissible"
-        and run.get("composition_certificate", {}).get("verdict") == "composable"
-        and run.get("composition_certificate", {}).get("composition_receipt_ref")
+    receipts = {row["receipt_ref"]: row for row in committed["composition_receipts"]}
+    independent = [row for row in committed["certificates"] if row["verdict"] == "composable"]
+    assert independent
+    for certificate in independent:
+        receipt = receipts[certificate["composition_receipt_ref"]]
+        assert receipt["composition_disposition"] == "compose"
+        assert certificate["coupling_gate"]["composition_receipt_ref"] == receipt["receipt_ref"]
+
+    # The recursive witness shares a resource. A measured joint interaction
+    # does not substitute for the unresolved capacity constraint.
+    branch_nodes = [
+        (run, node)
         for run in committed["recursive_runs"]
-    )
-    assert committed.get("composition_receipts")
+        for node in run["nodes"]
+        if node["composition_certificate"] is not None
+    ]
+    assert branch_nodes
+    for run, node in branch_nodes:
+        assert run["authority_scope"] == "contract_testing"
+        assert run["observed_max_depth"] >= 3
+        assert node["joint_simulation"]["interaction_terms"]
+        assert node["terminal"]["kind"] == run["terminal"]["kind"] == "composition_invalid"
+        certificate = node["composition_certificate"]
+        assert certificate["verdict"] == "not_composable"
+        assert certificate["composition_receipt_ref"] is None
+        assert certificate["coupling_gate"]["invalid_reason"] == (
+            "shared_resource_requires_capacity_aggregation"
+        )
+        assert any(
+            obligation["obligation_type"] == "capacity_aggregation_required"
+            and obligation["status"] == "open"
+            and obligation["obligation_id"] in run["terminal"]["blocking_obligations"]
+            for obligation in certificate["unresolved_obligations"]
+        )
     assert committed.get("independence_consistency_verifications")
     assert committed.get("p14_independence_verifications")
 
@@ -2135,8 +2329,15 @@ def _c1_live_admission_station(tmp_path: Path):
     return ctx, stable, deviation, selected, registry
 
 
+@pytest.fixture(scope="module")
+def phase2_return_snapshot():
+    """Share the repository scan, retaining the owner's source check at each use."""
+    return check_layer3_gy_phase2_artifacts._recompute_return_snapshot(REPO_ROOT)
+
+
 def test_c1_playbook_proof_binds_the_admission_the_consumer_used(
     tmp_path: Path,
+    phase2_return_snapshot,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ctx, stable, deviation, selected, registry = _c1_live_admission_station(tmp_path)
@@ -2147,6 +2348,7 @@ def test_c1_playbook_proof_binds_the_admission_the_consumer_used(
         selected=selected,
         registry=registry,
         store=ctx.store,
+        return_snapshot=phase2_return_snapshot,
     )
     admission = stable.adapter_admissions[0]
     witness = payload["proofs"][0]["adapter_admissions"][0]
@@ -2182,6 +2384,7 @@ def test_c1_playbook_proof_refuses_changed_receipt_with_markers_intact(tmp_path:
 
 def test_c1_proof_semantics_are_stable_across_fresh_cas_emission_times(
     tmp_path: Path,
+    phase2_return_snapshot,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from datetime import datetime
@@ -2211,6 +2414,7 @@ def test_c1_proof_semantics_are_stable_across_fresh_cas_emission_times(
                 selected=selected,
                 registry=registry,
                 store=ctx.store,
+                return_snapshot=phase2_return_snapshot,
             )
         )
     assert raw_refs[0] != raw_refs[1], "The control must produce distinct raw custody receipts."
@@ -2273,7 +2477,10 @@ def test_c3_binding_vocabulary_rejects_a_removed_method_identity() -> None:
 
 
 def test_layer3_gy_phase2_proof_artifacts_are_committed_and_semantic() -> None:
-    live_payloads = check_layer3_gy_phase2_artifacts.build_live_proof_payloads(REPO_ROOT)
+    import hashlib
+
+    owner = check_layer3_gy_phase2_artifacts
+    live_payloads = owner.build_live_proof_payloads(REPO_ROOT)
     _assert_live_payloads_match_declared_outputs(
         check_layer3_gy_phase2_artifacts,
         live_payloads,
@@ -2282,6 +2489,47 @@ def test_layer3_gy_phase2_proof_artifacts_are_committed_and_semantic() -> None:
         committed = json.loads((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
         assert committed == live_payload
 
+    current_playbook = live_payloads[owner.PLAYBOOK_PROOF_PATH]
+    assert current_playbook["schema_version"] == owner.C1_PROOF_SCHEMA
+    assert current_playbook["measurement"]["status"] == "pass"
+    assert current_playbook["measurement"]["issues"] == []
+    current_foundry = live_payloads[owner.FOUNDRY_PROOF_PATH]
+    assert current_foundry["schema_version"] == owner.C3_PROOF_SCHEMA
+    scenarios = current_foundry["proofs"]
+    assert [row["scenario"] for row in scenarios] == [name for name, _ in owner.PHASE2_SCENARIOS]
+    for row in scenarios:
+        readback = row["constraint_and_consumption_readback"]
+        assert readback["closure_count"] == readback["independent_closure_count"] > 0
+    stable, synthetic, deviation = scenarios
+    required_properties = {
+        "operation_invocations_present",
+        "consumption_record_present",
+        "consumption_receipt_present",
+        "measurement_rooted",
+        "authority_is_measurement",
+        "measurement_roots_present",
+    }
+    for row in scenarios:
+        assert set(row["decisive_properties"]) == required_properties
+        assert all(type(value) is bool for value in row["decisive_properties"].values())
+    unmet = [
+        {"code": f"c3_{key}_unmet", "scenario": "stable"}
+        for key, value in stable["decisive_properties"].items()
+        if not value
+    ]
+    measurement = current_foundry["measurement"]
+    assert measurement["status"] == ("fail" if unmet else "pass")
+    assert sorted(measurement["issues"], key=lambda row: row["code"]) == sorted(
+        unmet, key=lambda row: row["code"]
+    )
+    assert synthetic["terminal"] == deviation["terminal"] == "search_ceiling_repair_required"
+    assert not synthetic["decisive_properties"]["consumption_record_present"]
+    assert not synthetic["decisive_properties"]["authority_is_measurement"]
+
+    # Historical executions are read-only controls. Their past successes
+    # supply no evidence of consumption in the current scenarios.
+    for path, digest in owner.HISTORICAL_OUTPUTS_SHA256.items():
+        assert "sha256:" + hashlib.sha256((REPO_ROOT / path).read_bytes()).hexdigest() == digest
     proof_root = REPO_ROOT / "architecture/policy_design_case"
     playbook = json.loads(
         (proof_root / "layer3_gy_phase2_playbook_run_proofs.json").read_text(encoding="utf-8")
@@ -2351,6 +2599,21 @@ def test_layer3_artifact_surface_safety_validator_recomputes_proofs() -> None:
     for relative_path, live_payload in live_payloads.items():
         committed = json.loads((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
         assert committed == live_payload
+
+
+def test_surface_proof_requires_a_real_measurement_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
+
+    original = ControlPlaneStore.lease_next_job
+
+    def withhold_measurement(self, *args, **kwargs):
+        if kwargs.get("worker_id") == "control-worker-gy-f2":
+            return None
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ControlPlaneStore, "lease_next_job", withhold_measurement)
+    with pytest.raises(ValueError, match="surface_measurement_lease_missing"):
+        check_layer3_artifact_surface_safety.build_live_proof_payloads(REPO_ROOT)
 
 
 def test_layer3_time_source_authority_validator_recomputes_proofs() -> None:
@@ -2509,6 +2772,71 @@ def test_layer3_workflow_failure_authority_comparison_preserves_decisive_fields(
                 decision["blocking"] = False
                 decision["visible_downgrade"] = False
                 assert owner.comparison_payload(changed) != expected
+
+
+def test_layer3_workflow_failure_authority_reconciles_selected_manifest_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Count verified physical views and refuse missing or competing reports."""
+    from dataclasses import replace
+
+    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, ProducerInfo, PutOptions
+
+    store = FileSystemCAS(tmp_path / "cas")
+    owner = check_layer3_workflow_failure_authority
+
+    def write(component: str) -> ArtifactRef:
+        return store.put_json(
+            {"status": "ok"},
+            PutOptions(
+                kind="scientist.workflow_report",
+                media_type="application/json",
+                producer=ProducerInfo(component=component, version="1"),
+            ),
+            return_selected_profile=True,
+        )
+
+    ref = write("test.discovery")
+    total, selected = owner._workflow_manifest_population(store)
+    assert total == 2
+    assert selected["scientist.workflow_report"] == [str(ref.artifact_id)]
+    actual = store.inventory_snapshot()
+    bare = tuple(row for row in actual.entries if not isinstance(row.artifact_ref, ArtifactRef))
+    assert len(bare) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "inventory_snapshot", lambda: replace(actual, entries=bare))
+        with pytest.raises(ValueError, match="workflow_report_cas_population_incomplete"):
+            owner._read_workflow_execution(store, run_id="missing-selected-view")
+    other = write("test.unrelated")
+    assert other.artifact_id == ref.artifact_id
+    assert other.manifest_profile_sha256 != ref.manifest_profile_sha256
+    with pytest.raises(ValueError, match="workflow_report_execution_not_established"):
+        owner._read_workflow_execution(store, run_id="competing-profile")
+
+
+def test_layer3_workflow_failure_authority_rejects_detached_owners(
+    workflow_failure_authority_live_payloads,
+) -> None:
+    owner = check_layer3_workflow_failure_authority
+    original = workflow_failure_authority_live_payloads[owner.PROOF_PATH]
+    for index in range(len(original["proofs"])):
+        for key in ("job_id", "lease_owner", "cell_id"):
+            changed = deepcopy(original)
+            proof = changed["proofs"][index]
+            proof["progress_payload"]["execution_owner_binding"][key] = "another-owner"
+            _rebind_recorded_f1_progress(proof)
+            with pytest.raises(ValueError, match="workflow_job_binding_mismatch"):
+                owner.comparison_payload(changed)
+        changed = deepcopy(original)
+        expired = changed["proofs"][index]
+        expired["finished_at"] = expired["worker_claim"]["payload"]["lease_expires_at"]
+        with pytest.raises(ValueError, match="workflow_worker_claim_time_invalid"):
+            owner.comparison_payload(changed)
+        changed = deepcopy(original)
+        readback = changed["proofs"][index]["surface_readbacks"][0]
+        readback["decision"]["authority_contributors"][0]["authority_boundary_ref"] = "unrelated"
+        with pytest.raises(ValueError, match="workflow_contributor_boundary_mismatch"):
+            owner.comparison_payload(changed)
 
 
 def test_layer3_workflow_failure_authority_history_partition_is_exact(
@@ -3175,28 +3503,25 @@ def test_gy_l_full_gx_notices_unproven_positive_only_in_new_output(gy_l_complete
         "layer3_gx_reducer_provenance_missing": "missing_record_count",
         "layer3_gx_reducer_producer_root_chain_invalid": "invalid_record_count",
     }
-    replacements = []
-    for previous in lost:
-        count_field = aggregate_fields.get(previous["code"])
-        assert count_field is not None and type(previous.get(count_field)) is int, lost
-        remainder = {key: value for key, value in previous.items() if key != count_field}
-        matches = [
-            row
-            for row in added
-            if {key: value for key, value in row.items() if key != count_field} == remainder
-        ]
-        assert len(matches) == 1, (previous, matches)
-        current = matches[0]
-        assert type(current[count_field]) is int
-        assert current[count_field] == previous[count_field] + 1
-        replacements.append((previous, current))
-    assert len(replacements) == len(aggregate_fields)
-    assert {row[0]["code"] for row in replacements} == set(aggregate_fields)
-    # Compare complete individual issue objects, not just a total or status.
-    retained = baseline - {
-        json.dumps(row[0], sort_keys=True, separators=(",", ":")) for row in replacements
-    }
-    assert retained <= identities
+    # A clean baseline has no summary for an empty population. The first
+    # violation creates that summary. Subsequent violations must replace
+    # exactly the prior count and preserve every other field and finding.
+    expected_lost = []
+    original = [json.loads(value) for value in sorted(baseline)]
+    for code, field in aggregate_fields.items():
+        prior = [row for row in original if row["code"] == code and field in row]
+        current = [row for row in added if row["code"] == code and field in row]
+        assert len(prior) <= 1 and len(current) == 1, (prior, current)
+        assert type(current[0][field]) is int
+        if prior:
+            assert type(prior[0][field]) is int and prior[0][field] > 0
+            assert current[0] == {**prior[0], field: prior[0][field] + 1}
+            expected_lost.append(prior[0])
+        else:
+            assert current[0][field] == 1
+    assert sorted(lost, key=lambda row: row["code"]) == sorted(
+        expected_lost, key=lambda row: row["code"]
+    )
     control_path = owner.OUTCOME_RUN_PATH + "$/post_gx_only_control"
     for code in ("layer3_gx_reducer_provenance_missing", "layer3_gx_producer_root_invalid"):
         leaves = [row for row in added if row["code"] == code and row["path"] == control_path]

@@ -187,15 +187,19 @@
   ],
   "depth_n_strangle_receipt": {
     "default_controller": "polisyos.runtime.quality.recursive_generation_cycle.RecursiveGenerationCycleController",
+    "parse_errors": [],
     "predecessor_symbols": [
       "_recursive_case_child_fixtures",
       "coupling_graph_for_subdesigns",
       "run_recursive_case"
     ],
     "production_default_routes": [
-      "src/polisyos/runtime/http/services/control/generation_cycle.py:123:call:build_default_recursive_generation_cycle_controller"
+      "src/polisyos/runtime/http/services/control/generation_cycle.py:2403:call:build_default_recursive_generation_cycle_controller",
+      "src/polisyos/runtime/http/services/control/generation_cycle.py:3218:call:build_default_recursive_generation_cycle_controller"
     ],
     "production_fixture_callers": [],
+    "source_content_hash": "sha256:bae5a5264e248f2d2d2c4524d47d95a090c25348362f8d7219a4153b058c7b59",
+    "source_state": "available",
     "status": "strangled",
     "verified_by": "polisyos.runtime.quality.recursive_generation_cycle.recompute_depth_n_strangle_receipt"
   },
@@ -355,7 +359,7 @@
     {
       "binding": {
         "boundary_ref": "boundary://other-edge",
-        "graph_hash": "sha256:other-graph",
+        "graph_hash": "sha256:28d7a1dfda8c36ca932ba9f7501d44187e03b3c881639557808f64dfcb4bc2d3",
         "relation": "observed_independent_measurement",
         "source_module_ref": "ws-other-a",
         "target_module_ref": "ws-other-b"
@@ -437,7 +441,7 @@
   "recursive_runs": [
     {
       "authority_scope": "contract_testing",
-      "content_hash": "sha256:b72e66af7330f57830ca9c70c348051e53b858e02a5b82893988855823c7a3c1",
+      "content_hash": "sha256:f3567de98e8618abba099be342d76228376e42d4e27e5ebb1b5d5b6063fb6c0a",
       "controller_ref": "polisyos.runtime.quality.recursive_generation_cycle.RecursiveGenerationCycleController",
       "nodes": [
         {
@@ -449,12 +453,14 @@
           "depth": 0,
           "design_problem_ref": "sha256:cf465adeab1a4c44885c07deff1c55a226c987b41c081cfb605f0d7d41b81bfb",
           "joint_simulation": null,
+          "joint_simulation_request": null,
+          "joint_simulation_request_content_hash": null,
           "node_ref": "design://gy-n10/depth/root",
           "parent_ref": null,
           "terminal": {
             "blocking_obligations": [
               "lane0_grounding_gap",
-              "value_gate_pending_n8",
+              "roi_below_threshold",
               "obligation-5946908b58a6"
             ],
             "budget_kind": null,
@@ -473,12 +479,14 @@
           "depth": 1,
           "design_problem_ref": "sha256:915710fcb5bbd61f830fcc14f76838354715f8dcd74ba44885ccc15527193c02",
           "joint_simulation": null,
+          "joint_simulation_request": null,
+          "joint_simulation_request_content_hash": null,
           "node_ref": "design://gy-n10/depth/one",
           "parent_ref": "design://gy-n10/depth/root",
           "terminal": {
             "blocking_obligations": [
               "lane0_grounding_gap",
-              "value_gate_pending_n8",
+              "roi_below_threshold",
               "obligation-5946908b58a6"
             ],
             "budget_kind": null,
@@ -561,14 +569,105 @@
               "balance_grant"
             ],
             "diagnostics": {
+              "budget_admission_status": "not_established",
+              "checked_interaction_orders": [
+                1,
+                2
+              ],
+              "comparator_refs": [],
+              "comparator_refs_status": "not_established",
               "controller_authority_scope": "production",
+              "coupling_gate_blocked": false,
               "coupling_gate_disabled": false,
               "coupling_support_blockers": [],
               "coupling_support_status": "supported",
+              "effect_basis": "outcome_minus_request_baseline_state",
+              "effect_basis_status": "not_established",
               "engine_run_claimed": true,
+              "evidence_source": "legacy_baseline_state_compat",
               "horizon_loop_iterations": 4,
+              "interaction_evidence_issues": [],
+              "interaction_numerical_tolerance": {
+                "status": "not_established"
+              },
+              "interaction_sampling_issues": [],
+              "invocation_quota_capacity": "no_guarantee",
+              "invocation_quota_verification": "fresh_ledger_read_required",
+              "physical_time_basis_status": "not_established",
+              "physical_work_capture_status": "observed",
+              "physical_work_observations": [
+                {
+                  "budget_source_basis_digest": null,
+                  "budget_status": "not_established",
+                  "completed_at": "2026-12-20T16:08:33.048575Z",
+                  "duration_seconds": 0.34785391700097534,
+                  "effective_seed": 0,
+                  "error_type": null,
+                  "event_id": "cea9127835a24b3bbddf1dfcad50cfb8",
+                  "invocation_id": "7162e6157b39419b953b34bfa4f369c4",
+                  "observation_basis": "in_process_call_boundary",
+                  "physical_spec_ref": "9a5d74ee763b9aa42e856ecde0de3522a1f79da65ab2ea2c60c44d3de93c38ab",
+                  "schema_version": "policyos.runtime.physical_simulation_work.v1",
+                  "scientific_authenticity": "not_established",
+                  "started_at": "2026-12-20T16:08:32.700727Z",
+                  "status": "completed",
+                  "usd_cost": null,
+                  "usd_cost_status": "not_established",
+                  "work_unit": "physical_simulation_invocation",
+                  "work_units": 1
+                },
+                {
+                  "budget_source_basis_digest": null,
+                  "budget_status": "not_established",
+                  "completed_at": "2026-12-20T16:08:33.055448Z",
+                  "duration_seconds": 0.005548708999413066,
+                  "effective_seed": 0,
+                  "error_type": null,
+                  "event_id": "e2f209312460446297304c83e414fada",
+                  "invocation_id": "7162e6157b39419b953b34bfa4f369c4",
+                  "observation_basis": "in_process_call_boundary",
+                  "physical_spec_ref": "c65b1175fceb1704d881065c3d0b8f16f22d3ea213e815de6405038d3bffbf82",
+                  "schema_version": "policyos.runtime.physical_simulation_work.v1",
+                  "scientific_authenticity": "not_established",
+                  "started_at": "2026-12-20T16:08:33.049902Z",
+                  "status": "completed",
+                  "usd_cost": null,
+                  "usd_cost_status": "not_established",
+                  "work_unit": "physical_simulation_invocation",
+                  "work_units": 1
+                },
+                {
+                  "budget_source_basis_digest": null,
+                  "budget_status": "not_established",
+                  "completed_at": "2026-12-20T16:08:33.063367Z",
+                  "duration_seconds": 0.006595415999981924,
+                  "effective_seed": 0,
+                  "error_type": null,
+                  "event_id": "d2ebab8724aa4a7193d674066c517d30",
+                  "invocation_id": "7162e6157b39419b953b34bfa4f369c4",
+                  "observation_basis": "in_process_call_boundary",
+                  "physical_spec_ref": "3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
+                  "schema_version": "policyos.runtime.physical_simulation_work.v1",
+                  "scientific_authenticity": "not_established",
+                  "started_at": "2026-12-20T16:08:33.056774Z",
+                  "status": "completed",
+                  "usd_cost": null,
+                  "usd_cost_status": "not_established",
+                  "work_unit": "physical_simulation_invocation",
+                  "work_units": 1
+                }
+              ],
+              "physical_work_unit": "physical_simulation_invocation",
+              "physical_work_units": 3,
+              "physical_work_usd_cost_status": "not_established",
+              "producer_budget_observations": {},
+              "replication_seeds": [
+                0
+              ],
+              "requested_replications": 1,
               "temporal_capability": "multi_period",
               "unsupported_objectives": [],
+              "unsupported_reasons": [],
               "world_input_ref": "world_model_record_bd512d780e3e2ab5",
               "world_model_record_content_hash": "sha256:bd512d780e3e2ab57432584ef9e173e8aacd0c91d2cd23c9e445de312a31413f",
               "world_model_record_id": "world_model_record_bd512d780e3e2ab5"
@@ -591,6 +690,10 @@
               "objective://claims-queue": "agent_based_model"
             },
             "feedback_classification": {
+              "checked_interaction_orders": [
+                1,
+                2
+              ],
               "coupling_classes": [
                 "shared_resource"
               ],
@@ -600,14 +703,20 @@
               "engine_supported": true,
               "feedback": false,
               "general_equilibrium": false,
+              "higher_order_residuals": {},
+              "interaction_sampling_status": "standard_error_not_estimated",
               "limitations": [
-                "requires_capacity_aggregation"
+                "requires_capacity_aggregation",
+                "interaction_sampling_not_established"
               ],
-              "numeric_interaction": "non_additive",
+              "numeric_interaction": "unsupported",
+              "numeric_interaction_basis": "not_established",
               "shared_resource": true,
               "support_blockers": [],
               "support_status": "supported"
             },
+            "higher_order_residual_sampling": {},
+            "higher_order_residuals": {},
             "horizon": {
               "end": 3,
               "scenario_branch_policy": "hold_world_record_constant",
@@ -623,25 +732,307 @@
                   "balance_grant"
                 ],
                 "by_step": {
-                  "0": -3.0,
+                  "0": 0.0,
                   "1": -3.0,
-                  "2": -2.0,
+                  "2": -3.0,
                   "3": -2.0
                 },
                 "formula": "joint_effect_minus_sum_individual_effects",
-                "outcome": "final_queue_length"
+                "outcome": "final_queue_length",
+                "replication_sampling_by_step": {
+                  "0": {
+                    "effects_standard_error": {
+                      "derived_effect": null
+                    },
+                    "outcomes_standard_error": {
+                      "final_queue_length": null
+                    },
+                    "replicate_count": 1,
+                    "samples": [
+                      {
+                        "effects": {
+                          "derived_effect": 0.0
+                        },
+                        "engine_state": {
+                          "source_scope_engine_states": {
+                            "individual_left": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 1.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.3333333333333333,
+                                "final_queue_length": 2.0,
+                                "mean_queue_length": 2.6666666666666665,
+                                "mean_wait": 2.0,
+                                "p90_wait": 2.0,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 0.0
+                            },
+                            "individual_right": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.0,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 0.0
+                            },
+                            "pairwise": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.6666666666666666,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 0.0
+                            }
+                          }
+                        },
+                        "outcomes": {
+                          "final_queue_length": 0.0
+                        },
+                        "seed": 0
+                      }
+                    ],
+                    "seeds": [
+                      0
+                    ],
+                    "status": "standard_error_not_estimated"
+                  },
+                  "1": {
+                    "effects_standard_error": {
+                      "derived_effect": null
+                    },
+                    "outcomes_standard_error": {
+                      "final_queue_length": null
+                    },
+                    "replicate_count": 1,
+                    "samples": [
+                      {
+                        "effects": {
+                          "derived_effect": -3.0
+                        },
+                        "engine_state": {
+                          "source_scope_engine_states": {
+                            "individual_left": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 1.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.3333333333333333,
+                                "final_queue_length": 2.0,
+                                "mean_queue_length": 2.6666666666666665,
+                                "mean_wait": 2.0,
+                                "p90_wait": 2.0,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 3.0
+                            },
+                            "individual_right": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.0,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 3.0
+                            },
+                            "pairwise": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.6666666666666666,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 3.0
+                            }
+                          }
+                        },
+                        "outcomes": {
+                          "final_queue_length": 3.0
+                        },
+                        "seed": 0
+                      }
+                    ],
+                    "seeds": [
+                      0
+                    ],
+                    "status": "standard_error_not_estimated"
+                  },
+                  "2": {
+                    "effects_standard_error": {
+                      "derived_effect": null
+                    },
+                    "outcomes_standard_error": {
+                      "final_queue_length": null
+                    },
+                    "replicate_count": 1,
+                    "samples": [
+                      {
+                        "effects": {
+                          "derived_effect": -3.0
+                        },
+                        "engine_state": {
+                          "source_scope_engine_states": {
+                            "individual_left": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 1.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.3333333333333333,
+                                "final_queue_length": 2.0,
+                                "mean_queue_length": 2.6666666666666665,
+                                "mean_wait": 2.0,
+                                "p90_wait": 2.0,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 3.0
+                            },
+                            "individual_right": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.0,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 2.0
+                            },
+                            "pairwise": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.6666666666666666,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 2.0
+                            }
+                          }
+                        },
+                        "outcomes": {
+                          "final_queue_length": 2.0
+                        },
+                        "seed": 0
+                      }
+                    ],
+                    "seeds": [
+                      0
+                    ],
+                    "status": "standard_error_not_estimated"
+                  },
+                  "3": {
+                    "effects_standard_error": {
+                      "derived_effect": null
+                    },
+                    "outcomes_standard_error": {
+                      "final_queue_length": null
+                    },
+                    "replicate_count": 1,
+                    "samples": [
+                      {
+                        "effects": {
+                          "derived_effect": -2.0
+                        },
+                        "engine_state": {
+                          "source_scope_engine_states": {
+                            "individual_left": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 1.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.3333333333333333,
+                                "final_queue_length": 2.0,
+                                "mean_queue_length": 2.6666666666666665,
+                                "mean_wait": 2.0,
+                                "p90_wait": 2.0,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 2.0
+                            },
+                            "individual_right": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.0,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 1.0
+                            },
+                            "pairwise": {
+                              "coupled_summary": {
+                                "admitted_count": 3.0,
+                                "completed_count": 2.0,
+                                "final_mean_income": 666.6666666666666,
+                                "final_mean_savings": 0.6666666666666666,
+                                "final_queue_length": 1.0,
+                                "mean_queue_length": 2.0,
+                                "mean_wait": 1.5,
+                                "p90_wait": 1.9,
+                                "rejected_count": 0.0
+                              },
+                              "queue_length": 1.0
+                            }
+                          }
+                        },
+                        "outcomes": {
+                          "final_queue_length": 1.0
+                        },
+                        "seed": 0
+                      }
+                    ],
+                    "seeds": [
+                      0
+                    ],
+                    "status": "standard_error_not_estimated"
+                  }
+                }
               }
             ],
             "marginal_effects": {
               "balance_grant": {
                 "0": {
-                  "final_queue_length": 3.0
+                  "final_queue_length": 0.0
                 },
                 "1": {
-                  "final_queue_length": 2.0
+                  "final_queue_length": 3.0
                 },
                 "2": {
-                  "final_queue_length": 1.0
+                  "final_queue_length": 2.0
                 },
                 "3": {
                   "final_queue_length": 1.0
@@ -649,13 +1040,13 @@
               },
               "income_subsidy": {
                 "0": {
-                  "final_queue_length": 3.0
+                  "final_queue_length": 0.0
                 },
                 "1": {
                   "final_queue_length": 3.0
                 },
                 "2": {
-                  "final_queue_length": 2.0
+                  "final_queue_length": 3.0
                 },
                 "3": {
                   "final_queue_length": 2.0
@@ -668,11 +1059,20 @@
                 "balance_grant"
               ],
               "authority_blockers": [
-                "simulation_only_k_sim_not_world_evidence"
+                "simulation_only_k_sim_not_world_evidence",
+                "simulation_effect_basis_not_established",
+                "horizon_time_alignment_not_established",
+                "standard_error_not_estimated",
+                "interaction_sampling_not_established",
+                "interaction_numeric_classification_unsupported"
               ],
+              "comparator_refs_status": "not_established",
+              "effect_basis": "outcome_minus_request_baseline_state",
+              "effect_basis_status": "not_established",
               "grounding_method_refs": [
                 "simulation.coupled_policy.des_abm@1.0.0"
               ],
+              "physical_time_basis_status": "not_established",
               "uncertainty_kind": "K_sim",
               "world_model_record_content_hash": "sha256:bd512d780e3e2ab57432584ef9e173e8aacd0c91d2cd23c9e445de312a31413f",
               "world_model_record_ref": "world_model_record_bd512d780e3e2ab5"
@@ -683,22 +1083,22 @@
               ],
               "calibration_status": "content_bound_run_receipt",
               "diagnostics_attached": true,
-              "diagnostics_hash": "sha256:ea7f7cc2bc04603e4cf0ba1a5e4b30a2836b6dd4f362a8fcc01c327860bb1d5d",
+              "diagnostics_hash": "sha256:c0b30ea382e81b89493113b3e3c900237e8458fb0652193259faddf598eebf2e",
               "engine_kind": "coupled_des_abm",
               "may_not_use_for": [
                 "world_credal_state_shrinkage",
                 "promotion"
               ],
               "metrics_hash": "sha256:7a2f545d43ee18fe5157df4faf1b195756cb2a90afe060fa4162262e525b38ff",
-              "payload_hash": "sha256:fae9f0947217733674018c809d352d4f8146dd3228bf180ed2d8b20bdf7cd6f0",
-              "receipt_id": "joint_sim_receipt_fae9f09472177336",
-              "schema_version": "policyos.runtime.joint_simulation_horizon.v1",
+              "payload_hash": "sha256:d52313d1c270d124338db1a7c40e4ba9a3d556460e579149a4033134945b9dad",
+              "receipt_id": "joint_sim_receipt_d52313d1c270d124",
+              "schema_version": "policyos.runtime.joint_simulation_horizon.v5",
               "trajectory_count": 4,
-              "trajectory_hash": "sha256:3042eb074eceaa6302c34fb1aee179a0c9cd6785475846107f197e56d9330b74",
+              "trajectory_hash": "sha256:ed9408c4efbf5aa74d047aae9099ebe5f8619e497fa392e9800817ffc5970e99",
               "uncertainty_kind": "K_sim"
             },
             "refinement_decisions": [],
-            "schema_version": "policyos.runtime.joint_simulation_horizon.v1",
+            "schema_version": "policyos.runtime.joint_simulation_horizon.v5",
             "selected_outcomes": [
               "final_queue_length"
             ],
@@ -708,9 +1108,57 @@
                   "income_subsidy"
                 ],
                 "diagnostics": {
+                  "actual_replications": 1,
+                  "coverage_status": "complete",
+                  "covered_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "declared_step_parameter_matches_request": true,
+                  "effective_method_time_step": 1.0,
                   "engine": "CoupledPolicySimulationEstimator",
+                  "hold_last": false,
                   "horizon_loop": true,
-                  "temporal_capability": "multi_period"
+                  "method_time_step_parameter": "delta_a_max",
+                  "numeric_reduction_policy": "finite_binary64_mean.v1",
+                  "physical_run_ref": "sha256:9a5d74ee763b9aa42e856ecde0de3522a1f79da65ab2ea2c60c44d3de93c38ab",
+                  "physical_run_reused": false,
+                  "physical_work_event_ids": [
+                    "cea9127835a24b3bbddf1dfcad50cfb8"
+                  ],
+                  "replication_seeds": [
+                    0
+                  ],
+                  "requested_replications": 1,
+                  "requested_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "requested_time_step": 1,
+                  "role": "individual",
+                  "source_time_trace": {
+                    "corroborating_transition_time_source": "queue/time",
+                    "horizon_relation_status": "not_established",
+                    "initial_coordinate": 0.0,
+                    "initial_time_source": "CoupledRuntimeState.time",
+                    "origin_status": "not_established",
+                    "schema_version": "policyos.runtime.coupled_source_time_trace.candidate.v1",
+                    "transition_coordinates": [
+                      1.0,
+                      2.0,
+                      3.0
+                    ],
+                    "transition_time_source": "coupled/time",
+                    "unit_status": "not_established"
+                  },
+                  "source_time_trace_reason": "physical_unit_origin_and_horizon_relation_not_established",
+                  "source_time_trace_status": "observed_candidate",
+                  "temporal_capability": "multi_period",
+                  "time_alignment_status": "not_established"
                 },
                 "engine_kind": "coupled_des_abm",
                 "method_fqn": "simulation.coupled_policy.des_abm@1.0.0",
@@ -718,24 +1166,82 @@
                 "points": [
                   {
                     "effect": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 1.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.3333333432674408,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.3333333333333333,
                         "final_queue_length": 2.0,
                         "mean_queue_length": 2.6666666666666665,
                         "mean_wait": 2.0,
                         "p90_wait": 2.0,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 3.0
+                      "queue_length": 0.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 1.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.3333333333333333,
+                            "final_queue_length": 2.0,
+                            "mean_queue_length": 2.6666666666666665,
+                            "mean_wait": 2.0,
+                            "p90_wait": 2.0,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 0.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 0.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 1.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.3333333333333333,
+                              "final_queue_length": 2.0,
+                              "mean_queue_length": 2.6666666666666665,
+                              "mean_wait": 2.0,
+                              "p90_wait": 2.0,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 0.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 0.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 0
                   },
@@ -747,41 +1253,157 @@
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 1.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.3333333432674408,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.3333333333333333,
                         "final_queue_length": 2.0,
                         "mean_queue_length": 2.6666666666666665,
                         "mean_wait": 2.0,
                         "p90_wait": 2.0,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 3.0
+                      "queue_length": 3.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 1.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.3333333333333333,
+                            "final_queue_length": 2.0,
+                            "mean_queue_length": 2.6666666666666665,
+                            "mean_wait": 2.0,
+                            "p90_wait": 2.0,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 3.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
                       "final_queue_length": 3.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 3.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 1.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.3333333333333333,
+                              "final_queue_length": 2.0,
+                              "mean_queue_length": 2.6666666666666665,
+                              "mean_wait": 2.0,
+                              "p90_wait": 2.0,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 3.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 3.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 1
                   },
                   {
                     "effect": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 1.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.3333333432674408,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.3333333333333333,
                         "final_queue_length": 2.0,
                         "mean_queue_length": 2.6666666666666665,
                         "mean_wait": 2.0,
                         "p90_wait": 2.0,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 2.0
+                      "queue_length": 3.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 1.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.3333333333333333,
+                            "final_queue_length": 2.0,
+                            "mean_queue_length": 2.6666666666666665,
+                            "mean_wait": 2.0,
+                            "p90_wait": 2.0,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 3.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 3.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 1.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.3333333333333333,
+                              "final_queue_length": 2.0,
+                              "mean_queue_length": 2.6666666666666665,
+                              "mean_wait": 2.0,
+                              "p90_wait": 2.0,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 3.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 3.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 2
                   },
@@ -793,18 +1415,76 @@
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 1.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.3333333432674408,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.3333333333333333,
                         "final_queue_length": 2.0,
                         "mean_queue_length": 2.6666666666666665,
                         "mean_wait": 2.0,
                         "p90_wait": 2.0,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 2.0
+                      "queue_length": 2.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 1.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.3333333333333333,
+                            "final_queue_length": 2.0,
+                            "mean_queue_length": 2.6666666666666665,
+                            "mean_wait": 2.0,
+                            "p90_wait": 2.0,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 2.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
                       "final_queue_length": 2.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 2.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 1.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.3333333333333333,
+                              "final_queue_length": 2.0,
+                              "mean_queue_length": 2.6666666666666665,
+                              "mean_wait": 2.0,
+                              "p90_wait": 2.0,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 2.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 2.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 3
                   }
@@ -816,9 +1496,57 @@
                   "balance_grant"
                 ],
                 "diagnostics": {
+                  "actual_replications": 1,
+                  "coverage_status": "complete",
+                  "covered_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "declared_step_parameter_matches_request": true,
+                  "effective_method_time_step": 1.0,
                   "engine": "CoupledPolicySimulationEstimator",
+                  "hold_last": false,
                   "horizon_loop": true,
-                  "temporal_capability": "multi_period"
+                  "method_time_step_parameter": "delta_a_max",
+                  "numeric_reduction_policy": "finite_binary64_mean.v1",
+                  "physical_run_ref": "sha256:c65b1175fceb1704d881065c3d0b8f16f22d3ea213e815de6405038d3bffbf82",
+                  "physical_run_reused": false,
+                  "physical_work_event_ids": [
+                    "e2f209312460446297304c83e414fada"
+                  ],
+                  "replication_seeds": [
+                    0
+                  ],
+                  "requested_replications": 1,
+                  "requested_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "requested_time_step": 1,
+                  "role": "individual",
+                  "source_time_trace": {
+                    "corroborating_transition_time_source": "queue/time",
+                    "horizon_relation_status": "not_established",
+                    "initial_coordinate": 0.0,
+                    "initial_time_source": "CoupledRuntimeState.time",
+                    "origin_status": "not_established",
+                    "schema_version": "policyos.runtime.coupled_source_time_trace.candidate.v1",
+                    "transition_coordinates": [
+                      1.0,
+                      2.0,
+                      3.0
+                    ],
+                    "transition_time_source": "coupled/time",
+                    "unit_status": "not_established"
+                  },
+                  "source_time_trace_reason": "physical_unit_origin_and_horizon_relation_not_established",
+                  "source_time_trace_status": "observed_candidate",
+                  "temporal_capability": "multi_period",
+                  "time_alignment_status": "not_established"
                 },
                 "engine_kind": "coupled_des_abm",
                 "method_fqn": "simulation.coupled_policy.des_abm@1.0.0",
@@ -826,13 +1554,13 @@
                 "points": [
                   {
                     "effect": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
+                        "final_mean_income": 666.6666666666666,
                         "final_mean_savings": 0.0,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
@@ -840,22 +1568,80 @@
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 3.0
+                      "queue_length": 0.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.0,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 0.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 0.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.0,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 0.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 0.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 0
                   },
                   {
                     "effect": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
+                        "final_mean_income": 666.6666666666666,
                         "final_mean_savings": 0.0,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
@@ -863,22 +1649,80 @@
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 2.0
+                      "queue_length": 3.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.0,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 3.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 3.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.0,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 3.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 3.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 1
                   },
                   {
                     "effect": {
-                      "final_queue_length": 1.0
+                      "final_queue_length": 2.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
+                        "final_mean_income": 666.6666666666666,
                         "final_mean_savings": 0.0,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
@@ -886,10 +1730,68 @@
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 1.0
+                      "queue_length": 2.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.0,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 2.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 1.0
+                      "final_queue_length": 2.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 2.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.0,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 2.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 2.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 2
                   },
@@ -901,7 +1803,7 @@
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
+                        "final_mean_income": 666.6666666666666,
                         "final_mean_savings": 0.0,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
@@ -909,10 +1811,68 @@
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 1.0
+                      "queue_length": 1.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.0,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 1.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
                       "final_queue_length": 1.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 1.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.0,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 1.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 1.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 3
                   }
@@ -925,9 +1885,57 @@
                   "balance_grant"
                 ],
                 "diagnostics": {
+                  "actual_replications": 1,
+                  "coverage_status": "complete",
+                  "covered_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "declared_step_parameter_matches_request": true,
+                  "effective_method_time_step": 1.0,
                   "engine": "CoupledPolicySimulationEstimator",
+                  "hold_last": false,
                   "horizon_loop": true,
-                  "temporal_capability": "multi_period"
+                  "method_time_step_parameter": "delta_a_max",
+                  "numeric_reduction_policy": "finite_binary64_mean.v1",
+                  "physical_run_ref": "sha256:3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
+                  "physical_run_reused": false,
+                  "physical_work_event_ids": [
+                    "d2ebab8724aa4a7193d674066c517d30"
+                  ],
+                  "replication_seeds": [
+                    0
+                  ],
+                  "requested_replications": 1,
+                  "requested_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "requested_time_step": 1,
+                  "role": "pairwise",
+                  "source_time_trace": {
+                    "corroborating_transition_time_source": "queue/time",
+                    "horizon_relation_status": "not_established",
+                    "initial_coordinate": 0.0,
+                    "initial_time_source": "CoupledRuntimeState.time",
+                    "origin_status": "not_established",
+                    "schema_version": "policyos.runtime.coupled_source_time_trace.candidate.v1",
+                    "transition_coordinates": [
+                      1.0,
+                      2.0,
+                      3.0
+                    ],
+                    "transition_time_source": "coupled/time",
+                    "unit_status": "not_established"
+                  },
+                  "source_time_trace_reason": "physical_unit_origin_and_horizon_relation_not_established",
+                  "source_time_trace_status": "observed_candidate",
+                  "temporal_capability": "multi_period",
+                  "time_alignment_status": "not_established"
                 },
                 "engine_kind": "coupled_des_abm",
                 "method_fqn": "simulation.coupled_policy.des_abm@1.0.0",
@@ -935,70 +1943,244 @@
                 "points": [
                   {
                     "effect": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 3.0
+                      "queue_length": 0.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 0.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 0.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 0.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 0.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 0
                   },
                   {
                     "effect": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 2.0
+                      "queue_length": 3.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 3.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 3.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 3.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 3.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 1
                   },
                   {
                     "effect": {
-                      "final_queue_length": 1.0
+                      "final_queue_length": 2.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 1.0
+                      "queue_length": 2.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 2.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 1.0
+                      "final_queue_length": 2.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 2.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 2.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 2.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 2
                   },
@@ -1010,18 +2192,76 @@
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 1.0
+                      "queue_length": 1.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 1.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
                       "final_queue_length": 1.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 1.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 1.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 1.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 3
                   }
@@ -1034,9 +2274,57 @@
                   "balance_grant"
                 ],
                 "diagnostics": {
+                  "actual_replications": 1,
+                  "coverage_status": "complete",
+                  "covered_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "declared_step_parameter_matches_request": true,
+                  "effective_method_time_step": 1.0,
                   "engine": "CoupledPolicySimulationEstimator",
+                  "hold_last": false,
                   "horizon_loop": true,
-                  "temporal_capability": "multi_period"
+                  "method_time_step_parameter": "delta_a_max",
+                  "numeric_reduction_policy": "finite_binary64_mean.v1",
+                  "physical_run_ref": "sha256:3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
+                  "physical_run_reused": true,
+                  "physical_work_event_ids": [
+                    "d2ebab8724aa4a7193d674066c517d30"
+                  ],
+                  "replication_seeds": [
+                    0
+                  ],
+                  "requested_replications": 1,
+                  "requested_steps": [
+                    0,
+                    1,
+                    2,
+                    3
+                  ],
+                  "requested_time_step": 1,
+                  "role": "joint",
+                  "source_time_trace": {
+                    "corroborating_transition_time_source": "queue/time",
+                    "horizon_relation_status": "not_established",
+                    "initial_coordinate": 0.0,
+                    "initial_time_source": "CoupledRuntimeState.time",
+                    "origin_status": "not_established",
+                    "schema_version": "policyos.runtime.coupled_source_time_trace.candidate.v1",
+                    "transition_coordinates": [
+                      1.0,
+                      2.0,
+                      3.0
+                    ],
+                    "transition_time_source": "coupled/time",
+                    "unit_status": "not_established"
+                  },
+                  "source_time_trace_reason": "physical_unit_origin_and_horizon_relation_not_established",
+                  "source_time_trace_status": "observed_candidate",
+                  "temporal_capability": "multi_period",
+                  "time_alignment_status": "not_established"
                 },
                 "engine_kind": "coupled_des_abm",
                 "method_fqn": "simulation.coupled_policy.des_abm@1.0.0",
@@ -1044,70 +2332,244 @@
                 "points": [
                   {
                     "effect": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 3.0
+                      "queue_length": 0.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 0.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 3.0
+                      "final_queue_length": 0.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 0.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 0.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 0.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 0
                   },
                   {
                     "effect": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 2.0
+                      "queue_length": 3.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 3.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 2.0
+                      "final_queue_length": 3.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 3.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 3.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 3.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 1
                   },
                   {
                     "effect": {
-                      "final_queue_length": 1.0
+                      "final_queue_length": 2.0
                     },
                     "engine_state": {
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 1.0
+                      "queue_length": 2.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 2.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
-                      "final_queue_length": 1.0
+                      "final_queue_length": 2.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 2.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 2.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 2.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 2
                   },
@@ -1119,18 +2581,76 @@
                       "coupled_summary": {
                         "admitted_count": 3.0,
                         "completed_count": 2.0,
-                        "final_mean_income": 666.6666870117188,
-                        "final_mean_savings": 0.6666666865348816,
+                        "final_mean_income": 666.6666666666666,
+                        "final_mean_savings": 0.6666666666666666,
                         "final_queue_length": 1.0,
                         "mean_queue_length": 2.0,
                         "mean_wait": 1.5,
                         "p90_wait": 1.9,
                         "rejected_count": 0.0
                       },
-                      "queue_length": 1.0
+                      "queue_length": 1.0,
+                      "replication_count": 1,
+                      "replication_engine_states": [
+                        {
+                          "coupled_summary": {
+                            "admitted_count": 3.0,
+                            "completed_count": 2.0,
+                            "final_mean_income": 666.6666666666666,
+                            "final_mean_savings": 0.6666666666666666,
+                            "final_queue_length": 1.0,
+                            "mean_queue_length": 2.0,
+                            "mean_wait": 1.5,
+                            "p90_wait": 1.9,
+                            "rejected_count": 0.0
+                          },
+                          "queue_length": 1.0
+                        }
+                      ],
+                      "replication_seeds": [
+                        0
+                      ]
                     },
                     "outcomes": {
                       "final_queue_length": 1.0
+                    },
+                    "replication_sampling": {
+                      "effects_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "outcomes_standard_error": {
+                        "final_queue_length": null
+                      },
+                      "replicate_count": 1,
+                      "samples": [
+                        {
+                          "effects": {
+                            "final_queue_length": 1.0
+                          },
+                          "engine_state": {
+                            "coupled_summary": {
+                              "admitted_count": 3.0,
+                              "completed_count": 2.0,
+                              "final_mean_income": 666.6666666666666,
+                              "final_mean_savings": 0.6666666666666666,
+                              "final_queue_length": 1.0,
+                              "mean_queue_length": 2.0,
+                              "mean_wait": 1.5,
+                              "p90_wait": 1.9,
+                              "rejected_count": 0.0
+                            },
+                            "queue_length": 1.0
+                          },
+                          "outcomes": {
+                            "final_queue_length": 1.0
+                          },
+                          "seed": 0
+                        }
+                      ],
+                      "seeds": [
+                        0
+                      ],
+                      "status": "standard_error_not_estimated"
                     },
                     "step": 3
                   }
@@ -1154,12 +2674,534 @@
             "world_model_record_content_hash": "sha256:bd512d780e3e2ab57432584ef9e173e8aacd0c91d2cd23c9e445de312a31413f",
             "world_model_record_ref": "world_model_record_bd512d780e3e2ab5"
           },
+          "joint_simulation_ref": {
+            "artifact_id": "sha256:d0bc48891c59cf4ea64e2ede0f038425ecedcc42460d8e7510b4cd4703b9beed",
+            "kind": "polisyos.runtime.joint_simulation_result",
+            "manifest_profile_sha256": "sha256:ecfffc50172acbef4a175f8d0d964175616875661a6e609a79c9bdf61b36b3de",
+            "media_type": "application/json"
+          },
+          "joint_simulation_request": {
+            "baseline_state": {
+              "final_queue_length": 0.0
+            },
+            "budget_ref": null,
+            "comparator_refs": [],
+            "coupling_graph": {
+              "authority_boundary": {
+                "authoritative_for": [
+                  "coupling_graph_replay"
+                ],
+                "boundary_id": null,
+                "decision_grade": null,
+                "evidence_basis": null,
+                "evidence_kind": null,
+                "known_limits": [],
+                "may_not_use_for": [
+                  "whole_design_authority_without_classification"
+                ],
+                "posture": "governed",
+                "rule_version_refs": [
+                  "policyos.layer2.s5.coupling_composition.test"
+                ],
+                "source_authority": "deterministic_producer"
+              },
+              "design_ref": "design://gy-n10/depth/two",
+              "evidence_state": "observed",
+              "graph_id": "layer2.s5.coupling_graph.85b166f9ecca",
+              "graph_ref": "pdc://layer2/s5/28d54246a148/coupling-graph",
+              "interaction_edges": [
+                {
+                  "boundary_ref": "boundary://eligibility-delivery",
+                  "evidence_ref": "evidence://shared-resource",
+                  "feedback": false,
+                  "feedback_intensity": "none",
+                  "independence_consistency_ref": null,
+                  "interaction_strength": "medium",
+                  "relation": "shared_resource:budget_capacity",
+                  "schema_version": "policyos.policy_design_case.layer2_s5_coupling_composition.v1",
+                  "source_module_ref": "design://gy-n10/depth/three-a",
+                  "target_module_ref": "design://gy-n10/depth/three-b"
+                }
+              ],
+              "module_discovery_ref": "discovery://fixture",
+              "module_refs": [
+                "design://gy-n10/depth/three-a",
+                "design://gy-n10/depth/three-b"
+              ],
+              "rule_version_ref": "policyos.layer2.s5.coupling_composition.test",
+              "schema_version": "policyos.policy_design_case.layer2_s5_coupling_composition.v1",
+              "seed_method_refs": []
+            },
+            "engine_plan": [
+              {
+                "coupled_params": {
+                  "benefit_amount": 0.0,
+                  "initial_queue_length": 0.0,
+                  "seed": 7,
+                  "service_rate": 0.5
+                },
+                "coupled_state": {
+                  "initial_income": [
+                    1000.0,
+                    600.0,
+                    400.0
+                  ],
+                  "initial_savings": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ],
+                  "is_employed": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                "declared_equilibrium_semantics": null,
+                "eligibility_conditions": [
+                  "unemployment_claims",
+                  "benefit_queue",
+                  "service_queue"
+                ],
+                "engine_kind": "coupled_des_abm",
+                "method_fqn": null,
+                "ncm_spec": null,
+                "objective_ref": "objective://claims-queue",
+                "program_graph_acyclic": true,
+                "program_parameter_overrides_by_atom": {},
+                "system_dynamics_params": {},
+                "system_dynamics_state": {},
+                "system_dynamics_state_overrides_by_atom": {},
+                "variable_map": {
+                  "agents.income": "benefit_amount",
+                  "government.balance": "service_rate"
+                }
+              }
+            ],
+            "evidence_state": null,
+            "horizon": {
+              "end": 3,
+              "scenario_branch_policy": "hold_world_record_constant",
+              "start": 0,
+              "step": 1,
+              "transaction_time_role": "transaction_time",
+              "valid_time_role": "valid_time"
+            },
+            "intervention_atoms": [
+              {
+                "atom_id": "atom_737b66cc7ac73379",
+                "causal_do_expr": {
+                  "assignments": [
+                    {
+                      "value": 1.0,
+                      "value_expr": null,
+                      "variable": "agents.income"
+                    }
+                  ],
+                  "context": {
+                    "assumptions": [
+                      "target_selector_content_bound"
+                    ],
+                    "available_data_refs": [
+                      "data_snapshot:ua_msme_credit_panel"
+                    ],
+                    "interaction_complex_ref": null,
+                    "interference_certificate_ref": null,
+                    "selection_diagram_ref": "sha256:f103421eb15050d31938ff858a9ce9b25ebe5b36e9e3a837ca092796e5e38f61",
+                    "source_domain": "observed_ua_msme_panel",
+                    "target_domain": "wartime_msme"
+                  },
+                  "expression_payload": {
+                    "assignments": [
+                      {
+                        "value": 1.0,
+                        "value_expr": null,
+                        "variable": "agents.income"
+                      }
+                    ],
+                    "intervention_type": "node"
+                  },
+                  "intervention_type": "node",
+                  "selection_context_ref": "sha256:f103421eb15050d31938ff858a9ce9b25ebe5b36e9e3a837ca092796e5e38f61",
+                  "write_variables": [
+                    "agents.income"
+                  ]
+                },
+                "causal_path_or_identification_plan_ref": {
+                  "backend": "id_algorithm",
+                  "conditions": [
+                    {
+                      "description": "Observed support must cover the intervention target values.",
+                      "kind": "positivity",
+                      "required": true,
+                      "variables": [
+                        "agents.income"
+                      ]
+                    }
+                  ],
+                  "intervention_type": "node",
+                  "notes": [],
+                  "plan_ref": "sha256:5fe4c9cfad49b38c63a892ee9af41c52c6597504907ad6743840a4244830ede6",
+                  "reductions": [],
+                  "status": "identified",
+                  "theorem_family": "Shpitser-Pearl-ID"
+                },
+                "content_hash": "sha256:737b66cc7ac733793c85b2276250f8b8ea0faa27e6782afa960340271880e7f2",
+                "direct_effect_bundle": {
+                  "coerce_refs": [],
+                  "enabled": true,
+                  "identification_mode": null,
+                  "lex_provision_ref": null,
+                  "mechanism_config_overrides": {
+                    "joint_simulation_engine_variable": "income_delta"
+                  },
+                  "mechanism_id": "tax_subsidy",
+                  "notes": [],
+                  "params": {
+                    "rate": "0.20"
+                  },
+                  "priority": 1,
+                  "schedule": {
+                    "duration_steps": 4,
+                    "end_step": null,
+                    "start_step": 0
+                  },
+                  "strategic_response_expected": false,
+                  "transform_refs": [],
+                  "transmission_channels": []
+                },
+                "intended_downstream_estimand": {
+                  "conditioning_set": [
+                    "baseline_credit_access"
+                  ],
+                  "functional": "average_treatment_effect",
+                  "metric_id": null,
+                  "outcome_variables": [
+                    "firm_survival"
+                  ],
+                  "source_population": "observed_ua_msme_panel",
+                  "target_kind": "expectation",
+                  "target_population": "wartime_msme",
+                  "unit_id": null
+                },
+                "intervention_id": "income_subsidy",
+                "measurement_expectations": {},
+                "measurement_expectations_authority": "supporting_metadata",
+                "normalized_from": null,
+                "operator_kind": {
+                  "proof_kernel_type": "node",
+                  "trinity_kind": "tax_subsidy"
+                },
+                "policy_spec_ref": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "problem_frame_ref": "sha256:507df7833d984f8fab746ae2d34b19565145f763636b9db99bd7da40058c6b41",
+                "producer_ref": "test.joint_simulation:income_subsidy",
+                "provenance_refs": [],
+                "read_slots": [
+                  "agents.income"
+                ],
+                "schema_version": "policyos.runtime.intervention_atom_binding.v1",
+                "status": "candidate_unverified",
+                "target_selector": {
+                  "selector_content_ref": "sha256:f103421eb15050d31938ff858a9ce9b25ebe5b36e9e3a837ca092796e5e38f61",
+                  "target_population_type": "wartime_msme",
+                  "target_region_ids": [
+                    "UA-30"
+                  ],
+                  "target_sector_ids": [
+                    "manufacturing"
+                  ],
+                  "trinity_target": {
+                    "field": "id",
+                    "kind": "predicate",
+                    "operator": "==",
+                    "value": "all"
+                  }
+                },
+                "target_world_slots": [
+                  "agents.income",
+                  "government.balance"
+                ],
+                "world_model_record_ref": "world_model_record_bd512d780e3e2ab5"
+              },
+              {
+                "atom_id": "atom_85a193846ee0a0a8",
+                "causal_do_expr": {
+                  "assignments": [
+                    {
+                      "value": 1.0,
+                      "value_expr": null,
+                      "variable": "government.balance"
+                    }
+                  ],
+                  "context": {
+                    "assumptions": [
+                      "target_selector_content_bound"
+                    ],
+                    "available_data_refs": [
+                      "data_snapshot:ua_msme_credit_panel"
+                    ],
+                    "interaction_complex_ref": null,
+                    "interference_certificate_ref": null,
+                    "selection_diagram_ref": "sha256:f103421eb15050d31938ff858a9ce9b25ebe5b36e9e3a837ca092796e5e38f61",
+                    "source_domain": "observed_ua_msme_panel",
+                    "target_domain": "wartime_msme"
+                  },
+                  "expression_payload": {
+                    "assignments": [
+                      {
+                        "value": 1.0,
+                        "value_expr": null,
+                        "variable": "government.balance"
+                      }
+                    ],
+                    "intervention_type": "node"
+                  },
+                  "intervention_type": "node",
+                  "selection_context_ref": "sha256:f103421eb15050d31938ff858a9ce9b25ebe5b36e9e3a837ca092796e5e38f61",
+                  "write_variables": [
+                    "government.balance"
+                  ]
+                },
+                "causal_path_or_identification_plan_ref": {
+                  "backend": "id_algorithm",
+                  "conditions": [
+                    {
+                      "description": "Observed support must cover the intervention target values.",
+                      "kind": "positivity",
+                      "required": true,
+                      "variables": [
+                        "government.balance"
+                      ]
+                    }
+                  ],
+                  "intervention_type": "node",
+                  "notes": [],
+                  "plan_ref": "sha256:83714f5f20afa59a6caa1721a51995b9d0c2163d47fd8d98caa44c5740e3221e",
+                  "reductions": [],
+                  "status": "identified",
+                  "theorem_family": "Shpitser-Pearl-ID"
+                },
+                "content_hash": "sha256:85a193846ee0a0a88867a648c01175aef5ce30654f65875bf094a0d0637a7cae",
+                "direct_effect_bundle": {
+                  "coerce_refs": [],
+                  "enabled": true,
+                  "identification_mode": null,
+                  "lex_provision_ref": null,
+                  "mechanism_config_overrides": {
+                    "joint_simulation_engine_variable": "balance_delta"
+                  },
+                  "mechanism_id": "tax_subsidy",
+                  "notes": [],
+                  "params": {
+                    "rate": "0.20"
+                  },
+                  "priority": 1,
+                  "schedule": {
+                    "duration_steps": 4,
+                    "end_step": null,
+                    "start_step": 0
+                  },
+                  "strategic_response_expected": false,
+                  "transform_refs": [],
+                  "transmission_channels": []
+                },
+                "intended_downstream_estimand": {
+                  "conditioning_set": [
+                    "baseline_credit_access"
+                  ],
+                  "functional": "average_treatment_effect",
+                  "metric_id": null,
+                  "outcome_variables": [
+                    "firm_survival"
+                  ],
+                  "source_population": "observed_ua_msme_panel",
+                  "target_kind": "expectation",
+                  "target_population": "wartime_msme",
+                  "unit_id": null
+                },
+                "intervention_id": "balance_grant",
+                "measurement_expectations": {},
+                "measurement_expectations_authority": "supporting_metadata",
+                "normalized_from": null,
+                "operator_kind": {
+                  "proof_kernel_type": "node",
+                  "trinity_kind": "tax_subsidy"
+                },
+                "policy_spec_ref": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "problem_frame_ref": "sha256:507df7833d984f8fab746ae2d34b19565145f763636b9db99bd7da40058c6b41",
+                "producer_ref": "test.joint_simulation:balance_grant",
+                "provenance_refs": [],
+                "read_slots": [
+                  "agents.income"
+                ],
+                "schema_version": "policyos.runtime.intervention_atom_binding.v1",
+                "status": "candidate_unverified",
+                "target_selector": {
+                  "selector_content_ref": "sha256:f103421eb15050d31938ff858a9ce9b25ebe5b36e9e3a837ca092796e5e38f61",
+                  "target_population_type": "wartime_msme",
+                  "target_region_ids": [
+                    "UA-30"
+                  ],
+                  "target_sector_ids": [
+                    "manufacturing"
+                  ],
+                  "trinity_target": {
+                    "field": "id",
+                    "kind": "predicate",
+                    "operator": "==",
+                    "value": "all"
+                  }
+                },
+                "target_world_slots": [
+                  "agents.income",
+                  "government.balance"
+                ],
+                "world_model_record_ref": "world_model_record_bd512d780e3e2ab5"
+              }
+            ],
+            "replications": 1,
+            "seed": 0,
+            "selected_outcomes": [
+              "final_queue_length"
+            ],
+            "world_credal_state_before": {
+              "firm_survival": {
+                "high": 0.8,
+                "low": 0.2
+              }
+            },
+            "world_model_record": {
+              "authority_status": "bound",
+              "branch_mode": "observed",
+              "content_hash": "sha256:bd512d780e3e2ab57432584ef9e173e8aacd0c91d2cd23c9e445de312a31413f",
+              "created_at": "2026-12-20T16:08:32.402509+00:00",
+              "data_forge_binding_ref": {
+                "binding_path": null,
+                "claim_requirement_bindings": [],
+                "data_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                "lineage_refs": [],
+                "merkle_root": "merkle:test",
+                "provenance_manifest_ref": "manifest://data-forge/test",
+                "quality_gate_refs": [],
+                "read_api_identity": "data_forge.read_api.test",
+                "release_id": "release-1",
+                "role": "academic",
+                "snapshot_id": "snapshot-2026-05-24",
+                "snapshot_ref": "snapshot://data-forge/test"
+              },
+              "deployment_update_refs": {
+                "feedback_refs": [],
+                "incident_refs": [],
+                "phase": "phase_6_forward_hook",
+                "posterior_update_refs": [],
+                "refute_refs": [],
+                "reissue_refs": []
+              },
+              "fabric_world_ref": {
+                "as_of_tx_time": null,
+                "as_of_valid_time": null,
+                "branch": "main",
+                "content_query_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+                "content_query_row_count": 2,
+                "provenance_manifest_ref": "manifest://fabric/test",
+                "snapshot_id": "snapshot-2026-05-24",
+                "snapshot_root": "/tmp/policyos-test-world",
+                "world_query_policy": "as_of_valid_and_tx_time"
+              },
+              "foundry_binding_ref": {
+                "bound_state_snapshot_ref": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+                "input_bindings_ref": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+                "mapping_rules_ref": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "state_slot_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              },
+              "limitations": {
+                "admissibility_blockers": [],
+                "calibration_envelope_status": "unknown",
+                "transport_limits": [],
+                "unavailable_data": [],
+                "unresolved_conflicts": []
+              },
+              "policy_domain": "unemployment_claims_benefit",
+              "policy_slot_map": [
+                {
+                  "entity_scope": "agent",
+                  "slot_id": "agents.income",
+                  "state_path": "agents.income",
+                  "temporal_granularity": "month",
+                  "unit": null
+                },
+                {
+                  "entity_scope": "government",
+                  "slot_id": "government.balance",
+                  "state_path": "government_balance",
+                  "temporal_granularity": "month",
+                  "unit": null
+                }
+              ],
+              "population_scope": "wartime_msme",
+              "producer_ref": "test.world_model_record",
+              "region_or_jurisdiction": "UA-30",
+              "resolution": "firm_month",
+              "schema_version": "policyos.runtime.world_model_record.v1",
+              "simulation_model_ref": {
+                "assumptions": [],
+                "calibrated": true,
+                "calibration_ref": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+                "data_snapshot_ref": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+                "fidelity_level": "high",
+                "gcm_refs": [],
+                "mechanism_refs": [],
+                "model_id": "model_ua_msme_world",
+                "model_spec_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+                "model_spec_ref": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+                "ncm_refs": [
+                  "ncm://fixture/msme-interaction"
+                ],
+                "program_graph_refs": [],
+                "registry_bundle_ref": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+              },
+              "skg_causal_prior_ref": {
+                "edge_prior_refs": [],
+                "query_trace_refs": [],
+                "skg_snapshot_ref": "skg://test",
+                "skg_version_id": "skg-v1",
+                "source_data_snapshot_id": "snapshot-2026-05-24",
+                "transport_score_refs": []
+              },
+              "substrate_registry_ref": {
+                "content_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "registry_artifact_ref": null,
+                "resolved_entries": [
+                  {
+                    "coverage_score": 0.8,
+                    "data_version": "l5-calibration-d2",
+                    "entry_content_hash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "family_id": "firm_fundamentals",
+                    "identification_mode": "point_identified",
+                    "layer": "L5",
+                    "schema_regime_id": "ukraine_schema_v2",
+                    "snapshot_id": "snapshot-2026-05-24",
+                    "source_id": "l5_measurement_registry",
+                    "source_snapshot_id": "snapshot-2026-05-24",
+                    "trust_cap": 0.85,
+                    "trust_tier": "authoritative_partial_coverage"
+                  }
+                ],
+                "substrate_version_id": "substrate_version_1111111111111111"
+              },
+              "tx_time_scope": "2026-05-24T12:00:00+00:00",
+              "valid_time_scope": "2026-05-24/2026-12-31",
+              "world_model_record_id": "world_model_record_bd512d780e3e2ab5"
+            },
+            "world_model_record_ref": "world_model_record_bd512d780e3e2ab5"
+          },
+          "joint_simulation_request_content_hash": "sha256:8d8a89af972bea11ccfd524226f547903ad57e9277db4549ab77a71c04e820dc",
           "node_ref": "design://gy-n10/depth/two",
           "parent_ref": "design://gy-n10/depth/one",
           "terminal": {
             "blocking_obligations": [
               "lane0_grounding_gap",
-              "value_gate_pending_n8",
+              "roi_below_threshold",
               "obligation-5946908b58a6"
             ],
             "budget_kind": null,
@@ -1178,15 +3220,19 @@
             "candidate_summaries": [
               {
                 "adversarial_validation_status": "not_required",
-                "candidate_id": "candidate_lane0_depth_n",
+                "candidate_id": "candidate_lane0_depth_n_three-a_0",
                 "certified_by_n9": false,
-                "content_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
-                "counterexample_ref": null,
+                "content_hash": "sha256:06a3758638846a96685c7f2805165f150af488c5838c56e3ea21e4f1b378c86f",
+                "counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                 "current_valid": false,
                 "cycle_index": 0,
                 "front": "research",
                 "generation_channel": "n4_owner",
                 "grounding_disposition": null,
+                "grounding_issue_codes": [
+                  "lane0_grounding_gap"
+                ],
+                "grounding_report_ref": null,
                 "grounding_score": 0.2,
                 "grounding_source": "grounding_unavailable",
                 "grounding_status": "grounding_gap",
@@ -1194,34 +3240,38 @@
                 "low_grounding": true,
                 "proxy_score": 0.2,
                 "quarantine_action": "none",
+                "source_content_hash": null,
                 "value_blockers": [
-                  "value_gate_pending_n8"
+                  "roi_below_threshold"
                 ],
                 "value_decision_grade": null,
                 "value_ref": null,
-                "value_status": "value_pending_n8",
-                "voi_estimate": 0.1
+                "value_status": "value_blocked",
+                "voi_estimate": 0.0
               }
             ],
             "controller_ref": "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
             "cycles": [
               {
+                "acquisition_cost_basis_hash": null,
+                "acquisition_cost_basis_record": null,
                 "acquisition_receipt": null,
                 "acquisition_routing_report": null,
+                "acquisition_routing_report_ref": null,
                 "candidate_ids": [
-                  "candidate_lane0_depth_n"
+                  "candidate_lane0_depth_n_three-a_0"
                 ],
                 "counterexample": {
-                  "candidate_ref": "candidate_lane0_depth_n",
+                  "candidate_ref": "candidate_lane0_depth_n_three-a_0",
                   "case_id": "depth_n_3",
-                  "counterexample_class": "real_design_blocker",
+                  "counterexample_class": "value_gap",
                   "counterexample_id": "gy.n6.counterexample.depth_n_3.001",
                   "counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                   "diagnostic": {
                     "authority_purpose": "shadow_search_refinement_only",
-                    "code": "n6.grounding_gap.lane0_grounding_gap",
+                    "code": "n6.value.roi_below_threshold",
                     "diagnostic_id": "gy.n6.diagnostic.depth_n_3.001",
-                    "message": "Candidate candidate_lane0_depth_n requires revision for lane0_grounding_gap.",
+                    "message": "Candidate candidate_lane0_depth_n_three-a_0 requires revision for roi_below_threshold.",
                     "owner": "team-policyos-runtime",
                     "rule_version_ref": "policyos.layer3.gy.n6.generation_cycle.v1",
                     "severity": "block"
@@ -1233,6 +3283,7 @@
                   "schema_version": "policyos.policy_design_case.layer2_s2_design_search.v1"
                 },
                 "cycle_index": 0,
+                "design_problem_basis_ref": "sha256:0aacb953eb7f600cd189ae7c3a6cfcfb5ce609dda807df5f8c6b9360e858c82b",
                 "design_problem_ref": "sha256:0aacb953eb7f600cd189ae7c3a6cfcfb5ce609dda807df5f8c6b9360e858c82b",
                 "driven_by_counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                 "grammar_elements": [
@@ -1241,7 +3292,7 @@
                 "grounding": {
                   "acquisition_requirement": null,
                   "adversarial_validation_ref": null,
-                  "candidate_id": "candidate_lane0_depth_n",
+                  "candidate_id": "candidate_lane0_depth_n_three-a_0",
                   "cgf_certificate_refs": [],
                   "current_valid": false,
                   "evidence_refs": [],
@@ -1260,12 +3311,12 @@
                   "budget_refs": [
                     "budget://gy/n6/shadow-loop"
                   ],
-                  "candidate_ref": "candidate_lane0_depth_n",
+                  "candidate_ref": "candidate_lane0_depth_n_three-a_0",
                   "case_id": "depth_n_3",
                   "consumed_counterexample_refs": [
                     "pdc://gy/n6/depth_n_3/counterexample/001"
                   ],
-                  "decision": "abstain",
+                  "decision": "stop",
                   "decision_id": "gy.n6.refinement.depth_n_3.001",
                   "decision_ref": "pdc://gy/n6/depth_n_3/refinement/001",
                   "governance_decision_class": null,
@@ -1293,14 +3344,14 @@
                 "revision_driver": "counterexample",
                 "revision_request": {
                   "new_grammar_elements": [
-                    "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                    "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                   ],
-                  "next_candidate_ref": "candidate://pending/83777010ee8c5cce",
+                  "next_candidate_ref": "candidate://pending/aec900cd5469d364",
                   "next_grammar_elements": [
                     "seed",
-                    "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                    "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                   ],
-                  "previous_candidate_ref": "candidate_lane0_depth_n",
+                  "previous_candidate_ref": "candidate_lane0_depth_n_three-a_0",
                   "previous_grammar_elements": [
                     "seed"
                   ],
@@ -1407,23 +3458,23 @@
                     "runtime_hints": {
                       "generation_cycle_grammar": [
                         "seed",
-                        "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                        "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                       ],
                       "generation_cycle_revision": {
                         "new_grammar_elements": [
-                          "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                          "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                         ],
-                        "previous_candidate_ref": "candidate_lane0_depth_n",
+                        "previous_candidate_ref": "candidate_lane0_depth_n_three-a_0",
                         "revision_strategy": "adversarial_validate",
                         "source_counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                         "strategy_payload": {
                           "adversarial_validation": {
                             "counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                             "grammar_constraints": [
-                              "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                              "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                             ]
                           },
-                          "issue": "lane0_grounding_gap",
+                          "issue": "roi_below_threshold",
                           "source_counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                           "strategy": "adversarial_validate",
                           "terminal_kind": "search_ceiling_repair_required"
@@ -1448,54 +3499,78 @@
                     "adversarial_validation": {
                       "counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                       "grammar_constraints": [
-                        "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                        "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                       ]
                     },
-                    "issue": "lane0_grounding_gap",
+                    "issue": "roi_below_threshold",
                     "source_counterexample_ref": "pdc://gy/n6/depth_n_3/counterexample/001",
                     "strategy": "adversarial_validate",
                     "terminal_kind": "search_ceiling_repair_required"
                   }
                 },
                 "search_iteration": {
-                  "candidate_ref": "candidate_lane0_depth_n",
+                  "candidate_ref": "candidate_lane0_depth_n_three-a_0",
                   "counterexample_refs": [
                     "pdc://gy/n6/depth_n_3/counterexample/001"
                   ],
                   "iteration_id": "gy.n6.iteration.depth_n_3.001",
                   "refinement_decision_ref": "pdc://gy/n6/depth_n_3/refinement/001",
-                  "status": "abstained"
+                  "status": "stopped"
                 },
-                "selected_candidate_content_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
-                "selected_candidate_ref": "candidate_lane0_depth_n",
+                "selected_candidate_content_hash": "sha256:06a3758638846a96685c7f2805165f150af488c5838c56e3ea21e4f1b378c86f",
+                "selected_candidate_ref": "candidate_lane0_depth_n_three-a_0",
                 "simulation": {
                   "authority_blockers": [
-                    "lane0_joint_request_not_leaf_owned"
+                    "roi_below_threshold"
                   ],
-                  "candidate_id": "candidate_lane0_depth_n",
-                  "diagnostics": {},
+                  "candidate_id": "candidate_lane0_depth_n_three-a_0",
+                  "candidate_simulation_context_job_ref": null,
+                  "candidate_simulation_n4_source_ref": null,
+                  "candidate_simulation_n5_input_ref": null,
+                  "candidate_simulation_profile_config_ref": null,
+                  "candidate_simulation_profile_selection_ref": null,
+                  "cycle_substrate_context_job_ref": null,
+                  "diagnostics": {
+                    "port": "N6",
+                    "reason": "roi_below_threshold",
+                    "scheduler_action": "reject",
+                    "scheduler_priority": 0.24
+                  },
+                  "generic_context_job_ref": null,
+                  "generic_n4_child_profile_family_ref": null,
+                  "generic_n4_child_profile_set_ref": null,
+                  "generic_n4_source_ref": null,
+                  "generic_n5_execution_ref": null,
+                  "generic_n5_input_ref": null,
+                  "generic_profile_ref": null,
+                  "generic_profile_selection_ref": null,
                   "k_world_ref_after": null,
                   "k_world_ref_before": null,
                   "k_world_update_mode": "read_only_no_k_world_narrowing",
                   "simulation_ref": null,
-                  "status": "simulation_pending_n5",
+                  "simulation_result_ref": null,
+                  "status": "simulation_blocked",
                   "uncertainty_kind": null
                 },
                 "terminal_kind": "search_ceiling_repair_required",
                 "value_port": {
                   "acquisition_requirement": null,
                   "authority_blockers": [
-                    "value_gate_pending_n8"
+                    "roi_below_threshold"
                   ],
                   "calibration_receipt": null,
-                  "candidate_id": null,
+                  "candidate_id": "candidate_lane0_depth_n_three-a_0",
                   "decision_grade": null,
                   "evaluation_mode": null,
                   "identification_status": null,
+                  "interaction_sampling_status": null,
                   "method_selection_receipt": null,
-                  "reason": "N8 value gate is not present; N6 will not fabricate value.",
+                  "n5_interaction_schema_version": null,
+                  "numeric_interaction": null,
+                  "numeric_interaction_basis": null,
+                  "reason": "N6 VOI scheduler blocked the next stage: roi_below_threshold.",
                   "selected_method_fqn": null,
-                  "status": "value_pending_n8",
+                  "status": "value_blocked",
                   "transport_receipt": null,
                   "value_data_profile_content_hash": null,
                   "value_receipt": null,
@@ -1504,9 +3579,9 @@
                   "world_model_record_content_hash": null
                 },
                 "voi_decision": {
-                  "candidate_id": "candidate_lane0_depth_n",
+                  "candidate_id": "candidate_lane0_depth_n_three-a_0",
                   "next_action": "stop",
-                  "priority": 0.28,
+                  "priority": 0.24,
                   "reason": "voi_scheduler_stopped:reject",
                   "scheduler_action": "reject",
                   "scheduler_reason": "roi_below_threshold",
@@ -1514,6 +3589,9 @@
                 }
               }
             ],
+            "deployment_identity": null,
+            "deployment_identity_reason": "canonical_loaded_runtime_mismatch",
+            "deployment_identity_status": "not_established",
             "design_problem_ref": "sha256:0aacb953eb7f600cd189ae7c3a6cfcfb5ce609dda807df5f8c6b9360e858c82b",
             "engine_owner_ref": "polisyos.scientist.orchestration.workflows.engine_simple.SimpleLoopEngine",
             "fronts": {
@@ -1534,7 +3612,7 @@
               },
               "research": {
                 "candidate_ids": [
-                  "candidate_lane0_depth_n"
+                  "candidate_lane0_depth_n_three-a_0"
                 ],
                 "front_kind": "research",
                 "reason": "Promising shadow candidates below decision authority."
@@ -1542,24 +3620,53 @@
             },
             "promotion_port": {
               "certified_candidate_ids": [],
-              "reason": "N9 promotion gate is not present; N6 emits no certification.",
+              "reason": "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established",
               "receipts": [],
-              "status": "promotion_pending_n9",
+              "status": "not_promoted",
               "strangle_receipt": null
             },
             "run_id": "generation_cycle_0aacb953eb7f600c",
-            "schema_version": "policyos.runtime.generation_cycle_controller.v1",
+            "schema_version": "policyos.runtime.generation_cycle_controller.v7",
+            "source_custody_limitation": null,
+            "source_handoff_refs": [],
+            "source_preservation_receipt": {
+              "content_hash": "sha256:7d8b51ac96972e902cca02be4df15edb0572135b03dac3473d4b13ab4c33b170",
+              "default_path": "N4GenerationPort.organ_source_custody",
+              "expected_identity_count": 0,
+              "expected_identity_digest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "issues": [],
+              "legacy_path": "N4GenerationPort.result_only",
+              "predicate_class": "recomputed",
+              "retained_identity_count": 0,
+              "retained_identity_digest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "rule_version": "policyos.runtime.generation_source_preservation.v1",
+              "run_id": "generation_cycle_0aacb953eb7f600c",
+              "schema_version": "policyos.runtime.generation_source_preservation_strangle.v1",
+              "source_refs": [],
+              "status": "not_established",
+              "synthetic": true
+            },
             "strangle_receipt": {
-              "allowed_fixture_callers": [
-                "src/polisyos/runtime/quality/workspace/loop.py:898",
-                "src/polisyos/runtime/quality/workspace/loop.py:930"
-              ],
+              "allowed_fixture_callers": [],
+              "census_rule": "direct_ast_symbol_census_v1",
               "default_cycle_controller": "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+              "limitation_refs": [
+                "loaded_deployment_identity_not_established",
+                "n6_census_issuer_not_appointed",
+                "deployment_authority_issuer_not_appointed",
+                "source_census_is_tooling_evidence_only"
+              ],
+              "parse_errors": [],
               "predecessor_ref": "runtime.quality.workspace.loop.WorkspaceLoop.run_fixture",
               "production_single_pass_callers": [],
-              "status": "strangled",
+              "source_content_hash": null,
+              "source_file_count": 0,
+              "source_scope": "src/polisyos",
+              "source_state": "not_established",
+              "status": "not_established",
               "verified_by": "polisyos.runtime.quality.generation_cycle.GenerationCycleController"
             },
+            "synthetic": true,
             "terminal_denominator": [
               "a_spec_gap",
               "tool_failure",
@@ -1578,17 +3685,21 @@
             "value_port": {
               "acquisition_requirement": null,
               "authority_blockers": [
-                "value_gate_pending_n8"
+                "roi_below_threshold"
               ],
               "calibration_receipt": null,
-              "candidate_id": null,
+              "candidate_id": "candidate_lane0_depth_n_three-a_0",
               "decision_grade": null,
               "evaluation_mode": null,
               "identification_status": null,
+              "interaction_sampling_status": null,
               "method_selection_receipt": null,
-              "reason": "N8 value gate is not present; N6 will not fabricate value.",
+              "n5_interaction_schema_version": null,
+              "numeric_interaction": null,
+              "numeric_interaction_basis": null,
+              "reason": "N6 VOI scheduler blocked the next stage: roi_below_threshold.",
               "selected_method_fqn": null,
-              "status": "value_pending_n8",
+              "status": "value_blocked",
               "transport_receipt": null,
               "value_data_profile_content_hash": null,
               "value_receipt": null,
@@ -1600,12 +3711,14 @@
           "depth": 3,
           "design_problem_ref": "sha256:0aacb953eb7f600cd189ae7c3a6cfcfb5ce609dda807df5f8c6b9360e858c82b",
           "joint_simulation": null,
+          "joint_simulation_request": null,
+          "joint_simulation_request_content_hash": null,
           "node_ref": "design://gy-n10/depth/three-a",
           "parent_ref": "design://gy-n10/depth/two",
           "terminal": {
             "blocking_obligations": [
               "lane0_grounding_gap",
-              "value_gate_pending_n8"
+              "roi_below_threshold"
             ],
             "budget_kind": null,
             "costed_plan": null,
@@ -1623,15 +3736,19 @@
             "candidate_summaries": [
               {
                 "adversarial_validation_status": "not_required",
-                "candidate_id": "candidate_lane0_depth_n",
+                "candidate_id": "candidate_lane0_depth_n_three-b_0",
                 "certified_by_n9": false,
-                "content_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
-                "counterexample_ref": null,
+                "content_hash": "sha256:d6301745fff7f0f4e4668c291cecb8eb5191c46cf570bde20c98aa2a4f6aa9ce",
+                "counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                 "current_valid": false,
                 "cycle_index": 0,
                 "front": "research",
                 "generation_channel": "n4_owner",
                 "grounding_disposition": null,
+                "grounding_issue_codes": [
+                  "lane0_grounding_gap"
+                ],
+                "grounding_report_ref": null,
                 "grounding_score": 0.2,
                 "grounding_source": "grounding_unavailable",
                 "grounding_status": "grounding_gap",
@@ -1639,34 +3756,38 @@
                 "low_grounding": true,
                 "proxy_score": 0.2,
                 "quarantine_action": "none",
+                "source_content_hash": null,
                 "value_blockers": [
-                  "value_gate_pending_n8"
+                  "roi_below_threshold"
                 ],
                 "value_decision_grade": null,
                 "value_ref": null,
-                "value_status": "value_pending_n8",
-                "voi_estimate": 0.1
+                "value_status": "value_blocked",
+                "voi_estimate": 0.0
               }
             ],
             "controller_ref": "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
             "cycles": [
               {
+                "acquisition_cost_basis_hash": null,
+                "acquisition_cost_basis_record": null,
                 "acquisition_receipt": null,
                 "acquisition_routing_report": null,
+                "acquisition_routing_report_ref": null,
                 "candidate_ids": [
-                  "candidate_lane0_depth_n"
+                  "candidate_lane0_depth_n_three-b_0"
                 ],
                 "counterexample": {
-                  "candidate_ref": "candidate_lane0_depth_n",
+                  "candidate_ref": "candidate_lane0_depth_n_three-b_0",
                   "case_id": "depth_n_4",
-                  "counterexample_class": "real_design_blocker",
+                  "counterexample_class": "value_gap",
                   "counterexample_id": "gy.n6.counterexample.depth_n_4.001",
                   "counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                   "diagnostic": {
                     "authority_purpose": "shadow_search_refinement_only",
-                    "code": "n6.grounding_gap.lane0_grounding_gap",
+                    "code": "n6.value.roi_below_threshold",
                     "diagnostic_id": "gy.n6.diagnostic.depth_n_4.001",
-                    "message": "Candidate candidate_lane0_depth_n requires revision for lane0_grounding_gap.",
+                    "message": "Candidate candidate_lane0_depth_n_three-b_0 requires revision for roi_below_threshold.",
                     "owner": "team-policyos-runtime",
                     "rule_version_ref": "policyos.layer3.gy.n6.generation_cycle.v1",
                     "severity": "block"
@@ -1678,6 +3799,7 @@
                   "schema_version": "policyos.policy_design_case.layer2_s2_design_search.v1"
                 },
                 "cycle_index": 0,
+                "design_problem_basis_ref": "sha256:16e846d1632f7bd57603249a37abfa96e3883e85429215f2d87f1b185115eb19",
                 "design_problem_ref": "sha256:16e846d1632f7bd57603249a37abfa96e3883e85429215f2d87f1b185115eb19",
                 "driven_by_counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                 "grammar_elements": [
@@ -1686,7 +3808,7 @@
                 "grounding": {
                   "acquisition_requirement": null,
                   "adversarial_validation_ref": null,
-                  "candidate_id": "candidate_lane0_depth_n",
+                  "candidate_id": "candidate_lane0_depth_n_three-b_0",
                   "cgf_certificate_refs": [],
                   "current_valid": false,
                   "evidence_refs": [],
@@ -1705,12 +3827,12 @@
                   "budget_refs": [
                     "budget://gy/n6/shadow-loop"
                   ],
-                  "candidate_ref": "candidate_lane0_depth_n",
+                  "candidate_ref": "candidate_lane0_depth_n_three-b_0",
                   "case_id": "depth_n_4",
                   "consumed_counterexample_refs": [
                     "pdc://gy/n6/depth_n_4/counterexample/001"
                   ],
-                  "decision": "abstain",
+                  "decision": "stop",
                   "decision_id": "gy.n6.refinement.depth_n_4.001",
                   "decision_ref": "pdc://gy/n6/depth_n_4/refinement/001",
                   "governance_decision_class": null,
@@ -1738,14 +3860,14 @@
                 "revision_driver": "counterexample",
                 "revision_request": {
                   "new_grammar_elements": [
-                    "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                    "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                   ],
-                  "next_candidate_ref": "candidate://pending/472ae96d36783666",
+                  "next_candidate_ref": "candidate://pending/316b2161079a5b05",
                   "next_grammar_elements": [
                     "seed",
-                    "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                    "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                   ],
-                  "previous_candidate_ref": "candidate_lane0_depth_n",
+                  "previous_candidate_ref": "candidate_lane0_depth_n_three-b_0",
                   "previous_grammar_elements": [
                     "seed"
                   ],
@@ -1852,23 +3974,23 @@
                     "runtime_hints": {
                       "generation_cycle_grammar": [
                         "seed",
-                        "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                        "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                       ],
                       "generation_cycle_revision": {
                         "new_grammar_elements": [
-                          "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                          "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                         ],
-                        "previous_candidate_ref": "candidate_lane0_depth_n",
+                        "previous_candidate_ref": "candidate_lane0_depth_n_three-b_0",
                         "revision_strategy": "adversarial_validate",
                         "source_counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                         "strategy_payload": {
                           "adversarial_validation": {
                             "counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                             "grammar_constraints": [
-                              "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                              "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                             ]
                           },
-                          "issue": "lane0_grounding_gap",
+                          "issue": "roi_below_threshold",
                           "source_counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                           "strategy": "adversarial_validate",
                           "terminal_kind": "search_ceiling_repair_required"
@@ -1893,54 +4015,78 @@
                     "adversarial_validation": {
                       "counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                       "grammar_constraints": [
-                        "lever:education_blended_learning:adversarial_validate:lane0_grounding_gap"
+                        "lever:education_blended_learning:adversarial_validate:roi_below_threshold"
                       ]
                     },
-                    "issue": "lane0_grounding_gap",
+                    "issue": "roi_below_threshold",
                     "source_counterexample_ref": "pdc://gy/n6/depth_n_4/counterexample/001",
                     "strategy": "adversarial_validate",
                     "terminal_kind": "search_ceiling_repair_required"
                   }
                 },
                 "search_iteration": {
-                  "candidate_ref": "candidate_lane0_depth_n",
+                  "candidate_ref": "candidate_lane0_depth_n_three-b_0",
                   "counterexample_refs": [
                     "pdc://gy/n6/depth_n_4/counterexample/001"
                   ],
                   "iteration_id": "gy.n6.iteration.depth_n_4.001",
                   "refinement_decision_ref": "pdc://gy/n6/depth_n_4/refinement/001",
-                  "status": "abstained"
+                  "status": "stopped"
                 },
-                "selected_candidate_content_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
-                "selected_candidate_ref": "candidate_lane0_depth_n",
+                "selected_candidate_content_hash": "sha256:d6301745fff7f0f4e4668c291cecb8eb5191c46cf570bde20c98aa2a4f6aa9ce",
+                "selected_candidate_ref": "candidate_lane0_depth_n_three-b_0",
                 "simulation": {
                   "authority_blockers": [
-                    "lane0_joint_request_not_leaf_owned"
+                    "roi_below_threshold"
                   ],
-                  "candidate_id": "candidate_lane0_depth_n",
-                  "diagnostics": {},
+                  "candidate_id": "candidate_lane0_depth_n_three-b_0",
+                  "candidate_simulation_context_job_ref": null,
+                  "candidate_simulation_n4_source_ref": null,
+                  "candidate_simulation_n5_input_ref": null,
+                  "candidate_simulation_profile_config_ref": null,
+                  "candidate_simulation_profile_selection_ref": null,
+                  "cycle_substrate_context_job_ref": null,
+                  "diagnostics": {
+                    "port": "N6",
+                    "reason": "roi_below_threshold",
+                    "scheduler_action": "reject",
+                    "scheduler_priority": 0.24
+                  },
+                  "generic_context_job_ref": null,
+                  "generic_n4_child_profile_family_ref": null,
+                  "generic_n4_child_profile_set_ref": null,
+                  "generic_n4_source_ref": null,
+                  "generic_n5_execution_ref": null,
+                  "generic_n5_input_ref": null,
+                  "generic_profile_ref": null,
+                  "generic_profile_selection_ref": null,
                   "k_world_ref_after": null,
                   "k_world_ref_before": null,
                   "k_world_update_mode": "read_only_no_k_world_narrowing",
                   "simulation_ref": null,
-                  "status": "simulation_pending_n5",
+                  "simulation_result_ref": null,
+                  "status": "simulation_blocked",
                   "uncertainty_kind": null
                 },
                 "terminal_kind": "search_ceiling_repair_required",
                 "value_port": {
                   "acquisition_requirement": null,
                   "authority_blockers": [
-                    "value_gate_pending_n8"
+                    "roi_below_threshold"
                   ],
                   "calibration_receipt": null,
-                  "candidate_id": null,
+                  "candidate_id": "candidate_lane0_depth_n_three-b_0",
                   "decision_grade": null,
                   "evaluation_mode": null,
                   "identification_status": null,
+                  "interaction_sampling_status": null,
                   "method_selection_receipt": null,
-                  "reason": "N8 value gate is not present; N6 will not fabricate value.",
+                  "n5_interaction_schema_version": null,
+                  "numeric_interaction": null,
+                  "numeric_interaction_basis": null,
+                  "reason": "N6 VOI scheduler blocked the next stage: roi_below_threshold.",
                   "selected_method_fqn": null,
-                  "status": "value_pending_n8",
+                  "status": "value_blocked",
                   "transport_receipt": null,
                   "value_data_profile_content_hash": null,
                   "value_receipt": null,
@@ -1949,9 +4095,9 @@
                   "world_model_record_content_hash": null
                 },
                 "voi_decision": {
-                  "candidate_id": "candidate_lane0_depth_n",
+                  "candidate_id": "candidate_lane0_depth_n_three-b_0",
                   "next_action": "stop",
-                  "priority": 0.28,
+                  "priority": 0.24,
                   "reason": "voi_scheduler_stopped:reject",
                   "scheduler_action": "reject",
                   "scheduler_reason": "roi_below_threshold",
@@ -1959,6 +4105,9 @@
                 }
               }
             ],
+            "deployment_identity": null,
+            "deployment_identity_reason": "canonical_loaded_runtime_mismatch",
+            "deployment_identity_status": "not_established",
             "design_problem_ref": "sha256:16e846d1632f7bd57603249a37abfa96e3883e85429215f2d87f1b185115eb19",
             "engine_owner_ref": "polisyos.scientist.orchestration.workflows.engine_simple.SimpleLoopEngine",
             "fronts": {
@@ -1979,7 +4128,7 @@
               },
               "research": {
                 "candidate_ids": [
-                  "candidate_lane0_depth_n"
+                  "candidate_lane0_depth_n_three-b_0"
                 ],
                 "front_kind": "research",
                 "reason": "Promising shadow candidates below decision authority."
@@ -1987,24 +4136,53 @@
             },
             "promotion_port": {
               "certified_candidate_ids": [],
-              "reason": "N9 promotion gate is not present; N6 emits no certification.",
+              "reason": "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established",
               "receipts": [],
-              "status": "promotion_pending_n9",
+              "status": "not_promoted",
               "strangle_receipt": null
             },
             "run_id": "generation_cycle_16e846d1632f7bd5",
-            "schema_version": "policyos.runtime.generation_cycle_controller.v1",
+            "schema_version": "policyos.runtime.generation_cycle_controller.v7",
+            "source_custody_limitation": null,
+            "source_handoff_refs": [],
+            "source_preservation_receipt": {
+              "content_hash": "sha256:3e47e92d8e3842170225a1188563e307c4138ea379d645b3b26bd8427e155a28",
+              "default_path": "N4GenerationPort.organ_source_custody",
+              "expected_identity_count": 0,
+              "expected_identity_digest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "issues": [],
+              "legacy_path": "N4GenerationPort.result_only",
+              "predicate_class": "recomputed",
+              "retained_identity_count": 0,
+              "retained_identity_digest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+              "rule_version": "policyos.runtime.generation_source_preservation.v1",
+              "run_id": "generation_cycle_16e846d1632f7bd5",
+              "schema_version": "policyos.runtime.generation_source_preservation_strangle.v1",
+              "source_refs": [],
+              "status": "not_established",
+              "synthetic": true
+            },
             "strangle_receipt": {
-              "allowed_fixture_callers": [
-                "src/polisyos/runtime/quality/workspace/loop.py:898",
-                "src/polisyos/runtime/quality/workspace/loop.py:930"
-              ],
+              "allowed_fixture_callers": [],
+              "census_rule": "direct_ast_symbol_census_v1",
               "default_cycle_controller": "polisyos.runtime.quality.generation_cycle.GenerationCycleController",
+              "limitation_refs": [
+                "loaded_deployment_identity_not_established",
+                "n6_census_issuer_not_appointed",
+                "deployment_authority_issuer_not_appointed",
+                "source_census_is_tooling_evidence_only"
+              ],
+              "parse_errors": [],
               "predecessor_ref": "runtime.quality.workspace.loop.WorkspaceLoop.run_fixture",
               "production_single_pass_callers": [],
-              "status": "strangled",
+              "source_content_hash": null,
+              "source_file_count": 0,
+              "source_scope": "src/polisyos",
+              "source_state": "not_established",
+              "status": "not_established",
               "verified_by": "polisyos.runtime.quality.generation_cycle.GenerationCycleController"
             },
+            "synthetic": true,
             "terminal_denominator": [
               "a_spec_gap",
               "tool_failure",
@@ -2023,17 +4201,21 @@
             "value_port": {
               "acquisition_requirement": null,
               "authority_blockers": [
-                "value_gate_pending_n8"
+                "roi_below_threshold"
               ],
               "calibration_receipt": null,
-              "candidate_id": null,
+              "candidate_id": "candidate_lane0_depth_n_three-b_0",
               "decision_grade": null,
               "evaluation_mode": null,
               "identification_status": null,
+              "interaction_sampling_status": null,
               "method_selection_receipt": null,
-              "reason": "N8 value gate is not present; N6 will not fabricate value.",
+              "n5_interaction_schema_version": null,
+              "numeric_interaction": null,
+              "numeric_interaction_basis": null,
+              "reason": "N6 VOI scheduler blocked the next stage: roi_below_threshold.",
               "selected_method_fqn": null,
-              "status": "value_pending_n8",
+              "status": "value_blocked",
               "transport_receipt": null,
               "value_data_profile_content_hash": null,
               "value_receipt": null,
@@ -2045,12 +4227,14 @@
           "depth": 3,
           "design_problem_ref": "sha256:16e846d1632f7bd57603249a37abfa96e3883e85429215f2d87f1b185115eb19",
           "joint_simulation": null,
+          "joint_simulation_request": null,
+          "joint_simulation_request_content_hash": null,
           "node_ref": "design://gy-n10/depth/three-b",
           "parent_ref": "design://gy-n10/depth/two",
           "terminal": {
             "blocking_obligations": [
               "lane0_grounding_gap",
-              "value_gate_pending_n8"
+              "roi_below_threshold"
             ],
             "budget_kind": null,
             "costed_plan": null,
@@ -2141,7 +4325,7 @@
       "terminal": {
         "blocking_obligations": [
           "lane0_grounding_gap",
-          "value_gate_pending_n8",
+          "roi_below_threshold",
           "obligation-5946908b58a6"
         ],
         "budget_kind": null,

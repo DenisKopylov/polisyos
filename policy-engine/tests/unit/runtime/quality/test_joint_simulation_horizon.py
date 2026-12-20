@@ -692,11 +692,9 @@ def test_operation_receipt_memo_requires_fresh_cas_and_exact_signed_payload(
 
     fixture_path = (
         Path(__file__).resolve().parents[4]
-        / "architecture/policy_design_case/layer3_gy_composition_certificates.json"
+        / "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
     )
-    payload = json.loads(fixture_path.read_text())["recursive_runs"][0]["nodes"][2][
-        "joint_simulation"
-    ]
+    payload = json.loads(fixture_path.read_text())["nodes"][2]["joint_simulation"]
     store = FileSystemCAS(tmp_path / "receipt-cas")
     options = PutOptions(
         kind=JOINT_SIMULATION_RESULT_ARTIFACT_KIND,
@@ -1027,11 +1025,9 @@ def test_joint_simulation_v1_result_replays_byte_exactly_without_state_handoff(
 
     fixture_path = (
         Path(__file__).resolve().parents[4]
-        / "architecture/policy_design_case/layer3_gy_composition_certificates.json"
+        / "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
     )
-    embedded = json.loads(fixture_path.read_text(encoding="utf-8"))["recursive_runs"][0]["nodes"][
-        2
-    ]["joint_simulation"]
+    embedded = json.loads(fixture_path.read_text(encoding="utf-8"))["nodes"][2]["joint_simulation"]
     assert embedded["schema_version"] == "policyos.runtime.joint_simulation_horizon.v1"
     assert "state_consumption" not in embedded
     legacy_spec = CanonSpec(forbid_floats=False, forbid_nan_inf=True)
@@ -1599,11 +1595,9 @@ def test_committed_v1_joint_result_keeps_original_receipt_projection() -> None:
 
     fixture_path = (
         Path(__file__).resolve().parents[4]
-        / "architecture/policy_design_case/layer3_gy_composition_certificates.json"
+        / "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
     )
-    embedded = json.loads(fixture_path.read_text(encoding="utf-8"))["recursive_runs"][0]["nodes"][
-        2
-    ]["joint_simulation"]
+    embedded = json.loads(fixture_path.read_text(encoding="utf-8"))["nodes"][2]["joint_simulation"]
     payload = {key: value for key, value in embedded.items() if key != "receipt"}
     assert "state_consumption" not in payload
     parsed = JointSimulationResult.model_validate(embedded)

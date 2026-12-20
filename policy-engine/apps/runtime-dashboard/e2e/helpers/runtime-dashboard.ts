@@ -444,6 +444,10 @@ export async function installDashboardTestState(
     theme?: "dark" | "light";
   },
 ) {
+  // Headless Chromium may report offline in an isolated runner even though the
+  // local fixture API is reachable. Normal journeys start online; offline cases
+  // opt in explicitly with BrowserContext.setOffline(true).
+  await page.context().setOffline(false);
   await page.addInitScript(
     ({
       interfaceModeStorageKey,

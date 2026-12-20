@@ -1,20 +1,76 @@
 import { expect, test } from "@playwright/test";
 
+import type { DataPreviewResponse } from "../../src/api/hooks/usePreviewFetchPlan";
+
 import {
   installDashboardTestState,
   readFixtureMetadata,
   waitForDashboardSurface,
 } from "../helpers/runtime-dashboard";
 
+const LOCAL_PREVIEW_RESPONSE: DataPreviewResponse = {
+  meta: {
+    generated_at: "2026-12-17T00:00:00Z",
+    request_id: "req_evidence_flow_preview_fixture",
+    source_kinds: [],
+  },
+  preview: {
+    connector_id: "world-bank",
+    dataset_id: "inflation",
+    completeness: 0.9,
+    coverage_ok: true,
+    quality_min: 0.75,
+    row_count: 12,
+    status: "ok",
+  },
+};
+
 test.describe("runtime-dashboard evidence flow", () => {
   test.beforeEach(async ({ page }) => {
     await installDashboardTestState(page);
   });
 
-  test("@smoke reviews evidence context, opens artifact lineage, and records promotion decisions", async ({
+  test("@smoke renders evidence preview and lineage, and preserves pending decisions when Runtime requires step-up", async ({
     page,
   }) => {
     const metadata = readFixtureMetadata();
+    const previewRequests: Array<{
+      allow_fallback?: boolean;
+      fetch_plan?: { plan_id?: string };
+    }> = [];
+    const blockedExternalRequests: string[] = [];
+    // Preview is answered locally so the journey exercises the dashboard
+    // mutation/UI without contacting a live data connector.
+    await page.route("**/*", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const isHttp = url.protocol === "http:" || url.protocol === "https:";
+      const isLoopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(
+        url.hostname,
+      );
+      if (isHttp && !isLoopback) {
+        blockedExternalRequests.push(url.origin);
+        await route.abort("blockedbyclient");
+        return;
+      }
+
+      if (url.pathname.replace(/\/+$/, "") === "/api/v1/control/data/preview") {
+        expect(request.method()).toBe("POST");
+        previewRequests.push(
+          request.postDataJSON() as {
+            allow_fallback?: boolean;
+            fetch_plan?: { plan_id?: string };
+          },
+        );
+        await route.fulfill({
+          status: 200,
+          json: LOCAL_PREVIEW_RESPONSE,
+        });
+        return;
+      }
+
+      await route.continue();
+    });
 
     await page.goto(
       `/evidence?runId=${metadata.core_run_id}&focus=promotion&promotionId=${metadata.promotion_candidate_id}`,
@@ -30,7 +86,16 @@ test.describe("runtime-dashboard evidence flow", () => {
     await expect(planButton).toBeVisible();
     await planButton.click();
     await expect(page).toHaveURL(/focus=plan/);
-
+    const preview = page.getByTestId("fetch-plan-preview");
+    await expect(preview).toBeVisible();
+    await expect(preview).toContainText(/rows=12/, { timeout: 20_000 });
+    const selectedPlanId = new URL(page.url()).searchParams.get("planId");
+    expect(selectedPlanId).toBeTruthy();
+    expect(previewRequests).toHaveLength(1);
+    expect(previewRequests[0]).toMatchObject({
+      allow_fallback: true,
+      fetch_plan: expect.objectContaining({ plan_id: selectedPlanId }),
+    });
     const promotionButton = page.getByTestId(
       `evidence-promotion-${metadata.promotion_candidate_id}`,
     );
@@ -38,26 +103,80 @@ test.describe("runtime-dashboard evidence flow", () => {
     await promotionButton.click();
     await expect(page).toHaveURL(/focus=promotion/);
 
-    const approveButton = page.getByTestId(
-      `promotion-approve-${metadata.promotion_candidate_id}`,
-    );
-    const rejectButton = page.getByTestId(
-      `promotion-reject-${metadata.promotion_candidate_id}`,
-    );
+    const promotionId = metadata.promotion_candidate_id;
+    const approvePath = `/api/v1/control/data/promotion/${promotionId}/approve`;
+    const rejectPath = `/api/v1/control/data/promotion/${promotionId}/reject`;
+    const decisionRequests: string[] = [];
+    page.on("request", (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        (pathname === approvePath || pathname === rejectPath)
+      ) {
+        decisionRequests.push(pathname);
+      }
+    });
 
+    const approveButton = page.getByTestId(`promotion-approve-${promotionId}`);
+    const rejectButton = page.getByTestId(`promotion-reject-${promotionId}`);
+
+    await approveButton.click();
+    const approvalDialog = page.getByRole("alertdialog");
+    await expect(approvalDialog).toBeVisible();
+    await approvalDialog.getByRole("button", { name: /^Cancel$/i }).click();
+    await expect(approvalDialog).toHaveCount(0);
+    expect(decisionRequests).toEqual([]);
+
+    // The dialog confirms intent only. Runtime still needs a fresh,
+    // resource-bound step-up assertion, which this local fixture does not issue.
+    const approvalResponsePromise = page.waitForResponse((response) => {
+      const request = response.request();
+      return (
+        request.method() === "POST" &&
+        new URL(response.url()).pathname === approvePath
+      );
+    });
     await approveButton.click();
     await page
       .getByRole("alertdialog")
       .getByRole("button", { name: /^Approve$/i })
       .click();
-    await expect(page.getByText(/status=approved/i)).toBeVisible();
+    const approvalResponse = await approvalResponsePromise;
+    expect(approvalResponse.status()).toBe(403);
+    expect(await approvalResponse.json()).toMatchObject({
+      code: "step_up_required",
+    });
+    await expect(
+      page.getByTestId("api-error-technical-details").filter({
+        hasText: "step_up_required",
+      }),
+    ).toHaveCount(1);
+    await expect(page.getByText(/status=pending/i)).toBeVisible();
 
+    const rejectionResponsePromise = page.waitForResponse((response) => {
+      const request = response.request();
+      return (
+        request.method() === "POST" &&
+        new URL(response.url()).pathname === rejectPath
+      );
+    });
     await rejectButton.click();
     await page
       .getByRole("alertdialog")
       .getByRole("button", { name: /^Reject$/i })
       .click();
-    await expect(page.getByText(/status=rejected/i)).toBeVisible();
+    const rejectionResponse = await rejectionResponsePromise;
+    expect(rejectionResponse.status()).toBe(403);
+    expect(await rejectionResponse.json()).toMatchObject({
+      code: "step_up_required",
+    });
+    await expect(
+      page.getByTestId("api-error-technical-details").filter({
+        hasText: "step_up_required",
+      }),
+    ).toHaveCount(2);
+    await expect(page.getByText(/status=pending/i)).toBeVisible();
+    expect(decisionRequests).toEqual([approvePath, rejectPath]);
 
     await page
       .getByTestId(/^evidence-artifact-/)
@@ -66,12 +185,115 @@ test.describe("runtime-dashboard evidence flow", () => {
     await expect(page).toHaveURL(/focus=artifact/);
 
     await page
-      .getByRole("link", { name: /^Open$/i })
+      .getByRole("link", { name: /^Open evidence /i })
       .first()
       .click();
-    await waitForDashboardSurface(page, "artifact");
+    await expect(page).toHaveURL(/focus=artifact/);
+    await waitForDashboardSurface(page, "evidence");
 
+    // Evidence links retain the run context. Open the fixture artifact route
+    // directly to verify its lineage surface separately.
+    await page.goto(`/artifacts/${metadata.root_artifact_id}`);
+    await waitForDashboardSurface(page, "artifact");
     await page.getByRole("button", { name: /Lineage/i }).click();
     await expect(page.getByText(/lineage/i).first()).toBeVisible();
+    expect(blockedExternalRequests).toEqual([]);
+  });
+
+  test("does not send or queue promotion decisions while offline", async ({
+    page,
+  }) => {
+    const metadata = readFixtureMetadata();
+    const promotionId = metadata.promotion_candidate_id;
+    const decisionPaths = new Set([
+      `/api/v1/control/data/promotion/${promotionId}/approve`,
+      `/api/v1/control/data/promotion/${promotionId}/reject`,
+    ]);
+    const decisionRequests: string[] = [];
+
+    await page.goto(
+      `/evidence?runId=${metadata.core_run_id}&focus=promotion&promotionId=${promotionId}`,
+    );
+    await waitForDashboardSurface(page, "evidence");
+
+    page.on("request", (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (request.method() === "POST" && decisionPaths.has(pathname)) {
+        decisionRequests.push(pathname);
+      }
+    });
+
+    try {
+      await page.context().setOffline(true);
+      await expect
+        .poll(() => page.evaluate(() => navigator.onLine))
+        .toBe(false);
+
+      const offlineFeedback = page.getByTestId("promotion-offline-feedback");
+      await expect(offlineFeedback).toBeVisible();
+      await expect(offlineFeedback).toContainText(
+        /Connection is unavailable\./i,
+      );
+      await expect(offlineFeedback).toContainText(
+        /Reconnect, then check the current state before trying again\./i,
+      );
+
+      await page.getByTestId(`promotion-approve-${promotionId}`).click();
+      await page.getByTestId(`promotion-reject-${promotionId}`).click();
+
+      expect(decisionRequests).toEqual([]);
+      await expect(page.getByRole("alertdialog")).toHaveCount(0);
+      await expect(page.getByText(/status=pending/i)).toBeVisible();
+    } finally {
+      await page.context().setOffline(false);
+    }
+  });
+  test("does not send a decision if connectivity drops while confirmation is open", async ({
+    page,
+  }) => {
+    const metadata = readFixtureMetadata();
+    const promotionId = metadata.promotion_candidate_id;
+    const approvePath = `/api/v1/control/data/promotion/${promotionId}/approve`;
+    const decisionRequests: string[] = [];
+
+    await page.goto(
+      `/evidence?runId=${metadata.core_run_id}&focus=promotion&promotionId=${promotionId}`,
+    );
+    await waitForDashboardSurface(page, "evidence");
+
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === approvePath
+      ) {
+        decisionRequests.push(approvePath);
+      }
+    });
+
+    const approvalButton = page.getByTestId(`promotion-approve-${promotionId}`);
+    await approvalButton.click();
+    const approvalDialog = page.getByRole("alertdialog");
+    await expect(approvalDialog).toBeVisible();
+
+    try {
+      await page.context().setOffline(true);
+      await expect
+        .poll(() => page.evaluate(() => navigator.onLine))
+        .toBe(false);
+
+      const offlineFeedback = page.getByTestId("promotion-offline-feedback");
+      await expect(offlineFeedback).toBeVisible();
+      await expect(offlineFeedback).toContainText(
+        /Connection is unavailable\./i,
+      );
+
+      await approvalDialog.getByRole("button", { name: /^Approve$/i }).click();
+
+      expect(decisionRequests).toEqual([]);
+      await expect(approvalDialog).toHaveCount(0);
+      await expect(page.getByText(/status=pending/i)).toBeVisible();
+    } finally {
+      await page.context().setOffline(false);
+    }
   });
 });

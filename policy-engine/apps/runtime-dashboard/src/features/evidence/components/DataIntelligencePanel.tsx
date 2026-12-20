@@ -1,9 +1,20 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
+import { RuntimeApiRequestError } from "@/api/http";
 import { useDataIndexStats } from "@/api/hooks/useDataIndexStats";
 import { useDataPromotionCandidates } from "@/api/hooks/useDataPromotionCandidates";
 import { useDiscoverDataSources } from "@/api/hooks/useDiscoverDataSources";
-import { usePreviewFetchPlan } from "@/api/hooks/usePreviewFetchPlan";
+import {
+  usePreviewFetchPlan,
+  type DataPreviewResponse,
+} from "@/api/hooks/usePreviewFetchPlan";
 import {
   useResolveDataNeeds,
   type DataResolveRequest,
@@ -23,6 +34,10 @@ import { buildPromotionReviewId } from "@/app/realtime/reviewIds";
 import { useReviewCollaborationSurface } from "@/app/realtime/useReviewCollaborationSurface";
 import { useLivePromotionDecision } from "@/features/evidence/hooks/useLivePromotionDecision";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  readNetworkStatusSnapshot,
+  useMaybeNetworkStatus,
+} from "@/shared/network";
 import {
   readObservedDocsAddedLastRun,
   type EvidenceArtifactRef,
@@ -68,6 +83,24 @@ type MetricCandidate = components["schemas"]["MetricCandidate"];
 type PreviewPlacement =
   | { kind: "context"; runId: string | null }
   | { kind: "resolved" };
+type PreviewRequestState =
+  | {
+      plan: FetchPlan;
+      placement: PreviewPlacement;
+      status: "pending";
+    }
+  | {
+      data: DataPreviewResponse;
+      plan: FetchPlan;
+      placement: PreviewPlacement;
+      status: "success";
+    }
+  | {
+      error: unknown;
+      plan: FetchPlan;
+      placement: PreviewPlacement;
+      status: "error";
+    };
 
 const CATALOG_RUN_PROFILE_LABEL_KEYS = {
   prod_full: "prodFull",
@@ -185,6 +218,12 @@ export default function DataIntelligencePanel({
   onResetContext,
 }: DataIntelligencePanelProps) {
   const { t, label } = useI18n();
+  const networkStatus = useMaybeNetworkStatus();
+  const promotionDecisionOffline =
+    networkStatus?.online === false || !readNetworkStatusSnapshot().online;
+  const [offlineDecisionNotice, setOfflineDecisionNotice] = useState(false);
+  const showOfflineDecisionFeedback =
+    promotionDecisionOffline || offlineDecisionNotice;
   const { confirm } = useAlertDialog();
   const { pushToast } = useToast();
   const authz = useAuthz();
@@ -222,8 +261,9 @@ export default function DataIntelligencePanel({
   const [maxCandidatesTotal, setMaxCandidatesTotal] = useState(50);
   const [timeBudgetMs, setTimeBudgetMs] = useState(5000);
 
-  const [previewPlacement, setPreviewPlacement] =
-    useState<PreviewPlacement | null>(null);
+  const [previewState, setPreviewState] = useState<PreviewRequestState | null>(
+    null,
+  );
   const [promotionReason, setPromotionReason] = useState("");
   const allowExploreFallbackLabel = t(
     "panels.dataIntelligence.allowExploreFallback",
@@ -252,13 +292,9 @@ export default function DataIntelligencePanel({
   const promotionCandidatesQuery = useDataPromotionCandidates();
   const resolveMutation = useResolveDataNeeds();
   const discoverMutation = useDiscoverDataSources();
-  const {
-    data: previewData,
-    error: previewError,
-    isPending: previewPending,
-    mutate: requestPreview,
-    variables: previewRequest,
-  } = usePreviewFetchPlan();
+  const { mutateAsync: requestPreview } = usePreviewFetchPlan();
+  const previewRequestGeneration = useRef(0);
+  const previewPending = previewState?.status === "pending";
   const contextPreview = useMemo(() => {
     const fetchPlan =
       mode === "context" && selectedPlan ? toFetchPlan(selectedPlan) : null;
@@ -269,6 +305,39 @@ export default function DataIntelligencePanel({
   const lastContextPreview = useRef<typeof contextPreview>(null);
   const { approve, approveError, isDecisionPending, reject, rejectError } =
     useLivePromotionDecision();
+
+  const requestPlanPreview = useCallback(
+    (plan: FetchPlan, placement: PreviewPlacement) => {
+      if (!canReviewEvidence) {
+        return;
+      }
+
+      const generation = ++previewRequestGeneration.current;
+      setPreviewState({ plan, placement, status: "pending" });
+      void requestPreview({
+        fetch_plan: plan,
+        allow_fallback: true,
+      }).then(
+        (data) => {
+          if (previewRequestGeneration.current === generation) {
+            setPreviewState({ data, plan, placement, status: "success" });
+          }
+        },
+        (error: unknown) => {
+          if (previewRequestGeneration.current === generation) {
+            setPreviewState({ error, plan, placement, status: "error" });
+          }
+        },
+      );
+    },
+    [canReviewEvidence, requestPreview],
+  );
+
+  useEffect(() => {
+    if (!promotionDecisionOffline) {
+      setOfflineDecisionNotice(false);
+    }
+  }, [promotionDecisionOffline]);
 
   useEffect(() => {
     if (!selectedNeed) {
@@ -301,19 +370,12 @@ export default function DataIntelligencePanel({
       lastContextPreview.current = null;
       return;
     }
-    if (
-      previewPending ||
-      jsonValueEquals(lastContextPreview.current, contextPreview)
-    ) {
+    if (jsonValueEquals(lastContextPreview.current, contextPreview)) {
       return;
     }
     lastContextPreview.current = contextPreview;
-    setPreviewPlacement(contextPreview.placement);
-    requestPreview({
-      fetch_plan: contextPreview.fetchPlan,
-      allow_fallback: true,
-    });
-  }, [canReviewEvidence, contextPreview, previewPending, requestPreview]);
+    requestPlanPreview(contextPreview.fetchPlan, contextPreview.placement);
+  }, [canReviewEvidence, contextPreview, requestPlanPreview]);
 
   const canRun = metric.trim().length > 0;
   const currentNeed = useMemo<DataNeed | null>(() => {
@@ -532,31 +594,26 @@ export default function DataIntelligencePanel({
   }
 
   function handlePreview(plan: FetchPlan, placement: PreviewPlacement) {
-    if (!canReviewEvidence) {
-      return;
-    }
-    setPreviewPlacement(placement);
-    requestPreview({
-      fetch_plan: plan,
-      allow_fallback: true,
-    });
+    requestPlanPreview(plan, placement);
   }
 
   function renderPreview(plan: FetchPlan, placement: PreviewPlacement) {
     if (
       !canReviewEvidence ||
-      !jsonValueEquals(previewPlacement, placement) ||
-      !jsonValueEquals(previewRequest?.fetch_plan, plan)
+      !previewState ||
+      !jsonValueEquals(previewState.placement, placement) ||
+      !jsonValueEquals(previewState.plan, plan)
     ) {
       return null;
     }
 
-    const preview = previewData?.preview;
+    const preview =
+      previewState.status === "success" ? previewState.data.preview : undefined;
     let content: ReactNode;
-    if (previewPending) {
+    if (previewState.status === "pending") {
       content = <p role="status">{t("common.loading")}</p>;
-    } else if (previewError) {
-      content = <ApiErrorAlert error={previewError} />;
+    } else if (previewState.status === "error") {
+      content = <ApiErrorAlert error={previewState.error} />;
     } else if (preview) {
       const failed = preview.status === "error";
       const empty = preview.status === "ok" && preview.row_count === 0;
@@ -614,6 +671,11 @@ export default function DataIntelligencePanel({
     decision: "approve" | "reject",
     candidate: RunEvidencePromotion,
   ) {
+    if (promotionDecisionOffline || !readNetworkStatusSnapshot().online) {
+      setOfflineDecisionNotice(true);
+      return;
+    }
+
     const confirmed = await confirm({
       title:
         decision === "approve"
@@ -635,6 +697,11 @@ export default function DataIntelligencePanel({
     if (!confirmed) {
       return;
     }
+    if (!readNetworkStatusSnapshot().online) {
+      setOfflineDecisionNotice(true);
+      return;
+    }
+    setOfflineDecisionNotice(false);
 
     const mutation = decision === "approve" ? approve : reject;
 
@@ -1373,6 +1440,19 @@ export default function DataIntelligencePanel({
         testId="evidence-promotion-lane-panel"
         title={t("pages.evidence.promotionReviewTitle")}
       >
+        {showOfflineDecisionFeedback ? (
+          <div data-testid="promotion-offline-feedback" role="status">
+            <ApiErrorAlert
+              error={
+                new RuntimeApiRequestError(
+                  null,
+                  0,
+                  t("shared.ui.apiErrorAlert.offline.summary"),
+                )
+              }
+            />
+          </div>
+        ) : null}
         <div ref={promotionReviewSurfaceRef} className="relative">
           <ReviewCursorLayer cursors={promotionCollaboration.cursors} />
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

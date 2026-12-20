@@ -296,17 +296,9 @@ describe("DataIntelligencePanel", () => {
       isSuccess: true,
       mutate: discoverMutateMock,
     });
+    previewMutateMock.mockResolvedValue(previewResponse());
     usePreviewFetchPlanMock.mockReturnValue({
-      data: {
-        preview: {
-          completeness: 0.91,
-          coverage_ok: true,
-          row_count: 12,
-          status: "ok",
-        },
-      },
-      isPending: false,
-      mutate: previewMutateMock,
+      mutateAsync: previewMutateMock,
     });
     useLivePromotionDecisionMock.mockReturnValue({
       approve: approveMock,
@@ -567,6 +559,62 @@ describe("DataIntelligencePanel", () => {
     expect(screen.getByText("Review source freshness")).toBeInTheDocument();
     expect(screen.getAllByText(/world-bank/).length).toBeGreaterThan(0);
   }, 15_000);
+
+  // This component-only fixture covers the success presentation branch. The
+  // evidence-flow Playwright journey exercises the real local Runtime refusal.
+  it.each([
+    { decision: "approve", status: "approved" },
+    { decision: "reject", status: "rejected" },
+  ] as const)(
+    "renders $status from a successful component decision fixture",
+    async ({ decision, status }) => {
+      const user = userEvent.setup();
+      let candidateStatus: "pending" | "approved" | "rejected" = "pending";
+      useDataPromotionCandidatesMock.mockImplementation(() => ({
+        data: {
+          candidates: [
+            {
+              confidence: 0.82,
+              connector_id: "world-bank",
+              created_at: "2026-03-10T10:00:00Z",
+              dataset_id: "inflation",
+              metric_id: "inflation",
+              promotion_id: "promotion-1",
+              source_lane: "fastlane",
+              status: candidateStatus,
+            },
+          ],
+        },
+        error: null,
+        isLoading: false,
+      }));
+      const decisionMutation =
+        decision === "approve" ? approveMock : rejectMock;
+      decisionMutation.mockImplementation(() => {
+        candidateStatus = status;
+      });
+
+      const view = await renderEvidencePanel();
+      expect(screen.getByText(/"status":"pending"/)).toBeInTheDocument();
+
+      await user.click(screen.getByTestId(`promotion-${decision}-promotion-1`));
+      const dialog = screen.getByRole("alertdialog");
+      await user.click(
+        within(dialog).getByRole("button", {
+          name: `panels.dataIntelligence.${decision}`,
+        }),
+      );
+
+      expect(decisionMutation).toHaveBeenCalledWith({
+        promotionId: "promotion-1",
+        reason: undefined,
+      });
+      view.rerender(<DataIntelligencePanel />);
+      expect(
+        screen.getByText(new RegExp(`"status":"${status}"`)),
+      ).toBeInTheDocument();
+    },
+  );
 
   it.each([
     {
@@ -1014,12 +1062,16 @@ describe("DataIntelligencePanel", () => {
       qualityMin: 0.8,
       sourceLane: "catalog",
     } satisfies RunEvidencePlan;
-    const readPreview = vi.fn(async (request: DataPreviewRequest) =>
-      previewResponse({
-        connector_id: request.fetch_plan.connector_id,
-        dataset_id: request.fetch_plan.dataset_id,
-        row_count: request.fetch_plan.date_end === "2024" ? 12 : 9,
-      }),
+    let completeFirstPreview!: (response: DataPreviewResponse) => void;
+    let completeSecondPreview!: (response: DataPreviewResponse) => void;
+    const firstPreview = new Promise<DataPreviewResponse>((resolve) => {
+      completeFirstPreview = resolve;
+    });
+    const secondPreview = new Promise<DataPreviewResponse>((resolve) => {
+      completeSecondPreview = resolve;
+    });
+    const readPreview = vi.fn((request: DataPreviewRequest) =>
+      request.fetch_plan.date_end === "2024" ? firstPreview : secondPreview,
     );
     usePreviewFetchPlanMock.mockImplementation(
       function useContextPreviewFixture() {
@@ -1053,9 +1105,46 @@ describe("DataIntelligencePanel", () => {
     } finally {
       finishAuthRead();
     }
-    expect(await screen.findByText(/"rows":"12"/)).toBeVisible();
-    expect(readPreview).toHaveBeenCalledTimes(1);
-    expect(readPreview).toHaveBeenCalledWith(
+    await waitFor(() => expect(readPreview).toHaveBeenCalledTimes(1));
+    const preview = screen.getByTestId("fetch-plan-preview");
+    expect(within(preview).getByText("common.loading")).toBeVisible();
+
+    const updatedPlan = { ...selectedPlan, dateEnd: "2025" };
+    view.rerender(
+      <DataIntelligencePanel
+        mode="context"
+        runId="run-first"
+        selectedPlan={updatedPlan}
+      />,
+    );
+    await waitFor(() => expect(readPreview).toHaveBeenCalledTimes(2));
+    const updatedPreview = screen.getByTestId("fetch-plan-preview");
+    expect(within(updatedPreview).getByText("common.loading")).toBeVisible();
+
+    await act(async () => {
+      completeFirstPreview(
+        previewResponse({
+          connector_id: "primary-A",
+          dataset_id: "requested-series",
+          row_count: 12,
+        }),
+      );
+    });
+    expect(within(updatedPreview).getByText("common.loading")).toBeVisible();
+    await act(async () => {
+      completeSecondPreview(
+        previewResponse({
+          connector_id: "primary-A",
+          dataset_id: "requested-series",
+          row_count: 9,
+        }),
+      );
+    });
+    expect(await screen.findByText(/"rows":"9"/)).toBeVisible();
+    expect(screen.queryByText(/"rows":"12"/)).not.toBeInTheDocument();
+    expect(readPreview).toHaveBeenCalledTimes(2);
+    expect(readPreview).toHaveBeenNthCalledWith(
+      1,
       {
         allow_fallback: true,
         fetch_plan: expect.objectContaining({
@@ -1077,21 +1166,62 @@ describe("DataIntelligencePanel", () => {
       <DataIntelligencePanel
         mode="context"
         runId="run-first"
-        selectedPlan={{ ...selectedPlan }}
+        selectedPlan={{ ...updatedPlan }}
       />,
     );
-    expect(readPreview).toHaveBeenCalledTimes(1);
+    expect(readPreview).toHaveBeenCalledTimes(2);
+    expect(readPreview.mock.calls[1]?.[0].fetch_plan.date_end).toBe("2025");
+  });
 
-    view.rerender(
+  it("shows the context preview transport failure after a pending response", async () => {
+    const selectedPlan = {
+      connectorId: "primary-A",
+      datasetId: "requested-series",
+      dateEnd: "2024",
+      dateStart: "2020",
+      filters: { country: ["US"] },
+      fallbackCount: 1,
+      granularity: "annual",
+      matchedNeedIds: [],
+      metricId: "inflation",
+      planId: "context-plan",
+      profileId: null,
+      qualityMin: 0.8,
+      notes: [],
+      sourceLane: "catalog",
+    } satisfies RunEvidencePlan;
+    let failPreview!: (error: Error) => void;
+    const pendingPreview = new Promise<DataPreviewResponse>((_, reject) => {
+      failPreview = reject;
+    });
+    const readPreview = vi.fn(() => pendingPreview);
+    usePreviewFetchPlanMock.mockImplementation(
+      function useContextPreviewFailureFixture() {
+        return useControlledPreviewMutation(readPreview);
+      },
+    );
+
+    await renderEvidencePanel(
       <DataIntelligencePanel
         mode="context"
         runId="run-first"
-        selectedPlan={{ ...selectedPlan, dateEnd: "2025" }}
+        selectedPlan={selectedPlan}
       />,
     );
-    expect(screen.queryByText(/"rows":"12"/)).not.toBeInTheDocument();
-    expect(await screen.findByText(/"rows":"9"/)).toBeVisible();
-    expect(readPreview).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(readPreview).toHaveBeenCalledTimes(1));
+    const preview = within(screen.getByTestId("fetch-plan-preview"));
+    expect(preview.getByText("common.loading")).toBeVisible();
+
+    await act(async () => {
+      failPreview(
+        new RuntimeApiRequestError(null, 503, "Context preview failure"),
+      );
+    });
+
+    expect(
+      await preview.findByText("shared.ui.apiErrorAlert.server.summary"),
+    ).toBeVisible();
+    expect(preview.queryByText(/"rows"/)).not.toBeInTheDocument();
   });
 
   it("displays the typed refusal code for a runtime profile conflict", async () => {

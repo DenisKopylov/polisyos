@@ -863,15 +863,19 @@ def test_compiled_source_manifest_custody_requires_exact_writer_contract(
     terminal = _within_owner(owner, service._control_store.get_job, launch.job_id)
     assert terminal is not None
     result = _resolution(service, terminal, owner=owner)
-    original_failure = {
-        "artifact_id": "Manifest artifact_id mismatch",
-        "integrity": "Manifest integrity mismatch",
-        "byte_size": "Manifest byte_size mismatch",
-        "media_type": "promotion_source_artifact_binding_mismatch",
-        "artifact_schema": "promotion_source_artifact_binding_mismatch",
-    }[changed_field]
-    assert any(original_failure in reason for reason in result["refusal_reasons"])
-    assert f"cas_bytes:{_artifact_id(compiled_ref)}" in result["source_selection_read_attempts"]
+    # Only the typed reader changed. The canonical owner must detect the
+    # disagreement with the raw sidecar before admitting either view or
+    # trying to read the blob, even when its original bytes remain intact.
+    assert "canon_profile_selected_manifest_changed" in result["refusal_reasons"], result[
+        "refusal_reasons"
+    ]
+    attempts = result["source_selection_read_attempts"]
+    manifest_key = f"cas_manifest:{_artifact_id(compiled_ref)}"
+    blob_key = f"cas_bytes:{_artifact_id(compiled_ref)}"
+    assert manifest_key in attempts
+    assert blob_key not in attempts
+    assert manifest_key not in result["inputs_read"]
+    assert blob_key not in result["inputs_read"]
     assert result["classification"] == "not_established"
 
 

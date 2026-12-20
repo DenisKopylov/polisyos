@@ -38,6 +38,7 @@ from polisyos.ir.model_layer.queries import DataViewRequest
 from polisyos.scientist.orchestration.engine.checkpoint import (
     load_checkpoint,
     load_checkpoint_head,
+    materialize_checkpoint_state,
 )
 from polisyos.scientist.orchestration.workflows.default import default_workflow_spec
 from tests._helpers.runtime_http import _runtime_api_request
@@ -218,7 +219,7 @@ def _persist_trinity_bundle(store: ArtifactStore) -> ArtifactRef:
     """Produce one typed Trinity fixture through the existing CAS-backed APIs."""
     registry_bundle_ref = build_default_registry_bundle(store).bundle_ref
     bundle = build_trivial_trinity_bundle(str(registry_bundle_ref.artifact_id))
-    return put_trivial_trinity_bundle(store, bundle)
+    return profile_bound_ref(store, put_trivial_trinity_bundle(store, bundle))
 
 
 def _load_verified_artifact_payload(
@@ -288,7 +289,7 @@ def test_ordinary_post_worker_fabric_cas_and_fresh_get_keep_selected_profile(
             "/api/v1/control/runs",
             json={
                 "data_source": {"data_view_request_ref": selected_a.model_dump(mode="json")},
-                "trinity_bundle_ref": str(trinity_ref.artifact_id),
+                "trinity_bundle_ref": trinity_ref.model_dump(mode="json"),
                 "params": {
                     "control_plane_transition": "legacy_shadow",
                     "workflow_id": "scientist_default",
@@ -315,6 +316,8 @@ def test_ordinary_post_worker_fabric_cas_and_fresh_get_keep_selected_profile(
         assert bound_trinity["artifact_id"] == str(trinity_ref.artifact_id)
         assert bound_trinity["kind"] == "ir.trinity_bundle"
         assert bound_trinity["media_type"] == "application/json"
+        assert trinity_ref.manifest_profile_sha256 is not None
+        assert bound_trinity["manifest_profile_sha256"] == trinity_ref.manifest_profile_sha256
 
         finished = _wait_for_control_job_terminal(
             service._control_store.get_job,
@@ -342,10 +345,19 @@ def test_ordinary_post_worker_fabric_cas_and_fresh_get_keep_selected_profile(
             runtime_api_env, load_checkpoint, store, head.checkpoint_ref
         )
         assert checkpoint.metadata.run_id == run_id
-        assert checkpoint.metadata.snapshot_mode == "full"
+        assert checkpoint.metadata.snapshot_mode == head.snapshot_mode
+        assert checkpoint.metadata.chain_depth == head.chain_depth
+        assert checkpoint.base_checkpoint_ref == head.base_checkpoint_ref
+        assert checkpoint.metadata.selected_input_refs is not None
+        assert checkpoint.metadata.selected_input_refs[
+            "data_view_request_ref"
+        ] == ArtifactRef.model_validate(selected_a.model_dump(mode="json"))
         assert checkpoint.metadata.completed_node_status_contract == "native_node_outcome_v1"
-        state = checkpoint.state
-        assert state is not None
+        # The last completed node can persist a delta. Reconstruct the verified
+        # chain before asserting the selected input and all descendant profiles.
+        state = _runtime_api_request(
+            runtime_api_env, materialize_checkpoint_state, store, head.checkpoint_ref
+        )
         input_refs = state["inputs"]
         artifact_refs = state["artifacts_index"]
         report_refs = state["reports_index"]
@@ -420,6 +432,16 @@ def test_ordinary_post_worker_fabric_cas_and_fresh_get_keep_selected_profile(
         _assert_manifest_input(link_manifest, "ir", trinity_ref)
         _assert_manifest_input(link_manifest, "registry_bundle", registry_ref)
 
+        trace_records = [
+            json.loads(line) for line in (run_dir / "trace.jsonl").read_text().splitlines() if line
+        ]
+        node_records = [
+            record
+            for record in trace_records
+            if record.get("event") in {"NODE_OK", "NODE_SKIP", "NODE_FAIL"}
+            and str(record.get("phase", "")).startswith("scientist.node.")
+        ]
+
         def _node_link_output(alias: str) -> ArtifactRef:
             matches = [
                 ArtifactRef.model_validate(output)
@@ -459,20 +481,12 @@ def test_ordinary_post_worker_fabric_cas_and_fresh_get_keep_selected_profile(
         _assert_manifest_input(packet_manifest, "input.data_snapshot_ref", snapshot_ref)
         _assert_manifest_input(packet_manifest, "input.input_bindings_ref", bindings_ref)
 
-        trace_records = [
-            json.loads(line) for line in (run_dir / "trace.jsonl").read_text().splitlines() if line
-        ]
-        node_records = [
-            record
-            for record in trace_records
-            if record.get("event") in {"NODE_OK", "NODE_SKIP", "NODE_FAIL"}
-            and str(record.get("phase", "")).startswith("scientist.node.")
-        ]
         default_aliases = {invocation.alias for invocation in default_workflow_spec().nodes}
         recorded_aliases = {
             record["phase"].removeprefix("scientist.node.") for record in node_records
         }
-        assert len(default_aliases) == 23
+        assert len(default_aliases) == 24
+        assert "compile_cross_graph_evidence" in default_aliases
         assert recorded_aliases == default_aliases
         successful_nodes = {
             record["phase"].removeprefix("scientist.node.")

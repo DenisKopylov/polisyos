@@ -30,6 +30,7 @@ from polisyos.foundry.methods.catalog.causal.pag_member_family import (
 from polisyos.foundry.methods.catalog.causal.transport_engine import (
     evaluate_pag_member_candidate,
 )
+from polisyos.foundry.methods.causal._source_identity import source_identity_helper_sha256
 from polisyos.ir.analytics.causal_graph import (
     CausalEdge,
     CausalGraphModel,
@@ -43,6 +44,8 @@ from polisyos.ir.analytics.estimand import (
     DistributionRef,
     EstimandAST,
     ProductNode,
+    SideCondition,
+    SideConditionKind,
     SumNode,
 )
 from polisyos.ir.analytics.transportability import (
@@ -61,7 +64,7 @@ from polisyos.ir.registry.refs import CausalGraphModelRef
 _PROFILE = "sha256:" + "a" * 64
 _CANON = CanonSpec(forbid_floats=False, sort_keys=True, exclude_none=False)
 _PROFILE_ID = "pag.no_selection.finite_member_sensitivity"
-_PROFILE_REVISION = "1"
+_PROFILE_REVISION = "2"
 _X = "consumption_response"
 _M1 = "latent_mediator_left"
 _M2 = "latent_mediator_right"
@@ -87,6 +90,20 @@ def _edge(
 
 
 def _expected_positive_gformula() -> EstimandAST:
+    positivity_description = (
+        "Observed support is required for the intervention assignment and every parent "
+        "configuration used by the truncated factorization."
+    )
+    treatment_support = SideCondition(
+        kind=SideConditionKind.POSITIVITY,
+        variables=(_X,),
+        description=positivity_description,
+    )
+    outcome_parent_support = SideCondition(
+        kind=SideConditionKind.POSITIVITY,
+        variables=(_X, _M1, _M2),
+        description=positivity_description,
+    )
     root = SumNode(
         summation_vars=(_M1, _M2),
         operand=ProductNode(
@@ -95,16 +112,19 @@ def _expected_positive_gformula() -> EstimandAST:
                     domain=DistributionDomain.SOURCE,
                     variables=(_M1,),
                     conditioning=(_X,),
+                    side_conditions=(treatment_support,),
                 ),
                 DistributionRef(
                     domain=DistributionDomain.SOURCE,
                     variables=(_M2,),
                     conditioning=(_X,),
+                    side_conditions=(treatment_support,),
                 ),
                 DistributionRef(
                     domain=DistributionDomain.SOURCE,
                     variables=(_Y,),
                     conditioning=(_M1, _M2),
+                    side_conditions=(outcome_parent_support,),
                 ),
             )
         ),
@@ -115,6 +135,7 @@ def _expected_positive_gformula() -> EstimandAST:
         treatment=_X,
         outcome=_Y,
         all_variables=(_X, _M1, _M2, _Y),
+        side_conditions=(treatment_support, treatment_support, outcome_parent_support),
         identification_method="g_formula",
     )
 
@@ -332,6 +353,7 @@ def test_native_latent_confounded_compelled_pag_routes_members_through_solver() 
     assert family.counts.admitted == 5
     assert family.counts.oracle_operations == 9
     assert family.backend_identity is not None
+    assert family.backend_identity.schema_version == "2"
     assert family.backend_identity.backend_id == "causal-learn.FCI.fci+d_separation"
     assert family.backend_identity.backend_version == "0.1.4.4"
     assert family.backend_identity.fci_source_sha256 == (
@@ -339,6 +361,9 @@ def test_native_latent_confounded_compelled_pag_routes_members_through_solver() 
     )
     assert family.backend_identity.cit_source_sha256 == (
         "0d3db11083985b7cb0edbaa44662307c28f27bc135053a65751cd52f451ddc8f"
+    )
+    assert family.backend_identity.source_identity_helper_sha256 == (
+        source_identity_helper_sha256()
     )
 
     expected_pag = {

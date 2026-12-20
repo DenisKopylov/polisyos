@@ -60,6 +60,7 @@ from .pag_member_family import (
 )
 from .pag_member_family import (
     PAGAdmittedMember,
+    PAGBackendIdentity,
     PAGMemberFamilyCoverage,
     PAGMemberFamilyResult,
     PAGMemberFamilyStatus,
@@ -503,6 +504,11 @@ def evaluate_pag_member_candidate(
             family.profile_id == PAG_MEMBER_PROFILE_ID
             and family.profile_revision == PAG_MEMBER_PROFILE_REVISION,
             "candidate_member_profile_not_registered",
+        )
+        _candidate_member_require(
+            type(family.backend_identity) is PAGBackendIdentity
+            and family.backend_identity.schema_version == "2",
+            "candidate_member_backend_identity_not_current",
         )
         source_sha256 = graph_content_sha256(source_graph)
         _candidate_member_require(

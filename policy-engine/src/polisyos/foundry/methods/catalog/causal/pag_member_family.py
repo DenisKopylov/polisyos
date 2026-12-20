@@ -8,15 +8,20 @@ import importlib.metadata
 import itertools
 import json
 import math
+import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from enum import Enum
-from pathlib import Path
+from types import ModuleType
 from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
+from polisyos.foundry.methods.causal._source_identity import (
+    read_loaded_module_source,
+    source_identity_helper_sha256,
+)
 from polisyos.ir.analytics.causal_graph import (
     CausalEdge,
     CausalGraphModel,
@@ -27,7 +32,7 @@ from polisyos.ir.analytics.causal_graph import (
 )
 
 PROFILE_ID = "pag.no_selection.finite_member_sensitivity"
-PROFILE_REVISION = "1"
+PROFILE_REVISION = "2"
 _BACKEND_ID = "causal-learn.FCI.fci+d_separation"
 _BACKEND_VERSION = "0.1.4.4"
 _FCI_SOURCE_SHA256 = "8f0f14f9d31847efa30fa056a162f1f9d21d07595880c1ad2b099ec11e544ead"
@@ -91,8 +96,8 @@ class PAGMemberBudget(BaseModel):
         return self
 
 
-class PAGBackendIdentity(BaseModel):
-    """Implementation identity for the admitted FCI+d-separation membership oracle."""
+class PAGBackendIdentityV1(BaseModel):
+    """Read-only historical identity shape retained for stored V1 results."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -101,6 +106,20 @@ class PAGBackendIdentity(BaseModel):
     fci_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     cit_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     adapter_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class PAGBackendIdentity(BaseModel):
+    """Versioned current identity for the admitted FCI+d-separation oracle."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["2"] = "2"
+    backend_id: str
+    backend_version: str
+    fci_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    cit_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    adapter_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    source_identity_helper_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class PAGWorkEstimateErrorCode(str, Enum):
@@ -127,12 +146,12 @@ class PAGWorkEstimateError(RuntimeError):
         super().__init__(self.code)
 
 
-class PAGMemberWorkAlgorithmIdentityV1(BaseModel):
+class PAGMemberWorkAlgorithmIdentityV2(BaseModel):
     """Content identity for the exact backend stack used by PAG membership checks."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1"] = "1"
+    schema_version: Literal["2"] = "2"
     algorithm_id: Literal["causal-learn.FCI+FAS/CIT.d_separation+NetworkX.is_d_separator"] = (
         _WORK_ALGORITHM_ID
     )
@@ -143,6 +162,7 @@ class PAGMemberWorkAlgorithmIdentityV1(BaseModel):
     fas_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     networkx_d_separation_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     adapter_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    source_identity_helper_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class PAGFactoredPowerV1(BaseModel):
@@ -173,17 +193,17 @@ class PAGCappedBoundV1(BaseModel):
         return self
 
 
-class PAGMemberWorkEstimateV1(BaseModel):
+class PAGMemberWorkEstimateV2(BaseModel):
     """Method-owned, graph-derived resource bound for one finite PAG membership run."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1"] = "1"
+    schema_version: Literal["2"] = "2"
     profile_id: str = Field(min_length=1)
     profile_revision: str = Field(min_length=1)
     graph_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     budget: PAGMemberBudget
-    algorithm_identity: PAGMemberWorkAlgorithmIdentityV1
+    algorithm_identity: PAGMemberWorkAlgorithmIdentityV2
     observed_node_count: StrictInt = Field(ge=0)
     observed_edge_count: StrictInt = Field(ge=0)
     circle_endpoint_count: StrictInt = Field(ge=0)
@@ -205,7 +225,7 @@ class PAGMemberWorkEstimateV1(BaseModel):
     estimator_source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
-    def _graph_and_limit_bindings_reconcile(self) -> PAGMemberWorkEstimateV1:
+    def _graph_and_limit_bindings_reconcile(self) -> PAGMemberWorkEstimateV2:
         if self.assignment_space.exponent != self.circle_endpoint_count:
             raise ValueError("assignment_power_must_bind_circle_endpoint_count")
         if self.bidirected_edge_upper_bound > self.observed_edge_count:
@@ -333,14 +353,18 @@ class PAGMemberCounts(BaseModel):
 
 
 class PAGMemberFamilyResult(BaseModel):
-    """Candidate-grade result over one explicitly selected finite PAG completion family."""
+    """Candidate-grade result over one explicitly selected finite PAG completion family.
+
+    V1 backend identities remain decodable for historical records; current transport
+    evaluation requires the registered profile revision and V2 identity.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     profile_id: str
     profile_revision: str
     source_graph_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    backend_identity: PAGBackendIdentity | None = None
+    backend_identity: PAGBackendIdentity | PAGBackendIdentityV1 | None = None
     budget: PAGMemberBudget
     status: PAGMemberFamilyStatus
     coverage: PAGMemberFamilyCoverage
@@ -875,23 +899,31 @@ def _backend_identity() -> tuple[PAGBackendIdentity, _FCICall, _NumpyModule, _Ne
         fci_module = importlib.import_module("causallearn.search.ConstraintBased.FCI")
         cit_module = importlib.import_module("causallearn.utils.cit")
         version = importlib.metadata.version("causal-learn")
-        fci_path = Path(fci_module.__file__ or "")
-        cit_path = Path(cit_module.__file__ or "")
-        fci_sha = _sha256_bytes(fci_path.read_bytes())
-        cit_sha = _sha256_bytes(cit_path.read_bytes())
-        adapter_sha = _sha256_bytes(Path(__file__).read_bytes())
+        adapter_module = sys.modules.get(__name__)
+        if not isinstance(adapter_module, ModuleType):
+            raise _BackendUnavailableError("pinned_pag_adapter_identity_unavailable")
+        fci_source = read_loaded_module_source(fci_module)
+        cit_source = read_loaded_module_source(cit_module)
+        adapter_source = read_loaded_module_source(adapter_module)
+        identity_helper_sha = source_identity_helper_sha256()
+        if any(
+            identity.helper_source_sha256 != identity_helper_sha
+            for identity in (fci_source, cit_source, adapter_source)
+        ):
+            raise _BackendUnavailableError("source_identity_helper_changed_during_resolution")
         if (
             version != _BACKEND_VERSION
-            or fci_sha != _FCI_SOURCE_SHA256
-            or cit_sha != _CIT_SOURCE_SHA256
+            or fci_source.source_sha256 != _FCI_SOURCE_SHA256
+            or cit_source.source_sha256 != _CIT_SOURCE_SHA256
         ):
             raise _BackendUnavailableError("pinned_fci_backend_identity_mismatch")
         identity = PAGBackendIdentity(
             backend_id=_BACKEND_ID,
             backend_version=version,
-            fci_source_sha256=fci_sha,
-            cit_source_sha256=cit_sha,
-            adapter_source_sha256=adapter_sha,
+            fci_source_sha256=fci_source.source_sha256,
+            cit_source_sha256=cit_source.source_sha256,
+            adapter_source_sha256=adapter_source.source_sha256,
+            source_identity_helper_sha256=identity_helper_sha,
         )
         import networkx as nx
         import numpy as np
@@ -911,7 +943,10 @@ def _backend_identity() -> tuple[PAGBackendIdentity, _FCICall, _NumpyModule, _Ne
 def pag_member_work_estimator_source_sha256() -> str:
     """Return the content hash of the currently imported PAG producer and estimator."""
     try:
-        return _sha256_bytes(Path(__file__).read_bytes())
+        module = sys.modules.get(__name__)
+        if not isinstance(module, ModuleType):
+            raise ValueError("pag_estimator_module_origin_unavailable")
+        return read_loaded_module_source(module).source_sha256
     except Exception as exc:
         raise PAGWorkEstimateError(
             PAGWorkEstimateErrorCode.ESTIMATOR_SOURCE_UNAVAILABLE,
@@ -919,7 +954,7 @@ def pag_member_work_estimator_source_sha256() -> str:
         ) from exc
 
 
-def pag_member_work_algorithm_identity() -> PAGMemberWorkAlgorithmIdentityV1:
+def pag_member_work_algorithm_identity() -> PAGMemberWorkAlgorithmIdentityV2:
     """Resolve and verify the pinned FCI, FAS, CIT, and NetworkX d-separation stack."""
     try:
         backend, _, _, _ = _backend_identity()
@@ -927,14 +962,21 @@ def pag_member_work_algorithm_identity() -> PAGMemberWorkAlgorithmIdentityV1:
         networkx_module = importlib.import_module("networkx")
         dsep_module = importlib.import_module("networkx.algorithms.d_separation")
         networkx_version = importlib.metadata.version("networkx")
-        fas_path = Path(fas_module.__file__ or "")
-        dsep_path = Path(dsep_module.__file__ or "")
-        fas_sha = _sha256_bytes(fas_path.read_bytes())
-        dsep_sha = _sha256_bytes(dsep_path.read_bytes())
+        fas_source = read_loaded_module_source(fas_module)
+        dsep_source = read_loaded_module_source(dsep_module)
         if (
-            fas_sha != _FAS_SOURCE_SHA256
+            fas_source.helper_source_sha256 != backend.source_identity_helper_sha256
+            or dsep_source.helper_source_sha256 != backend.source_identity_helper_sha256
+            or source_identity_helper_sha256() != backend.source_identity_helper_sha256
+        ):
+            raise PAGWorkEstimateError(
+                PAGWorkEstimateErrorCode.PINNED_BACKEND_IDENTITY_UNAVAILABLE,
+                detail="source_identity_helper_changed_during_resolution",
+            )
+        if (
+            fas_source.source_sha256 != _FAS_SOURCE_SHA256
             or networkx_version != _NETWORKX_BACKEND_VERSION
-            or dsep_sha != _NETWORKX_D_SEPARATION_SOURCE_SHA256
+            or dsep_source.source_sha256 != _NETWORKX_D_SEPARATION_SOURCE_SHA256
             or getattr(networkx_module, "is_d_separator", None)
             is not getattr(dsep_module, "is_d_separator", None)
         ):
@@ -942,15 +984,16 @@ def pag_member_work_algorithm_identity() -> PAGMemberWorkAlgorithmIdentityV1:
                 PAGWorkEstimateErrorCode.PINNED_BACKEND_IDENTITY_UNAVAILABLE,
                 detail="pinned_fas_or_networkx_dsep_identity_mismatch",
             )
-        return PAGMemberWorkAlgorithmIdentityV1(
+        return PAGMemberWorkAlgorithmIdentityV2(
             algorithm_id=_WORK_ALGORITHM_ID,
             causal_learn_version=backend.backend_version,
             networkx_version=networkx_version,
             fci_source_sha256=backend.fci_source_sha256,
             cit_source_sha256=backend.cit_source_sha256,
-            fas_source_sha256=fas_sha,
-            networkx_d_separation_source_sha256=dsep_sha,
+            fas_source_sha256=fas_source.source_sha256,
+            networkx_d_separation_source_sha256=dsep_source.source_sha256,
             adapter_source_sha256=backend.adapter_source_sha256,
+            source_identity_helper_sha256=backend.source_identity_helper_sha256,
         )
     except PAGWorkEstimateError:
         raise
@@ -961,7 +1004,7 @@ def pag_member_work_algorithm_identity() -> PAGMemberWorkAlgorithmIdentityV1:
         ) from exc
 
 
-def pag_member_work_estimate_sha256(estimate: PAGMemberWorkEstimateV1) -> str:
+def pag_member_work_estimate_sha256(estimate: PAGMemberWorkEstimateV2) -> str:
     """Hash the canonical serialized method-owned work estimate."""
     return _sha256_bytes(_canonical_json_bytes(estimate.model_dump(mode="json")))
 
@@ -974,7 +1017,7 @@ def estimate_pag_member_work(
     budget: PAGMemberBudget,
     max_estimated_dsep_queries: int,
     max_estimated_expanded_graph_element_query_units: int,
-) -> PAGMemberWorkEstimateV1:
+) -> PAGMemberWorkEstimateV2:
     """Estimate finite PAG membership work in bounded, graph-derived query units.
 
     The d-separation bound counts unique endpoint/conditioning-set keys per full
@@ -1053,7 +1096,7 @@ def estimate_pag_member_work(
         (permitted_fci_calls, expanded_element_count),
         max_estimated_expanded_graph_element_query_units,
     )
-    return PAGMemberWorkEstimateV1(
+    return PAGMemberWorkEstimateV2(
         profile_id=profile_id,
         profile_revision=profile_revision,
         graph_sha256=graph_sha,

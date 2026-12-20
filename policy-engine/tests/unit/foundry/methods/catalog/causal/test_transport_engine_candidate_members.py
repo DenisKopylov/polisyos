@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -13,6 +15,7 @@ from polisyos.foundry.methods.catalog.causal.capabilities import (
 from polisyos.foundry.methods.catalog.causal.pag_member_family import (
     PAGAdmittedMember,
     PAGBackendIdentity,
+    PAGBackendIdentityV1,
     PAGMemberBudget,
     PAGMemberFamilyCoverage,
     PAGMemberFamilyResult,
@@ -81,6 +84,7 @@ def _family(graph: CausalGraphModel) -> PAGMemberFamilyResult:
         fci_source_sha256="a" * 64,
         cit_source_sha256="b" * 64,
         adapter_source_sha256="c" * 64,
+        source_identity_helper_sha256="d" * 64,
     )
 
     def reconstruct(
@@ -117,7 +121,7 @@ def _family(graph: CausalGraphModel) -> PAGMemberFamilyResult:
         return evaluate_pag_member_family(
             graph,
             profile_id="pag.no_selection.finite_member_sensitivity",
-            profile_revision="1",
+            profile_revision="2",
             budget=PAGMemberBudget(
                 max_proposals=4,
                 max_members=4,
@@ -162,7 +166,7 @@ def _binding(
         "target_context_id": target.context_id,
         "target_context_sha256": _sha(target.model_dump(mode="json")),
         "profile_id": "pag.no_selection.finite_member_sensitivity",
-        "profile_revision": "1",
+        "profile_revision": "2",
     }
     relation = {
         "relation_id": "transportability.pag.no_selection.member_selection_diagrams",
@@ -242,6 +246,61 @@ def _evaluate(
         allow_degraded_transport=False,
         capability_contract=build_causal_capability_contract(),
     )
+
+
+def test_legacy_v1_family_record_is_readable_but_not_current_for_transport(
+    tmp_path: Path,
+    candidate_case: _CandidateCase,
+) -> None:
+    graph, source, target, current_family, inputs = candidate_case
+    assert current_family.backend_identity is not None
+    current_payload = current_family.model_dump(mode="json")
+    current_identity = current_payload["backend_identity"]
+    assert current_identity["schema_version"] == "2"
+    legacy_identity = {
+        key: current_identity[key]
+        for key in (
+            "backend_id",
+            "backend_version",
+            "fci_source_sha256",
+            "cit_source_sha256",
+            "adapter_source_sha256",
+        )
+    }
+    legacy_identity["adapter_source_sha256"] = (
+        "41a9ebc5f265e2b08107eaa55e09b28d2337cb616941020f1d1e016ec22a2f70"
+    )
+    current_payload["profile_revision"] = "1"
+    current_payload["backend_identity"] = legacy_identity
+
+    stored_record = tmp_path / "pag-member-family-v1.json"
+    stored_record.write_text(json.dumps(current_payload, sort_keys=True))
+    historical_family = PAGMemberFamilyResult.model_validate_json(stored_record.read_bytes())
+
+    assert historical_family.profile_revision == "1"
+    assert historical_family.status is current_family.status
+    assert historical_family.coverage is current_family.coverage
+    assert type(historical_family.backend_identity) is PAGBackendIdentityV1
+    assert historical_family.backend_identity.model_dump(mode="json") == legacy_identity
+    assert set(legacy_identity) == {
+        "backend_id",
+        "backend_version",
+        "fci_source_sha256",
+        "cit_source_sha256",
+        "adapter_source_sha256",
+    }
+
+    historical_member = historical_family.members[0]
+    with pytest.raises(engine.TransportCandidateMemberBindingError) as profile_refusal:
+        _evaluate(historical_family, historical_member, graph, source, target, inputs)
+    assert profile_refusal.value.reason_code == "candidate_member_profile_not_registered"
+
+    relabeled_family = historical_family.model_copy(
+        update={"profile_revision": pag_family_engine.PROFILE_REVISION}
+    )
+    with pytest.raises(engine.TransportCandidateMemberBindingError) as identity_refusal:
+        _evaluate(relabeled_family, historical_member, graph, source, target, inputs)
+    assert identity_refusal.value.reason_code == "candidate_member_backend_identity_not_current"
 
 
 def test_admitted_g06_members_keep_exact_source_law_formulas(
@@ -330,7 +389,7 @@ def test_native_fci_producer_routes_all_three_g06_members_through_solver() -> No
     family = evaluate_pag_member_family(
         graph,
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=PAGMemberBudget(
             max_proposals=4,
             max_members=4,

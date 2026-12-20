@@ -62,6 +62,7 @@ from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
 from polisyos.scientist.orchestration.engine.registry import NodeRegistry
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -69,7 +70,7 @@ if TYPE_CHECKING:
 _TREATMENT = "consumption_response"
 _OUTCOME = "gdp_growth"
 _PROFILE_ID = "pag.no_selection.finite_member_sensitivity"
-_PROFILE_REVISION = "1"
+_PROFILE_REVISION = "2"
 _SELECTION = "transport-candidate.standard.v1"
 _TENANT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 _SHA_A = "sha256:" + "a" * 64
@@ -386,8 +387,10 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             "params": candidate_params,
         }
     )
+    catalog = build_isolated_candidate_catalog(tmp_path)
     post_app = create_runtime_api_app(
         cas_root=store.root,
+        catalog_source_selection=catalog,
         core_runs_root=store.root / "runs",
         enable_security_middlewares=True,
         identity_provider=identity_provider,
@@ -480,6 +483,7 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
 
     app = create_runtime_api_app(
         cas_root=store.root,
+        catalog_source_selection=catalog,
         core_runs_root=store.root / "runs",
         enable_security_middlewares=True,
         identity_provider=identity_provider,
@@ -907,6 +911,8 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
 
         run_index = app.state.runtime_api_ctx.run_index
         original_get_run = run_index.get_run
+        original_get_run_metadata = run_index.get_run_metadata
+        original_with_current_validity = run_index.with_current_validity
         original_index_record = original_get_run(run_id)
         assert original_index_record.run_id == run_id
         assert original_index_record.details.run_id == run_id
@@ -1091,15 +1097,30 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             projector: Any | None = None,
             attempt_selection_resolver: Any | None = None,
         ) -> Any:
+            selected_metadata_records: list[Any] = []
+            validity_inputs: list[Any] = []
+
+            def selected_get_run_metadata(requested_run_id: str) -> Any:
+                if requested_run_id == indexed_record.run_id:
+                    selected_metadata_records.append(indexed_record)
+                    return indexed_record
+                return original_get_run_metadata(requested_run_id)
+
+            def observed_with_current_validity(record: Any) -> Any:
+                if record.run_id == indexed_record.run_id:
+                    validity_inputs.append(record)
+                return original_with_current_validity(record)
+
             with monkeypatch.context() as control_patch:
                 control_patch.setattr(
                     run_index,
-                    "get_run",
-                    lambda requested_run_id: (
-                        indexed_record
-                        if requested_run_id == run_id
-                        else original_get_run(requested_run_id)
-                    ),
+                    "get_run_metadata",
+                    selected_get_run_metadata,
+                )
+                control_patch.setattr(
+                    run_index,
+                    "with_current_validity",
+                    observed_with_current_validity,
                 )
                 if projector is not None:
                     control_patch.setattr(
@@ -1118,6 +1139,11 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
                     headers=analyst_headers,
                 )
             assert response.status_code == 200, response.text
+            assert selected_metadata_records, "GET did not select the supplied run metadata"
+            assert any(record is indexed_record for record in validity_inputs), (
+                "GET did not pass the supplied run record through current validity",
+                len(validity_inputs),
+            )
             return response
 
         same_run_positive = _get_with_indexed_record(original_index_record)
@@ -1157,12 +1183,29 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             alternate_context_report_ref, alternate_context_result_ref = _persist_candidate_variant(
                 alternate_context_result
             )
-            alternate_context_response = _get_with_indexed_record(
-                _record_with_selected_report(
-                    alternate_context_report_ref,
-                    result_ref=alternate_context_result_ref,
-                )
+            alternate_record = _record_with_selected_report(
+                alternate_context_report_ref,
+                result_ref=alternate_context_result_ref,
             )
+            alternate_projection = runs_routes._conditional_transport_candidate_for_indexed_run(
+                alternate_record,
+                store=store,
+            )
+            assert (
+                alternate_context_result.candidate_diagnostics.inputs.source_context_sha256
+                != selected_result.candidate_diagnostics.inputs.source_context_sha256
+                if context_name == "source"
+                else alternate_context_result.candidate_diagnostics.inputs.target_context_sha256
+                != selected_result.candidate_diagnostics.inputs.target_context_sha256
+            )
+            assert alternate_projection is None, (
+                context_name,
+                alternate_context_result.candidate_diagnostics.inputs.model_dump(mode="json"),
+                alternate_projection.model_dump(mode="json")
+                if alternate_projection is not None
+                else None,
+            )
+            alternate_context_response = _get_with_indexed_record(alternate_record)
             assert alternate_context_response.status_code == 200
             assert (
                 "conditional_transport_candidate" not in alternate_context_response.json()["run"]

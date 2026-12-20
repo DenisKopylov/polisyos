@@ -51,7 +51,7 @@ def causal_full_transport_resource_policy_snapshot() -> dict[str, object]:
         "work_estimator": _transport_work_estimator_snapshot(),
         "schema_version": "1.0",
         "policy_id": "transport-candidate.standard.v1",
-        "policy_revision": "g528-conditional-transport-resources.v2",
+        "policy_revision": "g528-conditional-transport-resources.v3",
         "selection_identity": "transport-candidate.standard.v1",
         "supported_profiles": [
             {
@@ -60,7 +60,7 @@ def causal_full_transport_resource_policy_snapshot() -> dict[str, object]:
             },
             {
                 "profile_id": "pag.no_selection.finite_member_sensitivity",
-                "profile_revision": "1",
+                "profile_revision": "2",
             },
         ],
         "limits": {

@@ -42,6 +42,37 @@ def _complete_circle_pag() -> CausalGraphModel:
     )
 
 
+def test_owner_rejects_legacy_work_estimator_snapshot_fail_closed() -> None:
+    identity = resolver.PAGMemberWorkAlgorithmIdentityV2(
+        fci_source_sha256="a" * 64,
+        cit_source_sha256="b" * 64,
+        fas_source_sha256="c" * 64,
+        networkx_d_separation_source_sha256="d" * 64,
+        adapter_source_sha256="e" * 64,
+        source_identity_helper_sha256="f" * 64,
+    )
+    legacy_identity = identity.model_dump(mode="json")
+    legacy_identity["schema_version"] = "1"
+    legacy_identity.pop("source_identity_helper_sha256")
+    legacy_snapshot = {
+        "status": "available",
+        "algorithm_identity": legacy_identity,
+        "estimator_source_sha256": "0" * 64,
+    }
+    current_snapshot = {
+        "status": "available",
+        "algorithm_identity": identity.model_dump(mode="json"),
+        "estimator_source_sha256": "0" * 64,
+    }
+
+    assert not resolver._current_pag_work_estimator_snapshot_matches(
+        legacy_snapshot, identity, "0" * 64
+    )
+    assert resolver._current_pag_work_estimator_snapshot_matches(
+        current_snapshot, identity, "0" * 64
+    )
+
+
 def test_owner_work_preflight_refuses_before_generation_on_dsep_limit(tmp_path) -> None:
     store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
     graph = _complete_circle_pag()
@@ -50,7 +81,7 @@ def test_owner_work_preflight_refuses_before_generation_on_dsep_limit(tmp_path) 
     graph_ref = CausalGraphModelRef.model_validate(selected_ref.model_dump(mode="json"))
     request = TransportabilityCandidateRequestV1(
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         selection_identity="transport-candidate.standard.v1",
     )
     source_context = ContextProfile(context_id="source")
@@ -216,7 +247,7 @@ def test_owner_rejects_incomplete_or_shifted_exhausted_pag_family_before_complet
         graph_ref = CausalGraphModelRef.model_validate(selected_ref.model_dump(mode="json"))
         request = TransportabilityCandidateRequestV1(
             profile_id="pag.no_selection.finite_member_sensitivity",
-            profile_revision="1",
+            profile_revision="2",
             selection_identity="transport-candidate.standard.v1",
         )
         source_context = ContextProfile(context_id="source")

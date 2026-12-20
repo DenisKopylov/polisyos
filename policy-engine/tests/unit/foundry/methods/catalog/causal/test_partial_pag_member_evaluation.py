@@ -51,7 +51,7 @@ from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
 from polisyos.ir.registry.refs import CausalGraphModelRef
 
 _PROFILE_ID = "pag.no_selection.finite_member_sensitivity"
-_PROFILE_REVISION = "1"
+_PROFILE_REVISION = "2"
 _PROFILE_HASH = "sha256:" + "a" * 64
 _CANON = CanonSpec(forbid_floats=False, sort_keys=True, exclude_none=False)
 _TREATMENT = "consumption_response"

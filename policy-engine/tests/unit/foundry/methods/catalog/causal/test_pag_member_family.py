@@ -93,7 +93,7 @@ def _evaluate(graph: CausalGraphModel, **budget_args: int) -> BaseModel:
     return module.evaluate_pag_member_family(
         graph,
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, **budget_args),
     )
 
@@ -309,13 +309,13 @@ def test_profile_refuses_cpdag_and_selection_encoded_source() -> None:
     refused_cpdag = module.evaluate_pag_member_family(
         cpdag,
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module),
     )
     refused_selection = module.evaluate_pag_member_family(
         tail_tail,
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module),
     )
 
@@ -332,7 +332,7 @@ def test_wrong_profile_is_typed_unsupported_not_silently_selected() -> None:
     result = module.evaluate_pag_member_family(
         _two_node_circle(),
         profile_id="pag.some_other_profile",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module),
     )
 
@@ -340,6 +340,28 @@ def test_wrong_profile_is_typed_unsupported_not_silently_selected() -> None:
     assert result.reason_code == "profile_not_registered"
     assert result.counts.proposals_attempted == 0
     assert result.coverage == "not_established"
+
+
+def test_legacy_profile_revision_is_refused_before_membership_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _load_candidate()
+
+    def unexpected_oracle(*_args: object, **_kwargs: object) -> Never:
+        raise AssertionError("legacy PAG profile must be refused before oracle work")
+
+    monkeypatch.setattr(module, "_oracle_pag_endpoint_map", unexpected_oracle)
+    result = module.evaluate_pag_member_family(
+        _two_node_circle(),
+        profile_id=module.PROFILE_ID,
+        profile_revision="1",
+        budget=_budget(module),
+    )
+
+    assert result.status is module.PAGMemberFamilyStatus.UNSUPPORTED
+    assert result.reason_code == "profile_not_registered"
+    assert result.counts.proposals_attempted == 0
+    assert result.backend_identity is None
 
 
 def test_oracle_failure_is_validation_incomplete_not_a_negative_member_result(
@@ -354,7 +376,7 @@ def test_oracle_failure_is_validation_incomplete_not_a_negative_member_result(
     result = module.evaluate_pag_member_family(
         _two_node_circle(),
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, proposals=4, members=4, oracle=4),
     )
 
@@ -372,13 +394,13 @@ def test_proposal_and_oracle_budgets_reconcile_without_claiming_empty_family() -
     result = module.evaluate_pag_member_family(
         graph,
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, proposals=2, members=4, oracle=4),
     )
     zero = module.evaluate_pag_member_family(
         graph,
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, proposals=0, members=4, oracle=4),
     )
 
@@ -396,7 +418,7 @@ def test_trace_byte_budget_stops_before_claiming_unretained_member() -> None:
     result = module.evaluate_pag_member_family(
         _two_node_circle(),
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, proposals=4, members=4, oracle=4, output=1024),
     )
 
@@ -495,7 +517,7 @@ def test_family_result_rejects_json_disposition_counts_that_disagree_with_rows()
     digest = "0" * 64
     payload = {
         "profile_id": "pag.no_selection.finite_member_sensitivity",
-        "profile_revision": "1",
+        "profile_revision": "2",
         "budget": {
             "max_proposals": 1,
             "max_members": 1,
@@ -576,7 +598,7 @@ def test_family_result_reconciles_every_disposition_bucket_from_proposal_rows() 
 
     payload = {
         "profile_id": "pag.no_selection.finite_member_sensitivity",
-        "profile_revision": "1",
+        "profile_revision": "2",
         "budget": {
             "max_proposals": len(dispositions),
             "max_members": len(dispositions),
@@ -637,7 +659,7 @@ def test_family_result_rejects_duplicate_member_links_and_missing_admitted_membe
     ]
     base = {
         "profile_id": "pag.no_selection.finite_member_sensitivity",
-        "profile_revision": "1",
+        "profile_revision": "2",
         "budget": {
             "max_proposals": 2,
             "max_members": 2,
@@ -702,7 +724,7 @@ def test_family_result_rejects_member_link_with_foreign_assignment_digest() -> N
     digest = "1" * 64
     payload = {
         "profile_id": "pag.no_selection.finite_member_sensitivity",
-        "profile_revision": "1",
+        "profile_revision": "2",
         "budget": {
             "max_proposals": 1,
             "max_members": 1,
@@ -768,7 +790,7 @@ def _estimate_work(
     return candidate.estimate_pag_member_work(
         graph,
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(candidate, proposals=proposals, members=members, oracle=oracle),
         max_estimated_dsep_queries=dsep_limit,
         max_estimated_expanded_graph_element_query_units=expanded_limit,
@@ -789,6 +811,17 @@ def test_method_owned_work_estimate_uses_graph_dimensions_and_bounded_queries() 
     three = _estimate_work(three_graph, module=module)
     three_limited = _estimate_work(three_graph, module=module, proposals=10, oracle=10)
 
+    assert two.schema_version == "2"
+    assert two.algorithm_identity.schema_version == "2"
+    assert two.algorithm_identity.source_identity_helper_sha256 == (
+        module.source_identity_helper_sha256()
+    )
+    legacy_payload = two.model_dump(mode="json")
+    legacy_payload["schema_version"] = "1"
+    legacy_payload["algorithm_identity"]["schema_version"] = "1"
+    legacy_payload["algorithm_identity"].pop("source_identity_helper_sha256")
+    with pytest.raises(ValidationError):
+        module.PAGMemberWorkEstimateV2.model_validate(legacy_payload)
     assert two.assignment_space.model_dump(mode="json") == {"base": 2, "exponent": 2}
     assert two.observed_node_count == 2
     assert two.observed_edge_count == 1
@@ -885,7 +918,7 @@ def test_full_zero_member_search_is_not_established_and_cannot_claim_empty_class
     result = module.evaluate_pag_member_family(
         _two_node_circle(),
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, proposals=4, members=4, oracle=4),
     )
 
@@ -935,7 +968,7 @@ def test_exhausted_family_rejects_shifted_or_incomplete_terminal_partition(
     result = module.evaluate_pag_member_family(
         _two_node_circle(),
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, proposals=4, members=4, oracle=4),
     )
     assert result.status.value == ("not_established" if zero_members else "completed")
@@ -981,7 +1014,7 @@ def test_completed_finite_coverage_requires_positive_member_admission(
     result = module.evaluate_pag_member_family(
         _two_node_circle(),
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         budget=_budget(module, proposals=4, members=4, oracle=4),
     )
     payload = result.model_dump(mode="python")

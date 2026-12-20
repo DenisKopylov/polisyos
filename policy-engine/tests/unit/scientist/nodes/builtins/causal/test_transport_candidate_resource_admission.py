@@ -142,10 +142,35 @@ def test_frozen_resource_policy_drift_refuses_before_input_state_or_generation(
         )
 
 
+def test_resource_policy_refuses_legacy_pag_profile_revision() -> None:
+    request = TransportabilityCandidateRequestV1(
+        profile_id="pag.no_selection.finite_member_sensitivity",
+        profile_revision="1",
+        selection_identity="transport-candidate.standard.v1",
+    )
+
+    refused = resolver._resolve_conditional_transport_resource_profile(
+        request,
+        actual_node_timeout_s=120.0,
+    )
+
+    assert refused["status"] == "refused"
+    assert refused["reason_code"] == "conditional_transport_profile_unsupported"
+    assert refused["effective_limits"] is None
+    assert refused["effective_limit_units"] is None
+
+
 def test_work_policy_freezes_graph_derived_budget_units() -> None:
     snapshot = causal_full_transport_resource_policy_snapshot()
 
-    assert snapshot["policy_revision"] == "g528-conditional-transport-resources.v2"
+    assert snapshot["policy_revision"] == "g528-conditional-transport-resources.v3"
+    assert {
+        (profile["profile_id"], profile["profile_revision"])
+        for profile in snapshot["supported_profiles"]
+    } == {
+        ("transport.conditional.resolved_graph", "1"),
+        ("pag.no_selection.finite_member_sensitivity", "2"),
+    }
     limits = snapshot["limits"]
     units = snapshot["limit_units"]
     assert limits["max_estimated_dsep_queries"] == 8192

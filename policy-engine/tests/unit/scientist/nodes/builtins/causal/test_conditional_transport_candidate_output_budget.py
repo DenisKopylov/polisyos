@@ -63,7 +63,7 @@ def test_pag_output_cap_keeps_completed_prefix_and_records_oversized_attempt(
 
     request = TransportabilityCandidateRequestV1(
         profile_id="pag.no_selection.finite_member_sensitivity",
-        profile_revision="1",
+        profile_revision="2",
         selection_identity="transport-candidate.standard.v1",
     )
     resource_profile = _resolve_conditional_transport_resource_profile(request)

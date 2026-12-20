@@ -94,7 +94,8 @@ from polisyos.scientist.orchestration.workflows.causal_full import (
 _TREATMENT = "consumption_response"
 _OUTCOME = "gdp_growth"
 _PROFILE = "pag.no_selection.finite_member_sensitivity"
-_REVISION = "1"
+_REVISION = "2"
+_RESOLVED_GRAPH_REVISION = "1"
 _SELECTION = "transport-candidate.standard.v1"
 _COMPONENT_ID = "scientist.node_run_transportability@1.0.0"
 _SHA_A = "sha256:" + "a" * 64
@@ -289,11 +290,16 @@ def _run(
     graph_ref = persist_causal_graph_model(
         ensure_ir_artifact_store(store), graph, return_selected_profile=True
     )
+    request_profile_revision = (
+        _RESOLVED_GRAPH_REVISION
+        if profile_id == "transport.conditional.resolved_graph"
+        else _REVISION
+    )
     params: dict[str, Any] = {
         "conditional_transport_request": {
             "schema_version": "1.0",
             "profile_id": profile_id,
-            "profile_revision": _REVISION,
+            "profile_revision": request_profile_revision,
             "selection_identity": _SELECTION,
         },
         "query_treatment": _TREATMENT,

@@ -41,10 +41,17 @@ from polisyos.data_forge.read_api.legal import (
     LegalSourceRelationVerificationMissingError,
 )
 from polisyos.foundry.methods.catalog.causal.pag_member_family import (
+    PROFILE_ID as PAG_MEMBER_PROFILE_ID,
+)
+from polisyos.foundry.methods.catalog.causal.pag_member_family import (
+    PROFILE_REVISION as PAG_MEMBER_PROFILE_REVISION,
+)
+from polisyos.foundry.methods.catalog.causal.pag_member_family import (
     PAGMemberBudget,
     PAGMemberFamilyCoverage,
     PAGMemberFamilyStatus,
-    PAGMemberWorkEstimateV1,
+    PAGMemberWorkAlgorithmIdentityV2,
+    PAGMemberWorkEstimateV2,
     PAGProposalDisposition,
     PAGWorkEstimateError,
     estimate_pag_member_work,
@@ -192,7 +199,7 @@ _CANDIDATE_OUTPUT_CANON = CanonSpec(forbid_floats=False)
 _CANDIDATE_REQUEST_STATE_KEY = "conditional_transport_request"
 _CANDIDATE_POLICY_SOURCE = "bounded_execution_policy"
 _RESOLVED_GRAPH_PROFILE = ("transport.conditional.resolved_graph", "1")
-_PAG_FAMILY_PROFILE = ("pag.no_selection.finite_member_sensitivity", "1")
+_PAG_FAMILY_PROFILE = (PAG_MEMBER_PROFILE_ID, PAG_MEMBER_PROFILE_REVISION)
 _UNBOUND_NODE_TIMEOUT = object()
 
 
@@ -760,7 +767,7 @@ def _build_pag_preflight_refusal_diagnostic(
     resource_resolution: TransportabilityCandidateResourceResolutionV1,
     reason: TransportabilityCandidateReasonV1,
     estimator_snapshot: Mapping[str, Any] | None,
-    work_estimate: PAGMemberWorkEstimateV1 | None,
+    work_estimate: PAGMemberWorkEstimateV2 | None,
     worker_deadline_evidence: Mapping[str, float | str] | None,
 ) -> TransportabilityCandidateDiagnosticV1:
     """Persist a typed pre-generation refusal with exact finite-assignment accounting."""
@@ -937,6 +944,21 @@ def _validate_pag_member_family_owner_completion(family: Any) -> None:
         raise ValueError(error_code)
 
 
+def _current_pag_work_estimator_snapshot_matches(
+    estimator_snapshot: Mapping[str, Any],
+    current_identity: PAGMemberWorkAlgorithmIdentityV2,
+    current_estimator_source_sha256: str,
+) -> bool:
+    """Require the frozen owner identity to match the current versioned estimator."""
+    frozen_identity = estimator_snapshot.get("algorithm_identity")
+    return (
+        isinstance(frozen_identity, Mapping)
+        and frozen_identity.get("schema_version") == current_identity.schema_version
+        and current_identity.model_dump(mode="json") == dict(frozen_identity)
+        and estimator_snapshot.get("estimator_source_sha256") == current_estimator_source_sha256
+    )
+
+
 def _conditional_transport_pag_member_diagnostic(
     *,
     ctx: ExecutionContext,
@@ -989,7 +1011,7 @@ def _conditional_transport_pag_member_diagnostic(
         phase_limit=phase_limit,
     )
     preflight_reason: TransportabilityCandidateReasonV1 | None = None
-    work_estimate: PAGMemberWorkEstimateV1 | None = None
+    work_estimate: PAGMemberWorkEstimateV2 | None = None
     if deadline_refusal is not None:
         preflight_reason = TransportabilityCandidateReasonV1(
             code=deadline_refusal,
@@ -1014,12 +1036,10 @@ def _conditional_transport_pag_member_diagnostic(
                 detail="The pinned FCI, CIT, FAS, NetworkX, or adapter identity is unavailable.",
             )
         else:
-            frozen_identity = estimator_snapshot.get("algorithm_identity")
-            frozen_estimator_sha256 = estimator_snapshot.get("estimator_source_sha256")
-            if (
-                not isinstance(frozen_identity, Mapping)
-                or current_identity.model_dump(mode="json") != dict(frozen_identity)
-                or current_estimator_sha256 != frozen_estimator_sha256
+            if not _current_pag_work_estimator_snapshot_matches(
+                estimator_snapshot,
+                current_identity,
+                current_estimator_sha256,
             ):
                 preflight_reason = TransportabilityCandidateReasonV1(
                     code="conditional_transport_candidate_work_estimator_snapshot_mismatch",

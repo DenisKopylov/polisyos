@@ -564,6 +564,7 @@ from polisyos.ir.registry.refs import (
 )
 
 if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactRef
     from polisyos.foundry.methods.catalog.causal.causal_engine.transport_inputs import (
         TransportInputs,
     )
@@ -3589,7 +3590,24 @@ class CausalEngineArtifactsMixin:
             except Exception:
                 estimand_dict = {}
 
+        from .conditional_law import _observed_law_node, _ObservedConditionalLaw
+
         method_config: dict[str, Any] = {}
+        law: _ObservedConditionalLaw | None = None
+        if (
+            executor_graph is not None
+            and len(executor_graph.nodes) == 1
+            and node_outputs
+            and negative_certificate is None
+        ):
+            law_node = _observed_law_node(executor_graph)
+            if law_node is not None:
+                law_candidate = node_outputs.get(law_node.node_id, {}).get(
+                    "observed_conditional_law"
+                )
+                if type(law_candidate) is _ObservedConditionalLaw:
+                    law = law_candidate
+                    method_config["observed_conditional_law"] = law.audit_projection()
         if schema_report is not None:
             method_config["schema_resolution"] = schema_report.model_dump(mode="json")
         kernel_spec_payload: dict[str, Any] | None = None
@@ -3782,10 +3800,19 @@ class CausalEngineArtifactsMixin:
             if twin_network_result_ref is not None
             else None
         )
+        if law is not None:
+            trace_inputs = [
+                *(trace_inputs or ()),
+                InputRef(
+                    artifact_id=law.fetch_receipt_ref.artifact_id,
+                    role="observational_fetch",
+                    manifest_profile_sha256=law.fetch_receipt_ref.manifest_profile_sha256,
+                ),
+            ]
         if (
             self._artifact_store is not None
             and proof_trace_ref is None
-            and (ir_steps or twin_network_result_ref is not None or graph_input is not None)
+            and (ir_steps or twin_network_result_ref is not None or graph_input is not None or law)
         ):
             trace_bundle_payload = EvidenceBundle(
                 run_id=run_id,
@@ -4115,6 +4142,7 @@ class CausalEngineArtifactsMixin:
         df_columns: list[str] | None = None,
         df_dtypes: dict[str, str] | None = None,
         transport_inputs: TransportInputs | None = None,
+        observational_fetch_ref: ArtifactRef | None = None,
         source_domains: list[Any] | None = None,
         s_nodes: list[Any] | None = None,
         z_interventions: frozenset[str] | None = None,
@@ -4134,6 +4162,9 @@ class CausalEngineArtifactsMixin:
 
         Transport requires independently bound source and target observations.
         A missing required column prevents compilation of this query only.
+        The observed conditional law requires the retained Fabric receipt matching
+        the compiled dataset. Its candidate result is available in the evidence
+        bundle and does not produce a scalar effect.
 
         The optional exact ``graph_ref`` selects the static ID/IDC graph profile
         through the same-engine producer/audit chain. Other selected families
@@ -4740,6 +4771,62 @@ class CausalEngineArtifactsMixin:
                 dp_robustness_certificate=dp_robustness_certificate,
             )
             return None, bundle, neg_cert
+
+        if ast is not None:
+            from polisyos.foundry.methods.catalog.causal.estimand_compiler import (
+                EstimandShape,
+                classify_estimand,
+            )
+
+            if classify_estimand(ast) is EstimandShape.OBSERVED_CONDITIONAL:
+                from .conditional_law import _observed_law_node, _ObservedConditionalLawRefusal
+
+                node_outputs = {}
+                try:
+                    if _observed_law_node(executor_graph) is None:
+                        raise _ObservedConditionalLawRefusal(
+                            "observed_conditional_plan_unavailable"
+                        )
+                    _, node_outputs = self.estimate(
+                        executor_graph,
+                        data_dict or {},
+                        observational_fetch_ref=observational_fetch_ref,
+                    )
+                except _ObservedConditionalLawRefusal as exc:
+                    no_support = exc.code == "observed_conditional_no_support"
+                    neg_cert = NegativeCertificate(
+                        blocking_type=(
+                            BlockingType.POSITIVITY_VIOLATION
+                            if no_support
+                            else BlockingType.MISSING_DISTRIBUTION
+                        ),
+                        blocking_description=(
+                            "The selected sample does not support the requested conditioning."
+                            if no_support
+                            else "The selected observations could not produce a conditional law."
+                        ),
+                        quantitative_diagnostics={"stage": "estimation", "reason": exc.code},
+                        required_distributions=tuple(
+                            factor.model_dump(mode="json")
+                            for factor in ast.collect_distribution_refs()
+                        ),
+                        constructive_message=(
+                            "Use observations covering the requested conditioning event."
+                            if no_support
+                            else "Supply a verified Fabric capture of the selected observations."
+                        ),
+                    )
+                bundle = self.audit(
+                    resolved_id_result,
+                    None,
+                    run_id=run_id,
+                    graph=graph,
+                    executor_graph=executor_graph,
+                    node_outputs=node_outputs,
+                    proof_bundle=proof_bundle,
+                    negative_certificate=neg_cert,
+                )
+                return None, bundle, neg_cert
 
         # G2: inject diagnostic nodes (PositivityDiagnostic always; SupportMismatch for transport)
         executor_graph = self._inject_diagnostic_nodes(

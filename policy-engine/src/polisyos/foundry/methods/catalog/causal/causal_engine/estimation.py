@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING
 
 import polisyos.foundry.methods.catalog.causal.causal_engine.artifacts as _artifacts
 
+from .conditional_law import _estimate_observed_law, _observed_law_node
+
 if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactRef
+
     from .artifacts import (
         Any,
         CausalGraphModel,
@@ -219,8 +223,13 @@ class CausalEngineEstimationMixin:
         data_dict: dict[str, Any],
         *,
         report_dependencies: dict[str, Any] | None = None,
+        observational_fetch_ref: ArtifactRef | None = None,
     ) -> tuple[Any, dict[str, Any]]:
-        """Execute an ExecutorGraph to produce a CausalEffectReport.
+        """Execute the graph for a scalar effect or a candidate observed law.
+
+        The observed law uses the exact stored Fabric fetch selected by the
+        compiled node. Its result is available in node_outputs and never fills
+        the scalar effect slot.
 
         Walks executor_graph.nodes in topological order (respecting depends_on).
         Nuisance nodes are executed first (via nuisance_schedule), then primary nodes.
@@ -232,6 +241,17 @@ class CausalEngineEstimationMixin:
             including sensitivity and diagnostic results.
         """
         from polisyos.ir.analytics.causal import CausalEffectReport, EstimationStatus
+
+        law_node = _observed_law_node(executor_graph)
+        if law_node is not None:
+            output = _estimate_observed_law(
+                law_node,
+                data_dict=data_dict,
+                source_ref=observational_fetch_ref,
+                store=self._artifact_store,
+                registry=self._registry,
+            )
+            return None, {law_node.node_id: output}
 
         if self._registry is None:
             raise RuntimeError("CausalEngine has no registry; cannot estimate.")

@@ -7991,11 +7991,14 @@ def _stdlib_alias_materialized_field(owner: _StdlibAliasSourceOwner, slot: str) 
 def _source_stdlib_dataclasses_alias(
     owner: _StdlibAliasSourceOwner, members: tuple[str, ...]
 ) -> None:
-    """Reconcile finite Field storage, public callables and private replace state."""
+    """Reconcile selected dataclass callables, native storage and sentinels."""
 
     if not set(members) <= {
         "Field",
         "MISSING",
+        "_DataclassParams",
+        "_EMPTY_METADATA",
+        "_FIELD",
         "dataclass",
         "field",
         "fields",
@@ -8003,6 +8006,12 @@ def _source_stdlib_dataclasses_alias(
         "replace",
     }:
         raise ValueError("stdlib_dataclasses_alias_member_unmodeled")
+    if "_DataclassParams" in members:
+        declaration, params_type, namespace = owner.class_storage("_DataclassParams")
+        owner.function("__init__", class_scope=(declaration, namespace))
+        held = _source_native_class_field(_AuthorityImportClosureSourceIndex, "__dict__")
+        if type(_passive_capture_lookup(held, "__dataclass_params__")) is not params_type:
+            raise ValueError("stdlib_dataclasses_alias_params_identity_not_established")
     missing = owner.value("MISSING")
     if {"MISSING", "field", "replace"}.intersection(members):
         _, sentinel, _ = owner.class_storage("_MISSING_TYPE")
@@ -8023,7 +8032,7 @@ def _source_stdlib_dataclasses_alias(
         # together after that class has been materialized.
         if _stdlib_alias_materialized_field(owner, "default") is not missing:
             raise ValueError("stdlib_dataclasses_alias_missing_identity_not_established")
-    if {"Field", "field"}.intersection(members):
+    if {"Field", "field", "_EMPTY_METADATA"}.intersection(members):
         field, _, namespace = owner.class_storage("Field")
         owner.function("__init__", class_scope=(field, namespace))
         empty = owner.value("_EMPTY_METADATA")
@@ -8046,11 +8055,18 @@ def _source_stdlib_dataclasses_alias(
         ):
             raise ValueError("stdlib_dataclasses_alias_field_metadata_not_established")
     for name in members:
-        if name not in {"Field", "MISSING", "field"}:
+        if name not in {
+            "Field",
+            "MISSING",
+            "_DataclassParams",
+            "_EMPTY_METADATA",
+            "_FIELD",
+            "field",
+        }:
             owner.function(name)
     if {"fields", "is_dataclass", "replace"}.intersection(members):
         owner.literal("_FIELDS", "__dataclass_fields__")
-    markers = {"_FIELD"} if {"fields", "replace"}.intersection(members) else set()
+    markers = {"_FIELD"} if {"_FIELD", "fields", "replace"}.intersection(members) else set()
     if "replace" in members:
         markers.update(("_FIELD_CLASSVAR", "_FIELD_INITVAR"))
     if markers:
@@ -8099,7 +8115,7 @@ def _source_stdlib_dataclasses_alias(
 
 
 def _source_stdlib_inspect_flags(owner: _StdlibAliasSourceOwner, members: set[str]) -> None:
-    """Recompute the two selected compiler bits without executing either provider."""
+    """Recompute the selected compiler bits without executing either provider."""
 
     loops = (
         statement
@@ -8134,6 +8150,8 @@ def _source_stdlib_inspect_flags(owner: _StdlibAliasSourceOwner, members: set[st
     for name, source in (
         ("CO_COROUTINE", "async def f():\n    return None\n"),
         ("CO_GENERATOR", "def f():\n    yield None\n"),
+        ("CO_VARARGS", "def f(*args):\n    return None\n"),
+        ("CO_VARKEYWORDS", "def f(**kwargs):\n    return None\n"),
     ):
         if name not in members:
             continue
@@ -8243,6 +8261,8 @@ def _source_stdlib_inspect_alias(owner: _StdlibAliasSourceOwner, members: tuple[
     if not wanted <= {
         "CO_COROUTINE",
         "CO_GENERATOR",
+        "CO_VARARGS",
+        "CO_VARKEYWORDS",
         "CORO_CREATED",
         "Parameter",
         "Signature",
@@ -8261,7 +8281,7 @@ def _source_stdlib_inspect_alias(owner: _StdlibAliasSourceOwner, members: tuple[
             _passive_capture_lookup(vars(types), "CoroutineType"), "builtins", "coroutine"
         ):
             raise ValueError("stdlib_inspect_alias_coroutine_type_not_established")
-    if {"CO_COROUTINE", "CO_GENERATOR"}.intersection(wanted):
+    if {"CO_COROUTINE", "CO_GENERATOR", "CO_VARARGS", "CO_VARKEYWORDS"}.intersection(wanted):
         _source_stdlib_inspect_flags(owner, wanted)
     if {"Parameter", "Signature"}.intersection(wanted):
         _, empty, _ = owner.class_storage("_empty")
@@ -15204,6 +15224,7 @@ def _source_facade_runtime_projection(
                             expected_code=expected_owner_code,
                             source_node=owner_node,
                             source_path=repo_root / closure_by_name[importer_name],
+                            recorded=n5_recorded_optional_imports,
                         )
                         if owner_binding is None:
                             raise ConfidenceLedgerError(
@@ -15450,6 +15471,7 @@ def _source_live_scope_owner(
     expected_code: types.CodeType | None,
     source_node: ast.FunctionDef | ast.AsyncFunctionDef | None,
     source_path: Path,
+    recorded: _N5LockedOptionalImports | None = None,
 ) -> tuple[object, object, types.FunctionType, str] | None:
     """Bind a local-import scope to its actual module or class callable owner."""
 
@@ -15463,9 +15485,51 @@ def _source_live_scope_owner(
         return None
     owner_container: object = module
     if len(owner_parts) == 1:
-        if source_node.decorator_list:
-            return None
         raw_callable = module_namespace.get(owner_parts[0])
+        if source_node.decorator_list:
+            # A function-local import belongs to the generator, not contextlib's
+            # wrapper. Require the retained decorator edge and both code objects.
+            if (
+                not isinstance(source_node, ast.FunctionDef)
+                or len(source_node.decorator_list) != 1
+                or not isinstance(decorator := source_node.decorator_list[0], ast.Name)
+                or decorator.id != "contextmanager"
+                or type(raw_callable) is not types.FunctionType
+                or recorded is None
+                or not source_path.is_relative_to(recorded.root)
+            ):
+                return None
+            tree = recorded.analysis.source_tree(source_path)
+            if not _source_retained_contextmanager_import(
+                recorded.root,
+                module,
+                module_name,
+                source_path.relative_to(recorded.root),
+                tree,
+                source_node,
+                recorded=recorded,
+            ):
+                return None
+            slots = [
+                slot
+                for slot in _loader_owned_callable_slots(source_path)
+                if slot.qualname == scope_owner
+            ]
+            if len(slots) != 1 or slots[0].decorators != ("contextmanager",):
+                return None
+            _, matches = _loader_owned_slot_function_matches(
+                raw_callable,
+                slot=slots[0],
+                module_name=module_name,
+                source_path=source_path.resolve(),
+                expected_hashes=(_content_hash(_normalize_code_object(expected_code)),),
+                expected_firstlinenos=(expected_code.co_firstlineno,),
+                module=module,
+                loader_code_hashes={},
+            )
+            if not matches or module_namespace.get(scope_owner) is not raw_callable:
+                return None
+            raw_callable, _ = _unwrapped_function_chain(raw_callable)
     elif len(owner_parts) == 2:
         class_name, member_name = owner_parts
         owner_container = module_namespace.get(class_name)
@@ -19070,7 +19134,16 @@ def _source_registry_keys_constructor_matches(
             case _:
                 return False
     constructor = _source_import_binding(name, tree=tree, module=module, module_name=module_name)
-    return _source_native_builtin_alias_member_matches(_builtins, native_name, constructor, None)
+    if native_name == "sorted" and constructor is not _builtins.sorted:
+        return False
+    native_module = _passive_capture_lookup(sys.modules, "builtins")
+    return (
+        type(native_module) is types.ModuleType
+        and native_module is _builtins
+        and _source_native_builtin_alias_member_matches(
+            native_module, native_name, constructor, None
+        )
+    )
 
 
 def _source_registry_keys_projection(
@@ -19288,7 +19361,9 @@ def _source_plain_literal_dataclass_fields_match(
     """Require native field metadata and passive defaults before borrowing the proof."""
     if type(fields) is not dict or not 0 < len(fields) <= 40:
         return False
-    field_type = _dataclasses.Field
+    field_type = type(next(iter(fields.values()), _NO_EXECUTION_BINDING))
+    if field_type is not _dataclasses.Field:
+        return False
     names = (
         "name",
         "type",
@@ -19440,16 +19515,18 @@ def _source_retained_plain_frozen_dataclass(
         if options is None or options[1:] != ({"frozen": True}, None):
             return False
         [decorator] = declaration.decorator_list
+        if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Name):
+            return False
+        retained_decorator = _passive_capture_lookup(vars(module), decorator.func.id)
         if not (
-            isinstance(decorator, ast.Call)
-            and isinstance(decorator.func, ast.Name)
+            retained_decorator is _dataclasses.dataclass
             and _source_retained_type_import_matches(
                 decorator.func,
                 module_name,
                 tree,
                 provider="dataclasses",
                 export="dataclass",
-                resolved=_dataclasses.dataclass,
+                resolved=retained_decorator,
                 recorded=recorded,
             )
         ):
@@ -20053,13 +20130,22 @@ def _source_retained_dataclass_call_import_matches(
     ):
         return False
     try:
+        importer = recorded_imports.capture.completed(module_name).module
+        if type(importer) is not types.ModuleType:
+            return False
+        expected_export = _passive_capture_lookup(vars(importer), call.func.id)
+        if export == "dataclass":
+            if expected_export is not _dataclasses.dataclass:
+                return False
+        elif export != "field" or expected_export is not _dataclasses.field:
+            return False
         _N5LockedOptionalImports._initializer_edge(
             recorded_imports,
             module_name,
             "dataclasses",
             statement,
             alias,
-            expected_export=_dataclasses.dataclass if export == "dataclass" else _dataclasses.field,
+            expected_export=expected_export,
             exact_fromlist=True,
         )
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
@@ -20757,10 +20843,10 @@ def _source_retained_regex_rule_default(
     try:
         capture = recorded.capture
         execution = capture.completed(module_name)
-        builtin_owner = vars(_builtins)
-        class_builder = _passive_capture_lookup(builtin_owner, "__build_class__")
+        builtin_namespace = vars(_builtins)
+        class_builder = _passive_capture_lookup(builtin_namespace, "__build_class__")
         if not (
-            _passive_capture_lookup(vars(module), "__builtins__") is builtin_owner
+            _passive_capture_lookup(vars(module), "__builtins__") is builtin_namespace
             and type(class_builder) is types.BuiltinFunctionType
             and class_builder.__self__ is _builtins
             and _exact_literal_equal(class_builder.__name__, "__build_class__")
@@ -21526,17 +21612,17 @@ def _source_python_dataclass_binding_supported(
             _ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
-def _source_retained_dataclass_contextmanager(
+def _source_retained_contextmanager_import(
     repo_root: Path,
     module: types.ModuleType,
     module_name: str,
     relative: Path,
     tree: ast.Module,
-    statement: ast.ClassDef,
+    statement: ast.ClassDef | ast.FunctionDef,
     *,
     recorded: _N5LockedOptionalImports | None,
 ) -> bool:
-    """Hold the exact stdlib decorator import before considering a class method wrapper."""
+    """Hold the exact stdlib decorator import before considering a wrapper."""
     if (
         recorded is None
         or recorded.root != repo_root
@@ -21946,7 +22032,7 @@ def _source_python_dataclass_binding_supported_body(
                 if decorator in earlier_bindings:
                     return False
                 if decorator == "contextmanager":
-                    if not source_contextmanagers and not _source_retained_dataclass_contextmanager(
+                    if not source_contextmanagers and not _source_retained_contextmanager_import(
                         repo_root,
                         source_module,
                         module_name,
@@ -22193,9 +22279,10 @@ def _source_python_dataclass_binding_supported_body(
         replay_namespace = dict(namespace)
         if recorded_imports is not None:
             replay_builtins = _passive_capture_lookup(replay_namespace, "__builtins__")
-            if replay_builtins is not vars(_builtins) and replay_builtins is not _builtins:
+            builtin_namespace = vars(_builtins)
+            if replay_builtins is not builtin_namespace and replay_builtins is not _builtins:
                 return False
-            replay_namespace["__builtins__"] = vars(_builtins)
+            replay_namespace["__builtins__"] = builtin_namespace
         if contextmanager_terminals:
             # Preserve the source decorator locations and replay only the methods.
             # Their real wrappers have already been verified at the loaded slots.

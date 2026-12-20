@@ -81,7 +81,7 @@ from tests.unit.runtime.quality.test_generic_simulation_admission_program_graph 
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from typing import Any
+    from typing import Any, Literal
 
     from polisyos.runtime.quality.world_model_record import SkgCausalPriorRef
     from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
@@ -105,14 +105,31 @@ def test_current_job_reseals_real_method_world_before_its_first_n5(
     )
 
 
+@pytest.mark.integration
+def test_current_method_paired_preparation_refusal_replays_without_seed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: ControlledCandidateGateway,
+) -> None:
+    """Keep the verified current request when preparation refuses before either unit."""
+    _run_current_job_real_method_world(
+        tmp_path,
+        monkeypatch,
+        controlled_candidate_gateway,
+        preflight_only=False,
+        refuse_paired_preparation=True,
+    )
+
+
 def _run_current_job_real_method_world(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: ControlledCandidateGateway,
     *,
     preflight_only: bool,
+    refuse_paired_preparation: bool = False,
 ) -> None:
-    """Share real producer setup; only the nonnumerical case installs a stop."""
+    """Share the real producer setup across the served checks."""
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
@@ -232,15 +249,39 @@ def _run_current_job_real_method_world(
         kernel_entries.append("program_graph")
         raise AssertionError("preflight-only current method test entered a physical kernel")
 
-    if preflight_only:
+    if preflight_only or refuse_paired_preparation:
         monkeypatch.setattr(
             GenericCycleSimulationAdmissionOwner,
             "prepare_initial_method_input_request",
             inspect_preparation,
         )
+    if preflight_only:
         monkeypatch.setattr(JointSimulationHorizonController, "run", inspect_preflight)
         monkeypatch.setattr(
             JointSimulationHorizonController, "_run_semantic_program_graph_horizon", refuse_kernel
+        )
+    if refuse_paired_preparation:
+        from polisyos.runtime.quality.n5_candidate_content import GenericProgramGraphN5ContentRun
+
+        def refuse_preparation(
+            scope: GenericProgramGraphN5ContentRun,
+            _plan: object,
+            _decision: object,
+            _preflight: object,
+        ) -> None:
+            assert len(prepared) == 1
+            current = prepared[0][2]
+            assert scope.request is current.request
+            assert (
+                scope.current_method_input_bindings_ref == current.current_method_input_bindings_ref
+            )
+            raise ValueError("controlled_paired_preparation_refusal")
+
+        monkeypatch.setattr(
+            GenericProgramGraphN5ContentRun, "prepare_program_graph", refuse_preparation
+        )
+        monkeypatch.setattr(
+            JointSimulationHorizonController, "_execute_semantic_program_graph_unit", refuse_kernel
         )
     case = None
     try:
@@ -419,6 +460,23 @@ def _run_current_job_real_method_world(
                     assert not (
                         control.llm_producer_settlement_store._ledger.snapshot().invocation_reservations
                     )
+                elif refuse_paired_preparation:
+                    assert not observed
+                    assert job is not None and job.state == "completed"
+                    assert len(prepared) == 1
+                    assert kernel_entries == []
+                    assert not (
+                        control.llm_producer_settlement_store._ledger.snapshot().invocation_reservations
+                    )
+                    with tenant_scope(None, tenant_id=served.TENANT, cell_id=served.CELL):
+                        _assert_current_method_preparation_refusal(
+                            cas_root=cas_root,
+                            job_id=job_id,
+                            compiled_ref=artifacts.ArtifactRef.model_validate(
+                                job.progress["compiled_recursive_generation_cycle_artifact_ref"]
+                            ),
+                            prepared=prepared[0],
+                        )
                 else:
                     assert not observed
                     assert job is not None and job.state == "completed", (
@@ -449,11 +507,12 @@ def _run_current_job_real_method_world(
             case.close()
 
 
-def _selected_method_result_expectation(
+def _selected_method_execution_expectation(
     store: artifacts.CoreJSONArtifactStore,
     *,
     input_ref: artifacts.ArtifactRef,
-    result_ref: artifacts.ArtifactRef,
+    result_ref: artifacts.ArtifactRef | None,
+    status: Literal["joint_simulated", "simulation_blocked"],
 ) -> GenericN5ExecutionJoinExpectation:
     """Supply the existing Generic owner with the selected source's exact joins."""
     source = GenericCycleSimulationN5InputV1.model_validate(
@@ -462,7 +521,7 @@ def _selected_method_result_expectation(
     return GenericN5ExecutionJoinExpectation(
         input_ref=input_ref,
         result_ref=result_ref,
-        status="joint_simulated",
+        status=status,
         model_input_obligation_set_ref=None,
         n4_source_ref=source.n4_source_ref,
         context_job_ref=source.context_job_ref,
@@ -484,6 +543,77 @@ def _selected_method_result_expectation(
         tenant_id=source.tenant_id,
         cell_id=source.cell_id,
     )
+
+
+def _assert_current_method_preparation_refusal(
+    *,
+    cas_root: Path,
+    job_id: str,
+    compiled_ref: artifacts.ArtifactRef,
+    prepared: tuple[
+        artifacts.ArtifactRef,
+        GenericCycleSimulationN5InputV1,
+        GenericN5InitialMethodInputRequest,
+    ],
+) -> None:
+    from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationN5ExecutionV3,
+        parse_generic_cycle_simulation_n5_execution,
+    )
+
+    input_ref, input_record, current = prepared
+    fresh_store = artifacts.FileSystemCAS(cas_root).for_tenant(served.TENANT, served.CELL)
+    compiled = generation_owner.CompiledRecursiveGenerationCycleRun.model_validate(
+        artifacts.load_core_json_artifact(fresh_store, compiled_ref)
+    )
+    (node,) = compiled.recursive_run.leaf_nodes
+    assert node.cycle_run is not None
+    (cycle,) = node.cycle_run.cycles
+    simulation = cycle.simulation
+    limitation = "program_graph_paired_preparation_not_established"
+    assert simulation.status == "simulation_blocked"
+    assert limitation in simulation.authority_blockers
+    assert simulation.simulation_result_ref is None
+    assert simulation.generic_n5_input_ref == input_ref
+    execution_ref = simulation.generic_n5_execution_ref
+    assert execution_ref is not None
+    execution = parse_generic_cycle_simulation_n5_execution(
+        artifacts.load_core_json_artifact(fresh_store, execution_ref)
+    )
+    assert type(execution) is GenericCycleSimulationN5ExecutionV3
+    assert execution.status == "simulation_blocked"
+    assert execution.result_ref is None
+    assert execution.initial_method_input_purpose == "current_use_method_input_revalidation"
+    assert execution.limitation_code == limitation
+    assert execution.current_method_input_bindings_ref == current.current_method_input_bindings_ref
+
+    owner = GenericCycleSimulationAdmissionOwner(profiles=(), store=fresh_store)
+    expected = _selected_method_execution_expectation(
+        fresh_store, input_ref=input_ref, result_ref=None, status="simulation_blocked"
+    )
+    joined, resolved = owner.resolve_n5_execution_join_with_result(execution_ref, expected=expected)
+    assert joined.status == "resolved", joined.code
+    assert joined.execution == execution and resolved is None
+    fresh_control = ControlPlaneStore(
+        backend="sqlite", sqlite_path=cas_root.parent / "control.sqlite3"
+    )
+    frontiers, truncated = fresh_control.list_generic_model_input_initial_frontiers_by_source(
+        tenant_id=served.TENANT, cell_id=served.CELL, source_job_id=job_id
+    )
+    assert not truncated and not frontiers
+    with pytest.raises(
+        ValueError, match="generic_cycle_simulation_n5_execution_request_profile_mismatch"
+    ):
+        owner.persist_n5_execution(
+            input_ref=input_ref,
+            input_record=input_record,
+            result_ref=None,
+            request_binding=execution.request_binding,
+            status="simulation_blocked",
+            world_model_record_content_hash=execution.world_model_record_content_hash,
+            limitation_code=limitation,
+        )
 
 
 def _assert_initial_observation_fresh_reader(
@@ -597,8 +727,11 @@ def _assert_initial_observation_fresh_reader(
     assert artifacts.artifact_ref_identity_key(execution.current_method_input_bindings_ref) == (
         artifacts.artifact_ref_identity_key(selected.current_method_input_bindings_ref)
     )
-    expected = _selected_method_result_expectation(
-        fresh_store, input_ref=selected.input_ref, result_ref=selected.result_ref
+    expected = _selected_method_execution_expectation(
+        fresh_store,
+        input_ref=selected.input_ref,
+        result_ref=selected.result_ref,
+        status="joint_simulated",
     )
     result_owner = GenericCycleSimulationAdmissionOwner(profiles=(), store=fresh_store)
     joined, resolved = result_owner.resolve_n5_execution_join_with_result(

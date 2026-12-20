@@ -1497,8 +1497,7 @@ class GenericCycleSimulationN5ExecutionV3(GenericCycleSimulationN5ExecutionV2):
             raise ValueError("generic_cycle_simulation_n5_execution_request_binding_mismatch")
         if self.initial_method_input_purpose is not None and (
             self.schema_version != _N5_EXECUTION_V3_SCHEMA
-            or self.status != "joint_simulated"
-            or self.result_ref is None
+            or (self.status == "simulation_blocked" and self.result_ref is not None)
             or len(self.request_binding.request.engine_plan) != 1
             or self.request_binding.request.engine_plan[0].engine_kind != "program_graph"
             or not _is_selected_json_ref(
@@ -3956,7 +3955,7 @@ class GenericCycleSimulationAdmissionOwner:
                 "generic_cycle_program_graph_selected_execution_required"
             )
         if initial_method_input_purpose is not None and (
-            status != "joint_simulated"
+            (status == "simulation_blocked" and result_ref is not None)
             or not is_typed_binding
             or semantic_successor_ref is not None
             or model_input_obligation_set_ref is not None

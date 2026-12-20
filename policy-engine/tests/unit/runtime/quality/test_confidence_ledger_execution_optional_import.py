@@ -2449,7 +2449,7 @@ def test_retained_builtin_aliases_bind_actual_core_and_ir_consumers(
     adapter = importlib.import_module("polisyos.core.artifacts.ir_adapter")
     contracts = importlib.import_module("polisyos.ir.artifacts.contracts")
     observed = ledger._n5_locked_optional_imports(root, analysis)
-    assert observed is not None
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
     native = sys.modules["builtins"]
     assert native is adapter._builtins is contracts._builtins is ledger._builtins
 
@@ -2540,6 +2540,8 @@ def test_retained_builtin_aliases_bind_actual_core_and_ir_consumers(
 
         matches = ledger._source_native_builtin_alias_member_matches
         assert matches(native, "len", native.len, observed.capture._import_hook)
+        assert matches(native, "sorted", native.sorted, observed.capture._import_hook)
+        assert not matches(native, "sorted", native.max, observed.capture._import_hook)
         assert not matches(native, "len", native.max, observed.capture._import_hook)
         assert not matches(native, "str", native.bytes, observed.capture._import_hook)
         assert not matches(native, "eval", native.eval, observed.capture._import_hook)
@@ -2593,7 +2595,7 @@ def test_retained_stdlib_source_aliases_bind_actual_ledger_and_common(
     root = ledger._loaded_policy_engine_root()
     analysis = ledger._IntegrityAnalysisContext()
     observed = ledger._n5_locked_optional_imports(root, analysis)
-    assert observed is not None
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
 
     def reconcile(module: types.ModuleType, name: str) -> dict[str, object]:
         path = Path(module.__file__)
@@ -2620,6 +2622,9 @@ def test_retained_stdlib_source_aliases_bind_actual_ledger_and_common(
         assert ledger_rows["dataclasses"]["selected_members"] == [
             "Field",
             "MISSING",
+            "_DataclassParams",
+            "_EMPTY_METADATA",
+            "_FIELD",
             "dataclass",
             "field",
             "fields",
@@ -2629,6 +2634,8 @@ def test_retained_stdlib_source_aliases_bind_actual_ledger_and_common(
         assert ledger_rows["inspect"]["selected_members"] == [
             "CO_COROUTINE",
             "CO_GENERATOR",
+            "CO_VARARGS",
+            "CO_VARKEYWORDS",
             "Parameter",
             "Signature",
         ]
@@ -2784,12 +2791,35 @@ def test_retained_stdlib_source_aliases_bind_actual_ledger_and_common(
             ):
                 reconcile(ledger, "_dataclasses")
 
+        params_type = dataclasses_provider._DataclassParams
+        detached_params = type(
+            params_type.__name__,
+            (object,),
+            {
+                "__module__": params_type.__module__,
+                "__qualname__": params_type.__qualname__,
+                "__slots__": params_type.__slots__,
+                "__init__": params_type.__init__,
+            },
+        )
         with monkeypatch.context() as mutation:
-            mutation.setattr(inspect_provider, "CO_GENERATOR", inspect_provider.CO_COROUTINE)
+            mutation.setattr(dataclasses_provider, "_DataclassParams", detached_params)
             with pytest.raises(
-                ValueError, match="stdlib_inspect_alias_flag_not_established:CO_GENERATOR"
+                ValueError, match="stdlib_dataclasses_alias_params_identity_not_established"
             ):
-                reconcile(ledger, "_inspect")
+                reconcile(ledger, "_dataclasses")
+
+        for flag, other in (
+            ("CO_GENERATOR", "CO_COROUTINE"),
+            ("CO_VARARGS", "CO_VARKEYWORDS"),
+            ("CO_VARKEYWORDS", "CO_VARARGS"),
+        ):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(inspect_provider, flag, getattr(inspect_provider, other))
+                with pytest.raises(
+                    ValueError, match=f"stdlib_inspect_alias_flag_not_established:{flag}"
+                ):
+                    reconcile(ledger, "_inspect")
 
         parameter = inspect_provider.Parameter
         with monkeypatch.context() as mutation:

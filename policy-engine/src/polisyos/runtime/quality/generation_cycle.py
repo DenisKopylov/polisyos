@@ -6802,16 +6802,19 @@ class JointSimulationPort:
                         raise WorldModelRecordError(
                             "generic_initial_method_input_owner_unavailable"
                         )
-                    initial_method_input = owner.prepare_initial_method_input_request(
+                    prepared_method_input = owner.prepare_initial_method_input_request(
                         input_ref=admitted_input_ref,
                         input_record=generic_cycle_simulation_input,
                         request=request,
                     )
-                    if initial_method_input is not None:
-                        request = initial_method_input.request
+                    if prepared_method_input is not None:
                         generic_request_binding = (
-                            GenericCycleSimulationN5RequestBindingV2.from_request(request)
+                            GenericCycleSimulationN5RequestBindingV2.from_request(
+                                prepared_method_input.request
+                            )
                         )
+                        request = prepared_method_input.request
+                        initial_method_input = prepared_method_input
             except (OSError, RuntimeDependencyError, TypeError, ValueError) as exc:
                 from polisyos.core.artifacts import raise_artifact_read_access_error
 
@@ -7283,7 +7286,10 @@ class JointSimulationPort:
             model_input_obligation_set_ref=obligation_set_ref,
             semantic_successor_ref=semantic_successor_ref,
             initial_method_input_purpose=(
-                production.initial_method_input_purpose if status == "joint_simulated" else None
+                production.initial_method_input_purpose
+                if status == "joint_simulated"
+                or (observation.simulation_result_ref is None and obligation_set_ref is None)
+                else None
             ),
         )
         if status == "joint_simulated":

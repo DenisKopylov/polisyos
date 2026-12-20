@@ -19,6 +19,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.catalog.causal.admg_ops import ancestors
 from polisyos.ir.analytics import causal_graph as owner
@@ -30,6 +31,7 @@ from polisyos.ir.analytics.causal_graph_kuzu import (
 READER = """
 import hashlib,json,sys,sysconfig
 from pathlib import Path
+from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.catalog.causal.admg_ops import ancestors
 from polisyos.ir.analytics import causal_graph as owner
@@ -39,7 +41,7 @@ assert sys.flags.isolated
 assert Path(owner.__file__).resolve().is_relative_to(site)
 expected=json.loads(sys.argv[3])
 ref=CausalGraphModelRef.model_validate_json(sys.argv[2])
-graph=owner.load_causal_graph_model(FileSystemCAS(sys.argv[1]),ref)
+graph=owner.load_causal_graph_model(ensure_ir_artifact_store(FileSystemCAS(sys.argv[1])),ref)
 assert graph.schema_version=='1.0'
 assert graph.model_dump(mode='json')==expected
 network=graph.to_networkx()
@@ -164,7 +166,7 @@ def test_installed_detached_rows_csv_and_fresh_typed_graph_reader(
     assert len(original.kuzu_edge_rows) == original_edge_count
 
     cas = tmp_path / "cas"
-    ref = owner.persist_causal_graph_model(FileSystemCAS(cas), graph)
+    ref = owner.persist_causal_graph_model(ensure_ir_artifact_store(FileSystemCAS(cas)), graph)
     child = subprocess.run(
         [
             sys.executable,

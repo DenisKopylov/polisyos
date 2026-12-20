@@ -18,11 +18,20 @@ def runtime_api_env(tmp_path: Path, pytestconfig: pytest.Config) -> Iterator[dic
         pytest.skip("fastapi is not installed")
 
     project_root = Path(pytestconfig.rootpath).resolve(strict=True)
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_isolated_candidate_catalog,
+    )
+
+    selection = build_isolated_candidate_catalog(tmp_path)
     env = runtime_http.build_runtime_api_env(
         tmp_path,
         include_test_client=False,
-        app_kwargs={"repo_root": project_root},
+        app_kwargs={
+            "repo_root": project_root,
+            "catalog_source_selection": selection,
+        },
     )
+    env["catalog_source_selection"] = selection
     try:
         yield env
     finally:
@@ -73,6 +82,10 @@ def test_admitted_control_job_scope_reaches_hierarchical_trinity_consumer(
         persist_trinity_bundle_artifact,
     )
     from polisyos.runtime.http.permissions import RuntimePermission
+    from polisyos.runtime.quality.substrate_registry import (
+        CatalogServingSourceSelection,
+        current_catalog_serving_source,
+    )
     from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search import (
         _persist_trinity_bundle,
     )
@@ -155,6 +168,9 @@ def test_admitted_control_job_scope_reaches_hierarchical_trinity_consumer(
         **kwargs: object,
     ) -> dict[str, object]:
         del kwargs
+        selected_source = observed.get("catalog_serving_source")
+        assert selected_source is not None
+        assert current_catalog_serving_source() is selected_source
         state = ExperimentState.model_validate(state_payload)
         assert state.control_job_id == observed["job_id"]
         assert get_current_access_scope_or_none() is None
@@ -284,6 +300,12 @@ def test_admitted_control_job_scope_reaches_hierarchical_trinity_consumer(
     with client:
         service = client.app.state.runtime_container.control_service
         assert service is not None
+        selection = runtime_api_env["catalog_source_selection"]
+        assert isinstance(selection, CatalogServingSourceSelection)
+        source = service.catalog_serving_source
+        assert source.snapshot_root == selection.snapshot_root.resolve(strict=True)
+        assert source.source_owner_root == selection.source_owner_root
+        observed["catalog_serving_source"] = source
         stop_embedded_control_worker(service)
         unauthenticated = client.post(
             "/api/v1/control/runs",

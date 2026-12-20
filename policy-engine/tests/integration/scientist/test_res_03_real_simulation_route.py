@@ -55,6 +55,11 @@ from polisyos.ir.trinity import TrinityBundle
 from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.services.debug import SimulationResultProjectionError
+from polisyos.runtime.quality.substrate_registry import (
+    CatalogServingSourcePaths,
+    catalog_serving_source_scope,
+    current_catalog_serving_source,
+)
 from polisyos.scientist.adapters.fabric_bridge import DefaultFabricPort
 from polisyos.scientist.adapters.foundry_bridge import DefaultFoundryPort
 from polisyos.scientist.nodes.builtins.state_keys import (
@@ -221,7 +226,8 @@ def _metadata(component_id: str, display_name: str) -> ComponentMetadata:
 class _LaterFailureNode:
     """Fail after a real simulation while retaining the simulation reference."""
 
-    def __init__(self) -> None:
+    def __init__(self, catalog_source: CatalogServingSourcePaths) -> None:
+        self._catalog_source = catalog_source
         self.seen_simulation_ref: Any = None
         self._spec = NodeSpec(
             metadata=_metadata(
@@ -237,6 +243,7 @@ class _LaterFailureNode:
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         del ctx
+        assert current_catalog_serving_source() is self._catalog_source
         self.seen_simulation_ref = state.artifacts_index.get(ARTIFACT_SIMULATION_RESULT_REF)
         if self.seen_simulation_ref is None:
             return NodeOutcome(
@@ -487,6 +494,8 @@ def test_res_03_real_simulation_later_failure_reaches_user_route(
         request.addfinalizer(client_lifecycle.close)
         client = client_lifecycle.enter_context(TestClient(app, raise_server_exceptions=False))
         control_service = app.state._control_service
+        catalog_source = control_service.catalog_serving_source
+        assert type(catalog_source) is CatalogServingSourcePaths
         stop_embedded_control_worker(control_service)
         launch_response = client.post(
             "/api/v1/control/runs",
@@ -555,7 +564,7 @@ def test_res_03_real_simulation_later_failure_reaches_user_route(
             },
         )
 
-        later_failure = _LaterFailureNode()
+        later_failure = _LaterFailureNode(catalog_source)
         dependent = _DependentNode()
         independent = _IndependentSiblingNode()
         registry: NodeRegistry = build_registry_with_builtin_nodes(include_discovered_nodes=False)
@@ -573,7 +582,9 @@ def test_res_03_real_simulation_later_failure_reaches_user_route(
         # executor, so persist the real admitted job backlink that the normal
         # workflow launcher propagates before execution.
         ctx.run.update_manifest(control_job_id=control_job_id)
-        result = WorkflowExecutor(ctx, registry).execute(_build_workflow(), state)
+        with catalog_serving_source_scope(catalog_source):
+            result = WorkflowExecutor(ctx, registry).execute(_build_workflow(), state)
+            assert current_catalog_serving_source() is catalog_source
 
     records = {record.alias: record for record in result.report.nodes}
     simulation_ref = result.state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF]

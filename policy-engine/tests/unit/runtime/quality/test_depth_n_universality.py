@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import copy
 import json
@@ -5581,30 +5582,182 @@ def test_unseen_vertical_contamination_is_rejected_after_hash_recompute(
 
 
 def test_n10_source_flip_denominator_covers_every_local_decisive_property() -> None:
-    """Freeze the N10-local mutation denominator; owner harnesses remain additive."""
+    """Each source flip must target one live owner and retain its behavioral probe."""
 
     validator = _universality_contract_validator()
+    expected_owners = {
+        "domain_pinned_in_engine": "_cycle_context_for_problem",
+        "cycle_driven_by_pinned_fixture": "_completed_domain_run_issues",
+        "unseen_domain_honesty_removed": "_completed_domain_run_issues",
+        "no_context_generation_authority_fence_removed": "N4GenerationPort.__call__",
+        "acquisition_route_verification_removed": "_domain_terminal_honesty_issues",
+        "canonical_route_recompute_removed": "_canonical_acquisition_route_witness",
+        "degradation_class_relabel_accepted": "_domain_terminal_honesty_issues",
+        "fabricated_terminal_accepted": "_domain_terminal_honesty_issues",
+        "degradation_class_denominator_weakened": "_domain_terminal_honesty_issues",
+        "education_refusal_precedence_removed": "_domain_evidence_witness",
+        "live_advisor_denominator_verification_removed": "_domain_evidence_witness",
+        "value_owner_candidate_binding_removed": "_domain_evidence_witness",
+        "historical_receipt_verification_removed": "_verify_historical_compiled_envelope",
+        "controlled_replay_drift_reporting_removed": "_reconcile_controlled_recording",
+        "operational_clock_preservation_removed": "_reconcile_artifact_records",
+        "unbound_estimand_authority_fence_removed": "FoundryValuePort._evaluate_bound_value_method",
+        "n7_design_problem_authority_removed": (
+            "GenerationCycleController._run_n7_acquisition_if_requested"
+        ),
+        "lex_reference_mount_path_independence_removed": "LegalKnowledgeStore.__init__",
+    }
+    cases = validator._n10_source_flip_cases()
+    assert [case.mutation_id for case in cases] == list(expected_owners)
 
-    assert [case.mutation_id for case in validator._n10_source_flip_cases()] == [
-        "domain_pinned_in_engine",
-        "cycle_driven_by_pinned_fixture",
-        "unseen_domain_honesty_removed",
-        "no_context_generation_authority_fence_removed",
-        "acquisition_route_verification_removed",
-        "canonical_route_recompute_removed",
-        "degradation_class_relabel_accepted",
-        "fabricated_terminal_accepted",
-        "degradation_class_denominator_weakened",
-        "education_refusal_precedence_removed",
-        "live_advisor_denominator_verification_removed",
-        "value_owner_candidate_binding_removed",
-        "historical_receipt_verification_removed",
-        "controlled_replay_drift_reporting_removed",
-        "operational_clock_preservation_removed",
-        "unbound_estimand_authority_fence_removed",
-        "n7_design_problem_authority_removed",
-        "lex_reference_mount_path_independence_removed",
-    ]
+    def definitions(tree: ast.Module | ast.ClassDef, prefix: str = "") -> dict[str, str]:
+        owners = {}
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                owners.update(definitions(node, f"{prefix}{node.name}."))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owners[f"{prefix}{node.name}"] = ast.dump(node)
+        return owners
+
+    sources = {
+        relative: (REPO_ROOT / relative).read_text(encoding="utf-8")
+        for relative in {case.relative_path for case in cases}
+    }
+    original_owners = {
+        path: definitions(ast.parse(source, filename=path)) for path, source in sources.items()
+    }
+    test_paths = {case.probe_nodeid.split("::", 1)[0] for case in cases}
+    test_definitions = {
+        path: definitions(ast.parse((REPO_ROOT / path).read_bytes(), filename=path))
+        for path in test_paths
+    }
+    for case in cases:
+        original = sources[case.relative_path]
+        assert original.count(case.old_source) == 1, case.mutation_id
+        mutated = original.replace(case.old_source, case.new_source, 1)
+        before = original_owners[case.relative_path]
+        after = definitions(ast.parse(mutated, filename=case.relative_path))
+        assert before.keys() == after.keys(), case.mutation_id
+        assert {name for name in before if before[name] != after[name]} == {
+            expected_owners[case.mutation_id]
+        }, case.mutation_id
+
+        probe_path, nodeid = case.probe_nodeid.split("::", 1)
+        probe_name = nodeid.split("[", 1)[0]
+        assert probe_name in test_definitions[probe_path], case.mutation_id
+        assert case.expected_red_signal == probe_name, case.mutation_id
+
+
+@pytest.mark.parametrize(
+    ("selector", "extra_selector", "outcome"),
+    [
+        ("test_selected[owner]", None, "RED"),
+        ("test_selected", None, "RED"),
+        ("test_selected[absent]", None, "HARNESS_ERROR"),
+        ("test_setup_error", None, "HARNESS_ERROR"),
+        ("test_unexpected_pass", None, "HARNESS_ERROR"),
+        ("test_partially_skipped", None, "HARNESS_ERROR"),
+        ("test_failed_and_skipped", None, "HARNESS_ERROR"),
+        ("test_unaffected", "test_unrelated", "HARNESS_ERROR"),
+        ("test_unaffected", None, "GREEN_MUTATION_SURVIVED"),
+    ],
+)
+def test_source_flip_requires_a_selected_call_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    selector: str,
+    extra_selector: str | None,
+    outcome: str,
+) -> None:
+    validator = _universality_contract_validator()
+    target = tmp_path / "probe_target.py"
+    original = 'def observation():\n    return "stable"\n'
+    target.write_text(original, encoding="utf-8")
+    (tmp_path / "test_probe.py").write_text(
+        """
+import pytest
+
+from probe_target import observation
+
+
+@pytest.mark.parametrize("label", ["owner", "sibling"])
+def test_selected(label):
+    if label == "owner":
+        assert observation() == "stable"
+    else:
+        assert label == "sibling"
+
+
+@pytest.fixture
+def unavailable():
+    raise RuntimeError("fixture failed before call")
+
+
+def test_setup_error(unavailable):
+    assert observation() == "stable"
+
+
+def test_unaffected():
+    assert observation() in {"stable", "changed"}
+
+
+def test_unrelated():
+    pytest.fail("test_unaffected")
+
+
+@pytest.mark.xfail(strict=True, reason="unexpectedly passing is not a failed assertion")
+def test_unexpected_pass():
+    assert observation() == "changed"
+
+
+@pytest.mark.parametrize(
+    "label", [pytest.param("skipped", marks=pytest.mark.skip), "passed"]
+)
+def test_partially_skipped(label):
+    assert label == "passed"
+
+
+@pytest.mark.parametrize(
+    "label", [pytest.param("skipped", marks=pytest.mark.skip), "owner"]
+)
+def test_failed_and_skipped(label):
+    assert label == "owner" and observation() == "stable"
+""".lstrip(),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    if extra_selector is not None:
+        monkeypatch.setenv("PYTEST_ADDOPTS", f"test_probe.py::{extra_selector}")
+    case = validator._N10SourceFlipCase(
+        mutation_id="scratch_probe",
+        relative_path=target.name,
+        old_source='    return "stable"\n',
+        new_source='    return "changed"\n',
+        probe_nodeid=f"test_probe.py::{selector}",
+        expected_red_signal=selector.split("[", 1)[0],
+    )
+
+    result = validator._run_n10_source_flip(tmp_path, case)
+
+    assert result["result"] == outcome, result
+    assert result["proof"]["selected_call_failure_observed"] is (outcome == "RED")
+    if selector == "test_partially_skipped":
+        assert result["proof"]["exit_code"] == 0
+    elif outcome == "HARNESS_ERROR":
+        assert result["proof"]["exit_code"] != 0
+        assert result["proof"]["signal_observed"] is True
+    assert target.read_bytes() == original.encode("utf-8")
+
+
+def test_source_flip_refuses_missing_junit_report(tmp_path: Path) -> None:
+    validator = _universality_contract_validator()
+    assert (
+        validator._source_flip_probe_outcome(
+            1, "test_probe.py::test_selected", tmp_path / "missing.xml"
+        )
+        == "HARNESS_ERROR"
+    )
 
 
 def test_controlled_replay_drift_reporting_source_flip_turns_red() -> None:
@@ -5909,6 +6062,7 @@ def test_canonical_writer_preserves_operational_values_on_semantic_match(
     output = tmp_path / validator.OUTPUT_PATH
     comparison_plan = validator.GyComparisonProjectionPlan(entries=())
     prior = {
+        "proof_recordings": {},
         "domain_runs": {
             "first_vertical": {
                 "generated_at": "2026-07-15T00:00:00Z",
@@ -5934,7 +6088,7 @@ def test_canonical_writer_preserves_operational_values_on_semantic_match(
     monkeypatch.setattr(
         validator,
         "validate_payload",
-        lambda payload: {"status": "pass", "issues": []},
+        lambda payload, *, source_context=None: {"status": "pass", "issues": []},
     )
 
     data = validator.write_payload(tmp_path, output)
@@ -5952,6 +6106,7 @@ def test_canonical_writer_does_not_carry_clocks_across_semantic_change(
     output = tmp_path / validator.OUTPUT_PATH
     comparison_plan = validator.GyComparisonProjectionPlan(entries=())
     prior = {
+        "proof_recordings": {},
         "domain_runs": {
             "first_vertical": {
                 "generated_at": "2026-07-15T00:00:00Z",
@@ -5961,6 +6116,7 @@ def test_canonical_writer_does_not_carry_clocks_across_semantic_change(
     }
     validator._set_artifact_identities(prior, comparison_plan)
     current = {
+        "proof_recordings": {},
         "domain_runs": {
             "first_vertical": {
                 "generated_at": "2026-07-16T00:00:00Z",
@@ -5979,7 +6135,7 @@ def test_canonical_writer_does_not_carry_clocks_across_semantic_change(
     monkeypatch.setattr(
         validator,
         "validate_payload",
-        lambda payload: {"status": "pass", "issues": []},
+        lambda payload, *, source_context=None: {"status": "pass", "issues": []},
     )
 
     data = validator.write_payload(tmp_path, output)
@@ -5998,6 +6154,7 @@ def test_rederive_audit_compares_semantics_without_clock_drift(
     output = tmp_path / validator.OUTPUT_PATH
     comparison_plan = validator.GyComparisonProjectionPlan(entries=())
     committed = {
+        "proof_recordings": {},
         "domain_runs": {
             "first_vertical": {
                 "generated_at": "2026-07-15T00:00:00Z",
@@ -6014,7 +6171,7 @@ def test_rederive_audit_compares_semantics_without_clock_drift(
     monkeypatch.setattr(
         validator,
         "check_provenance_stability",
-        lambda root: {"status": "stable", "issues": []},
+        lambda root, *, source_context=None: {"status": "stable", "issues": []},
     )
     monkeypatch.setattr(
         validator,
@@ -6024,7 +6181,7 @@ def test_rederive_audit_compares_semantics_without_clock_drift(
     monkeypatch.setattr(
         validator,
         "validate_payload",
-        lambda payload: {"status": "pass", "issues": []},
+        lambda payload, *, source_context=None: {"status": "pass", "issues": []},
     )
 
     assert validator._rederive_audit(tmp_path) == {

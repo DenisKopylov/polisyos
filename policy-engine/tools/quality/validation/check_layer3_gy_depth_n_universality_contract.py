@@ -102,6 +102,21 @@ from polisyos.runtime.quality.promotion_sequence import (  # noqa: E402
     parse_canonical_promotion_history_receipt,
     prove_canonical_promotion_receipt_for_comparison,
 )
+from tools.quality.validation.layer3_gy_n10_compiler_characterization import (  # noqa: E402
+    _BASE_COMPILER_CHARACTERIZATION_MATRIX as _BASE_COMPILER_CHARACTERIZATION_MATRIX,
+)
+from tools.quality.validation.layer3_gy_n10_compiler_characterization import (  # noqa: E402
+    _STRUCTURED_CAPABILITY_MODES,
+    _SUPERSEDED_CHARACTERIZATION_PROBE_IDS,
+    COMPILER_CHARACTERIZATION_MATRIX,
+    STRUCTURED_CAPABILITY_SCHEMA,
+    STRUCTURED_COMPILER_CAPABILITY_MATRIX,
+    _classify_structured_capability_response,
+    _structured_conformance_probe_id,
+)
+from tools.quality.validation.layer3_gy_n10_compiler_characterization import (  # noqa: E402
+    _structured_capability_payload_valid as _structured_capability_payload_valid,
+)
 
 if TYPE_CHECKING:
     from polisyos.runtime.quality.confidence_ledger import ConfidenceLedgerSession
@@ -153,90 +168,7 @@ WMR_REISSUE_REGISTRY_PATH = "architecture/production_quality/gy_n10_wmr_reissue_
 
 PROOF_MODEL_ID = "moonshotai/Kimi-K2.6"
 PROOF_COMPILER_MODEL_PLAN = ("moonshotai/Kimi-K2.6",)
-_BASE_COMPILER_CHARACTERIZATION_MATRIX = tuple(
-    {
-        "probe_id": (
-            f"{family}-{budget}"
-            if prompt_variant == "generic_collection_invariant_v1"
-            else f"source-nonstrengthening-{family}-{budget}"
-        ),
-        "model_id": model_id,
-        "prompt_variant": prompt_variant,
-        "request_parameters": {
-            "max_tokens": budget,
-            **({"reasoning_split": True} if reasoning_split else {}),
-        },
-    }
-    for prompt_variant in (
-        "generic_collection_invariant_v1",
-        "source_semantics_non_strengthening_v1",
-    )
-    for family, model_id, reasoning_split in (
-        ("kimi-forced-tool", "moonshotai/Kimi-K2.6", False),
-        ("minimax-forced-tool", "MiniMaxAI/MiniMax-M2.7", False),
-        ("minimax-reasoning-split", "MiniMaxAI/MiniMax-M2.7", True),
-    )
-    for budget in (8192, 16384, 32768)
-)
-COMPILER_CHARACTERIZATION_MATRIX = _BASE_COMPILER_CHARACTERIZATION_MATRIX + tuple(
-    {
-        "probe_id": f"optional-complete-kimi-seed-{seed}",
-        "model_id": "moonshotai/Kimi-K2.6",
-        "prompt_variant": "optional_structure_completeness_v1",
-        "request_parameters": {"max_tokens": 8192, "seed": seed},
-        "confirmation_repetitions": 2,
-    }
-    for seed in (0, 1, 42)
-)
-_SUPERSEDED_CHARACTERIZATION_PROBE_IDS = frozenset(
-    {
-        "source-nonstrengthening-kimi-forced-tool-8192",
-        "source-nonstrengthening-kimi-forced-tool-16384",
-        "source-nonstrengthening-kimi-forced-tool-32768",
-    }
-)
-STRUCTURED_CAPABILITY_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "probe": {"type": "string", "enum": ["policyos"]},
-        "time_semantics": {
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {
-                "frequency": {"type": "string", "enum": ["M", "Q", "Y"]},
-                "start_date": {"type": "string"},
-                "step_count": {"type": "integer", "minimum": 1},
-                "end_date": {"type": "string", "minLength": 1},
-            },
-            "required": ["frequency", "start_date"],
-            "anyOf": [
-                {"required": ["step_count"]},
-                {"required": ["end_date"]},
-            ],
-        },
-    },
-    "required": ["probe", "time_semantics"],
-}
-_STRUCTURED_CAPABILITY_MODES = (
-    "loose_tool",
-    "strict_tool",
-    "response_format_json_schema",
-    "response_format_json_schema_with_tool",
-    "structured_outputs_json_with_tool",
-)
-STRUCTURED_COMPILER_CAPABILITY_MATRIX = tuple(
-    {
-        "probe_id": f"{model_slug}-{mode}",
-        "model_id": model_id,
-        "mode": mode,
-    }
-    for model_slug, model_id in (
-        ("kimi", "moonshotai/Kimi-K2.6"),
-        ("minimax", "MiniMaxAI/MiniMax-M2.7"),
-    )
-    for mode in _STRUCTURED_CAPABILITY_MODES
-)
+
 PLAIN_LANGUAGE_PROOF_REQUESTS = {
     "first_vertical": (
         "Design a policy to improve average household income and MSME survival in "
@@ -727,87 +659,6 @@ def _structured_capability_request(mode: str) -> dict[str, Any]:
     if mode == "structured_outputs_json_with_tool":
         request["structured_outputs"] = {"json": copy.deepcopy(schema)}
     return request
-
-
-def _structured_capability_payload_valid(payload: object) -> bool:
-    """Validate a probe payload against the exact request schema."""
-
-    if not isinstance(payload, Mapping) or set(payload) != {
-        "probe",
-        "time_semantics",
-    }:
-        return False
-    if payload.get("probe") != "policyos":
-        return False
-    time_semantics = payload.get("time_semantics")
-    if not isinstance(time_semantics, Mapping):
-        return False
-    if not set(time_semantics).issubset({"frequency", "start_date", "step_count", "end_date"}):
-        return False
-    if time_semantics.get("frequency") not in {"M", "Q", "Y"}:
-        return False
-    if not isinstance(time_semantics.get("start_date"), str):
-        return False
-    step_count = time_semantics.get("step_count")
-    end_date = time_semantics.get("end_date")
-    valid_step = (
-        isinstance(step_count, int) and not isinstance(step_count, bool) and step_count >= 1
-    )
-    valid_end = isinstance(end_date, str) and bool(end_date)
-    return valid_step or valid_end
-
-
-def _classify_structured_capability_response(response: object) -> dict[str, Any]:
-    """Classify constrained output without promoting content into a tool call."""
-
-    raw = getattr(response, "raw", None)
-    degraded_reasons: list[str] = []
-    if isinstance(raw, Mapping):
-        events = raw.get("_gateway_degraded_events")
-        if isinstance(events, list):
-            degraded_reasons = [
-                str(event.get("reason"))
-                for event in events
-                if isinstance(event, Mapping) and event.get("reason")
-            ]
-    tool_calls = list(getattr(response, "tool_calls", None) or [])
-    carrier_kind = "missing"
-    constraint_status = "carrier_missing"
-    if tool_calls:
-        carrier_kind = "tool_arguments"
-        matching = [
-            call for call in tool_calls if getattr(call, "name", "") == "emit_conformance_probe"
-        ]
-        valid = (
-            len(matching) == 1
-            and getattr(matching[0], "error_envelope", None) is None
-            and _structured_capability_payload_valid(getattr(matching[0], "arguments", None))
-        )
-        constraint_status = "pass" if valid else "schema_invalid"
-    else:
-        content = str(getattr(response, "content", "") or "")
-        if content.strip():
-            carrier_kind = "assistant_content"
-            try:
-                payload = json.loads(content)
-            except json.JSONDecodeError:
-                constraint_status = "json_invalid"
-            else:
-                constraint_status = (
-                    "pass" if _structured_capability_payload_valid(payload) else "schema_invalid"
-                )
-    if degraded_reasons:
-        constraint_status = "response_format_degraded"
-    return {
-        "carrier_kind": carrier_kind,
-        "constraint_status": constraint_status,
-        "usable_for_compiler": (
-            carrier_kind == "tool_arguments"
-            and constraint_status == "pass"
-            and not degraded_reasons
-        ),
-        "degraded_reasons": degraded_reasons,
-    }
 
 
 async def _probe_structured_compiler_capability(
@@ -1371,17 +1222,6 @@ def _completed_structured_conformance_probes(
             raise UniversalityContractError("compiler_structured_conformance_probe_id_missing")
         completed[probe_id] = dict(row)
     return completed
-
-
-def _structured_conformance_probe_id(
-    *,
-    mode: str,
-    role: str,
-    seed: int,
-    repetition: int,
-) -> str:
-    mode_slug = mode.replace("_", "-")
-    return f"structured-{mode_slug}-{role}-seed-{seed}-r{repetition}"
 
 
 async def _characterize_structured_compiler_conformance(
@@ -7956,12 +7796,10 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
             mutation_id="no_context_generation_authority_fence_removed",
             relative_path="src/polisyos/runtime/quality/generation_cycle.py",
             old_source=(
-                "        del cycle_index\n"
                 "        if self._cycle_substrate_context is None:\n"
                 "            return _N4OwnerContextUnavailableResult()\n"
             ),
             new_source=(
-                "        del cycle_index\n"
                 "        if False and self._cycle_substrate_context is None:\n"
                 "            return _N4OwnerContextUnavailableResult()\n"
             ),
@@ -7976,10 +7814,8 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
         _N10SourceFlipCase(
             mutation_id="acquisition_route_verification_removed",
             relative_path=validator_path,
-            old_source=("            if not route_verified:\n                issues.append(\n"),
-            new_source=(
-                "            if False and not route_verified:\n                issues.append(\n"
-            ),
+            old_source="            if not route_verified:\n",
+            new_source="            if False and not route_verified:\n",
             probe_nodeid=terminal_probe,
             expected_red_signal=(
                 "test_universality_terminal_gate_measures_routes_and_rejects_relabeling"
@@ -8050,9 +7886,7 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
             mutation_id="education_refusal_precedence_removed",
             relative_path=validator_path,
             old_source=(
-                "    if value_observation.authority_blockers == (\n"
-                '        "method_estimand_binding_mismatch",\n'
-                "    ):\n"
+                '    if value_observation.authority_blockers == ("method_estimand_binding_mismatch",):\n'
             ),
             new_source=(
                 "    if False and value_observation.authority_blockers == (\n"
@@ -8101,14 +7935,10 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
             mutation_id="historical_receipt_verification_removed",
             relative_path=validator_path,
             old_source=(
-                '    if recursive_payload.get("content_hash") != '
-                "_semantic_hash(recursive_stable):\n"
-                "        raise UniversalityContractError(\n"
+                '    if recursive_payload.get("content_hash") != _semantic_hash(recursive_stable):\n'
             ),
             new_source=(
-                '    if False and recursive_payload.get("content_hash") != '
-                "_semantic_hash(recursive_stable):\n"
-                "        raise UniversalityContractError(\n"
+                '    if False and recursive_payload.get("content_hash") != _semantic_hash(recursive_stable):\n'
             ),
             probe_nodeid=(
                 test_path + "test_historical_compiled_envelope_rejects_tampered_recursive_payload"
@@ -8120,20 +7950,14 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
         _N10SourceFlipCase(
             mutation_id="controlled_replay_drift_reporting_removed",
             relative_path=validator_path,
-            old_source="                drift_detail = str(exc)\n",
+            old_source=(
+                '            "authority_source_controlled_replay_recording_drift:" + str(exc),\n'
+            ),
             new_source=(
-                "                drift_detail = (\n"
-                "                    'gy_operational_reconciliation_reporting_removed:'\n"
-                '                    \'{"admission_arm":"admission_arm",\'\n'
-                "                    '\"changed_leaves\":[],'\n"
-                "                    '\"expected_frozen\":{'\n"
-                '                    \'"content_identity":"expected_content_identity",\'\n'
-                '                    \'"operand_role":"expected_frozen"},\'\n'
-                "                    '\"live_replayed\":{'\n"
-                '                    \'"content_identity":"observed_content_identity",\'\n'
-                '                    \'"operand_role":"live_replayed"},\'\n'
-                '                    \'"recording_role":"recording_role"}\'\n'
-                "                )\n"
+                '            "authority_source_controlled_replay_recording_drift:"\n'
+                "            + _canonical_json(\n"
+                '                {**json.loads(exc.safe_detail.partition(":")[2]), "changed_leaves": []}\n'
+                "            ),\n"
             ),
             probe_nodeid=(
                 test_path + "test_domain_recording_rederives_downstream_owners_from_recorded_n4"
@@ -8147,11 +7971,9 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
             mutation_id="operational_clock_preservation_removed",
             relative_path=validator_path,
             old_source=(
-                "        reconciled = comparison_plan.preserve_admitted_blocks(\n"
-                "            frozen_body, live_body\n"
-                "        )\n"
+                "        reconciled = comparison_plan.preserve_admitted_blocks(frozen_body, live_body)\n"
             ),
-            new_source=("        reconciled = live_body\n"),
+            new_source="        reconciled = live_body\n",
             probe_nodeid=(
                 test_path + "test_canonical_writer_preserves_operational_values_on_semantic_match"
             ),
@@ -8164,11 +7986,11 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
             relative_path="src/polisyos/runtime/quality/generation_cycle.py",
             old_source=(
                 "        if _candidate_estimand_binding_is_unresolved(candidate):\n"
-                "            return _blocked_value_observation(\n"
+                "            local_refusal = _blocked_value_observation(\n"
             ),
             new_source=(
                 "        if False and _candidate_estimand_binding_is_unresolved(candidate):\n"
-                "            return _blocked_value_observation(\n"
+                "            local_refusal = _blocked_value_observation(\n"
             ),
             probe_nodeid=(
                 "tests/unit/runtime/quality/test_value_gate.py::"
@@ -8181,8 +8003,16 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
         _N10SourceFlipCase(
             mutation_id="n7_design_problem_authority_removed",
             relative_path="src/polisyos/runtime/quality/generation_cycle.py",
-            old_source="            design_problem=problem,\n",
-            new_source="            design_problem=None,\n",
+            old_source=(
+                "                    requirement_basis_binding=basis_binding,\n"
+                "                    design_problem=problem,\n"
+                "                    owner_gateway=owner_gateway,\n"
+            ),
+            new_source=(
+                "                    requirement_basis_binding=basis_binding,\n"
+                "                    design_problem=None,\n"
+                "                    owner_gateway=owner_gateway,\n"
+            ),
             probe_nodeid=(
                 "tests/unit/runtime/quality/test_generation_cycle.py::"
                 "test_acquisition_required_invokes_n7_and_records_same_cycle_reentry"
@@ -8205,6 +8035,61 @@ def _n10_source_flip_cases() -> tuple[_N10SourceFlipCase, ...]:
     )
 
 
+def _source_flip_probe_outcome(returncode: int, nodeid: str, junit_report: Path) -> str:
+    """Require a completed call failure from precisely the selected pytest node."""
+    from xml.etree.ElementTree import ParseError
+
+    import pytest
+    from _pytest.junitxml import mangle_test_address
+    from defusedxml import ElementTree
+    from defusedxml.common import DefusedXmlException
+
+    if "::" not in nodeid or returncode not in {pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED}:
+        return "HARNESS_ERROR"
+    try:
+        root = ElementTree.parse(junit_report).getroot()
+    except (OSError, ParseError, DefusedXmlException):
+        return "HARNESS_ERROR"
+    suites = root.findall("testsuite")
+    if root.tag != "testsuites" or len(suites) != 1:
+        return "HARNESS_ERROR"
+    (suite,) = suites
+    cases = suite.findall("testcase")
+    if not cases or suite.get("errors") != "0" or root.find(".//error") is not None:
+        return "HARNESS_ERROR"
+
+    file = nodeid.partition("::")[0]
+    *parents, selected_name = mangle_test_address(nodeid)
+    classname = ".".join(parents)
+    names: set[str] = set()
+    for case in cases:
+        name = case.get("name", "")
+        selected = name == selected_name or (
+            "[" not in selected_name and name.startswith(selected_name + "[") and name.endswith("]")
+        )
+        if (
+            not selected
+            or case.get("file") != file
+            or case.get("classname") != classname
+            or name in names
+            or len(case.findall("failure") + case.findall("skipped")) > 1
+        ):
+            return "HARNESS_ERROR"
+        names.add(name)
+    failures = suite.findall("testcase/failure")
+    skips = len(suite.findall("testcase/skipped"))
+    if (
+        suite.get("tests") != str(len(cases))
+        or suite.get("failures") != str(len(failures))
+        or suite.get("skipped") != str(skips)
+        or skips != 0
+        or (returncode == pytest.ExitCode.TESTS_FAILED) != bool(failures)
+        or any(item.get("message", "").startswith("[XPASS(strict)]") for item in failures)
+    ):
+        return "HARNESS_ERROR"
+    return "RED" if failures else "GREEN_MUTATION_SURVIVED"
+
+
 def _run_n10_source_flip(
     repo_root: Path,
     case: _N10SourceFlipCase,
@@ -8225,26 +8110,41 @@ def _run_n10_source_flip(
     line = source_text[: source_text.index(case.old_source)].count("\n") + 1
     completed: subprocess.CompletedProcess[str] | None = None
     harness_error: str | None = None
+    outcome = "HARNESS_ERROR"
     started = time.monotonic()
     try:
-        source_path.write_text(
-            source_text.replace(case.old_source, case.new_source, 1),
-            encoding="utf-8",
-        )
-        completed = subprocess.run(
-            (sys.executable, "-m", "pytest", case.probe_nodeid, "-q"),
-            cwd=repo_root,
-            env={
-                **os.environ,
-                "PYTHONDONTWRITEBYTECODE": "1",
-                "PYTHONPATH": f"{repo_root / 'src'}:{repo_root}",
-                "JAX_PLATFORMS": "cpu",
-            },
-            text=True,
-            capture_output=True,
-            timeout=600,
-            check=False,
-        )
+        with TemporaryDirectory(prefix="n10-source-flip-") as temporary:
+            junit_report = Path(temporary) / "probe.xml"
+            source_path.write_text(
+                source_text.replace(case.old_source, case.new_source, 1),
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                (
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    case.probe_nodeid,
+                    "-q",
+                    "-o",
+                    "junit_family=xunit1",
+                    f"--junitxml={junit_report}",
+                ),
+                cwd=repo_root,
+                env={
+                    **os.environ,
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                    "PYTHONPATH": f"{repo_root / 'src'}:{repo_root}",
+                    "JAX_PLATFORMS": "cpu",
+                },
+                text=True,
+                capture_output=True,
+                timeout=600,
+                check=False,
+            )
+            outcome = _source_flip_probe_outcome(
+                completed.returncode, case.probe_nodeid, junit_report
+            )
     except Exception as exc:  # pragma: no cover - emitted as harness evidence.
         harness_error = str(exc)
     finally:
@@ -8269,17 +8169,18 @@ def _run_n10_source_flip(
             "proof": harness_error or "source_flip_probe_not_run",
         }
     output = f"{completed.stdout}\n{completed.stderr}"
-    mutation_red = completed.returncode != 0 and case.expected_red_signal in output
+    signal_observed = case.expected_red_signal in output
     return {
         "mutation_id": case.mutation_id,
         "file": case.relative_path,
         "line": line,
-        "result": "RED" if mutation_red else "GREEN_MUTATION_SURVIVED",
+        "result": "HARNESS_ERROR" if outcome == "RED" and not signal_observed else outcome,
         "proof": {
             "command": [str(item) for item in completed.args],
             "exit_code": completed.returncode,
             "expected_red_signal": case.expected_red_signal,
-            "signal_observed": case.expected_red_signal in output,
+            "signal_observed": signal_observed,
+            "selected_call_failure_observed": outcome == "RED",
             "source_restored_sha256": restored_hash,
             "wall_time_seconds": round(time.monotonic() - started, 6),
             "stdout_tail": "\n".join(completed.stdout.splitlines()[-20:]),

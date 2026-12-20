@@ -91,6 +91,7 @@ from polisyos.scientist.orchestration.engine.protocol import (
     NodeEvent,
     NodeOutcome,
     NodeStatus,
+    decode_node_outcome,
 )
 from polisyos.scientist.orchestration.engine.retry import (
     RetryPolicy,
@@ -2621,7 +2622,7 @@ class WorkflowExecutor:
                             attempt_completed=record_attempt_completed,
                             attempt_context=bind_attempt_context,
                         )
-                        outcome = NodeOutcome.model_validate(_require_node_outcome(raw_outcome))
+                        outcome = decode_node_outcome(_require_node_outcome(raw_outcome))
                     except NodeTimeoutError as exc:
                         if exc.code == "node.timeout_worker_unsupported":
                             self._ctx.logger.error(

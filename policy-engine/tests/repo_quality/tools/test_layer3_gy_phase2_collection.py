@@ -605,6 +605,77 @@ def test_phase2_return_strangle_requires_every_replaced_reader_default(
             ), row
 
 
+def test_phase2_return_strangle_requires_worker_receipt_routes(phase2_return_strangle_current):
+    result, _, _ = phase2_return_strangle_current
+    basis = result["caller_basis"]
+    path = checker._RETURN_ENGINE + "retry.py"
+    routes = {
+        (row["function"], row["target"]): row
+        for row in basis["references"]
+        if row["path"] == path and row["role"] == "call"
+    }
+    for caller, target in (
+        ("_execute_with_timeout_process", "_admit_spawn_timeout_worker_result"),
+        ("_execute_with_timeout_process_async", "_admit_spawn_timeout_worker_result"),
+        ("_execute_with_timeout_process", "_admit_fork_timeout_worker_result"),
+        ("_execute_with_timeout_process_async", "_admit_fork_timeout_worker_result"),
+        ("_admit_spawn_timeout_worker_result", "_admit_worker_execution_receipt"),
+        ("_admit_fork_timeout_worker_result", "_admit_worker_execution_receipt"),
+        ("_admit_worker_execution_receipt", "_decode_worker_execution_receipt"),
+        ("_execute_with_timeout_process_async", "_decode_worker_execution_receipt"),
+        ("_decode_worker_execution_receipt", checker._WIRE_DESERIALIZER),
+    ):
+        removed = routes[caller, target]
+        changed = {**basis, "references": [r for r in basis["references"] if r != removed]}
+        assert any(
+            issue["code"] == "phase2_replacement_default_not_consulted"
+            and issue["function"] == caller
+            and issue["target"] == target
+            for issue in checker._phase2_return_fence_issues(changed)
+        ), removed
+
+
+def test_phase2_delegated_wire_requires_each_edge_and_both_cache_sources(tmp_path):
+    engine = tmp_path / checker._RETURN_ENGINE
+    engine.mkdir(parents=True)
+    reader = engine / "idempotency.py"
+    module = """from polisyos.scientist.orchestration.engine.protocol import decode_node_outcome
+class NodeResultCache:
+    def get(self, ref):
+        return self._read_entry(ref)
+    def load_entry(self, ref):
+        return self._read_entry(ref)
+    def _read_entry(self, entry):
+        if entry.inline:
+            return decode_node_outcome(entry.outcome_payload)
+        offered = load(entry.outcome_ref)
+        return decode_node_outcome(offered)
+"""
+
+    def missing_edges(source):
+        reader.write_text(source)
+        basis = checker._phase2_return_caller_basis(tmp_path)
+        return {
+            item["function"]
+            for item in checker._phase2_return_fence_issues(basis)
+            if item.get("path") == reader.relative_to(tmp_path).as_posix()
+            and item["code"] == "phase2_replacement_default_not_consulted"
+        }
+
+    assert missing_edges(module) == set()
+    assert missing_edges(module.replace("self._read_entry(ref)", "other._read_entry(ref)", 1)) == {
+        "NodeResultCache.get"
+    }
+    for changed in (
+        module.replace(
+            "decode_node_outcome(offered)", "decode_node_outcome(entry.outcome_payload)"
+        ),
+        module.replace("polisyos.scientist.orchestration.engine.protocol", "other.protocol"),
+        module.replace("decode_node_outcome(entry.outcome_payload)", "entry.outcome_payload"),
+    ):
+        assert missing_edges(changed) == {"NodeResultCache._read_entry"}
+
+
 def test_phase2_return_strangle_recomputes_deletions_and_semantic_receipt_refs(
     phase2_return_strangle_current,
 ):

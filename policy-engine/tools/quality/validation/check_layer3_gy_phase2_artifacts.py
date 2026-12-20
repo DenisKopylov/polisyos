@@ -1609,6 +1609,40 @@ _RETURN_ENGINE = "src/polisyos/scientist/orchestration/engine/"
 _RETURN_EVIDENCE = "docs/superpowers/journals/gy-eight-gaps-evidence/"
 _RETURN_SNAPSHOT_ISSUER = object()
 
+# Require both sides of delegated reads. A decoder in an unused helper does
+# not cover a cache hit, a timeout worker, or a journaled result.
+_WIRE_DECODER = "polisyos.scientist.orchestration.engine.protocol.decode_node_outcome"
+_WIRE_DESERIALIZER = (
+    "polisyos.scientist.orchestration.engine.runner.serialization.deserialize_outcome"
+)
+_WIRE_ROUTES = (
+    ("executor.py", "WorkflowExecutor._execute_admitted", _WIRE_DECODER),
+    ("async_executor.py", "AsyncWorkflowExecutor._execute_node_with_reader", _WIRE_DECODER),
+    ("idempotency.py", "NodeResultCache.get", "NodeResultCache._read_entry"),
+    ("idempotency.py", "NodeResultCache.load_entry", "NodeResultCache._read_entry"),
+    ("idempotency.py", "NodeResultCache._read_entry", _WIRE_DECODER),
+    *(
+        ("retry.py", caller, target)
+        for caller in ("_execute_with_timeout_process", "_execute_with_timeout_process_async")
+        for target in (
+            "_decode_worker_node_outcome",
+            "_admit_spawn_timeout_worker_result",
+            "_admit_fork_timeout_worker_result",
+        )
+    ),
+    ("retry.py", "_admit_spawn_timeout_worker_result", "_admit_worker_execution_receipt"),
+    ("retry.py", "_admit_fork_timeout_worker_result", "_admit_worker_execution_receipt"),
+    ("retry.py", "_admit_worker_execution_receipt", "_decode_worker_execution_receipt"),
+    ("retry.py", "_execute_with_timeout_process_async", "_decode_worker_execution_receipt"),
+    ("retry.py", "_decode_worker_execution_receipt", _WIRE_DESERIALIZER),
+    ("retry.py", "_decode_worker_node_outcome", _WIRE_DECODER),
+    ("retry.py", "_decode_worker_node_outcome", _WIRE_DESERIALIZER),
+    ("runner/serialization.py", "deserialize_outcome", _WIRE_DECODER),
+    ("runner/serialization.py", "deserialize_outcome", "_decode_journaled_outcome"),
+    ("runner/serialization.py", "_decode_journaled_outcome", _WIRE_DECODER),
+)
+_WIRE_HELPERS = frozenset(target.rsplit(".", 1)[-1] for _, _, target in _WIRE_ROUTES)
+
 
 class _Phase2ReturnStrangleSnapshot:
     """A single same-family measurement; JSON or a caller census cannot issue it."""
@@ -1722,11 +1756,12 @@ def _phase2_return_caller_basis(repo_root: Path) -> dict[str, Any]:
         "_phase2_value_method_selection",
         "evaluate_constraint_store_for_phase2",
         "_phase2_constraint_blockers",
-        "decode_node_outcome",
+        *_WIRE_HELPERS,
         "_fit_scm_weights",
         "augmented_synthetic_control",
     }
     owner_types = {"ConstraintStoreIngestor", "NodeOutcome", "SyntheticControlMethod"}
+    terminals = functions | owner_types
     references = []
     snapshots = {}
     ast_terminals, token_terminals = set(), set()
@@ -1785,6 +1820,10 @@ def _phase2_return_caller_basis(repo_root: Path) -> dict[str, Any]:
                     and any(item.arg is None for item in node.keywords),
                 }
             )
+            if isinstance(node, ast.Call) and target == _WIRE_DECODER:
+                references[-1]["decoder_input"] = (
+                    ast.unparse(node.args[0]) if len(node.args) == 1 and not node.keywords else None
+                )
 
         class Walk(ast.NodeVisitor):
             def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
@@ -1839,13 +1878,13 @@ def _phase2_return_caller_basis(repo_root: Path) -> dict[str, Any]:
                 self.generic_visit(node)
 
             def visit_Name(self, node: ast.Name) -> None:
-                if node.id in functions | owner_types:
+                if node.id in terminals:
                     ast_terminals.add((relative, node.lineno, node.col_offset, node.id))
                 if isinstance(node.ctx, ast.Load) and relevant(resolve(node)):
                     record(node, resolve(node), "reference")
 
             def visit_Attribute(self, node: ast.Attribute) -> None:
-                if node.attr in functions | owner_types:
+                if node.attr in terminals:
                     ast_terminals.add(
                         (relative, node.end_lineno, node.end_col_offset - len(node.attr), node.attr)
                     )
@@ -1857,13 +1896,13 @@ def _phase2_return_caller_basis(repo_root: Path) -> dict[str, Any]:
         # Independent lexical reconciliation covers the literal target-token
         # population, with AST context used only to classify calls/aliases.
         for token in tokenize.generate_tokens(io.StringIO(source).readline):
-            if token.type == tokenize.NAME and token.string in functions | owner_types:
+            if token.type == tokenize.NAME and token.string in terminals:
                 token_terminals.add((relative, *token.start, token.string))
         # Definitions/import tokens do not constitute load/store expressions.
         for node in ast.walk(tree):
             if (
                 isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and node.name in functions | owner_types
+                and node.name in terminals
             ):
                 line = source_lines[node.lineno - 1]
                 start = line.index(node.name, node.col_offset)
@@ -1878,14 +1917,14 @@ def _phase2_return_caller_basis(repo_root: Path) -> dict[str, Any]:
                     names.update(item.name.split("."))
                     if item.asname:
                         names.add(item.asname)
-                if names.intersection(functions | owner_types):
+                if names.intersection(terminals):
                     lines = source_lines[node.lineno - 1 : node.end_lineno]
                     lines[0] = lines[0][node.col_offset :]
                     lines[-1] = lines[-1][
                         : node.end_col_offset - (node.col_offset if len(lines) == 1 else 0)
                     ]
                     for token in tokenize.generate_tokens(io.StringIO("\n".join(lines)).readline):
-                        if token.type == tokenize.NAME and token.string in functions | owner_types:
+                        if token.type == tokenize.NAME and token.string in terminals:
                             ast_terminals.add(
                                 (
                                     relative,
@@ -1940,8 +1979,6 @@ def _phase2_return_fence_issues(basis: dict[str, Any]) -> list[dict[str, Any]]:
     issues = []
     engine_allowed = {
         (_RETURN_ENGINE + "protocol.py", "decode_node_outcome"),
-        (_RETURN_ENGINE + "executor.py", "WorkflowExecutor.execute"),
-        (_RETURN_ENGINE + "async_executor.py", "AsyncWorkflowExecutor._execute_node"),
         (
             "src/polisyos/runtime/quality/workspace/scientist_node_adapters.py",
             "_validated_node_outcome",
@@ -1980,20 +2017,27 @@ def _phase2_return_fence_issues(basis: dict[str, Any]) -> list[dict[str, Any]]:
             "evaluate_constraint_store_for_phase2",
             "ConstraintStoreIngestor.require",
         ),
-        (_RETURN_ENGINE + "idempotency.py", "NodeResultCache.get", "decode_node_outcome"),
-        (_RETURN_ENGINE + "idempotency.py", "NodeResultCache.load_entry", "decode_node_outcome"),
-        (_RETURN_ENGINE + "retry.py", "_execute_with_timeout_process", "decode_node_outcome"),
-        (_RETURN_ENGINE + "retry.py", "_execute_with_timeout_process_async", "decode_node_outcome"),
-        (_RETURN_ENGINE + "runner/serialization.py", "deserialize_outcome", "decode_node_outcome"),
+        *((_RETURN_ENGINE + file, function, target) for file, function, target in _WIRE_ROUTES),
     )
     for path, function, target in expected:
-        if not any(
-            row["path"] == path
+        wire = path.startswith(_RETURN_ENGINE)
+        calls = [
+            row
+            for row in basis["references"]
+            if row["path"] == path
             and row["function"] == function
             and row["role"] == "call"
-            and row["target"].endswith(target)
-            for row in basis["references"]
-        ):
+            and (row["target"] == target if wire else row["target"].endswith(target))
+        ]
+        if function == "NodeResultCache._read_entry" and target == _WIRE_DECODER:
+            # Inline and referenced payloads must each be decoded independently.
+            complete = len(calls) == 2 and {row.get("decoder_input") for row in calls} == {
+                "entry.outcome_payload",
+                "offered",
+            }
+        else:
+            complete = len(calls) == 1 if wire else bool(calls)
+        if not complete:
             issues.append(
                 {
                     "code": "phase2_replacement_default_not_consulted",
@@ -2253,7 +2297,7 @@ def _measure_phase2_return_strangles(repo_root: Path) -> dict[str, Any]:
                     )
                 )
                 else "wire"
-                if ("NodeOutcome" in target or target.endswith("decode_node_outcome"))
+                if ("NodeOutcome" in target or target.rsplit(".", 1)[-1] in _WIRE_HELPERS)
                 else "selector"
             )
             if caller_group == group:

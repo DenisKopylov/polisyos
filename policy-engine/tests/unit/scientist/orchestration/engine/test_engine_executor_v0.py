@@ -1694,6 +1694,44 @@ def test_executor_branch_state_isolates_declared_nested_writes(tmp_path):
     assert state.params["nested"]["items"] == ["base"]
 
 
+def test_executor_decodes_typed_node_result_without_discarding_output_contract(
+    tmp_path, monkeypatch
+):
+    from polisyos.scientist.orchestration.engine import executor
+    from polisyos.scientist.orchestration.engine.protocol import OutputAwareNodeOutcome
+
+    _, bundle, ctx, registry = _ctx_and_registry(tmp_path)
+    issued = []
+    consumed = []
+    decode = executor.decode_node_outcome
+
+    class Producer(CacheableSuccessNode):
+        def execute(self, ctx, state):
+            outcome = OutputAwareNodeOutcome(status="ok", state=state, output_dispositions=())
+            issued.append(outcome)
+            return outcome
+
+    def observe(value):
+        result = decode(value)
+        consumed.append(result)
+        return result
+
+    node = Producer()
+    registry.register(node)
+    workflow = WorkflowSpec(
+        workflow_id="preserve_output_contract",
+        nodes=[NodeInvocation(alias="producer", node_id=node.spec.metadata.component_id)],
+    )
+    state = ExperimentState(run_id="R_test", inputs={"registry_bundle_ref": bundle.bundle_ref})
+    monkeypatch.setattr(executor, "decode_node_outcome", observe)
+    result = WorkflowExecutor(ctx, registry).execute(workflow, state)
+    assert result.report.status == "ok"
+    assert len(issued) == len(consumed) == 1
+    assert consumed[0] is issued[0]
+    assert type(consumed[0]) is OutputAwareNodeOutcome
+    assert consumed[0].outcome_schema_version == "polisyos.scientist.output_aware_node_outcome.v1"
+
+
 def test_executor_logs_cache_write_bypass_as_node_event(tmp_path, monkeypatch, caplog):
     _, bundle, ctx, registry = _ctx_and_registry(tmp_path)
     registry.register(CacheableSuccessNode())

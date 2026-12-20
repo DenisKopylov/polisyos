@@ -653,6 +653,9 @@ def test_adr_lifecycle_reuses_generator_source_inventory_binding(
 ) -> None:
     adr_root = tmp_path / "docs" / "adr"
     adr_root.mkdir(parents=True)
+    title_bindings = tmp_path / check_docs_lifecycle.generate_adr_index.DISPLAY_TITLE_BINDINGS_PATH
+    title_bindings.parent.mkdir(parents=True)
+    title_bindings.write_text("schema_version = 1\nbinding = []\n", encoding="utf-8")
     document = adr_root / "0001-sample.md"
     document.write_text("# ADR-0001: Sample\n\n## Status\n\nProposed\n", encoding="utf-8")
     (adr_root / "README.md").write_text("# ADR routing\n", encoding="utf-8")

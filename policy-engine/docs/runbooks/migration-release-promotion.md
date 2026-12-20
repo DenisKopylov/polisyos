@@ -109,8 +109,8 @@ Run the worker with isolated Python and a separately enforced network policy.
 
 | Environment input (raw bytes) | SHA-256 |
 | --- | --- |
-| pyproject.toml | 5fafec17f915257e0c4889eeb00c9ed006091e154823612a4113db3ff81bc22e |
-| uv.lock | 124a9789d2b1c1dfca1ea26fa2c38ce16da344ff804167234439421dafae97b0 |
+| pyproject.toml | 4c71028aced557721345961dd6a8dc4ddd373a1b748ed3bf02fc899fe159ce16 |
+| uv.lock | f5f51b705b7a83ccdde0b40e7271a06fdaf65180f070a0d7fb7b64cf28cce1f4 |
 
 Generation options registered under the isolated generation group: `["--actor","--batch-size","--dry-run","--event-time","--expected-database","--expected-plan","--generation","--pg-dsn-env","--record-time","--source-cas","--tenant-id"]`. Other CLI options include environment preflight `["--check-environment"]`.
 
@@ -174,7 +174,7 @@ assertion in it still requires the evidence owner's current decision.
 
 ### Receipt schema
 
-Schema SHA-256 `c831f088b71eeb29c3072c36d02354cdfced095c8bdb074eac76b4d7f1954315`. Model owner SHA-256 `5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a`. Persistence source and syntax tree SHA-256 `539e00e7595a62261ee73885f98445f7ec448e9770311d7794a4b1c5c608a321` / `df97d8687a6452c61ef818fa1c63f22651f67df9506d6f50dd8d99cfe954029b`. Migration contract SHA-256 `86999fc77b4c4d0e237268d152a077c993b7ad1caea6df1ae21963d02810d960`.
+Schema SHA-256 `c831f088b71eeb29c3072c36d02354cdfced095c8bdb074eac76b4d7f1954315`. Model owner SHA-256 `5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a`. Persistence source and syntax tree SHA-256 `32a56cf616ff99b15453608606288877d47e0c6bb751953d091eee1225542cfd` / `d58c75d6015a8ade1b03c75ba058f3758f7f275d04f75a8819870fa6f409f466`. Migration contract SHA-256 `86999fc77b4c4d0e237268d152a077c993b7ad1caea6df1ae21963d02810d960`.
 
 ??? example "Complete receipt schema"
 
@@ -548,26 +548,26 @@ MigrationEnvironment schema SHA-256 `fd2dcc5dbbb643955c8e8a4d22c90bf9a84511df5f1
 
 | Owner input | SHA-256 |
 | --- | --- |
-| schemas/runtime_api_v1.openapi.json | 0f347432d6dbb24c1f78737f9e770c077968717a868befc46eac8f16b376cbc9 |
+| schemas/runtime_api_v1.openapi.json | 60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3 |
 | src/polisyos/runtime/http/services/human_decision_contracts.py | 367df61d633edab66a0d37d3e59fec3f06d29ff3b2652522d394bcef29708409 |
 | src/polisyos/runtime/http/routes/human_decisions.py | c6e515f66e262ff54d4ce2a95589c46e4d072070cd01c2314837d4be13c1c419 |
 | src/polisyos/core/contracts/migration.py | 5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a |
 | src/polisyos/core/contracts/owned_attempt_anchor.py | 8aac55d69983ad38e99a3bf6de3674a1f227f074d3e077a7734557ab64c30e1b |
 | src/polisyos/core/artifacts/manifest.py | cdcc887c965b2d7931306b74e5a88e39b761c82eb463c9438f61f43c6320e0bd |
 | src/polisyos/core/artifacts/ids.py | aa5afce546e366cee7a2c18e0d8a4045a001279f3ea8aa43e06bd72ffa2d7e59 |
-| src/polisyos/runtime/persistence/migration.py | 539e00e7595a62261ee73885f98445f7ec448e9770311d7794a4b1c5c608a321 |
-| src/polisyos/fabric/data_plane/record_session_migration.py | 4f2f90d1ae57ff3144f5647dc75c5c77756d4f3ed9bdfaa4bb911dc178a469ac |
+| src/polisyos/runtime/persistence/migration.py | 32a56cf616ff99b15453608606288877d47e0c6bb751953d091eee1225542cfd |
+| src/polisyos/fabric/data_plane/record_session_migration.py | 51f4df9c57d920ce52706e2e70ee39747cb8418d92235e4b896f99213c5d86e8 |
 | src/polisyos/fabric/data_plane/replay_store.py | c995093776c93000cda7798e22c152d0d769976a318b3282c1765cf2b182f138 |
 | ops/migrations/migration-contracts.toml | 86999fc77b4c4d0e237268d152a077c993b7ad1caea6df1ae21963d02810d960 |
 | tools/ops_runners/migrations/contracts.py | 291b3acf73da14e75904296cf8810b485efeafe3c4eeffa6b0e408b4b82955ff |
 | tools/ops_runners/migrations/migrate.py | b0dd7969a43900c83aeb870fe1c0ee4f1ce2fbd0cc7423277f310736507a6aeb |
-| tools/ops_runners/migrations/generation.py | 7196bede0ddacda48eeeecbd79744c63066dbb9161944cec76e55db45f7a9bfb |
+| tools/ops_runners/migrations/generation.py | 5ca83b833f553b579d71e7baa94f6ca0f29aa8e887d8ea6f20ea55003cbdaa4d |
 | tools/ops_runners/migrations/environment.py | e8edb1b08196e057a26a389b417c4a302d5d07fda13e8005a987b8825b3a3289 |
 | tools/ops_runners/migrations/session.py | 0df14ee746ae922ccc295cf4c49a8adac9a4c1b65c5c5f959d00d35210115cdb |
 | tools/ops_runners/migrations/data_forge.py | 8571bf05641c8de7fa1e180dcacda54c34f87b2a3a913fd118781fe523d89d33 |
 | tools/ops_runners/migrations/references.py | e8746d2c21ac39e74f975038c5c5c26bcc5fb7f5f68bd225a3045709e16c3cac |
 | tools/ops_runners/migrations/selected_session.py | 65f5f4375abd95b2297dae7183290ce10540099323641ce5493f5cba9b5b9c12 |
-| src/polisyos/core/artifacts/store.py | 2246829de2da2fdee6c17ea30ccc88ebb4b1c011db138b481ab55cb43040b358 |
+| src/polisyos/core/artifacts/store.py | 34d07b8f2657a543c6f9cee7da3b52403dfbf85fb3aa976b78aac51d5b10184a |
 | src/polisyos/data_forge/kernel/schemas/migrations.py | 51fc6ebacfdbe3c310ccc45ac152fd484c9d97fd13dd3e5c4f5107531051d4b2 |
 | src/polisyos/fabric/identity/migrations.py | 4b98c26cb9e2b105417c88a001b9107ceb4f5295fc980f605d1105c8ee5123b9 |
 | src/polisyos/ir/migrations/__init__.py | 7f795fc339fac42dad5daa0180f41dcaa5c05fa1dc252725171dde8c8c9394a8 |

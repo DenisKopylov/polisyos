@@ -47,7 +47,7 @@ Use separate SQLite files for the organization ledger and source rights. Each
 rights journal keeps the approved source list when reopened. Multiple consumers
 may share a journal with the same selection. A conflicting selection stops startup.
 The signed two-organization example is in
-[`test_organization_installation.py`](../../tests/unit/runtime/http/test_organization_installation.py).
+`tests/unit/runtime/http/test_organization_installation.py`.
 
 The ledger commits the selected profiles together. Check one
 `profile_installed` event per tenant and cell with the approved revision and

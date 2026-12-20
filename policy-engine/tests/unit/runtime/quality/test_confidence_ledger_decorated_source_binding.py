@@ -4350,7 +4350,7 @@ def test_retained_run_context_lock_factories_and_context_methods(
     assert calls == []
 
     for name, check in (
-        ("contextmanager", "_source_retained_dataclass_contextmanager"),
+        ("contextmanager", "_source_retained_contextmanager_import"),
         ("threading", "_source_retained_qualified_threading_factory"),
     ):
         _assert_retained_dataclass_refuses_shadow(

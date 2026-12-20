@@ -2158,6 +2158,27 @@ def _assert_l5_owner_rows_and_registry_files_round_trip_through_cas(
         opaque_scope_binding_ref=_digest("l5-scope"),
     )
     batch = adapter.resolve_complete_batch(registration=registration, owner_query=receipt.query)
+    for selected_owner_ref in (batch.denominator_receipt_ref, batch.owner_source_snapshot_ref):
+        assert (
+            epoch._resolve_selected_reference_graph(
+                store, {"selected_l5_owner": selected_owner_ref}
+            )
+            is not None
+        )
+    selected_scope_registry_ref, _ = epoch._load_owner_projection_mapping(
+        store, receipt.scope_registry_ref
+    )
+    assert (
+        epoch._resolve_selected_reference_graph(
+            store, {"unbound_scope_registry": selected_scope_registry_ref}
+        )
+        is None
+    )
+    for refs in (
+        [batch.denominator_receipt_ref, selected_scope_registry_ref],
+        [selected_scope_registry_ref, batch.denominator_receipt_ref],
+    ):
+        assert epoch._resolve_selected_reference_graph(store, refs) is not None
     snapshot_ref, snapshot = epoch._load_owner_projection_mapping(
         store, receipt.owner_source_snapshot_ref
     )
@@ -2255,24 +2276,26 @@ def test_real_l5_owner_rows_and_registry_files_round_trip_through_cas(
     repo_root = Path(__file__).resolve().parents[4]
     source = substrate_registry.current_catalog_serving_source()
     if source is None:
-        pytest.skip(
-            "no context-bound CatalogServingSourcePaths was supplied; "
-            "the controlled source-owner witness is separate"
+        # This integration witness deliberately binds the checkout catalog.
+        # No substitute snapshot is used when a caller supplied a source.
+        source = substrate_registry.resolve_catalog_serving_source(
+            repo_root, selection=None, requested_profile=None
         )
     if source.repo_root != repo_root.resolve():
         raise substrate_registry.SubstrateRegistryError(
             "catalog_source_repo_root_mismatch",
             f"selected {source.repo_root}, test code root {repo_root.resolve()}",
         )
-    owner = substrate_registry.load_l5_catalog_authority(
-        source.substrate_paths,
-        repo_root=repo_root,
-    )
-    _assert_l5_owner_rows_and_registry_files_round_trip_through_cas(
-        tmp_path,
-        monkeypatch,
-        owner,
-    )
+    with substrate_registry.catalog_serving_source_scope(source):
+        owner = substrate_registry.load_l5_catalog_authority(
+            source.substrate_paths,
+            repo_root=repo_root,
+        )
+        _assert_l5_owner_rows_and_registry_files_round_trip_through_cas(
+            tmp_path,
+            monkeypatch,
+            owner,
+        )
 
 
 def test_controlled_l5_owner_rows_and_registry_files_round_trip_through_cas(

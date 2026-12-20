@@ -1118,6 +1118,48 @@ def _verified_variable_document_leaves(
     return tuple(documents)
 
 
+def _l5_unresolved_scope_relation_reference_tokens(
+    value: object, *, parent_kind: str
+) -> frozenset[tuple[str, str, str, str | None]]:
+    """Return only L5 relation identity refs from their validated owner role.
+
+    Legacy L5 scope relations carry a provenance identifier without a CAS byte
+    resolver. Their receipt and owner snapshot bind that identifier as typed
+    provenance metadata; they do not select evidence bytes. Other unresolved
+    references remain in the selected graph and fail closed.
+    """
+    if parent_kind == "l5.schema_regime_denominator_receipt":
+        receipt = epoch_contract.L5SchemaRegimeDenominatorReceipt.model_validate(value)
+        _validate_owner_receipt_reference_graph(receipt)
+        relations = tuple(
+            row.scope_relation for row in receipt.assessments if row.scope_relation is not None
+        )
+    elif parent_kind == "l5.schema_regime_owner_snapshot":
+        _validate_owner_snapshot_reference_graph(value, owner_kind="l5_schema_regime")
+        snapshot = _L5OwnerSnapshot.model_validate(value)
+        relations = snapshot.scope_relations
+    elif parent_kind == "l5.schema_regime_scope_registry":
+        registry = _L5SchemaRegimeScopeRegistry.model_validate(value)
+        relations = registry.relations
+    else:
+        raise ValueError("L5 relation metadata has no registered owner role")
+
+    tokens: set[tuple[str, str, str, str | None]] = set()
+    for relation in relations:
+        ref = relation.relation_provenance_ref
+        codec = epoch_contract.acquisition_artifact_codec(ref.kind, media_type=ref.media_type)
+        if codec is None or codec.payload_format != "unresolved_reference":
+            continue
+        if (
+            ref.kind != "l5.schema_regime_scope_relation"
+            or ref.media_type != codec.media_type
+            or ref.manifest_profile_sha256 is not None
+        ):
+            raise ValueError("L5 relation identity reference is not profileless and registered")
+        tokens.add((*_selected_ref_identity(ref), ref.manifest_profile_sha256))
+    return frozenset(tokens)
+
+
 def _walk_verified_reference_graph(
     store: ArtifactStore,
     value: object,
@@ -1152,6 +1194,9 @@ def _walk_verified_reference_graph(
     ] = {}
     qualified_native_projections: set[tuple[tuple[str, str, str], str]] = set()
     coordinate_payloads: list[tuple[ArtifactRef, str, bytes]] = []
+    pending_l5_registries: dict[tuple[str, str, str], list[tuple[ArtifactRef, bool]]] = {}
+    l5_scope_registry_content_hashes: dict[tuple[str, str, str], str] = {}
+    l5_scope_registry_relation_rows: dict[tuple[str, str, str], tuple[bytes, ...]] = {}
     try:
         while pending or deferred_native_projections:
             if not pending:
@@ -1179,6 +1224,14 @@ def _walk_verified_reference_graph(
             if codec.payload_format == "unresolved_reference":
                 return None
             identity = _selected_ref_identity(ref)
+            # A sibling may name the registry before the owning receipt. Retain
+            # its exact selector and require the receipt before interpreting it.
+            if (
+                ref.kind == "l5.schema_regime_scope_registry"
+                and identity not in l5_scope_registry_content_hashes
+            ):
+                pending_l5_registries.setdefault(identity, []).append((ref, allow_profileless))
+                continue
             expected_profile = profiles.get(identity)
             if expected_profile is not None:
                 if ref.manifest_profile_sha256 not in (None, expected_profile):
@@ -1213,12 +1266,27 @@ def _walk_verified_reference_graph(
             if resolved_key in resolved:
                 continue
             resolved.add(resolved_key)
+            owner_metadata_reference_tokens: frozenset[tuple[str, str, str, str | None]] = (
+                frozenset()
+            )
             if ref.kind == "l5.schema_regime_owner_snapshot":
+                owner_metadata_reference_tokens = _l5_unresolved_scope_relation_reference_tokens(
+                    mapping, parent_kind=ref.kind
+                )
                 _verify_l5_candidate_scope_snapshot(
                     store=store, snapshot=mapping, authority_purpose="candidate_simulation"
                 )
             elif ref.kind == "l5.schema_regime_denominator_receipt":
                 receipt = epoch_contract.L5SchemaRegimeDenominatorReceipt.model_validate(mapping)
+                owner_metadata_reference_tokens = _l5_unresolved_scope_relation_reference_tokens(
+                    receipt, parent_kind=ref.kind
+                )
+                scope_registry_identity = _selected_ref_identity(receipt.scope_registry_ref)
+                previous_scope_registry_hash = l5_scope_registry_content_hashes.setdefault(
+                    scope_registry_identity, str(receipt.scope_registry_content_hash)
+                )
+                if previous_scope_registry_hash != str(receipt.scope_registry_content_hash):
+                    return None
                 snapshot_ref, snapshot = _load_owner_projection_mapping(
                     store, receipt.owner_source_snapshot_ref
                 )
@@ -1227,6 +1295,16 @@ def _walk_verified_reference_graph(
                     receipt=receipt,
                     expected_query=receipt.query,
                 )
+                snapshot_scope_relations = _L5OwnerSnapshot.model_validate(snapshot).scope_relations
+                snapshot_relation_rows = tuple(
+                    epoch_contract.canonical_epoch_bytes(relation)
+                    for relation in snapshot_scope_relations
+                )
+                previous_relation_rows = l5_scope_registry_relation_rows.setdefault(
+                    scope_registry_identity, snapshot_relation_rows
+                )
+                if previous_relation_rows != snapshot_relation_rows:
+                    return None
                 candidate_refs = _verify_l5_candidate_scope_snapshot(
                     store=store,
                     snapshot=snapshot,
@@ -1234,6 +1312,30 @@ def _walk_verified_reference_graph(
                 )
                 if candidate_refs:
                     _replay_l5_candidate_receipt(store=store, snapshot=snapshot, receipt=receipt)
+                pending.extend(pending_l5_registries.pop(scope_registry_identity, ()))
+            elif ref.kind == "l5.schema_regime_scope_registry":
+                expected_content_hash = l5_scope_registry_content_hashes[identity]
+                source_payload = store.get_bytes(selected_ref)
+                _require_owner_reference_payload(
+                    selected_ref,
+                    source_payload,
+                    expected_kind="l5.schema_regime_scope_registry",
+                )
+                if _raw_cas_hash(source_payload) != expected_content_hash:
+                    return None
+                expected_relation_rows = l5_scope_registry_relation_rows.get(
+                    _selected_ref_identity(selected_ref)
+                )
+                registry = _L5SchemaRegimeScopeRegistry.model_validate(mapping)
+                actual_relation_rows = tuple(
+                    epoch_contract.canonical_epoch_bytes(relation)
+                    for relation in registry.relations
+                )
+                if expected_relation_rows is None or actual_relation_rows != expected_relation_rows:
+                    return None
+                owner_metadata_reference_tokens = _l5_unresolved_scope_relation_reference_tokens(
+                    registry, parent_kind=ref.kind
+                )
             elif ref.kind == "epoch.boundary_denominator_receipt":
                 _verify_l5_candidate_scope_evidence(store=store, mapping=mapping)
             if codec.payload_format == "native_coordinate":
@@ -1276,9 +1378,16 @@ def _walk_verified_reference_graph(
             pending.extend(
                 (nested, True)
                 for nested in _artifact_ref_graph(mapping)
-                if (_selected_ref_identity(nested), nested.manifest_profile_sha256)
+                if (
+                    *_selected_ref_identity(nested),
+                    nested.manifest_profile_sha256,
+                )
+                not in owner_metadata_reference_tokens
+                and (_selected_ref_identity(nested), nested.manifest_profile_sha256)
                 not in document_keys
             )
+        if pending_l5_registries:
+            return None
         for ref, role, payload in coordinate_payloads:
             binding = coordinate_bindings.get(_selected_ref_identity(ref))
             if binding is None or binding[0] != role:
@@ -3656,6 +3765,13 @@ class _L5OwnerSnapshot(_EpochModel):
     regimes: dict[str, dict[str, object]]
     scope_relations: tuple[epoch_contract.L5SchemaRegimeScopeRelation, ...]
     changepoints: tuple[dict[str, object], ...]
+
+
+class _L5SchemaRegimeScopeRegistry(_EpochModel):
+    """Exact raw JSON schema for the L5 scope-registry source artifact."""
+
+    schema_version: Literal["polisyos.l5.schema-regime-scope-registry.v1"]
+    relations: tuple[epoch_contract.L5SchemaRegimeScopeRelation, ...]
 
 
 class _LexOwnerSnapshotRow(_EpochModel):

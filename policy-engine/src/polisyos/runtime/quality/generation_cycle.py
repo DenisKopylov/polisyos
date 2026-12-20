@@ -12701,6 +12701,7 @@ class GenerationCycleController:
                 stable_design_problem_ref=stable_design_problem_ref,
                 candidate_n5_pause_callback=candidate_n5_pause_callback,
                 candidate_n5_replay=candidate_n5_replay,
+                revision_slot_available=cycle_index + 1 < max_cycles,
             )
             if previous is not None:
                 fake_reason = _fake_cycle_reason(previous, cycle)
@@ -12878,6 +12879,16 @@ class GenerationCycleController:
             except GenerationCycleError as exc:
                 terminal_status = "blocked"
                 blocked_reason = exc.code
+                if cycle.simulation.generic_n4_child_profile_set_ref is not None:
+                    # The scheduler vote is preserved, but the owner refused
+                    # dispatch. Persist that effective action for run replay.
+                    cycle = cycle.model_copy(
+                        update={
+                            "voi_decision": cycle.voi_decision.model_copy(
+                                update={"next_action": "blocked", "reason": blocked_reason}
+                            )
+                        }
+                    )
                 cycles[-1] = _blocked_cycle(cycle, reason=blocked_reason)
                 break
             current_problem = revised_problem
@@ -14432,6 +14443,7 @@ class GenerationCycleController:
         | None = None,
         candidate_n5_pause_callback: _CandidateN5PauseCallback | None = None,
         candidate_n5_replay: _ConfiguredCandidateN5Replay | None = None,
+        revision_slot_available: bool = False,
     ) -> tuple[GenerationCycleRecord, tuple[CandidateSummary, ...]]:
         native_reentry_coordinator, native_progress = native_reentry or (None, None)
         partial_slot = _GenerationCycleN5PartialSlot()
@@ -14451,6 +14463,7 @@ class GenerationCycleController:
             "native_reentry_progress": native_progress,
             "candidate_n5_pause_callback": candidate_n5_pause_callback,
             "candidate_n5_replay": candidate_n5_replay,
+            "revision_slot_available": revision_slot_available,
         }
         try:
             if candidate_n5_replay is None:
@@ -22568,6 +22581,41 @@ class GenerationCycleController:
             observation._candidate_local_failure_issuer = _N5_CANDIDATE_LOCAL_FAILURE_ISSUER
         return observation
 
+    def _generic_child_revision_requested(
+        self,
+        problem: DesignProblem,
+        cycle: GenerationCycleRecord,
+        action: LoopVOIDecision,
+    ) -> bool:
+        """Keep a scheduler vote for one more candidate-only N4 child iteration.
+
+        The run loop still checks new grammar and reissues the context through
+        its owner before dispatch. A final slot grants no promotion authority.
+        """
+        handoff = self._generic_cycle_simulation_handoff
+        selection = self._generic_cycle_simulation_child_selection
+        simulation = cycle.simulation
+        return (
+            action.next_action == action.scheduler_action == "advance"
+            and type(handoff) is GenericCycleSimulationContextHandoffV1
+            and type(selection) is GenericCycleSimulationChildSelectionV1
+            and handoff.profile.profile_selection_kind == "n4_candidate_child"
+            and selection.problem == problem
+            and selection.full_child_problem_ref == _cycle_basis_ref(cycle)
+            and problem.candidate_acquisition_intents is None
+            and _shadow_simulation_only(cycle)
+            and action.candidate_id == simulation.candidate_id == cycle.selected_candidate_ref
+            and simulation.status == "joint_simulated"
+            and simulation.generic_n5_input_ref is not None
+            and simulation.generic_n5_execution_ref is not None
+            and simulation.simulation_result_ref is not None
+            and simulation.generic_context_job_ref == handoff.context_job_ref
+            and simulation.generic_profile_ref == handoff.profile_ref
+            and simulation.generic_n4_child_profile_set_ref is not None
+            and simulation.generic_n4_child_profile_set_ref
+            == self._generic_n4_child_profile_set_ref
+        )
+
     def _revise_node(self, state: dict[str, Any]) -> dict[str, Any]:
         slot = state.get("_generation_cycle_n5_partial_slot")
         if type(slot) is _GenerationCycleN5PartialSlot and slot.completion is not None:
@@ -22734,6 +22782,11 @@ class GenerationCycleController:
         elif (
             self._generic_cycle_simulation_handoff is not None
             and not preserve_requirement_escalation
+            and not (
+                state.get("revision_slot_available") is True
+                and state.get("candidate_n5_replay") is None
+                and self._generic_child_revision_requested(problem, placeholder_cycle, next_action)
+            )
             and not (
                 terminal_kind == SearchTerminalKind.GROUNDED_PARTIAL_ADMISSIBLE.value
                 and next_action.next_action == "stop"
@@ -28654,13 +28707,19 @@ def _n7_candidate_blocked_retained_read_selected(
 ) -> bool:
     """Select only the exact benign shadow-bound simulation-only blocked leaf."""
 
+    return (
+        blocked_reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        and cycle.voi_decision.next_action == "blocked"
+        and cycle.voi_decision.reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        and _shadow_simulation_only(cycle)
+    )
+
+
+def _shadow_simulation_only(cycle: GenerationCycleRecord) -> bool:
     grounding = cycle.grounding
     value_port = cycle.value_port
     return (
-        blocked_reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
-        and cycle.terminal_kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED.value
-        and cycle.voi_decision.next_action == "blocked"
-        and cycle.voi_decision.reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        cycle.terminal_kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED.value
         and grounding.status == "grounded_shadow"
         and grounding.grounding_source == "cgf_firewall"
         and grounding.grounding_disposition == "shadow_bound"

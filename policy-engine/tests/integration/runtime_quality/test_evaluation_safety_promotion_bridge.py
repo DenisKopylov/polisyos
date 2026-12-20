@@ -430,6 +430,16 @@ def test_unreadable_selected_run_is_ambiguous_and_cannot_change_safety(tmp_path,
 @pytest.fixture(scope="module")
 def produced_station(tmp_path_factory):
     """Retain the controlled producer and its actual DI fixture principal."""
+    yield from _produce_station(tmp_path_factory)
+
+
+@pytest.fixture
+def blocked_station(tmp_path_factory):
+    """Run the same real N4/N5 path under an explicit scheduler block."""
+    yield from _produce_station(tmp_path_factory, block_after_simulation=True)
+
+
+def _produce_station(tmp_path_factory, *, block_after_simulation=False):
     from polisyos.runtime.quality.cycle_substrate import (
         CycleSubstrateContextArtifactOwner,
     )
@@ -460,6 +470,18 @@ def produced_station(tmp_path_factory):
         # The DI helper's plain FileSystemCAS leaves default writes ownerless,
         # then its fixture tenant claim makes the later registry replay fail.
         patches.setattr(test_control_service_di, "FileSystemCAS", runtime_composed_cas)
+        if block_after_simulation:
+            from polisyos.runtime.quality.generation_cycle import GenerationCycleController
+
+            decide = GenerationCycleController.decide_next_action
+
+            def block_candidate(controller, **kwargs):
+                decision = decide(controller, **kwargs)
+                return decision.model_copy(
+                    update={"next_action": "blocked", "reason": "explicit_voi_block"}
+                )
+
+            patches.setattr(GenerationCycleController, "decide_next_action", block_candidate)
         patches.setattr(
             CycleSubstrateContextArtifactOwner,
             "persist_for_current_job",
@@ -961,9 +983,23 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
     )
     leaf = compiled.recursive_run.leaf_nodes[0]
     summary = leaf.cycle_run.candidate_summaries[0]
-    assert leaf.cycle_run.deployment_identity_status == "established"
+    assert leaf.cycle_run.terminal_status == "blocked"
+    assert leaf.cycle_run.blocked_reason == "explicit_voi_block"
+    assert leaf.cycle_run.cycles[-1].voi_decision.next_action == "blocked"
+    assert leaf.cycle_run.cycles[-1].refinement_decision.decision == "block_candidate"
+    assert leaf.cycle_run.cycles[-1].search_iteration.status == "blocked_no_retry"
+    from polisyos.runtime.quality.confidence_ledger import capture_loaded_deployment_identity
+
+    loaded = capture_loaded_deployment_identity()
     deployment_identity = leaf.cycle_run.deployment_identity
-    assert deployment_identity is not None
+    assert leaf.cycle_run.deployment_identity_status == loaded.status
+    assert deployment_identity == loaded.deployment_identity
+    assert leaf.cycle_run.deployment_identity_reason == loaded.reason_code
+    if loaded.status == "established":
+        assert deployment_identity is not None
+    else:
+        assert deployment_identity is None
+        assert loaded.reason_code == "canonical_loaded_runtime_mismatch"
     value = _value_receipt().model_copy(
         update={"candidate_id": summary.candidate_id, "evaluation_mode": "field_pilot"}
     )
@@ -1010,7 +1046,10 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
         promotion_evidence_resolver=n9_repository,
     )
 
+    requested_contexts = []
+
     def source_context(candidate_summary, design_problem):
+        requested_contexts.append(candidate_summary.candidate_id)
         promotion_input = n9.CanonicalPromotionInput(
             design_problem_binding=n9.N9DesignProblemBinding.from_problem(design_problem),
             candidate_summary=candidate_summary,
@@ -1095,35 +1134,46 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
             problem=compiled.design_problem,
             deployment_identity=deployment_identity,
         )
-        receipt = n9.CanonicalPromotionReceipt.model_validate(observation.receipts[0])
         assert observation.status == "not_promoted"
-        assert receipt.owner_projection.open_world_gate is not None
-        assert receipt.owner_projection.epoch_validity_projection is not None
-        assert receipt.owner_projection.value_receipt.evaluation_mode == "field_pilot"
+        if loaded.status == "established":
+            receipt = n9.CanonicalPromotionReceipt.model_validate(observation.receipts[0])
+            assert receipt.owner_projection.open_world_gate is not None
+            assert receipt.owner_projection.epoch_validity_projection is not None
+            assert receipt.owner_projection.value_receipt.evaluation_mode == "field_pilot"
+        else:
+            # With no deployment binding, the same real port refuses before
+            # constructing any receipt. Never manufacture one for this replay.
+            assert (
+                observation.reason
+                == "confidence_ledger_refused:deployment_identity_not_established"
+            )
+            assert observation.receipts == ()
+            assert not signature_calls
         n9_observations.append(observation)
 
-        # Reuse the real generated tree and install the actual N9 owner's
-        # negative output for this candidate-only replay.
+        # Even a real negative N9 observation cannot replace the scheduler's
+        # blocked terminal. Recompute the content hash so the history check
+        # must detect the incompatible admission itself.
+        from pydantic import ValidationError
+
         cycle = leaf.cycle_run.model_copy(update={"promotion_port": observation})
         node = leaf.model_copy(update={"cycle_run": cycle})
         recursive = compiled.recursive_run.model_copy(update={"nodes": (node,)})
         recursive_values = gy_artifact_self_identity_projection(recursive)
         recursive_values.pop("leaf_nodes", None)
-        recursive = type(recursive).model_validate(
-            {
-                **recursive.model_dump(mode="json"),
-                "content_hash": gy_content_hash(recursive_values),
-            }
-        )
-        revised = compiled.model_copy(update={"recursive_run": recursive})
-        compiled_values = gy_artifact_self_identity_projection(revised)
-        compiled_values["recursive_run"].pop("leaf_nodes", None)
-        return type(compiled).model_validate(
-            {
-                **revised.model_dump(mode="json"),
-                "content_hash": gy_content_hash(compiled_values),
-            }
-        )
+        with pytest.raises(
+            ValidationError,
+            match="recursive_leaf_generation_cycle_history_invalid:blocked_generation_cycle_n9_admission_mismatch",
+        ):
+            type(recursive).model_validate(
+                {
+                    **recursive.model_dump(mode="json"),
+                    "content_hash": gy_content_hash(recursive_values),
+                }
+            )
+        # Independently offer the unchanged, valid result for the wrong job.
+        # Core must not publish the prior job's N5 outputs a second time.
+        return compiled
 
     monkeypatch.setattr(
         generation,
@@ -1202,28 +1252,29 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
     source_job = _within_owner(owner, service._control_store.get_job, source.job_id)
     assert source_job is not None
     process_job_with_worker(source.job_id)
-    completed = _within_owner(owner, service._control_store.get_job, source.job_id)
-    assert completed is not None
-    assert completed.state == "completed"
-    assert completed.progress["execution_intent_band"] == "simulate_only_attempt"
-    assert completed.progress["candidate_computation_status"] == "completed"
-    assert completed.progress["normative_disposition_status"] == "not_run"
-    assert completed.progress["s8_status"] == "not_run"
-    assert completed.progress["publication_status"] == "not_run"
+    rejected = _within_owner(owner, service._control_store.get_job, source.job_id)
+    assert rejected is not None and rejected.state == "failed"
+    assert rejected.error_message == "compiled_candidate_n5_output_binding_missing"
+    assert "compiled_recursive_generation_cycle_ref" not in rejected.progress
     assert len(owned_handoffs) == 1
-    assert owned_handoffs[0].job_id == completed.job_id
-    assert owned_handoffs[0].run_id == str(completed.run_id)
+    assert owned_handoffs[0].job_id == rejected.job_id != prior_job.job_id
+    assert owned_handoffs[0].run_id == str(rejected.run_id) != str(prior_job.run_id)
     assert owned_handoffs[0].tenant_id == owner.tenant_id
     assert owned_handoffs[0].cell_id == owner.cell_id
     assert len(n9_observations) == 1
     assert n9_observations[0].status == "not_promoted"
     assert n9_observations[0].certified_candidate_ids == ()
-    selected = {
-        "service": service,
-        "source_run_id": source_job.run_id,
-        "job_id": source.job_id,
-        "principal": owner,
-    }
+    assert requested_contexts == ([summary.candidate_id] if deployment_identity else [])
+
+    # Read only the original source through its own completed Core run.
+    selected = produced_station
+    source_job = prior_job
+    assert source_job.state == "completed"
+    assert source_job.progress["execution_intent_band"] == "simulate_only_attempt"
+    assert source_job.progress["candidate_computation_status"] == "completed"
+    assert source_job.progress["normative_disposition_status"] == "not_run"
+    assert source_job.progress["s8_status"] == "not_run"
+    assert source_job.progress["publication_status"] == "not_run"
     _, _, compiled_ref, launch = _attempt_from_produced_source(
         selected,
         world_hash=value.world_model_record_content_hash,
@@ -1275,7 +1326,15 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
         source_job.progress["compiled_recursive_generation_cycle_artifact_ref"]
     )
     assert persisted_compiled_ref == compiled_ref
-    assert tuple(source_core.manifest.outputs) == (compiled_ref,)
+    assert compiled_ref in source_core.manifest.outputs
+    assert len(source_core.manifest.outputs) == 5
+    assert {ref.kind for ref in source_core.manifest.outputs} == {
+        compiled_ref.kind,
+        "runtime.quality.n4_candidate_scenario_source",
+        "runtime.quality.candidate_simulation_n5_input",
+        "runtime.quality.candidate_simulation_execution",
+        "polisyos.runtime.joint_simulation_result",
+    }
     assert source_job.progress["compiled_recursive_generation_cycle_ref"] == (
         _artifact_id(compiled_ref)
     )
@@ -1301,6 +1360,14 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
     assert persisted_cycle.terminal_status == "blocked"
     assert persisted_cycle.promotion_port.status == "not_promoted"
     assert persisted_cycle.promotion_port.certified_candidate_ids == ()
+    assert persisted_cycle == leaf.cycle_run
+    assert persisted_cycle.promotion_port.receipts == ()
+    assert (
+        persisted_cycle.promotion_port.reason
+        == "generation_cycle_blocked_before_n9:explicit_voi_block"
+    )
+    assert persisted_cycle.deployment_identity_status == loaded.status
+    assert persisted_cycle.deployment_identity == deployment_identity
 
     resolution = EvaluationSafetyPromotionSourceResolution.model_validate(
         _resolution(service, terminal, owner=owner)
@@ -1416,15 +1483,15 @@ def _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
 
 
 def test_blocked_generation_source_refuses_before_eval_safety_n9_classifier(
-    produced_station,
+    blocked_station,
     monkeypatch,
 ):
     """Run the blocked-source refusal witness under its real tenant and cell owner."""
-    owner = produced_station["principal"]
+    owner = blocked_station["principal"]
     return _within_owner(
         owner,
         _run_blocked_generation_source_refuses_before_eval_safety_n9_classifier,
-        produced_station,
+        blocked_station,
         monkeypatch,
     )
 

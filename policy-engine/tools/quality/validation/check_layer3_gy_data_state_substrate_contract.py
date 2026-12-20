@@ -201,13 +201,21 @@ def _household_proxy_behavioral_detail(
     from polisyos.foundry.data_plane import build_input_bindings
     from polisyos.foundry.execute.executor import load_state_snapshot
 
-    def _bound_household_state(root: Path, workspace: Path, store: FileSystemCAS) -> Any:
+    def _bound_household_state(
+        root: Path,
+        workspace: Path,
+        store: FileSystemCAS,
+        *,
+        production_data_root: Path | None = None,
+    ) -> Any:
+        workspace.mkdir(parents=True, exist_ok=True)
         materialized = materialize_l4_data_state_snapshot(
             store,
             repo_root=root,
             workspace_dir=workspace,
             agent_limit=8,
             required_l1_variables=("avg_income",),
+            production_data_root=production_data_root,
         )
         registry_bundle = build_default_registry_bundle(store)
         bindings = build_input_bindings(
@@ -229,15 +237,18 @@ def _household_proxy_behavioral_detail(
             tmp_path / "proxy-workspace",
             store,
         )
-        point_repo = _repo_with_household_identification_mode(
+        point_data_root = _repo_with_household_identification_mode(
             repo_root,
             tmp_path,
             selected_mode="point_identified",
         )
+        point_workspace = tmp_path / "point-workspace"
+        point_store = FileSystemCAS(point_workspace / "cas")
         point_households = _bound_household_state(
-            point_repo,
-            tmp_path / "point-workspace",
-            store,
+            repo_root,
+            point_workspace,
+            point_store,
+            production_data_root=point_data_root,
         )
 
         proxy_set = proxy_households.value_outer_set
@@ -394,27 +405,96 @@ def _repo_with_household_identification_mode(
     *,
     selected_mode: str,
 ) -> Path:
-    canonical = (
-        Path("production_data/canonical/local_data_20260501/") / "ukraine_server_support_20260410"
+    """Build an isolated data-owner view with one copied L5 mode registry."""
+
+    from polisyos.runtime.quality.substrate_registry import (
+        DEFAULT_L2_SCHOLAR_KG_PATH,
+        DEFAULT_L3_LEX_KG_PATH,
+        default_substrate_catalog_paths,
     )
-    l5_d2 = canonical / "runtime_calibration_internals/calibration/d2"
-    l5_d3 = canonical / "runtime_calibration_internals/calibration/d3"
-    normalized = canonical / "normalized_corpus"
-    l1_dcat = Path("production_data/datasets_full_phase3full_20260327_183054")
-    temp_root = tmp_path / f"repo-l5-{selected_mode}"
-    production_root = temp_root / "production_data"
-    production_root.mkdir(parents=True, exist_ok=True)
 
-    manifest_src = repo_root / "production_data/manifest.json"
-    if manifest_src.exists():
-        os.symlink(manifest_src, production_root / "manifest.json")
-    _symlink_dir(repo_root / l1_dcat, temp_root / l1_dcat)
-    _symlink_dir(repo_root / normalized, temp_root / normalized)
-    _symlink_dir(repo_root / l5_d3, temp_root / l5_d3)
+    source_root = repo_root.resolve(strict=True)
+    data_root = tmp_path / f"data-owner-{selected_mode}"
+    catalog_paths = default_substrate_catalog_paths(source_root)
 
-    d2_dst = temp_root / l5_d2
-    shutil.copytree(repo_root / l5_d2, d2_dst)
-    identification_path = d2_dst / "identification_mode_registry.json"
+    def _place_input(source: Path, *, copy: bool = False) -> Path:
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"s1_source_member_not_regular:{source.name}")
+        source_stat = source.lstat()
+        if source_stat.st_nlink != 1:
+            raise ValueError(f"s1_source_member_already_linked:{source.name}")
+        try:
+            relative = source.resolve(strict=True).relative_to(source_root)
+        except ValueError as exc:
+            raise ValueError(f"s1_source_member_outside_repo:{source.name}") from exc
+        destination = data_root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if copy:
+            shutil.copyfile(source, destination)
+            if destination.lstat().st_nlink != 1:
+                raise ValueError(f"s1_fixture_copy_not_detached:{source.name}")
+        else:
+            # The view is read-only: hard links avoid duplicating multi-gigabyte
+            # production inputs. Only the independent identification JSON below
+            # is modified. Source and linked inputs are never chmod-ed or written.
+            os.link(source, destination)
+            destination_stat = destination.lstat()
+            if not os.path.samefile(source, destination) or destination_stat.st_nlink != 2:
+                raise ValueError(f"s1_fixture_input_link_invalid:{source.name}")
+        return destination
+
+    manifest_source = catalog_paths.root_manifest_path
+    manifest_path = _place_input(manifest_source, copy=True)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # Include the selected production inputs used by the real S1 materializer
+    # and registry. Large immutable stores are referenced without copying bytes.
+    required_paths = (
+        catalog_paths.l1_dcat_path,
+        source_root
+        / "production_data/canonical/local_data_20260501/ukraine_server_support_20260410/normalized_corpus/normalized/edr_current/agent_registry_full.parquet",
+        source_root
+        / "production_data/canonical/local_data_20260501/ukraine_server_support_20260410/normalized_corpus/normalized/dps_financials/firm_fundamentals_annual.parquet",
+        source_root
+        / "production_data/canonical/local_data_20260501/ukraine_server_support_20260410/normalized_corpus/normalized/spending_full/budget_flows_monthly_sparse.parquet",
+        source_root
+        / "production_data/canonical/local_data_20260501/ukraine_server_support_20260410/runtime_calibration_internals/calibration/d3/corrected_firm_panels.parquet",
+        source_root
+        / "production_data/canonical/local_data_20260501/ukraine_server_support_20260410/runtime_calibration_internals/calibration/d3/calibrated_household_cells.parquet",
+        source_root / DEFAULT_L2_SCHOLAR_KG_PATH,
+        source_root / DEFAULT_L3_LEX_KG_PATH,
+    )
+    for source in required_paths:
+        if source.exists():
+            _place_input(source)
+
+    selected_l5_paths = (
+        catalog_paths.measurement_registry_path,
+        catalog_paths.identification_mode_registry_path,
+        catalog_paths.schema_regime_registry_path,
+    )
+    identification_path: Path | None = None
+    for source in selected_l5_paths:
+        destination = _place_input(source, copy=True)
+        if source == catalog_paths.identification_mode_registry_path:
+            identification_path = destination
+    if identification_path is None:
+        raise ValueError("s1_l5_identification_registry_selection_missing")
+
+    bundle = manifest.get("bundles", {}).get("ukraine_simulation", {})
+    bundle_path = bundle.get("path") if isinstance(bundle, dict) else None
+    if isinstance(bundle_path, str) and bundle_path:
+        bundle_root = source_root / "production_data" / bundle_path / "production_bundle/bundles"
+        for relative in (
+            Path("intervention_bundle_v1/intervention_knob_dictionary.json"),
+            Path("intervention_bundle_v1/lex_intervention_map.json"),
+            Path("method_contract_bundle_v1/observation_to_contract_manifest.json"),
+            Path("intervention_bundle_v1/policy_scenario_templates.json"),
+        ):
+            source = bundle_root / relative
+            if source.exists():
+                _place_input(source, copy=True)
+
     identification = json.loads(identification_path.read_text(encoding="utf-8"))
     household = dict(identification["household_distribution"])
     household["selected_mode"] = selected_mode
@@ -426,16 +506,22 @@ def _repo_with_household_identification_mode(
         json.dumps(identification, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
-    return temp_root
-
-
-def _symlink_dir(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    os.symlink(src, dst, target_is_directory=True)
+    return data_root
 
 
 def build_live_payload(repo_root: Path | None = None) -> dict[str, Any]:
     """Recompute the data-state substrate lift contract from the live module."""
+
+    root = (repo_root or _default_repo_root()).resolve()
+    behavior = data_state_substrate_honesty_behavior_report(root)
+    return _build_live_payload(root, behavior)
+
+
+def _build_live_payload(
+    repo_root: Path,
+    behavior: dict[str, Any],
+) -> dict[str, Any]:
+    """Assemble the stable artifact payload from one behavior report."""
 
     from polisyos.core.contracts import DataTrust, ValueOuterSet, ValuePromotionDecision
     from polisyos.runtime.quality.data_state_substrate import (
@@ -445,8 +531,7 @@ def build_live_payload(repo_root: Path | None = None) -> dict[str, Any]:
         L5FamilyBindingProfile,
     )
 
-    repo_root = (repo_root or _default_repo_root()).resolve()
-    behavior = data_state_substrate_honesty_behavior_report(repo_root)
+    repo_root = repo_root.resolve()
     return {
         "schema_version": SCHEMA_VERSION,
         "gy_lifecycle_marker": SCHEMA_VERSION,
@@ -529,10 +614,10 @@ def validate(repo_root: Path) -> dict[str, Any]:
     """Validate the committed contract artifact against live code and behavior."""
 
     path = repo_root / OUTPUT_PATH
-    issues: list[dict[str, Any]] = []
     behavior = data_state_substrate_honesty_behavior_report(repo_root)
+    live = _build_live_payload(repo_root, behavior)
+    issues: list[dict[str, Any]] = []
     issues.extend(behavior["issues"])
-    live = build_live_payload(repo_root)
     if not path.is_file():
         issues.append({"code": "data_state_substrate_contract_missing", "path": OUTPUT_PATH})
         committed: dict[str, Any] | None = None

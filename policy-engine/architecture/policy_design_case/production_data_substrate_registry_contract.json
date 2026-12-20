@@ -158,7 +158,7 @@
         "type": "object"
       },
       "SubstrateLayer": {
-        "description": "Production-data substrate layer labels.",
+        "description": "Production-data substrate layer labels shared by PDC and Runtime.",
         "enum": [
           "L1",
           "L2",

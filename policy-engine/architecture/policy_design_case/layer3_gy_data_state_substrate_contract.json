@@ -553,7 +553,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Canonical typed carrier for set-valued value over policy-design worlds.",
+      "description": "Canonical typed carrier for set-valued value over policy-design worlds.\n\nOptional statistical endpoints preserve an estimator's reported uncertainty\nseparately from the identification set. They are descriptive evidence only:\nidentification, comparison, and promotion continue to use ``lower`` and\n``upper``.",
       "properties": {
         "assumption_status": {
           "enum": [
@@ -612,6 +612,11 @@
           "title": "Lower",
           "type": "array"
         },
+        "numerical_profile": {
+          "const": "policyos.value_outer_set.numeric.v2",
+          "title": "Numerical Profile",
+          "type": "string"
+        },
         "representation": {
           "enum": [
             "interval_box",
@@ -643,6 +648,38 @@
           ],
           "default": null,
           "title": "Solver Time Budget Ms"
+        },
+        "statistical_lower": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Source-reported statistical interval lower endpoints, separate from identification bounds and not used to authorize promotion.",
+          "title": "Statistical Lower"
+        },
+        "statistical_upper": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Source-reported statistical interval upper endpoints, separate from identification bounds and not used to authorize promotion.",
+          "title": "Statistical Upper"
         },
         "upper": {
           "items": {
@@ -719,6 +756,7 @@
           "items": {
             "enum": [
               "eligible",
+              "historical_numerical_profile",
               "representation_not_certified",
               "assumption_violated",
               "identification_blocked",

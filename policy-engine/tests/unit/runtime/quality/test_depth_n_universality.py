@@ -5750,6 +5750,75 @@ def test_content_hash_exclusion_declaration_is_canonical() -> None:
     }
 
 
+def test_frozen_check_refuses_stale_composition_run_and_missing_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    validator = _universality_contract_validator()
+    composition_path = tmp_path / validator.COMPOSITION_PATH
+    composition_path.parent.mkdir(parents=True)
+    composition_path.write_bytes((REPO_ROOT / validator.COMPOSITION_PATH).read_bytes())
+    composition = json.loads(composition_path.read_bytes())
+    (run,) = composition["recursive_runs"]
+    (simulation,) = [
+        node["joint_simulation"] for node in run["nodes"] if node["joint_simulation"] is not None
+    ]
+    legacy_path = REPO_ROOT / "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
+    legacy = json.loads(legacy_path.read_bytes())
+
+    depth = validator._composition_depth_evidence(composition)
+    assert depth["recursive_run_content_hash"] == run["content_hash"] != legacy["content_hash"]
+    (receipt,) = depth["joint_simulation_receipts"]
+    assert receipt["payload_hash"] == simulation["receipt"]["payload_hash"]
+    plan = validator.GyComparisonProjectionPlan(entries=())
+    payload = {
+        "proof_status": "complete",
+        "source_refs": {"composition_contract": validator.COMPOSITION_PATH},
+        "depth_evidence": depth,
+    }
+
+    def check_frozen_identity(candidate: dict[str, Any], *, source_context: Any) -> dict[str, Any]:
+        assert candidate["contract_content_hash"] == validator._contract_content_hash(candidate)
+        assert candidate["comparison_content_hash"] == validator._comparison_content_hash(
+            candidate, plan
+        )
+        return {"status": "pass", "issues": []}
+
+    # Isolate the composition binding from the other owner and domain checks.
+    # The CLI still reads both files and the altered claims pass their self-hashes.
+    monkeypatch.setattr(
+        validator, "check_provenance_stability", lambda *args, **kwargs: {"status": "stable"}
+    )
+    monkeypatch.setattr(validator, "validate_payload", check_frozen_identity)
+    output = tmp_path / validator.OUTPUT_PATH
+
+    def check(candidate: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        validator._set_artifact_identities(candidate, plan)
+        output.write_text(json.dumps(candidate), encoding="utf-8")
+        exit_code = validator.main(["--check", "--repo-root", str(tmp_path)])
+        return exit_code, json.loads(capsys.readouterr().out)
+
+    exit_code, report = check(payload)
+    assert exit_code == 0
+    assert report["status"] == "pass"
+
+    stale = copy.deepcopy(payload)
+    stale["depth_evidence"]["recursive_run_content_hash"] = legacy["content_hash"]
+    removed = copy.deepcopy(payload)
+    removed["depth_evidence"]["joint_simulation_receipts"].pop()
+    for candidate in (stale, removed):
+        exit_code, report = check(candidate)
+        assert exit_code == 1
+        assert report["status"] == "fail"
+        assert report["issues"] == [
+            {
+                "code": "universality_composition_depth_evidence_drift",
+                "source_path": validator.COMPOSITION_PATH,
+            }
+        ]
+
+
 def test_corrupt_drift_uses_frozen_payload_without_live_rederive(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

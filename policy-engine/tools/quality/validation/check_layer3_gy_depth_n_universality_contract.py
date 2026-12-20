@@ -6560,8 +6560,6 @@ def _build_pending_payload(
     families = _strings(denominators.get("native_contract_families"))
     education = _mapping(n8.get("education_refusal"))
     production = _mapping(n8.get("production_refusal"))
-    recursive_run = _mappings(composition.get("recursive_runs"))[0]
-    joint_receipts = _joint_simulation_receipts(recursive_run)
 
     payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -6604,22 +6602,7 @@ def _build_pending_payload(
             ).get("content_hash"),
             "receipt_content_hash": education.get("content_hash"),
         },
-        "depth_evidence": {
-            "authority_scope": recursive_run.get("authority_scope"),
-            "controller_ref": recursive_run.get("controller_ref"),
-            "observed_max_depth": recursive_run.get("observed_max_depth"),
-            "recursive_run_content_hash": recursive_run.get("content_hash"),
-            "recursive_graph_ref": recursive_run.get("recursive_graph_ref"),
-            "recursive_graph_content_hash": recursive_run.get("recursive_graph_content_hash"),
-            "joint_simulation_receipts": joint_receipts,
-            "composition_receipts": [
-                {
-                    "receipt_id": item.get("receipt_id"),
-                    "receipt_ref": item.get("receipt_ref"),
-                }
-                for item in _mappings(composition.get("composition_receipts"))
-            ],
-        },
+        "depth_evidence": _composition_depth_evidence(composition),
         "gy_g_strangle_receipt": copy.deepcopy(
             _mapping(composition.get("depth_n_strangle_receipt"))
         ),
@@ -8346,6 +8329,27 @@ def _check_canonical(
     report = validate_payload(payload, source_context=source_context)
     if payload.get("proof_status") != "complete":
         report["issues"].append({"code": "proof_runs_pending"})
+    try:
+        expected_depth = _composition_depth_evidence(_read_json(repo_root / COMPOSITION_PATH))
+    except (OSError, ValueError, UniversalityContractError) as exc:
+        report["issues"].append(
+            {
+                "code": "universality_composition_depth_evidence_unavailable",
+                "source_path": COMPOSITION_PATH,
+                "error": str(exc),
+            }
+        )
+    else:
+        recorded_source = _mapping(payload.get("source_refs")).get("composition_contract")
+        recorded_depth = _canonical_json(payload.get("depth_evidence"))
+        if recorded_source != COMPOSITION_PATH or recorded_depth != _canonical_json(expected_depth):
+            report["issues"].append(
+                {
+                    "code": "universality_composition_depth_evidence_drift",
+                    "source_path": COMPOSITION_PATH,
+                }
+            )
+    if report["issues"]:
         report["status"] = "fail"
     return report
 
@@ -8590,6 +8594,27 @@ def _extend_owner_issues(
             )
         else:
             target.append({"code": f"{owner}_owner_validation_failed", "owner_issue": issue})
+
+
+def _composition_depth_evidence(composition: Mapping[str, Any]) -> dict[str, Any]:
+    """Project the recursive run and receipts from the canonical composition artifact."""
+    runs = composition.get("recursive_runs")
+    if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], Mapping):
+        raise UniversalityContractError("composition_recursive_run_population_invalid")
+    (run,) = runs
+    return {
+        "authority_scope": run.get("authority_scope"),
+        "controller_ref": run.get("controller_ref"),
+        "observed_max_depth": run.get("observed_max_depth"),
+        "recursive_run_content_hash": run.get("content_hash"),
+        "recursive_graph_ref": run.get("recursive_graph_ref"),
+        "recursive_graph_content_hash": run.get("recursive_graph_content_hash"),
+        "joint_simulation_receipts": _joint_simulation_receipts(run),
+        "composition_receipts": [
+            {"receipt_id": item.get("receipt_id"), "receipt_ref": item.get("receipt_ref")}
+            for item in _mappings(composition.get("composition_receipts"))
+        ],
+    }
 
 
 def _joint_simulation_receipts(recursive_run: Mapping[str, Any]) -> list[dict[str, Any]]:

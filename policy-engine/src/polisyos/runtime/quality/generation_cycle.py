@@ -23903,6 +23903,32 @@ def _validate_generation_cycle_run(
     return tuple(issues)
 
 
+def _scheduler_budget_stop(cycle: GenerationCycleRecord, reason: str) -> bool:
+    """Reconcile the final VOI deferral with both blocked ports before stopping siblings."""
+    decision = cycle.voi_decision
+    simulation = cycle.simulation
+    value = cycle.value_port
+    return (
+        reason == "budget_exhausted_for_next_level"
+        and cycle.terminal_kind
+        == decision.terminal_kind
+        == SearchTerminalKind.BUDGET_EXHAUSTED.value
+        and decision.next_action == "blocked"
+        and decision.scheduler_action == "defer"
+        and decision.scheduler_reason == decision.reason == reason
+        and cycle.selected_candidate_ref
+        == decision.candidate_id
+        == simulation.candidate_id
+        == value.candidate_id
+        and simulation.status == "simulation_blocked"
+        and simulation.diagnostics.get("port") == "N6"
+        and simulation.diagnostics.get("scheduler_action") == "defer"
+        and simulation.diagnostics.get("reason") == reason
+        and value.status == "value_blocked"
+        and simulation.authority_blockers == value.authority_blockers == (reason,)
+    )
+
+
 def generation_cycle_terminal_state(run: GenerationCycleRun) -> SearchTerminalState:
     """Project one N6 run into the existing typed search-terminal contract."""
 
@@ -23925,6 +23951,15 @@ def generation_cycle_terminal_state(run: GenerationCycleRun) -> SearchTerminalSt
         )
     if n9_terminal_disposition(run.terminal_status) is (N9TerminalDisposition.TERMINAL_BLOCKED):
         reason = run.blocked_reason or "generation_cycle_blocked"
+        # Candidate execution remains blocked for promotion. Recursive routing
+        # still needs the precise stop cause to preserve the pending frontier.
+        if _scheduler_budget_stop(run.cycles[-1], reason):
+            return SearchTerminalState(
+                kind=SearchTerminalKind.BUDGET_EXHAUSTED,
+                reason="The N6 scheduler deferred the next level for lack of budget.",
+                blocking_obligations=[reason],
+                budget_kind="scheduler",
+            )
         if reason == "voi_safety_cap_reached_without_scheduler_stop":
             return SearchTerminalState(
                 kind=SearchTerminalKind.BUDGET_EXHAUSTED,

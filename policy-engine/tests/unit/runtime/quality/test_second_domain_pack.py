@@ -1032,34 +1032,70 @@ def test_n8_transport_gap_refuses_a_valid_but_wrong_pack_vocabulary() -> None:
     assert evidence["reason_code"] == "n8_education_transport_vocabulary_mismatch"
 
 
-def test_n6_single_terminal_gap_closes_only_from_live_coherent_run() -> None:
-    """Close the N6 gap from the real validator, never from a stage label."""
+def test_n6_historical_terminal_replays_without_closing_current_gap() -> None:
+    """The exact historical terminal passes replay while current N6 remains unresolved."""
 
-    trace = json.loads(
-        (
-            REPO_ROOT
-            / "architecture/policy_design_case/layer3_gy_second_domain_cycle_entry_trace.json"
-        ).read_text(encoding="utf-8")
-    )
+    frozen = second_domain_pack._load_frozen_bundle(REPO_ROOT)
+    trace = frozen["cycle_trace"]
     run = second_domain_pack.GenerationCycleRun.model_validate(trace["generation_cycle_run"])
     comparison_plan = second_domain_pack._cycle_trace_plan_from_manifest(trace).relative_to(
         ("generation_cycle_run",)
     )
+    issues: list[dict[str, object]] = []
 
-    positive = second_domain_pack._n6_single_terminal_gap_closure(
-        run,
-        comparison_plan=comparison_plan,
+    second_domain_pack._validate_smoke_terminal(
+        frozen["smoke_problem"], trace, issues, pack=frozen["pack"]
+    )
+    current = second_domain_pack._n6_single_terminal_gap_closure(
+        run, comparison_plan=comparison_plan
     )
     empty = second_domain_pack._n6_single_terminal_gap_closure(
         run.model_copy(update={"cycles": ()}),
         comparison_plan=comparison_plan,
     )
 
-    assert positive["closed"] is True
-    assert positive["validation_issues"] == []
-    assert positive["receipt_ref"].startswith("sha256:")
+    assert current["closed"] is False
+    assert current["terminal_kind"] == "acquisition_required"
+    assert (
+        current["validation_issues"][0]["reason"] == "historical_deployment_identity_not_recorded"
+    )
+    assert current["validation_issues"][0]["census_verdict"] == "UNRUN"
+    assert current["receipt_ref"].startswith("sha256:")
+    assert issues == [
+        {
+            "code": "smoke_n6_current_validation_failed",
+            "issues": current["validation_issues"],
+            "historical_replay": {
+                "status": "pass",
+                "predicate": "recomputed",
+                "trace_content_hash": trace["trace_content_hash"],
+            },
+        }
+    ]
     assert empty["closed"] is False
-    assert {issue["code"] for issue in empty["validation_issues"]} == {"cycle_denominator_empty"}
+    assert {issue["code"] for issue in empty["validation_issues"]} == {
+        "cycle_denominator_empty",
+        "strangle_receipt_currentness_not_established",
+    }
+
+
+def test_n6_rehashed_v1_terminal_cannot_claim_exact_historical_replay() -> None:
+    """A different v1 payload cannot claim the archive's validation receipt."""
+
+    bundle = second_domain_pack._load_frozen_bundle(REPO_ROOT)
+    bundle["cycle_trace"]["generation_cycle_run"]["run_id"] = "generation_cycle_unrecorded"
+    second_domain_pack._rehash_smoke_terminal_mutation(bundle)
+    issues: list[dict[str, object]] = []
+
+    second_domain_pack._validate_smoke_terminal(
+        bundle["smoke_problem"], bundle["cycle_trace"], issues, pack=bundle["pack"]
+    )
+
+    assert {issue["code"] for issue in issues} == {
+        "smoke_n6_validation_receipt_drift",
+        "smoke_terminal_not_honest",
+    }
+    assert all("historical_replay" not in issue for issue in issues)
 
 
 def test_education_cycle_attempts_exact_pack_levers_before_honest_terminal() -> None:
@@ -2420,7 +2456,12 @@ def test_current_n7_receipt_does_not_inherit_another_input_key(
 
     second_domain_pack._validate_n7_attempt(REPO_ROOT, current, issues)
 
-    assert issues == []
+    assert issues == [
+        {
+            "code": "n7_receipt_owner_validation_failed",
+            "issues": [{"code": "acquisition_receipt_current_context_replay_unavailable"}],
+        }
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2451,7 +2492,11 @@ def test_same_key_n7_history_requires_exact_receipt_bytes(
 
     second_domain_pack._validate_n7_attempt(REPO_ROOT, current, issues)
 
-    assert {str(issue["code"]) for issue in issues} == {"n7_historical_receipt_mismatch"}
+    assert {issue["code"] for issue in issues} == {
+        "n7_historical_receipt_mismatch",
+        "n7_receipt_owner_validation_failed",
+    }
+    assert all("historical_replay" not in issue for issue in issues)
 
 
 def test_changed_key_n7_still_validates_current_receipt_evidence(
@@ -2488,7 +2533,25 @@ def test_unbound_legacy_n7_receipt_cannot_move_to_another_pack_manifest() -> Non
 
     second_domain_pack._validate_n7_attempt(REPO_ROOT, moved, issues)
 
-    assert "n7_receipt_input_binding_missing" in {str(issue["code"]) for issue in issues}
+    assert "n7_receipt_input_binding_missing" in {issue["code"] for issue in issues}
+    assert all("historical_replay" not in issue for issue in issues)
+
+
+def test_n7_archive_manifest_declaration_does_not_validate_modified_content() -> None:
+    """A supported manifest string cannot validate a modified historical attempt."""
+
+    modified = second_domain_pack._load_frozen_bundle(REPO_ROOT)["pack"]
+    modified["n7_acquisition"]["attempt_status"] = "completed"
+    issues: list[dict[str, object]] = []
+
+    second_domain_pack._validate_n7_attempt(REPO_ROOT, modified, issues)
+
+    assert issues == [
+        {
+            "code": "n7_receipt_owner_validation_failed",
+            "issues": [{"code": "acquisition_receipt_current_context_replay_unavailable"}],
+        }
+    ]
 
 
 def test_cached_n7_receipt_rejects_effective_owner_config_drift() -> None:
@@ -2838,12 +2901,10 @@ def test_n7_attempt_is_journal_first_but_not_pack_authority(
     assert receipt["owner_artifacts"][0]["payload"]["raw_owner_response_hash"].startswith("sha256:")
 
 
-def test_n7_capture_time_is_operational_and_owner_evidence_is_time_stable(
-    live_bundle: dict[str, object],
-) -> None:
-    """Keep real N7 capture time outside the content-bound owner projection."""
+def test_n7_capture_time_is_operational_and_owner_evidence_is_time_stable() -> None:
+    """Reconcile the exact N7 archive across operational times while refusing current use."""
 
-    pack = live_bundle["pack"]
+    pack = second_domain_pack._load_frozen_bundle(REPO_ROOT)["pack"]
     attempt = pack["n7_acquisition"]
     operational = pack["runtime_metrics"]["n7_acquisition"]
     assert "receipt" not in operational
@@ -2876,8 +2937,7 @@ def test_n7_capture_time_is_operational_and_owner_evidence_is_time_stable(
         {"code": "acquisition_receipt_current_context_replay_unavailable"},
     )
 
-    shifted_bundle = copy.deepcopy(live_bundle)
-    shifted_pack = shifted_bundle["pack"]
+    shifted_pack = copy.deepcopy(pack)
     shifted_operational = shifted_pack["runtime_metrics"]["n7_acquisition"]
     shifted_operational["receipt_generated_at"] = second_receipt["generated_at"]
     shifted_operational["planner_report_generated_at"] = second_receipt["planner_report"][
@@ -2890,10 +2950,55 @@ def test_n7_capture_time_is_operational_and_owner_evidence_is_time_stable(
     assert second_domain_pack._content_bound_canonical_json(pack) == (
         second_domain_pack._content_bound_canonical_json(shifted_pack)
     )
-    assert not second_domain_pack.validate_bundle_payloads(
-        shifted_bundle,
-        REPO_ROOT,
-        expected_source_freeze=_source_freeze(),
+    for candidate_pack in (pack, shifted_pack):
+        issues: list[dict[str, object]] = []
+        second_domain_pack._validate_n7_attempt(REPO_ROOT, candidate_pack, issues)
+        assert issues == [
+            {
+                "code": "n7_receipt_owner_validation_failed",
+                "issues": [{"code": "acquisition_receipt_current_context_replay_unavailable"}],
+                "historical_replay": {
+                    "status": "pass",
+                    "predicate": "independently_reconciled",
+                    "proof_head_commit": N10A_PROOF_HEAD_COMMIT,
+                    "receipt_content_hash": attempt["receipt_content_hash"],
+                },
+            }
+        ]
+
+
+def test_n7_replayed_owner_emission_is_current_only_until_persisted() -> None:
+    """Exercise current emission with the real N7 executor and a recorded Fabric owner."""
+
+    from polisyos.runtime.quality.acquisition_planner import RecordedAcquisitionOwnerGateway
+
+    pack = second_domain_pack._load_frozen_bundle(REPO_ROOT)["pack"]
+    attempt = pack["n7_acquisition"]
+    payload = second_domain_pack._reconstruct_n7_receipt_payload(
+        attempt["receipt_content"], pack["runtime_metrics"]["n7_acquisition"]
+    )
+    artifact = payload["owner_artifacts"][0]
+    world = second_domain_pack.AcquisitionWorldSnapshot(
+        world_ref=payload["grown_world_before_ref"],
+        known_slots=(attempt["attempted_variable"],),
+    )
+
+    receipt = second_domain_pack.run_acquisition_closed_loop(
+        run_id=payload["run_id"],
+        acquisition_request=payload["acquisition_request"],
+        data_requirement_specs=payload["compiled_requirement_specs"],
+        world_snapshot=world,
+        owner_gateway=RecordedAcquisitionOwnerGateway(
+            artifacts_by_requirement={artifact["requirement_ref"]: artifact}
+        ),
+    )
+
+    assert receipt.status == "completed_no_results"
+    assert len(receipt.journal_entries) == 1
+    assert receipt.network_call_count == 0
+    assert second_domain_pack.validate_acquisition_receipt(receipt) == ()
+    assert second_domain_pack.validate_acquisition_receipt(receipt.model_dump(mode="json")) == (
+        {"code": "acquisition_receipt_current_context_replay_unavailable"},
     )
 
 

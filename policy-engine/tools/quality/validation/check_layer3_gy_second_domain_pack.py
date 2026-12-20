@@ -123,6 +123,7 @@ from polisyos.runtime.quality.generation_cycle import (
     _build_boundary_world_model_record,
     is_value_panel_shape,
     validate_generation_cycle_run,
+    validate_generation_cycle_run_history,
 )
 from polisyos.runtime.quality.grounding_admission import GroundingAdmissionLedger
 from polisyos.runtime.quality.intervention_substrate import (
@@ -147,6 +148,22 @@ from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetSt
 from tools.quality.validation.check_layer3_gy_design_generation_contract import (
     RecordedGenerationReplayClient,
     _recorded_runtime_environment_values,
+)
+from tools.quality.validation.layer3_gy_second_domain_receipt_payloads import (
+    _canonical_json,
+    _hash,
+    _json_row,
+    _json_value,
+    _list_of_mappings,
+    _list_of_strings,
+    _mapping,
+    _n7_content_time_paths,
+    _n7_operational_metadata,
+    _n7_owner_evidence_hash,
+    _n7_owner_evidence_projection,
+    _n7_owner_response_hash,
+    _n7_pack_entry_rejection_reason,
+    _reconstruct_n7_receipt_payload,
 )
 
 SCHEMA_VERSION = "policyos.policy_design_case.layer3_gy_second_domain_pack.v1"
@@ -733,7 +750,7 @@ def validate_bundle_payloads(
     _validate_distinctness(root, pack, issues)
     _validate_coverage_denominators(census, pack, gaps, issues)
     _validate_gap_witnesses(root, gaps, issues)
-    _validate_smoke_terminal(smoke_problem, cycle_trace, issues)
+    _validate_smoke_terminal(smoke_problem, cycle_trace, issues, pack=pack)
     _validate_stage_1_cycle_receipts(
         root,
         pack,
@@ -2685,115 +2702,6 @@ def _run_n7_live_attempt(root: Path, facts: Mapping[str, Any]) -> dict[str, Any]
         "journal_persistence_status": "receipt_embedded_in_content_addressed_pack_manifest",
         "runtime_metrics": _n7_operational_metadata(receipt_payload),
     }
-
-
-def _n7_owner_response_hash(response: Mapping[str, Any]) -> str:
-    """Recompute N7's raw-owner-response hash without trusting the receipt field."""
-
-    encoded = json.dumps(dict(response), sort_keys=True, separators=(",", ":"), default=str).encode(
-        "utf-8"
-    )
-    return "sha256:" + hashlib.sha256(encoded).hexdigest()
-
-
-def _n7_owner_evidence_projection(receipt_payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Project an N7 receipt into content-bound owner facts without run timing."""
-
-    projection = copy.deepcopy(_json_value(dict(receipt_payload)))
-    projection.pop("content_hash", None)
-    projection.pop("generated_at", None)
-    planner_report = _mapping(projection.get("planner_report"))
-    planner_report.pop("generated_at", None)
-    projection["planner_report"] = planner_report
-    owner_artifacts = _list_of_mappings(projection.get("owner_artifacts"))
-    for artifact in owner_artifacts:
-        capture_provenance = _mapping(artifact.get("capture_provenance"))
-        capture_provenance.pop("captured_at", None)
-        artifact["capture_provenance"] = capture_provenance
-    projection["owner_artifacts"] = owner_artifacts
-    return projection
-
-
-def _n7_owner_evidence_hash(receipt_payload: Mapping[str, Any]) -> str:
-    """Hash the time-free N7 owner-evidence projection used by the pack."""
-
-    return _hash(_n7_owner_evidence_projection(receipt_payload))
-
-
-def _n7_content_time_paths(value: Mapping[str, Any]) -> list[str]:
-    """Return known N7 operational receipt paths that leaked into content evidence."""
-
-    paths: list[str] = []
-    if "generated_at" in value:
-        paths.append("generated_at")
-    planner_report = _mapping(value.get("planner_report"))
-    if "generated_at" in planner_report:
-        paths.append("planner_report.generated_at")
-    for index, artifact in enumerate(_list_of_mappings(value.get("owner_artifacts"))):
-        capture_provenance = _mapping(artifact.get("capture_provenance"))
-        if "captured_at" in capture_provenance:
-            paths.append(f"owner_artifacts[{index}].capture_provenance.captured_at")
-    return paths
-
-
-def _n7_operational_metadata(receipt_payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Retain only N7 timing fields, never a second unhashed receipt copy."""
-
-    artifacts = _list_of_mappings(receipt_payload.get("owner_artifacts"))
-    return {
-        "receipt_generated_at": receipt_payload.get("generated_at"),
-        "planner_report_generated_at": _mapping(receipt_payload.get("planner_report")).get(
-            "generated_at"
-        ),
-        "owner_capture_times": [
-            _mapping(artifact.get("capture_provenance")).get("captured_at")
-            for artifact in artifacts
-        ],
-    }
-
-
-def _reconstruct_n7_receipt_payload(
-    receipt_content: Mapping[str, Any], operational: Mapping[str, Any]
-) -> dict[str, Any]:
-    """Rejoin static owner evidence and run timing for transient engine validation."""
-
-    payload = copy.deepcopy(_json_value(dict(receipt_content)))
-    generated_at = operational.get("receipt_generated_at")
-    planner_generated_at = operational.get("planner_report_generated_at")
-    capture_times = operational.get("owner_capture_times")
-    if not generated_at or not planner_generated_at or not isinstance(capture_times, list):
-        raise ValueError("n7_operational_capture_metadata_missing")
-    artifacts = _list_of_mappings(payload.get("owner_artifacts"))
-    if len(capture_times) != len(artifacts) or any(not value for value in capture_times):
-        raise ValueError("n7_operational_capture_metadata_missing")
-    payload["generated_at"] = generated_at
-    planner_report = _mapping(payload.get("planner_report"))
-    planner_report["generated_at"] = planner_generated_at
-    payload["planner_report"] = planner_report
-    for artifact, captured_at in zip(artifacts, capture_times, strict=True):
-        capture_provenance = _mapping(artifact.get("capture_provenance"))
-        capture_provenance["captured_at"] = captured_at
-        artifact["capture_provenance"] = capture_provenance
-    payload["owner_artifacts"] = artifacts
-    payload.pop("content_hash", None)
-    return payload
-
-
-def _n7_pack_entry_rejection_reason(owner_artifacts: Sequence[Mapping[str, Any]]) -> str:
-    """Derive why a real N7 receipt still cannot become a pack registration."""
-
-    registrations = [
-        registration
-        for artifact in owner_artifacts
-        for registration in _list_of_mappings(
-            _mapping(artifact.get("payload")).get("acquired_substrate_registrations")
-        )
-    ]
-    if not registrations:
-        return "n7_owner_response_has_no_owner_derived_registration"
-    if any(str(item.get("source_id", "")).startswith("fabric.") for item in registrations):
-        return "n7_registration_projection_not_owner_measure_derived"
-    return "n7_registration_owner_measure_rederivation_unproven"
 
 
 def _build_smoke_problem(census: Mapping[str, Any], facts: Mapping[str, Any]) -> dict[str, Any]:
@@ -5802,6 +5710,16 @@ def _validate_cycle_substrate_registry(
         issues.append({"code": "cycle_substrate_lever_registry_binding_mismatch"})
 
 
+def _verified_legacy_pack_manifest(pack: Mapping[str, Any]) -> bool:
+    """Match the pinned pre-binding pack after checking its content digest."""
+
+    if pack.get("manifest_content_hash") not in _LEGACY_UNBOUND_N7_PACK_MANIFEST_HASHES:
+        return False
+    issues: list[dict[str, Any]] = []
+    _validate_artifact_hash(pack, "manifest_content_hash", issues)
+    return not issues
+
+
 def _validate_n7_attempt(
     root: Path,
     pack: Mapping[str, Any],
@@ -5836,6 +5754,7 @@ def _validate_n7_attempt(
             issues.append({"code": "n7_receipt_input_binding_missing"})
     elif receipt_bound_input_hash != current_input_hash:
         issues.append({"code": "n7_receipt_input_binding_mismatch"})
+    exact_historical_no_result = False
     try:
         historical_pack = _historical_n10a_pack_payload(root)
     except RuntimeError as exc:
@@ -5857,16 +5776,28 @@ def _validate_n7_attempt(
         )
         if historical_bytes_required and not exact_historical_receipt:
             issues.append({"code": "n7_historical_receipt_mismatch"})
-    _validate_n7_receipt_evidence(attempt, operational, issues)
+        exact_historical_no_result = (
+            legacy_unbound_receipt
+            and exact_historical_receipt
+            and current_input_hash is not None
+            and attempt.get("attempt_input_content_hash") == current_input_hash
+            and _verified_legacy_pack_manifest(pack)
+        )
+    _validate_n7_receipt_evidence(
+        attempt, operational, issues, exact_historical_no_result=exact_historical_no_result
+    )
 
 
 def _validate_n7_receipt_evidence(
     attempt: Mapping[str, Any],
     operational: Mapping[str, Any],
     issues: list[dict[str, Any]],
+    *,
+    exact_historical_no_result: bool = False,
 ) -> None:
-    """Reconstruct and verify one journal-first N7 receipt without duplicate content."""
+    """Verify one journal-first N7 receipt and retain strict currentness findings."""
 
+    issue_count = len(issues)
     receipt_content = _mapping(attempt.get("receipt_content"))
     time_paths = _n7_content_time_paths(receipt_content)
     if "receipt" in attempt or time_paths:
@@ -5898,8 +5829,6 @@ def _validate_n7_receipt_evidence(
     ):
         issues.append({"code": "n7_operational_capture_metadata_drift"})
     receipt_issues = list(validate_acquisition_receipt(receipt))
-    if receipt_issues:
-        issues.append({"code": "n7_receipt_owner_validation_failed", "issues": receipt_issues})
     artifacts = _list_of_mappings(reconstructed_payload.get("owner_artifacts"))
     journals = _list_of_mappings(reconstructed_payload.get("journal_entries"))
     if receipt.compiled_spec_count != 1 or len(artifacts) != 1 or len(journals) != 1:
@@ -5934,6 +5863,30 @@ def _validate_n7_receipt_evidence(
         "pack_entry_rejection_reason"
     ):
         issues.append({"code": "n7_registration_authority_boundary_leak"})
+    if receipt_issues:
+        issue: dict[str, Any] = {
+            "code": "n7_receipt_owner_validation_failed",
+            "issues": receipt_issues,
+        }
+        if (
+            exact_historical_no_result
+            and len(issues) == issue_count
+            and receipt_issues
+            == [{"code": "acquisition_receipt_current_context_replay_unavailable"}]
+            and receipt.status == "completed_no_results"
+            and receipt.no_result_costed_gap
+            and receipt.real_grounding_result_count == 0
+            and receipt.network_call_count == 0
+            and receipt.grown_world_after_ref == receipt.grown_world_before_ref
+            and not receipt.grown_world_added_slots
+        ):
+            issue["historical_replay"] = {
+                "status": "pass",
+                "predicate": "independently_reconciled",
+                "proof_head_commit": N10A_PROOF_HEAD_COMMIT,
+                "receipt_content_hash": attempt["receipt_content_hash"],
+            }
+        issues.append(issue)
 
 
 def _validate_distinctness(
@@ -6135,9 +6088,12 @@ def _validate_smoke_terminal(
     smoke_problem: Mapping[str, Any],
     cycle_trace: Mapping[str, Any],
     issues: list[dict[str, Any]],
+    *,
+    pack: Mapping[str, Any],
 ) -> None:
-    """Validate the real N6 trace and bind it to the frozen DesignProblem."""
+    """Validate the N6 trace with history and currentness assessed independently."""
 
+    issue_count = len(issues)
     run_payload = _mapping(cycle_trace.get("generation_cycle_run"))
     try:
         run = GenerationCycleRun.model_validate(run_payload)
@@ -6164,7 +6120,24 @@ def _validate_smoke_terminal(
     forbidden = ("first_vertical_mismatch", "generation_port_missing", "traceback")
     if any(token in text for token in forbidden):
         issues.append({"code": "smoke_terminal_not_honest"})
-    actual_n6_issues = list(validate_generation_cycle_run(run))
+    current_issues = list(validate_generation_cycle_run(run))
+    archive_issues: list[dict[str, Any]] = []
+    archive_bound = (
+        run.schema_version == "policyos.runtime.generation_cycle_controller.v1"
+        and pack.get("cycle_trace_content_hash") == cycle_trace.get("trace_content_hash")
+        and pack.get("smoke_problem_content_hash")
+        == smoke_problem.get("smoke_problem_content_hash")
+        and _verified_legacy_pack_manifest(pack)
+    )
+    if archive_bound:
+        _validate_artifact_hash(cycle_trace, "trace_content_hash", archive_issues)
+        _validate_artifact_hash(smoke_problem, "smoke_problem_content_hash", archive_issues)
+    replay_history = archive_bound and not archive_issues
+    actual_n6_issues = (
+        list(validate_generation_cycle_run_history(run_payload))
+        if replay_history
+        else current_issues
+    )
     n6_issues = _list_of_mappings(cycle_trace.get("n6_validation_issues"))
     if _canonical_json(actual_n6_issues) != _canonical_json(n6_issues):
         issues.append({"code": "smoke_n6_validation_receipt_drift"})
@@ -6201,6 +6174,18 @@ def _validate_smoke_terminal(
     )
     if has_known_gap and not bool(_mapping(cycle_trace.get("known_runtime_gap")).get("present")):
         issues.append({"code": "smoke_known_gap_not_disclosed"})
+    if replay_history and current_issues:
+        issue: dict[str, Any] = {
+            "code": "smoke_n6_current_validation_failed",
+            "issues": current_issues,
+        }
+        if len(issues) == issue_count and not actual_n6_issues:
+            issue["historical_replay"] = {
+                "status": "pass",
+                "predicate": "recomputed",
+                "trace_content_hash": cycle_trace["trace_content_hash"],
+            }
+        issues.append(issue)
 
 
 def _validate_stage_1_cycle_receipts(
@@ -7510,49 +7495,6 @@ def _preserve_frozen_operational_metrics(bundle: dict[str, Any], root: Path) -> 
         if not isinstance(reconciled, dict):  # pragma: no cover - artifacts are mappings
             raise ValueError("gy_operational_reconciliation_mapping_required")
         bundle[bundle_key] = reconciled
-
-
-def _hash(value: Any) -> str:
-    return gy_content_hash(_json_value(value))
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(_json_value(value), indent=2, sort_keys=True, ensure_ascii=True)
-
-
-def _json_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    return {str(key): _json_value(value) for key, value in row.items()}
-
-
-def _json_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
-        return [_json_value(item) for item in value]
-    if isinstance(value, Decimal):
-        return float(value)
-    if hasattr(value, "item") and not isinstance(value, str):
-        try:
-            return _json_value(value.item())
-        except (AttributeError, ValueError):
-            pass
-    return value
-
-
-def _mapping(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, Mapping) else {}
-
-
-def _list_of_mappings(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-        return []
-    return [dict(item) for item in value if isinstance(item, Mapping)]
-
-
-def _list_of_strings(value: Any) -> list[str]:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-        return []
-    return [str(item) for item in value]
 
 
 def _recursive_values_for_key(value: Any, key: str) -> set[str]:

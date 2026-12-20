@@ -7904,6 +7904,7 @@ async def test_missing_deployment_identity_does_not_refuse_candidate_computation
 
 @pytest.mark.asyncio
 async def test_inspect_generation_cycle_run_uses_one_confidence_ledger_observation(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Strict currentness issues and the retained observation share one owner read."""
@@ -7911,7 +7912,9 @@ async def test_inspect_generation_cycle_run_uses_one_confidence_ledger_observati
         generation_port=_CgfGenerationPort(),
         value_port=_DataGapValuePort(),
         repo_root=REPO_ROOT,
+        promotion_runtime=PromotionRuntime(store=FileSystemCAS(tmp_path / "sources")),
     ).run(_problem("single_n6_observation"), budget_state=_budget(), max_cycles=1)
+    assert run.source_custody_limitation is None
     recorded_identity = "policy-engine-deployment:sha256:" + "a" * 64
     loaded_identity = "policy-engine-deployment:sha256:" + "b" * 64
     run = run.model_copy(
@@ -7957,6 +7960,25 @@ async def test_inspect_generation_cycle_run_uses_one_confidence_ledger_observati
     assert {(issue["code"], issue.get("reason")) for issue in inspection.issues} >= {
         ("strangle_receipt_stale", "generation_cycle_deployment_identity_mismatch")
     }
+
+    # A second inspection sees a matching deployment. The fixture still
+    # lacks producer source receipts, so the single terminal cannot close.
+    from tools.quality.validation import check_layer3_gy_second_domain_pack as pack
+
+    plan = pack.build_gy_comparison_projection_plan(run.model_dump(mode="json"), admissions=())
+    closure = pack._n6_single_terminal_gap_closure(run, comparison_plan=plan)
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+    assert closure["cycle_count"] == 1
+    assert closure["validation_issues"] == [
+        {
+            "code": "generation_cycle_source_preservation_not_established",
+            "reason": "not_established",
+        }
+    ]
+    assert closure["closed"] is False
+    assert closure["reason_code"] == "n6_single_terminal_validation_not_proven"
+    assert closure["receipt_ref"].startswith("sha256:")
 
 
 @pytest.mark.asyncio

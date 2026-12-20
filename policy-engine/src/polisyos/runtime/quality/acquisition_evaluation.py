@@ -1315,6 +1315,7 @@ _GENERIC_PAIRED_DIRECT_EFFECT_FIELD_ROLES = (
     ("params", "numerical"),
     ("schedule", "numerical"),
     ("priority", "numerical"),
+    ("execution_prerequisites", "not_consumed"),
     ("mechanism_id", "numerical"),
     ("mechanism_config_overrides", "numerical"),
     ("transform_refs", "resolved"),
@@ -1473,12 +1474,16 @@ def _generic_paired_atom_numerical_values(atom: object) -> dict[str, object]:
         ),
         scope="paired_target",
     )
+    direct_effect = atom.direct_effect_bundle
     values["direct_effect_bundle"] = _generic_numerical_fields(
-        atom.direct_effect_bundle,
+        direct_effect,
         _GENERIC_PAIRED_DIRECT_EFFECT_FIELD_ROLES,
         scope="paired_direct_effect",
     )
-    if atom.direct_effect_bundle.transform_refs or atom.direct_effect_bundle.coerce_refs:
+    if direct_effect.execution_prerequisites:
+        # Paired units can isolate this intervention from its prerequisites.
+        raise ValueError("generic_paired_execution_prerequisites_not_established")
+    if direct_effect.transform_refs or direct_effect.coerce_refs:
         raise ValueError("generic_paired_transform_profile_not_established")
     do_values = _generic_numerical_fields(
         atom.causal_do_expr,

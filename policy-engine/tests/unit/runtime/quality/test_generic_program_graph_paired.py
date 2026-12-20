@@ -111,6 +111,22 @@ def test_paired_atom_projection_keeps_intended_algorithmic_changes(changed_field
     )
 
 
+def test_paired_atom_projection_refuses_required_predecessor() -> None:
+    """The paired profile cannot assume that a selected subset ran a prerequisite."""
+    atom = _produced_atom()
+    dependent = _rebind(
+        atom,
+        direct_effect_bundle=atom.direct_effect_bundle.model_copy(
+            update={"execution_prerequisites": ("income_registration",)}
+        ),
+    )
+
+    with pytest.raises(
+        ValueError, match=r"^generic_paired_execution_prerequisites_not_established$"
+    ):
+        _generic_paired_atom_numerical_values(dependent)
+
+
 def test_paired_atom_projection_refuses_unclassified_future_fields() -> None:
     """New model axes cannot silently disappear from the intent denominator."""
 

@@ -27,6 +27,1108 @@ requires_target_date = true
 requires_extraction_sequence = true
 description = "Validation tooling uses logical-code-line budgets. Scripts at or below 1,000 logical code lines inherit the validation warning/fail-closed budget; scripts above 1,000 must pin a no-growth baseline and carry an extraction owner, sequence, and target date."
 
+# LM-021 covers existing validators above the warning threshold. Freeze both
+# logical and physical sizes. The Q4 ratchet boundary is the extraction target.
+[[budget]]
+path = "tools/quality/validation/acquisition_admission_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1095
+current_lines = 1095
+physical_limit_lines = 1171
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1095
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate executor contract fields from admission derivation"
+shrink_plan = "Extract executor contract fields first, then move admission derivation behind the current entry point."
+extraction_sequence = ["executor contract fields", "admission derivation", "entry point"]
+risk_notes = "Refuse incomplete rights before selecting an executor."
+
+[[budget]]
+path = "tools/quality/validation/build_policy_design_case_wave35a.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1032
+current_lines = 1032
+physical_limit_lines = 1121
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1032
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate disposition updates from case output assembly"
+shrink_plan = "Extract disposition updates first, then move case output assembly behind the current entry point."
+extraction_sequence = ["disposition updates", "case output assembly", "entry point"]
+risk_notes = "Keep every disposition attached to its original case."
+
+[[budget]]
+path = "tools/quality/validation/build_policy_design_case_wave35b.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1297
+current_lines = 1297
+physical_limit_lines = 1389
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1297
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate adversarial cases from error taxonomy"
+shrink_plan = "Extract adversarial cases first, then move error taxonomy behind the current entry point."
+extraction_sequence = ["adversarial cases", "error taxonomy", "entry point"]
+risk_notes = "Preserve the correspondence between failures and taxonomy entries."
+
+[[budget]]
+path = "tools/quality/validation/build_policy_design_case_wave35c.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1354
+current_lines = 1354
+physical_limit_lines = 1461
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1354
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate extraction authority from model readiness"
+shrink_plan = "Extract extraction authority first, then move model readiness behind the current entry point."
+extraction_sequence = ["extraction authority", "model readiness", "entry point"]
+risk_notes = "Do not infer modelling readiness from extraction alone."
+
+[[budget]]
+path = "tools/quality/validation/build_policy_design_case_wave35d.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1461
+current_lines = 1461
+physical_limit_lines = 1580
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1461
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate root cause ledger from reproducibility bundle"
+shrink_plan = "Extract root cause ledger first, then move reproducibility bundle behind the current entry point."
+extraction_sequence = ["root cause ledger", "reproducibility bundle", "entry point"]
+risk_notes = "Archive the exact inputs for each diagnosis."
+
+[[budget]]
+path = "tools/quality/validation/build_policy_design_case_wave35e.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1550
+current_lines = 1550
+physical_limit_lines = 1666
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1550
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate memory authority from projection truthfulness"
+shrink_plan = "Extract memory authority first, then move projection truthfulness behind the current entry point."
+extraction_sequence = ["memory authority", "projection truthfulness", "entry point"]
+risk_notes = "Do not promote remembered observations in operator output."
+
+[[budget]]
+path = "tools/quality/validation/build_policy_design_case_wave35f_integrity.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1187
+current_lines = 1187
+physical_limit_lines = 1308
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1187
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate classification from human surface audit"
+shrink_plan = "Extract classification first, then move human surface audit behind the current entry point."
+extraction_sequence = ["classification", "human surface audit", "entry point"]
+risk_notes = "Keep limitations visible on human surfaces."
+
+[[budget]]
+path = "tools/quality/validation/build_policy_design_case_wave35g_backfill.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1156
+current_lines = 1156
+physical_limit_lines = 1268
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1156
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate source annotations from backfill assembly"
+shrink_plan = "Extract source annotations first, then move backfill assembly behind the current entry point."
+extraction_sequence = ["source annotations", "backfill assembly", "entry point"]
+risk_notes = "Preserve historical identities and distinguish new annotations."
+
+[[budget]]
+path = "tools/quality/validation/check_compilation_truthfulness.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1287
+current_lines = 1287
+physical_limit_lines = 1429
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1287
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate case auditing from wave orchestration"
+shrink_plan = "Extract case auditing first, then move wave orchestration behind the current entry point."
+extraction_sequence = ["case auditing", "wave orchestration", "entry point"]
+risk_notes = "Keep refused compilation outcomes in the measured set."
+
+[[budget]]
+path = "tools/quality/validation/check_debt_ledger.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1459
+current_lines = 1459
+physical_limit_lines = 1630
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1459
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate closure signals from repository audit"
+shrink_plan = "Extract closure signals first, then move repository audit behind the current entry point."
+extraction_sequence = ["closure signals", "repository audit", "entry point"]
+risk_notes = "Require resolved evidence for each closed item."
+
+[[budget]]
+path = "tools/quality/validation/check_docs_rendered_links.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1171
+current_lines = 1171
+physical_limit_lines = 1266
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1171
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate reference resolution from site traversal"
+shrink_plan = "Extract reference resolution first, then move site traversal behind the current entry point."
+extraction_sequence = ["reference resolution", "site traversal", "entry point"]
+risk_notes = "Retain path and fragment checks for rendered pages."
+
+[[budget]]
+path = "tools/quality/validation/check_grounding_active_controller_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1136
+current_lines = 1136
+physical_limit_lines = 1226
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1136
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate controller observation from controller invariants"
+shrink_plan = "Extract controller observation first, then move controller invariants behind the current entry point."
+extraction_sequence = ["controller observation", "controller invariants", "entry point"]
+risk_notes = "Require a live controller observation."
+
+[[budget]]
+path = "tools/quality/validation/check_grounding_admission_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1859
+current_lines = 1859
+physical_limit_lines = 2024
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1859
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate admission observations from admission invariants"
+shrink_plan = "Extract admission observations first, then move admission invariants behind the current entry point."
+extraction_sequence = ["admission observations", "admission invariants", "entry point"]
+risk_notes = "Keep refusals separate from admitted evidence."
+
+[[budget]]
+path = "tools/quality/validation/check_grounding_bind_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1649
+current_lines = 1649
+physical_limit_lines = 1786
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1649
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate binding observations from binding validation"
+shrink_plan = "Extract binding observations first, then move binding validation behind the current entry point."
+extraction_sequence = ["binding observations", "binding validation", "entry point"]
+risk_notes = "Verify the exact binding and its current source."
+
+[[budget]]
+path = "tools/quality/validation/check_grounding_phrasing_defense_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1103
+current_lines = 1103
+physical_limit_lines = 1192
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1103
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate phrasing probes from defense invariants"
+shrink_plan = "Extract phrasing probes first, then move defense invariants behind the current entry point."
+extraction_sequence = ["phrasing probes", "defense invariants", "entry point"]
+risk_notes = "Retain counterexamples for semantically different claims."
+
+[[budget]]
+path = "tools/quality/validation/check_grounding_relation_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1612
+current_lines = 1612
+physical_limit_lines = 1737
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1612
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate relation observations from probe validation"
+shrink_plan = "Extract relation observations first, then move probe validation behind the current entry point."
+extraction_sequence = ["relation observations", "probe validation", "entry point"]
+risk_notes = "Keep relation direction and evidence attachment intact."
+
+[[budget]]
+path = "tools/quality/validation/check_honest_diagnostics_proof_harness.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1050
+current_lines = 1050
+physical_limit_lines = 1172
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1050
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate invariant probes from proof assembly"
+shrink_plan = "Extract invariant probes first, then move proof assembly behind the current entry point."
+extraction_sequence = ["invariant probes", "proof assembly", "entry point"]
+risk_notes = "Do not credit a failed harness as a proved invariant."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_acquisition_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1063
+current_lines = 1063
+physical_limit_lines = 1203
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1063
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate registry recomputation from acquisition observations"
+shrink_plan = "Extract registry recomputation first, then move acquisition observations behind the current entry point."
+extraction_sequence = ["registry recomputation", "acquisition observations", "entry point"]
+risk_notes = "Keep registry reads side-effect free."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_acquisition_executor.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 2043
+current_lines = 2043
+physical_limit_lines = 2132
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 2043
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate metadata probes from executor dispatch"
+shrink_plan = "Extract metadata probes first, then move executor dispatch behind the current entry point."
+extraction_sequence = ["metadata probes", "executor dispatch", "entry point"]
+risk_notes = "Keep acquisition authorization and execution separate."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_confidence_ledger.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 5592
+current_lines = 5592
+physical_limit_lines = 5982
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 5592
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate mutation cases from closeout workers"
+shrink_plan = "Extract mutation cases first, then move closeout workers behind the current entry point."
+extraction_sequence = ["mutation cases", "closeout workers", "entry point"]
+risk_notes = "Preserve captured source identity and independent refusal controls."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_depth_n_universality_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 8144
+current_lines = 8144
+physical_limit_lines = 8786
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 8144
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate source mutations from recorded field reconciliation"
+shrink_plan = "Extract source mutations first, then move recorded field reconciliation behind the current entry point."
+extraction_sequence = ["source mutations", "recorded field reconciliation", "entry point"]
+risk_notes = "Keep historical runs immutable and distinguish failed probes from failed setup."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_design_generation_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 3653
+current_lines = 3653
+physical_limit_lines = 3960
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 3653
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate receipt checks from generation observations"
+shrink_plan = "Extract receipt checks first, then move generation observations behind the current entry point."
+extraction_sequence = ["receipt checks", "generation observations", "entry point"]
+risk_notes = "Keep frozen payoff inputs separate from live outcomes."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_epoch_chronology_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1709
+current_lines = 1709
+physical_limit_lines = 1843
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1709
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate decision validity from chronology mutations"
+shrink_plan = "Extract decision validity first, then move chronology mutations behind the current entry point."
+extraction_sequence = ["decision validity", "chronology mutations", "entry point"]
+risk_notes = "Preserve the distinction between observation and decision time."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_generation_cycle_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 2265
+current_lines = 2265
+physical_limit_lines = 2459
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 2265
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate committed contract checks from cycle validation"
+shrink_plan = "Extract committed contract checks first, then move cycle validation behind the current entry point."
+extraction_sequence = ["committed contract checks", "cycle validation", "entry point"]
+risk_notes = "Do not admit a stale committed cycle."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_generation_cycle_disposition_ledger.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 2417
+current_lines = 2417
+physical_limit_lines = 2639
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 2417
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate intervention inputs from value evidence"
+shrink_plan = "Extract intervention inputs first, then move value evidence behind the current entry point."
+extraction_sequence = ["intervention inputs", "value evidence", "entry point"]
+risk_notes = "Keep dispositions linked to the selected atom."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_joint_simulation_horizon_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 2745
+current_lines = 2745
+physical_limit_lines = 2945
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 2745
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate replication checks from mutation reports"
+shrink_plan = "Extract replication checks first, then move mutation reports behind the current entry point."
+extraction_sequence = ["replication checks", "mutation reports", "entry point"]
+risk_notes = "Preserve sampling identity across paired outcomes."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_loop_artifacts.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 4334
+current_lines = 4334
+physical_limit_lines = 4751
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 4334
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate durable workspace observations from family recomputation"
+shrink_plan = "Extract durable workspace observations first, then move family recomputation behind the current entry point."
+extraction_sequence = ["durable workspace observations", "family recomputation", "entry point"]
+risk_notes = "Reopen the original workspace and independently recompute its semantics."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_n13b_acquisition_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1081
+current_lines = 1081
+physical_limit_lines = 1144
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1081
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate mutation catalog from contract dispatch"
+shrink_plan = "Extract mutation catalog first, then move contract dispatch behind the current entry point."
+extraction_sequence = ["mutation catalog", "contract dispatch", "entry point"]
+risk_notes = "Preserve both the selected mutation and observed refusal."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_second_domain_pack.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 7381
+current_lines = 7381
+physical_limit_lines = 7937
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 7381
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate cycle traces from pack assembly"
+shrink_plan = "Extract cycle traces first, then move pack assembly behind the current entry point."
+extraction_sequence = ["cycle traces", "pack assembly", "entry point"]
+risk_notes = "Retain evidence from the second domain independently."
+
+[[budget]]
+path = "tools/quality/validation/check_layer3_gy_value_gate_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 6316
+current_lines = 6316
+physical_limit_lines = 6833
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 6316
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate mutation cases from result validation"
+shrink_plan = "Extract mutation cases first, then move result validation behind the current entry point."
+extraction_sequence = ["mutation cases", "result validation", "entry point"]
+risk_notes = "Keep the refusal path for unbound estimands."
+
+[[budget]]
+path = "tools/quality/validation/check_policy_design_case_capability_ratchet.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 3658
+current_lines = 3658
+physical_limit_lines = 3732
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 3658
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate manifest checks from capability reconciliation"
+shrink_plan = "Extract manifest checks first, then move capability reconciliation behind the current entry point."
+extraction_sequence = ["manifest checks", "capability reconciliation", "entry point"]
+risk_notes = "Treat missing orchestration as an incomplete capability."
+
+[[budget]]
+path = "tools/quality/validation/check_policy_design_case_cluster_ownership_map.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1155
+current_lines = 1155
+physical_limit_lines = 1256
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1155
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate core assignments from ownership reconciliation"
+shrink_plan = "Extract core assignments first, then move ownership reconciliation behind the current entry point."
+extraction_sequence = ["core assignments", "ownership reconciliation", "entry point"]
+risk_notes = "Retain unmapped and duplicate ownership findings."
+
+[[budget]]
+path = "tools/quality/validation/check_policy_design_case_layer2_readiness.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 5192
+current_lines = 5192
+physical_limit_lines = 5341
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 5192
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate universality assurance from readiness aggregation"
+shrink_plan = "Extract universality assurance first, then move readiness aggregation behind the current entry point."
+extraction_sequence = ["universality assurance", "readiness aggregation", "entry point"]
+risk_notes = "Do not count missing assurance as a pass."
+
+[[budget]]
+path = "tools/quality/validation/check_policy_design_case_layer3_g6_readiness.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1346
+current_lines = 1346
+physical_limit_lines = 1462
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1346
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate grammar projection from runtime surfaces"
+shrink_plan = "Extract grammar projection first, then move runtime surfaces behind the current entry point."
+extraction_sequence = ["grammar projection", "runtime surfaces", "entry point"]
+risk_notes = "Verify the projection against the runtime consumer."
+
+[[budget]]
+path = "tools/quality/validation/check_policy_design_case_layer3_g7_readiness.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1061
+current_lines = 1061
+physical_limit_lines = 1155
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1061
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate runtime bundles from summary rendering"
+shrink_plan = "Extract runtime bundles first, then move summary rendering behind the current entry point."
+extraction_sequence = ["runtime bundles", "summary rendering", "entry point"]
+risk_notes = "Retain each blocked case in the summary."
+
+[[budget]]
+path = "tools/quality/validation/check_policy_design_case_layer3_gx_hardening.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 3551
+current_lines = 3551
+physical_limit_lines = 3835
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 3551
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate reducer decisions from pinned route reports"
+shrink_plan = "Extract reducer decisions first, then move pinned route reports behind the current entry point."
+extraction_sequence = ["reducer decisions", "pinned route reports", "entry point"]
+risk_notes = "Keep expected failures distinct from admitted routes."
+
+[[budget]]
+path = "tools/quality/validation/docs_semantic_contracts.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1005
+current_lines = 1005
+physical_limit_lines = 1081
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1005
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate migration routes from contract block rendering"
+shrink_plan = "Extract migration routes first, then move contract block rendering behind the current entry point."
+extraction_sequence = ["migration routes", "contract block rendering", "entry point"]
+risk_notes = "Preserve validated destinations and generated markers."
+
+[[budget]]
+path = "tools/quality/validation/evidence_journal_custody.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1092
+current_lines = 1092
+physical_limit_lines = 1164
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1092
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate registry derivation from output replacement"
+shrink_plan = "Extract registry derivation first, then move output replacement behind the current entry point."
+extraction_sequence = ["registry derivation", "output replacement", "entry point"]
+risk_notes = "Verify the custody record before replacing any output."
+
+[[budget]]
+path = "tools/quality/validation/execute_gy_n12_artifact_transition.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1697
+current_lines = 1697
+physical_limit_lines = 1875
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1697
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate candidate assembly from consumer readback"
+shrink_plan = "Extract candidate assembly first, then move consumer readback behind the current entry point."
+extraction_sequence = ["candidate assembly", "consumer readback", "entry point"]
+risk_notes = "Keep candidate writes separate from successful readback."
+
+[[budget]]
+path = "tools/quality/validation/extension_example_build_tools.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1303
+current_lines = 1303
+physical_limit_lines = 1413
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1303
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate build interpreter selection from installed wheel identity"
+shrink_plan = "Extract build interpreter selection first, then move installed wheel identity behind the current entry point."
+extraction_sequence = ["build interpreter selection", "installed wheel identity", "entry point"]
+risk_notes = "Verify the wheel selected by the active interpreter."
+
+[[budget]]
+path = "tools/quality/validation/inspect_evidence_bundles.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1084
+current_lines = 1084
+physical_limit_lines = 1215
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1084
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate target inspection from export findings"
+shrink_plan = "Extract target inspection first, then move export findings behind the current entry point."
+extraction_sequence = ["target inspection", "export findings", "entry point"]
+risk_notes = "Prevent private evidence from conferring public authority."
+
+[[budget]]
+path = "tools/quality/validation/layer3_gy_confidence_ledger_contract.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1480
+current_lines = 1480
+physical_limit_lines = 1667
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1480
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate input selection from passport revalidation"
+shrink_plan = "Extract input selection first, then move passport revalidation behind the current entry point."
+extraction_sequence = ["input selection", "passport revalidation", "entry point"]
+risk_notes = "Require current evidence for all consumed inputs."
+
+[[budget]]
+path = "tools/quality/validation/layer3_gy_n13a_acquisition_census.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 4785
+current_lines = 4785
+physical_limit_lines = 5299
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 4785
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate route requirements from fetch plan proofs"
+shrink_plan = "Extract route requirements first, then move fetch plan proofs behind the current entry point."
+extraction_sequence = ["route requirements", "fetch plan proofs", "entry point"]
+risk_notes = "Retain all required routes including unresolved sources."
+
+[[budget]]
+path = "tools/quality/validation/layer3_gy_n13b_acceptance.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 2265
+current_lines = 2265
+physical_limit_lines = 2446
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 2265
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate input selection from case materialization"
+shrink_plan = "Extract input selection first, then move case materialization behind the current entry point."
+extraction_sequence = ["input selection", "case materialization", "entry point"]
+risk_notes = "Retain provenance from selection through acceptance."
+
+[[budget]]
+path = "tools/quality/validation/layer3_gy_n13b_derivation_universality.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1030
+current_lines = 1030
+physical_limit_lines = 1132
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1030
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate family selection from epoch zero series"
+shrink_plan = "Extract family selection first, then move epoch zero series behind the current entry point."
+extraction_sequence = ["family selection", "epoch zero series", "entry point"]
+risk_notes = "Preserve initial observations for every selected family."
+
+[[budget]]
+path = "tools/quality/validation/q2_composite/profile_composite.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1856
+current_lines = 1856
+physical_limit_lines = 1943
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1856
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate composite planning from execution reconciliation"
+shrink_plan = "Extract composite planning first, then move execution reconciliation behind the current entry point."
+extraction_sequence = ["composite planning", "execution reconciliation", "entry point"]
+risk_notes = "Compare actual execution with all declared partitions."
+
+[[budget]]
+path = "tools/quality/validation/q2_composite/profile_partition_runner.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1611
+current_lines = 1611
+physical_limit_lines = 1673
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1611
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate worker request validation from partition execution"
+shrink_plan = "Extract worker request validation first, then move partition execution behind the current entry point."
+extraction_sequence = ["worker request validation", "partition execution", "entry point"]
+risk_notes = "Refuse an unbound partition before dispatch."
+
+[[budget]]
+path = "tools/quality/validation/q2_composite/split_consumer.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1799
+current_lines = 1799
+physical_limit_lines = 1907
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1799
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate plugin source resolution from consumer execution"
+shrink_plan = "Extract plugin source resolution first, then move consumer execution behind the current entry point."
+extraction_sequence = ["plugin source resolution", "consumer execution", "entry point"]
+risk_notes = "Keep the observed plugin tied to the original inputs."
+
+[[budget]]
+path = "tools/quality/validation/q2_composite/split_protocol.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1705
+current_lines = 1705
+physical_limit_lines = 1797
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1705
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate source inventory from request binding"
+shrink_plan = "Extract source inventory first, then move request binding behind the current entry point."
+extraction_sequence = ["source inventory", "request binding", "entry point"]
+risk_notes = "Require complete source membership before request admission."
+
+[[budget]]
+path = "tools/quality/validation/q2_composite/worker_host_driver.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1052
+current_lines = 1052
+physical_limit_lines = 1110
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1052
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate runtime loading from worker dispatch"
+shrink_plan = "Extract runtime loading first, then move worker dispatch behind the current entry point."
+extraction_sequence = ["runtime loading", "worker dispatch", "entry point"]
+risk_notes = "Preserve the selected runtime identity through handoff."
+
+[[budget]]
+path = "tools/quality/validation/q2_composite/worker_mounts.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 2385
+current_lines = 2385
+physical_limit_lines = 2489
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 2385
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate entrypoint installation from receipt validation"
+shrink_plan = "Extract entrypoint installation first, then move receipt validation behind the current entry point."
+extraction_sequence = ["entrypoint installation", "receipt validation", "entry point"]
+risk_notes = "Verify the installed entrypoint against the recorded mount."
+
+[[budget]]
+path = "tools/quality/validation/run_policy_design_case_local_validation_ladder.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1722
+current_lines = 1722
+physical_limit_lines = 1857
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1722
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate command planning from outcome metrics"
+shrink_plan = "Extract command planning first, then move outcome metrics behind the current entry point."
+extraction_sequence = ["command planning", "outcome metrics", "entry point"]
+risk_notes = "Keep unexecuted steps visible in the outcome denominator."
+
+[[budget]]
+path = "tools/quality/validation/run_policy_design_case_pass2_phase34_3.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1164
+current_lines = 1164
+physical_limit_lines = 1258
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1164
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate case diagnostics from diagnostic rendering"
+shrink_plan = "Extract case diagnostics first, then move diagnostic rendering behind the current entry point."
+extraction_sequence = ["case diagnostics", "diagnostic rendering", "entry point"]
+risk_notes = "Keep the failing case and repair evidence together."
+
+[[budget]]
+path = "tools/quality/validation/run_universal_outcome_corpus.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 10125
+current_lines = 10125
+physical_limit_lines = 10803
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 10125
+next_ratchet_lines = 2000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate case execution from layer three bridge"
+shrink_plan = "Extract case execution first, then move layer three bridge behind the current entry point."
+extraction_sequence = ["case execution", "layer three bridge", "entry point"]
+risk_notes = "Preserve per-case evidence and withheld outcomes across the bridge."
+
+[[budget]]
+path = "tools/quality/validation/schema_fqn_census.py"
+package = "tools-quality-validation"
+owner = "team-devx"
+baseline_lines = 1331
+current_lines = 1331
+physical_limit_lines = 1424
+warning_lines = 1000
+fail_closed_lines = 2000
+report_only_limit_lines = 1331
+next_ratchet_lines = 1000
+target_lines = 1000
+target_date = "2026-12-31"
+sunset = "2026-12-31"
+issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
+strategy = "separate source pair discovery from census aggregation"
+shrink_plan = "Extract source pair discovery first, then move census aggregation behind the current entry point."
+extraction_sequence = ["source pair discovery", "census aggregation", "entry point"]
+risk_notes = "Retain duplicate and unresolved qualified names."
+
 [[budget]]
 path = "tools/quality/validation/fabric_best_in_class_inventory.py"
 package = "tools-quality-validation"
@@ -45,25 +1147,6 @@ strategy = "split Fabric inventory collection, classification, and rendering hel
 shrink_plan = "Extract Fabric path discovery, inventory classifiers, and report rendering so the top-level inventory script becomes CLI orchestration only."
 extraction_sequence = ["path discovery", "inventory classifiers", "report rendering", "CLI orchestration"]
 risk_notes = "Fabric inventory output feeds best-in-class evidence; extraction must keep JSON fields and current finding semantics stable."
-
-[[budget]]
-path = "tools/quality/validation/decomposition_preflight.py"
-package = "tools-quality-validation"
-owner = "team-architecture"
-baseline_lines = 1635
-current_lines = 1635
-warning_lines = 1000
-fail_closed_lines = 2000
-report_only_limit_lines = 1635
-next_ratchet_lines = 1000
-target_lines = 1000
-target_date = "2026-08-31"
-sunset = "2026-12-31"
-issue = "docs/plans/active/REPOSITORY_BEST_IN_CLASS_LAST_MILE_REMEDIATION_PLAN.md#phase-67---validation-tooling-size-budget"
-strategy = "split decomposition preflight checks by contract family"
-shrink_plan = "Move package layout, module-size, and import preflight helpers behind focused modules while keeping the preflight CLI stable."
-extraction_sequence = ["package layout checks", "module-size checks", "import checks", "CLI orchestration"]
-risk_notes = "Preflight checks guard source moves; extraction must preserve actionable findings and exit behavior."
 
 [[budget]]
 path = "tools/quality/validation/repository_last_mile_inventory.py"

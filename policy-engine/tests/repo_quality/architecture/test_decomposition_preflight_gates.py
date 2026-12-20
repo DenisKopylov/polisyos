@@ -7121,6 +7121,45 @@ def test_dynamic_import_unresolved_internal_mapping_never_defaults_to_absence(
         preflight.collect_dynamic_imports()
 
 
+def test_dynamic_import_snapshot_keeps_the_selected_module_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve an imported target against its own selection even after a root change."""
+    selections = []
+    for name, target in (("first", "json"), ("second", "math")):
+        root = tmp_path / name
+        provider = root / "src/polisyos/provider.py"
+        provider.parent.mkdir(parents=True)
+        provider.write_text(f'TARGET = "{target}"\n', encoding="utf-8")
+        monkeypatch.setattr(preflight, "REPO_ROOT", root)
+        paths = preflight._dynamic_source_paths("src")
+        selections.append((paths, preflight._dynamic_read_source_context(paths)))
+
+    monkeypatch.setattr(preflight, "SRC_ROOT", tmp_path / "second/src")
+    for (paths, snapshot), expected in zip(selections, ("json", "math"), strict=True):
+        bindings = preflight._DynamicImportSourceBindings(paths, source_context=snapshot)
+        selected = bindings.import_binding("polisyos.provider", "TARGET")
+        assert (selected.kind, selected.name) == ("string", expected)
+
+
+def test_dynamic_import_snapshot_preserves_a_lexical_repository_alias(tmp_path: Path) -> None:
+    """Keep selected paths under a repository alias while checking real containment."""
+    root = tmp_path / "workspace"
+    provider = root / "src/polisyos/provider.py"
+    provider.parent.mkdir(parents=True)
+    provider.write_text('TARGET = "json"\n', encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    paths = preflight._dynamic_source_paths("src", repo_root=alias)
+    snapshot = preflight._dynamic_read_source_context(paths, repo_root=alias)
+    member = snapshot.member_for_path(alias / "src/polisyos/provider.py")
+    assert member is not None and member.relative_path == "src/polisyos/provider.py"
+    bindings = preflight._DynamicImportSourceBindings(paths, source_context=snapshot)
+    selected = bindings.import_binding("polisyos.provider", "TARGET")
+    assert (selected.kind, selected.name) == ("string", "json")
+
+
 def test_dynamic_import_source_binding_cannot_escape_selected_source_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -7789,7 +7828,13 @@ loader("json")
         preflight.collect_dynamic_imports()
 
 
+@pytest.mark.parametrize(
+    ("provider", "attribute"),
+    [("importlib", "import_module"), ("polisyos.catalog.provider", "delegate")],
+)
 def test_dynamic_import_rejects_unresolved_or_mutable_pep562_export_map(
+    provider: str,
+    attribute: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -7797,9 +7842,10 @@ def test_dynamic_import_rejects_unresolved_or_mutable_pep562_export_map(
         tmp_path,
         monkeypatch,
         {
-            "polisyos.catalog.facade": """from importlib import import_module as _import_module
+            "polisyos.catalog.provider": "from importlib import import_module as delegate\n",
+            "polisyos.catalog.facade": f"""from importlib import import_module as _import_module
 
-EXPORTS = {"loader": ("importlib", "import_module")}
+EXPORTS = {{"loader": ({provider!r}, {attribute!r})}}
 
 def __getattr__(name: str):
     target = EXPORTS.get(name)

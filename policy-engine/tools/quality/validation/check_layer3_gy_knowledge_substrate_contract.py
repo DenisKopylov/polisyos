@@ -26,16 +26,10 @@ L2_ALIAS_CAUSE = "agriculture.organic_fertilizer_system"
 L2_ALIAS_EFFECT = "agriculture.crop_yield"
 L2_CONTESTED_EDGE_ID = "aa4d86b83f216207989339f6"
 L3_THRESHOLD_ID = "a5429abb6621acb11ed10b20"
-L3_AMENDMENT_ID = "17bd5016053d883db190603c"
 L3_YEAR_GTE_THRESHOLD_ID = "0017d256e4c232f4e4831c6e"
 L3_DAY_LTE_THRESHOLD_ID = "72d0367ea085795e811da112"
 L3_MONTH_EQ_THRESHOLD_ID = "7bb54afa703ce2cc1ac8b22b"
 L3_CURRENCY_EQ_THRESHOLD_ID = "019cab2db39f0f14b0051ed5"
-L3_LINEAGE_DOC_FAMILY_ID = "05640c577d76bebf85"
-L3_LINEAGE_METRIC = "днів"
-L3_LINEAGE_OLD_THRESHOLD_ID = "2a516f4ad0a279af6cbc19cd"
-L3_SUPERSEDED_THRESHOLD_ID = "9d73aecb2a07e040897f34bf"
-L3_SUPERSEDED_AMENDMENT_ID = "bc9fb973e424dc841aa7487b"
 
 
 def declared_outputs() -> list[str]:
@@ -97,14 +91,14 @@ def knowledge_substrate_behavior_report(repo_root: Path) -> dict[str, Any]:
     """Exercise the live L2/L3 lift behavior against real DuckDB stores."""
 
     from polisyos.data_forge.domains.academic.knowledge.skg_query import SKGQuery
-    from polisyos.data_forge.domains.legal.source_relation import (
-        LegalSourceRelationVerificationMissingError,
-        current_legal_source_relation_disposition,
-    )
     from polisyos.lex.knowledge.store import LegalKnowledgeStore
     from polisyos.runtime.quality.substrate_registry import (
         SubstrateLayer,
         build_substrate_registry_from_existing_catalogs,
+    )
+    from tools.quality.validation.layer3_gy_temporal_probe import (
+        _run_l3_authority_query,
+        _temporal_probe_report,
     )
 
     l2_db = _l2_db_path(repo_root)
@@ -131,129 +125,6 @@ def knowledge_substrate_behavior_report(repo_root: Path) -> dict[str, Any]:
         cases.append(case)
         if not passed:
             issues.append({"code": "knowledge_substrate_behavior_failed", **case})
-
-    def _run_l3_authority_query(
-        query: Callable[[], Any],
-    ) -> tuple[Any | None, dict[str, str] | None]:
-        try:
-            return query(), None
-        except LegalSourceRelationVerificationMissingError as exc:
-            refusal = exc.refusal.to_payload()
-            expected_refusal = current_legal_source_relation_disposition().refusal.to_payload()
-            if refusal != expected_refusal:
-                raise
-            return None, refusal
-
-    def _temporal_probe_report() -> dict[str, Any]:
-        before, before_refusal = _run_l3_authority_query(
-            lambda: lex.resolve_amendment_temporal_competence(
-                amendment_id=L3_AMENDMENT_ID,
-                as_of="2016-12-31",
-            )
-        )
-        after, after_refusal = _run_l3_authority_query(
-            lambda: lex.resolve_amendment_temporal_competence(
-                amendment_id=L3_AMENDMENT_ID,
-                as_of="2017-01-02",
-            )
-        )
-        lineage_old_mid, lineage_old_refusal = _run_l3_authority_query(
-            lambda: lex.resolve_threshold_temporal_competence(
-                threshold_id=L3_LINEAGE_OLD_THRESHOLD_ID,
-                as_of="2000-01-01",
-            )
-        )
-        lineage_mid_threshold, lineage_threshold_refusal = _run_l3_authority_query(
-            lambda: lex.resolve_rule_threshold(
-                metric=L3_LINEAGE_METRIC,
-                doc_family_id=L3_LINEAGE_DOC_FAMILY_ID,
-                as_of="2021-12-01",
-            )
-        )
-        if lineage_mid_threshold is not None:
-            lineage_mid_status, lineage_status_refusal = _run_l3_authority_query(
-                lambda: lex.resolve_threshold_temporal_competence(
-                    threshold_id=lineage_mid_threshold.threshold_id,
-                    as_of="2021-12-01",
-                )
-            )
-        else:
-            lineage_mid_status, lineage_status_refusal = None, None
-        superseded_threshold, superseded_threshold_refusal = _run_l3_authority_query(
-            lambda: lex.resolve_threshold_temporal_competence(
-                threshold_id=L3_SUPERSEDED_THRESHOLD_ID,
-                as_of="2036-12-31",
-            )
-        )
-        superseded_amendment, superseded_amendment_refusal = _run_l3_authority_query(
-            lambda: lex.resolve_amendment_temporal_competence(
-                amendment_id=L3_SUPERSEDED_AMENDMENT_ID,
-                as_of="2036-12-31",
-            )
-        )
-        refusals = {
-            "before": before_refusal,
-            "after": after_refusal,
-            "lineage_old_mid": lineage_old_refusal,
-            "lineage_mid_threshold": lineage_threshold_refusal,
-            "lineage_mid_status": lineage_status_refusal,
-            "superseded_threshold": superseded_threshold_refusal,
-            "superseded_amendment": superseded_amendment_refusal,
-        }
-        blocked = {name: refusal for name, refusal in refusals.items() if refusal is not None}
-
-        def _observed(value: Any, refusal: dict[str, str] | None) -> Any:
-            if refusal is not None:
-                return {"owner_refusal": refusal}
-            if value is None:
-                return None
-            return value.model_dump(mode="json")
-
-        detail = {
-            "before": _observed(before, before_refusal),
-            "after": _observed(after, after_refusal),
-            "lineage_old_mid": _observed(lineage_old_mid, lineage_old_refusal),
-            "lineage_mid_threshold": _observed(lineage_mid_threshold, lineage_threshold_refusal),
-            "lineage_mid_status": _observed(lineage_mid_status, lineage_status_refusal),
-            "superseded_threshold": _observed(superseded_threshold, superseded_threshold_refusal),
-            "superseded_amendment": _observed(superseded_amendment, superseded_amendment_refusal),
-            "unresolved_probes": (
-                [*blocked]
-                + (
-                    ["lineage_mid_status"]
-                    if lineage_mid_threshold is None and lineage_threshold_refusal is not None
-                    else []
-                )
-            ),
-            "authority_evidence": "not_established",
-            "interpretation": "candidate_structural_temporal_mechanics_only",
-        }
-        if blocked:
-            return {
-                "status": "blocked",
-                "actual": "blocked_by_legal_source_relation_verification_missing",
-                "detail": {**detail, "owner_refusals": blocked},
-            }
-
-        temporal_ok = (
-            before.status == "not_yet_in_force"
-            and after.status == "in_force"
-            and before.effective_from == after.effective_from == "2017-01-01"
-            and lineage_old_mid.status == "in_force"
-            and lineage_mid_threshold is not None
-            and lineage_mid_threshold.doc_family_id == L3_LINEAGE_DOC_FAMILY_ID
-            and lineage_mid_status is not None
-            and lineage_mid_status.status == "in_force"
-            and superseded_threshold.status == "stale"
-            and superseded_amendment.status == "stale"
-        )
-        return {
-            "status": "pass" if temporal_ok else "fail",
-            "actual": "effective_from_and_lineage_supersession"
-            if temporal_ok
-            else "latest_or_one_row_only",
-            "detail": detail,
-        }
 
     def _record_l2_vintage_block(
         *,
@@ -655,7 +526,7 @@ def knowledge_substrate_behavior_report(repo_root: Path) -> dict[str, Any]:
                 "authority_evidence": "not_established",
             }
         )
-        temporal_report = _temporal_probe_report()
+        temporal_report = _temporal_probe_report(lex)
         _record(
             case_id="l3_amendment_effective_from_temporal_gate",
             passed=temporal_report["status"] == "pass",
@@ -799,7 +670,7 @@ def knowledge_substrate_behavior_report(repo_root: Path) -> dict[str, Any]:
         },
     )
 
-    temporal_report = _temporal_probe_report()
+    temporal_report = _temporal_probe_report(lex)
     _record(
         case_id="l3_amendment_effective_from_temporal_gate",
         passed=temporal_report["status"] == "pass",

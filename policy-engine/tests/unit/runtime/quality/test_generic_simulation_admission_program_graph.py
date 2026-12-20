@@ -268,6 +268,39 @@ def compiled_selection(tmp_path: Path) -> _CompiledSelection:
     return _CompiledSelection(store, built.record, profile, atom, report, selected_trinity)
 
 
+def test_program_graph_basis_includes_lowered_ir_composition_rule(
+    compiled_selection: _CompiledSelection,
+) -> None:
+    """Bind ordered composition into the exact numerical program basis."""
+    case = compiled_selection
+    assert case.report.program_graph_ref is not None
+    assert case.report.lowered_ir_ref is not None
+    assert case.report.exec_plan_ref is not None
+    graph = ProgramGraph.model_validate(
+        artifacts.load_core_json_artifact(case.store, case.report.program_graph_ref)
+    )
+    lowered_ir = LoweredIR.model_validate(
+        artifacts.load_core_json_artifact(case.store, case.report.lowered_ir_ref)
+    ).model_copy(update={"composition_rule": "priority_and_preconditions.v1"})
+    exec_plan = ExecPlan.model_validate(
+        artifacts.load_core_json_artifact(case.store, case.report.exec_plan_ref)
+    )
+    parameter_payloads = {
+        node.node_id: artifacts.load_core_json_artifact(case.store, node.params_ref)
+        for node in graph.nodes
+        if node.params_ref is not None
+    }
+
+    from polisyos.runtime.quality.acquisition_evaluation import (
+        _generic_program_graph_numerical_values,
+    )
+
+    projected = _generic_program_graph_numerical_values(
+        graph, exec_plan, lowered_ir, parameter_payloads
+    )
+    assert projected["lowered_ir"]["composition_rule"] == "priority_and_preconditions.v1"
+
+
 def test_selected_compilation_survives_typed_request_replay(
     compiled_selection: _CompiledSelection,
 ) -> None:

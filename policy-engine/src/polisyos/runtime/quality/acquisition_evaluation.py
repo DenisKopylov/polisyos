@@ -1284,6 +1284,7 @@ _GENERIC_LOWERED_IR_FIELD_ROLES = (
     ("policy_fidelity_level", "not_consumed"),
     ("constraint_mode", "numerical"),
     ("notes", "not_consumed"),
+    ("composition_rule", "numerical"),
 )
 
 

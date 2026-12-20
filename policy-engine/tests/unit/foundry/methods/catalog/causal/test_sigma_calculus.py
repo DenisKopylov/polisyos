@@ -10,6 +10,11 @@ Covers:
 
 from __future__ import annotations
 
+import pytest
+
+from polisyos.foundry.methods.catalog.causal.admg_ops import (
+    PartialGraphCompletionSemanticsError,
+)
 from polisyos.foundry.methods.catalog.causal.do_calculus import (
     apply_sigma_rule1,
     apply_sigma_rule2,
@@ -98,23 +103,32 @@ class TestSigmaRule1:
         assert "Z" not in new_ref.conditioning
         assert step.rule_name == "SIGMA_R1"
 
+    def test_partial_pag_refuses_without_completion_semantics(self):
+        """σ-R1 refuses to resolve separation on a PAG without completion semantics."""
+        pag = CausalGraphModel(
+            graph_type=GraphType.PAG,
+            nodes=["X", "Y", "Z"],
+            edges=[
+                CausalEdge(src="X", dst="Y", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
+                CausalEdge(src="Z", dst="Y", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
+                CausalEdge(src="Z", dst="X", mark_src=EdgeMark.ARROW, mark_dst=EdgeMark.ARROW),
+            ],
+        )
+        ref = _dist_ref(variables=("Y",), intervention_set=("X",), conditioning=("Z",))
+
+        with pytest.raises(PartialGraphCompletionSemanticsError) as error:
+            apply_sigma_rule1(ref, pag, frozenset({"Z"}), frozenset({"Z"}))
+
+        assert error.value.limitation_code == "partial_graph_completion_semantics_not_established"
+
     def test_does_not_fire_when_not_separated(self):
         """σ-R1 does NOT fire when Z is a direct cause of Y (not separated)."""
-        # Z → Y, X → Y — Z is a parent of Y, so conditioning on Z is informative
-        # Use PAG graph type to allow mixed edges
-        nodes = ["X", "Y", "Z"]
-        edges = [
-            CausalEdge(src="X", dst="Y", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
-            CausalEdge(src="Z", dst="Y", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
-            # Bidirected: Z ↔ X (hidden confounder — makes Z non-separable from Y)
-            CausalEdge(src="Z", dst="X", mark_src=EdgeMark.ARROW, mark_dst=EdgeMark.ARROW),
-        ]
-        graph = CausalGraphModel(graph_type=GraphType.PAG, nodes=nodes, edges=edges)
+        # Z → Y remains open after intervening on X, so Z cannot be removed.
+        graph = _dag([("X", "Y"), ("Z", "Y")])
         ref = _dist_ref(variables=("Y",), intervention_set=("X",), conditioning=("Z",))
 
         result = apply_sigma_rule1(ref, graph, frozenset({"Z"}), frozenset({"Z"}))
-        # The rule may or may not fire depending on m-sep; just verify it doesn't crash
-        assert result is None or (isinstance(result, tuple) and len(result) == 2)
+        assert result is None
 
     def test_z_removed_from_conditioning(self):
         """σ-R1: when it fires, Z is removed from conditioning."""

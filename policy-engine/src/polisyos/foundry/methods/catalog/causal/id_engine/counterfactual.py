@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import math
 from typing import Any, Literal
 
 from polisyos.foundry.methods.catalog.causal._id_contracts import (
@@ -126,6 +127,21 @@ class _NormalizedCtfQuery:
     joint_worlds: bool = False
 
 
+def _lossless_assignment_value(value: object) -> float:
+    """Convert one counterfactual assignment to binary64 without changing it."""
+    if type(value) not in {int, float}:
+        raise ValueError("counterfactual assignment values must be lossless finite numbers")
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "counterfactual assignment values must be lossless finite numbers"
+        ) from exc
+    if not math.isfinite(number) or number != value:
+        raise ValueError("counterfactual assignment values must be lossless finite numbers")
+    return number
+
+
 def _sorted_assignments(
     assignments: tuple[tuple[str, float], ...] | list[tuple[str, float]] | dict[str, float],
 ) -> tuple[tuple[str, float], ...]:
@@ -133,7 +149,7 @@ def _sorted_assignments(
         items = assignments.items()
     else:
         items = assignments
-    return tuple(sorted((str(name), float(value)) for name, value in items))
+    return tuple(sorted((str(name), _lossless_assignment_value(value)) for name, value in items))
 
 
 def _format_assignment(value: float) -> str:
@@ -871,6 +887,172 @@ def _counterfactual_ast(
     )
 
 
+def _multi_intervention_consumer_refusal(
+    *,
+    query: CtfQuery,
+    normalized_query: _NormalizedCtfQuery,
+    algorithm_version: str,
+    depth: int,
+    trace: list[str] | None = None,
+) -> IdentificationResult | None:
+    """Keep multi-target actions unpromoted until the executor binds a vector query."""
+    if len(normalized_query.target_intervention) <= 1:
+        return None
+    assignments = tuple(sorted(normalized_query.target_intervention))
+    values = ", ".join(f"{name}={value:g}" for name, value in assignments)
+    query_text = _normalized_counterfactual_query_str(query.outcome, normalized_query)
+    proof = ProofStep(
+        rule_name="CTF_MULTI_INTERVENTION_ORACLE_REQUIRED",
+        antecedent_vars=tuple(name for name, _ in assignments),
+        consequent_vars=(query.outcome,),
+        applied_to_graph_state=(
+            f"Refused scalar counterfactual execution for joint intervention ({values}); "
+            "the current consumer cannot bind each target value independently."
+        ),
+        depth=depth,
+    )
+    return IdentificationResult(
+        status=IdentificationStatus.ORACLE_NEEDED,
+        estimand_ast=None,
+        hedge_certificate=None,
+        trace=[
+            *(trace or ()),
+            f"[ID* depth={depth}] joint intervention needs a typed multi-target consumer",
+        ],
+        required_distributions=[],
+        algorithm_version=algorithm_version,
+        proof_steps=[proof],
+        query_str=query_text,
+        metadata={"limitation": "multi_intervention_consumer_binding_unavailable"},
+    )
+
+
+def _counterfactual_consistency_result(
+    *,
+    query: CtfQuery,
+    normalized_query: _NormalizedCtfQuery,
+    graph: CausalGraphModel,
+    depth: int,
+    algorithm_version: str,
+) -> IdentificationResult | None:
+    """Identify a single-world outcome when observed treatment matches do(X).
+
+    The shortcut admits only a complete canonical DAG/ADMG query with a single
+    target world and exact observed treatment assignments. Counterfactual, nested,
+    protected-attribute, event-valued, and ill-shaped query contexts stay on the
+    full ID* path.
+    """
+    if type(query) is not CtfQuery or query.kind.lower() not in {"single_world", "ett"}:
+        return None
+    if (
+        query.reference_intervention
+        or query.mediators
+        or query.protected_attribute is not None
+        or query.outcome_value is not None
+        or len(normalized_query.target_intervention) != 1
+        or len(normalized_query.worlds) != 1
+        or normalized_query.worlds[0].intervention != normalized_query.target_intervention
+        or normalized_query.outcome_worlds != (normalized_query.target_intervention,)
+    ):
+        return None
+
+    raw_assignments = (*query.intervention, *query.evidence)
+    if any(type(name) is not str or not name for name, _ in raw_assignments):
+        return None
+    if any(type(name) is not str or not name for name in query.conditioning):
+        return None
+    target = normalized_query.target_intervention
+    evidence = normalized_query.evidence
+    target_map = dict(target)
+    evidence_map = dict(evidence)
+    target_names = {name for name, _ in target}
+    evidence_names = {name for name, _ in evidence}
+    if (
+        len(target_map) != len(target)
+        or len(evidence_map) != len(evidence)
+        or len(set(query.conditioning)) != len(query.conditioning)
+        or not target_names <= evidence_names
+        or any(not math.isfinite(value) for _, value in (*target, *evidence))
+        or any(evidence_map[name] != value for name, value in target_map.items())
+    ):
+        return None
+
+    graph_nodes = frozenset(graph.nodes)
+    query_variables = {query.outcome} | target_names | evidence_names | set(query.conditioning)
+    if (
+        type(query.outcome) is not str
+        or query.outcome not in graph_nodes
+        or query.outcome in target_names
+        or query.outcome in evidence_names
+        or query.outcome in query.conditioning
+        or not query_variables <= graph_nodes
+    ):
+        return None
+
+    conditioning = tuple(sorted(evidence_names | set(query.conditioning)))
+    positivity_condition = SideCondition(
+        kind=SideConditionKind.POSITIVITY,
+        variables=conditioning,
+        description=(
+            "The source population must have positive support for every assigned conditioning "
+            f"event ({', '.join(f'{name}={value:g}' for name, value in evidence)}). "
+            "Column availability alone does not establish this support."
+        ),
+    )
+    consistency_condition = SideCondition(
+        kind=SideConditionKind.CONSISTENCY,
+        variables=tuple(sorted(target_names)),
+        description=(
+            "Observed treatment evidence exactly matches every target intervention; "
+            "the target-world outcome equals the factual outcome under consistency."
+        ),
+    )
+    side_conditions = (consistency_condition, positivity_condition)
+    observed_distribution = DistributionRef(
+        domain=DistributionDomain.SOURCE,
+        variables=(query.outcome,),
+        conditioning=conditioning,
+        conditioning_values=evidence,
+        side_conditions=side_conditions,
+    )
+    ast = _counterfactual_ast(
+        query=query,
+        normalized_query=normalized_query,
+        identification_method=f"{algorithm_version}|observed_consistency",
+    ).model_copy(
+        update={
+            "schema_version": "1.1",
+            "root": observed_distribution,
+            "object_kind": "distribution",
+            "side_conditions": side_conditions,
+        }
+    )
+    assignments_text = ", ".join(f"{name}={value:g}" for name, value in target)
+    proof = ProofStep(
+        rule_name="CTF_CONSISTENCY",
+        antecedent_vars=tuple(sorted({query.outcome, *target_names})),
+        consequent_vars=(query.outcome,),
+        applied_to_graph_state=(
+            f"All target assignments ({assignments_text}) are present with equal values in observed evidence; "
+            "the single-world counterfactual reduces to the corresponding factual distribution."
+        ),
+        depth=depth,
+    )
+    return IdentificationResult(
+        status=IdentificationStatus.IDENTIFIED,
+        estimand_ast=ast,
+        hedge_certificate=None,
+        trace=[
+            f"[ID* depth={depth}] exact intervention/evidence match admitted by consistency",
+            f"[ID* depth={depth}] identified from observed distribution P({query.outcome}|{', '.join(conditioning)})",
+        ],
+        required_distributions=[observed_distribution],
+        algorithm_version=algorithm_version,
+        proof_steps=[proof],
+        query_str=ast.query_str,
+    )
+
+
 def _counterfactual_negative_certificate(
     *,
     query: CtfQuery,
@@ -899,6 +1081,24 @@ def id_star_algorithm(
     graph = _validate_static_id_graph(graph)
     trace = list(_trace or [])
     normalized_query = _normalize_counterfactual_query(counterfactual_query)
+    consistency_result = _counterfactual_consistency_result(
+        query=counterfactual_query,
+        normalized_query=normalized_query,
+        graph=graph,
+        depth=_depth,
+        algorithm_version="id_star_consistency_v1",
+    )
+    if consistency_result is not None:
+        return consistency_result
+    multi_intervention_refusal = _multi_intervention_consumer_refusal(
+        query=counterfactual_query,
+        normalized_query=normalized_query,
+        algorithm_version="id_star_v2",
+        depth=_depth,
+    )
+    if multi_intervention_refusal is not None:
+        return multi_intervention_refusal
+
     treatment_vars = frozenset(name for name, _ in normalized_query.target_intervention)
     trace.append(
         f"[ID* depth={_depth}] kind={counterfactual_query.kind}, "
@@ -1140,6 +1340,28 @@ def idc_star_algorithm(
     graph = _validate_static_id_graph(graph)
     trace = list(_trace or [])
     trace.append(f"[IDC* depth={_depth}] start")
+    normalized_query = _normalize_counterfactual_query(counterfactual_query)
+    consistency_result = _counterfactual_consistency_result(
+        query=counterfactual_query,
+        normalized_query=normalized_query,
+        graph=graph,
+        depth=_depth,
+        algorithm_version="idc_star_consistency_v1",
+    )
+    if consistency_result is not None:
+        return dataclasses.replace(
+            consistency_result,
+            trace=[*trace, *consistency_result.trace],
+        )
+    multi_intervention_refusal = _multi_intervention_consumer_refusal(
+        query=counterfactual_query,
+        normalized_query=normalized_query,
+        algorithm_version="idc_star_v2",
+        depth=_depth,
+        trace=trace,
+    )
+    if multi_intervention_refusal is not None:
+        return multi_intervention_refusal
 
     if not counterfactual_query.evidence:
         return dataclasses.replace(
@@ -1148,7 +1370,6 @@ def idc_star_algorithm(
             trace=[*trace, "[IDC* depth=0] no evidence supplied; identical to ID*"],
         )
 
-    normalized_query = _normalize_counterfactual_query(counterfactual_query)
     cf_graph, intervention_by_node = _build_counterfactual_graph(graph, normalized_query)
     world_lookup = _ctf_world_lookup(normalized_query)
     target_node = _ctf_node_name(
@@ -1224,19 +1445,37 @@ def idc_star_algorithm(
         and float(promoted_intervention_map[name]) != float(value)
     }
     if conflicting_treatment_evidence:
+        names = tuple(sorted(conflicting_treatment_evidence))
         trace.append(
-            f"[IDC* depth={_depth}] preserving conflicting treatment evidence in the conditioning event: "
-            f"{sorted(conflicting_treatment_evidence)}"
+            f"[IDC* depth={_depth}] conflicting observed treatment values {names} "
+            "need a joint event consumer before the ratio can be formed"
         )
-        numerator_query = dataclasses.replace(
-            promoted_query,
-            evidence=tuple(
-                (name, value)
-                for name, value in promoted_query.evidence
-                if name not in conflicting_treatment_evidence
+        proof = ProofStep(
+            rule_name="IDC_STAR_CONFLICTING_EVENT_ORACLE_REQUIRED",
+            antecedent_vars=names,
+            consequent_vars=(counterfactual_query.outcome,),
+            applied_to_graph_state=(
+                "The factual assignment conflicts with the target intervention. "
+                "The available consumer cannot bind the joint numerator event."
             ),
+            depth=_depth,
+        )
+        return IdentificationResult(
+            status=IdentificationStatus.ORACLE_NEEDED,
+            estimand_ast=None,
+            hedge_certificate=None,
+            trace=trace,
+            required_distributions=[],
+            algorithm_version="idc_star_v2",
+            proof_steps=[proof],
+            query_str=_normalized_counterfactual_query_str(
+                counterfactual_query.outcome,
+                _normalize_counterfactual_query(promoted_query),
+            ),
+            metadata={"limitation": "conflicting_event_joint_binding_unavailable"},
         )
 
+    numerator_query = promoted_query
     numerator = id_star_algorithm(numerator_query, graph, _depth=_depth + 1, _trace=trace)
     if numerator.status is not IdentificationStatus.IDENTIFIED:
         return numerator

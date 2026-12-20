@@ -51,11 +51,13 @@ def apply_sigma_rule1(
     z_vars: frozenset[str],
     selection_vars: frozenset[str],
 ) -> tuple[DistributionRef, IRProofStep] | None:
-    """σ-R1: delete conditioned variables under selection."""
+    """σ-R1: delete observations whose scope does not bind point support."""
+    from .do_calculus import _rule1_observations_to_delete
+
     graph = _validate_static_admg(graph)
     if not selection_vars:
         return None
-    z = z_vars & frozenset(dist_ref.conditioning)
+    z = _rule1_observations_to_delete(dist_ref, z_vars)
     if not z:
         return None
 

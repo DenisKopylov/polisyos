@@ -194,13 +194,52 @@ def _operator_target_method_fqn(node: OperatorTargetNode) -> tuple[str, dict[str
     )
 
 
-def lower_distribution_ref(node: DistributionRef, ctx: LoweringContext) -> str:
-    """Lower a DistributionRef leaf.
+def _observed_law_binding(
+    node: DistributionRef, knowledge_base: DataKnowledgeBase | None
+) -> tuple[str | None, tuple[str, ...]]:
+    """Keep an appointed dataset fixed and refuse missing or ambiguous column owners."""
+    from polisyos.ir.analytics.knowledge_base import DistributionAvailability
 
-    If a DataKnowledgeBase is present and the distribution is AVAILABLE, emit a
-    ``causal.data.distribution_read`` node.  Otherwise, emit an
-    ``causal.nuisance.empirical_density`` fitting node (is_nuisance=True).
-    """
+    selected = node.dataset_ref
+    if knowledge_base is None:
+        return selected, ()
+    if selected is None:
+        availability, selected = knowledge_base.can_identify_distribution(node)
+        if availability != DistributionAvailability.AVAILABLE:
+            return None, ()
+    matches = [row for row in knowledge_base.datasets if row.dataset_ref == selected]
+    if len(matches) != 1:
+        return selected, ()
+    entry = matches[0]
+    if (
+        not selected
+        or entry.domain != node.domain
+        or entry.availability != DistributionAvailability.AVAILABLE
+        or len(set(entry.variables)) != len(entry.variables)
+        or not (set(node.variables) | set(node.conditioning)) <= set(entry.variables)
+    ):
+        return selected, ()
+    return selected, tuple(name for name in entry.variables if name in node.conditioning)
+
+
+def lower_distribution_ref(node: DistributionRef, ctx: LoweringContext) -> str:
+    """Lower a leaf, preserving assigned values until empirical support is checked."""
+    if node.conditioning_values:
+        if node.event is not None:
+            raise ValueError("point-conditioned event predicates require a separate event consumer")
+        selected, column_order = _observed_law_binding(node, ctx.knowledge_base)
+        return ctx.emit(
+            "causal.nuisance.empirical_conditional_law@1.0.0",
+            is_nuisance=True,
+            dataset_ref=selected,
+            output_slot="conditional_law_atoms",
+            variables=list(node.variables),
+            conditioning=list(node.conditioning),
+            conditioning_values=[list(pair) for pair in node.conditioning_values],
+            conditioning_column_order=list(column_order),
+            intervention_set=list(node.intervention_set),
+            domain=node.domain.value,
+        )
     if ctx.knowledge_base is not None:
         try:
             from polisyos.ir.analytics.knowledge_base import DistributionAvailability
@@ -453,9 +492,8 @@ def recursive_compile(
     including deeply nested :class:`SumNode`/:class:`ProductNode`/:class:`RatioNode`
     compositions.
 
-    The resulting graph always starts with a positivity diagnostic node and ends
-    with a sensitivity metrics node (both set to ``skip_if_failed`` on the root
-    node so they are advisory).
+    Scalar diagnostics surround ordinary estimates. A point-conditioned
+    distribution root verifies support on the rows used for that law.
 
     Parameters
     ----------
@@ -479,25 +517,22 @@ def recursive_compile(
         proof_steps=list(proof_steps) if proof_steps else [],
     )
 
-    # Always start with positivity diagnostics (mirrors template compiler)
-    diag_id = ctx.emit("causal.diagnostics.positivity_check@1.0.0")
-
-    # Recursively lower the AST root
+    # A point-conditioned law checks joint support in its own selected
+    # rows. Scalar treatment and effect diagnostics do not consume a law.
+    observed_law = isinstance(ast.root, DistributionRef) and bool(ast.root.conditioning_values)
+    if not observed_law:
+        ctx.emit("causal.diagnostics.positivity_check@1.0.0")
     root_id = lower_node(ast.root, ctx, domain=DistributionDomain.SOURCE)
-
-    # Add an advisory sensitivity audit (skip if root failed)
-    ctx.emit(
-        "causal.sensitivity.sensitivity_metrics@1.0.0",
-        depends_on=[root_id],
-        skip_if_failed=(root_id,),
-    )
+    if not observed_law:
+        ctx.emit(
+            "causal.sensitivity.sensitivity_metrics@1.0.0",
+            depends_on=[root_id],
+            skip_if_failed=(root_id,),
+        )
 
     nodes = tuple(ctx.nodes)
     edges = tuple(ctx.edges)
     nuisance_schedule = tuple(n.node_id for n in nodes if n.is_nuisance)
-
-    # Suppress unused diag_id variable (positivity check has no downstream unless root depends on it)
-    _ = diag_id
 
     return ExecutorGraph(
         nodes=nodes,

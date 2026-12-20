@@ -25,10 +25,11 @@ Use `model_rebuild()` calls at the bottom of the module to resolve forward refs.
 
 from __future__ import annotations
 
+import math
 from enum import Enum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from polisyos.ir.analytics._owner_admission import (
     OwnedJSONRepresentation,
@@ -44,6 +45,7 @@ from polisyos.ir.registry.refs import EstimandASTRef
 _ESTIMAND_CANON_SPEC = CanonSpec(forbid_floats=False)
 _ESTIMAND_SCHEMA_NAME = "ir.estimand_ast"
 _ESTIMAND_SCHEMA_VERSION = "1.0"
+_ESTIMAND_POINT_CONDITIONING_SCHEMA_VERSION = "1.1"
 
 # ---------------------------------------------------------------------------
 # Enumerations
@@ -140,6 +142,18 @@ class EventPredicate(BaseModel):
         return f"{self.variable} \\in {{{values}}}"
 
 
+def _lossless_point_value(value: object) -> float:
+    """Refuse an assigned event whose binary64 value changes during admission."""
+    if type(value) in (int, float):
+        try:
+            number = float(value)
+        except OverflowError as exc:
+            raise ValueError("conditioning_values must be lossless finite numbers") from exc
+        if math.isfinite(number) and number == value:
+            return number
+    raise ValueError("conditioning_values must be lossless finite numbers")
+
+
 class DistributionRef(BaseModel):
     """Atomic leaf of EstimandAST — a single probability distribution factor.
 
@@ -157,6 +171,12 @@ class DistributionRef(BaseModel):
     domain: DistributionDomain
     variables: tuple[str, ...]  # outcome variables of this factor
     conditioning: tuple[str, ...] = ()  # conditioning set (not do'd)
+    conditioning_values: tuple[
+        tuple[str, Annotated[float, BeforeValidator(_lossless_point_value)]], ...
+    ] = Field(
+        default=(),
+        exclude_if=lambda value: not value,
+    )  # point conditions; non-empty values use AST wire schema 1.1
     intervention_set: tuple[str, ...] = ()  # do(·) variables
     dataset_ref: str | None = None  # pointer into DataKnowledgeBase
     side_conditions: tuple[SideCondition, ...] = ()
@@ -166,6 +186,13 @@ class DistributionRef(BaseModel):
     def _validate_event(self) -> DistributionRef:
         if self.event is not None and self.event.variable not in self.variables:
             raise ValueError("event variable must be one of DistributionRef.variables")
+        names = tuple(name for name, _ in self.conditioning_values)
+        if len(names) != len(set(names)):
+            raise ValueError("conditioning_values must not repeat variables")
+        if not set(names) <= set(self.conditioning):
+            raise ValueError("conditioning_values variables must be in conditioning")
+        if any(not math.isfinite(value) for _, value in self.conditioning_values):
+            raise ValueError("conditioning_values must be finite")
         return self
 
     def to_latex(self) -> str:
@@ -176,7 +203,11 @@ class DistributionRef(BaseModel):
         if self.intervention_set:
             do_str = "do(" + ", ".join(self.intervention_set) + ")"
             parts.append(do_str)
-        parts.extend(self.conditioning)
+        assigned_values = dict(self.conditioning_values)
+        parts.extend(
+            f"{name}={assigned_values[name]:g}" if name in assigned_values else name
+            for name in self.conditioning
+        )
         if parts:
             return f"{domain_prefix}({vars_str} \\mid {', '.join(parts)})"
         return f"{domain_prefix}({vars_str})"
@@ -990,6 +1021,16 @@ class EstimandAST(BaseModel):
         elif isinstance(self.root, OperatorApplyNode):
             inferred = "function"
         object.__setattr__(self, "object_kind", inferred)
+        has_point_conditioning = any(
+            ref.conditioning_values for ref in self.collect_distribution_refs()
+        )
+        if (
+            has_point_conditioning
+            and self.schema_version != _ESTIMAND_POINT_CONDITIONING_SCHEMA_VERSION
+        ):
+            raise ValueError(
+                "point-conditioned DistributionRef values require EstimandAST schema 1.1"
+            )
         return self
 
     def to_latex(self) -> str:
@@ -1027,6 +1068,28 @@ class EstimandAST(BaseModel):
         normalized = self.normalize()
         payload = normalized.model_dump(mode="python", round_trip=True)
         payload.pop("query_str", None)
+        has_point_conditioning = False
+
+        def preserve_v1_distribution_shape(value: Any) -> Any:  # noqa: ANN401 - traverses typed Pydantic wire trees
+            nonlocal has_point_conditioning
+            if type(value) is dict:
+                result = {key: preserve_v1_distribution_shape(item) for key, item in value.items()}
+                if result.get("node_type") == "dist":
+                    assigned_values = result.get("conditioning_values", ())
+                    if assigned_values:
+                        has_point_conditioning = True
+                    else:
+                        result.pop("conditioning_values", None)
+                return result
+            if type(value) is list:
+                return [preserve_v1_distribution_shape(item) for item in value]
+            if type(value) is tuple:
+                return tuple(preserve_v1_distribution_shape(item) for item in value)
+            return value
+
+        payload = preserve_v1_distribution_shape(payload)
+        if has_point_conditioning:
+            payload["semantic_extensions"] = ["distribution_ref_point_conditioning_v1"]
         return payload
 
     def canonical_bytes(self) -> bytes:
@@ -2060,7 +2123,22 @@ _ESTIMAND_AST_REPRESENTATIONS = (
         wire_policy_revision=_ESTIMAND_AST_WIRE_POLICY[1],
         profile_ref=None,
         compatibility=CompatibilityMode.NONE,
-        notes=(),
+        notes=("V1-compatible AST wire omits default-empty point-conditioning values.",),
+        readable=True,
+        writable=True,
+        current=False,
+        default_write=False,
+        readable_from=(),
+    ),
+    OwnedJSONRepresentation(
+        schema_name=_ESTIMAND_SCHEMA_NAME,
+        schema_version=_ESTIMAND_POINT_CONDITIONING_SCHEMA_VERSION,
+        payload_version=_ESTIMAND_POINT_CONDITIONING_SCHEMA_VERSION,
+        wire_policy_ref=_ESTIMAND_AST_WIRE_POLICY[0],
+        wire_policy_revision=_ESTIMAND_AST_WIRE_POLICY[1],
+        profile_ref=None,
+        compatibility=CompatibilityMode.NONE,
+        notes=("Point-conditioned DistributionRef values use the V1.1 AST wire.",),
         readable=True,
         writable=True,
         current=True,
@@ -2094,16 +2172,21 @@ def persist_estimand_ast(
     *,
     inputs: list[InputRef] | None = None,
     schema_name: str = _ESTIMAND_SCHEMA_NAME,
-    schema_version: str = _ESTIMAND_SCHEMA_VERSION,
+    schema_version: str | None = None,
 ) -> EstimandASTRef:
     """Persist a normalized estimand AST through the IR CAS boundary."""
     normalized = normalize_estimand_ast(estimand)
+    target_schema_version = schema_version or normalized.schema_version
+    if target_schema_version != normalized.schema_version:
+        raise ValueError(
+            "explicit EstimandAST schema_version must match the normalized AST payload"
+        )
     ref = _put_owned_json_artifact(
         store,
         normalized.model_dump(mode="python", round_trip=True),
         owner=_ESTIMAND_AST_OWNER,
         schema_name=schema_name,
-        schema_version=schema_version,
+        schema_version=target_schema_version,
         inputs=inputs,
         canon_spec=_ESTIMAND_CANON_SPEC,
     )

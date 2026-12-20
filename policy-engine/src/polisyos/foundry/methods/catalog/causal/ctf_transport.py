@@ -200,6 +200,24 @@ def _rewrite_transport_node(
     dataset_ref: str | None,
 ) -> Any:
     if isinstance(node, DistributionRef):
+        if (
+            node.conditioning_values
+            and not node.intervention_set
+            and (selection_vars or node.domain is DistributionDomain.TARGET)
+        ):
+            # The conditioning event needs its own joint support in the target
+            # population. Source selectors cannot establish that support.
+            source_refs = {source.dataset_ref for source in source_domains}
+            source_refs.add(dataset_ref)
+            target_ref = (
+                node.dataset_ref
+                if node.domain is DistributionDomain.TARGET and node.dataset_ref not in source_refs
+                else None
+            )
+            return node.model_copy(
+                update={"domain": DistributionDomain.TARGET, "dataset_ref": target_ref}
+            )
+
         leaf_scope = frozenset(node.variables) | frozenset(node.conditioning)
         matched_domain = _pick_matching_source_domain(node, source_domains)
         if node.intervention_set:
@@ -561,29 +579,50 @@ def ctf_transportability(
             )
             proof_steps.extend(getattr(delegated, "proof_steps", []))
 
-        if len(normalized_domains) > 1:
+        if (
+            reduced_leaf is not None
+            and reduced_leaf.conditioning_values
+            and not reduced_leaf.intervention_set
+            and reduced_leaf.domain is DistributionDomain.TARGET
+        ):
             proof_steps.append(
                 ProofStep(
-                    rule_name="CTF_TRANSPORT_MZ",
-                    antecedent_vars=tuple(sorted(selection_vars)),
-                    consequent_vars=(ctf_query.outcome,),
+                    rule_name="CTF_TARGET_OBSERVATION_REQUIRED",
+                    antecedent_vars=reduced_leaf.conditioning,
+                    consequent_vars=reduced_leaf.variables,
                     applied_to_graph_state=(
-                        f"Assigned reduced Layer-2 leaves across source domains "
-                        f"{[domain.domain_id for domain in normalized_domains]}"
+                        "The reduced law requires target observations with joint support at "
+                        "the retained conditioning values."
                     ),
                 )
             )
-        proof_steps.append(
-            ProofStep(
-                rule_name="CTF_TRANSPORT_EXACT",
-                antecedent_vars=tuple(sorted(selection_vars)),
-                consequent_vars=(ctf_query.outcome,),
-                applied_to_graph_state=(
-                    "Counterfactual query reduced to a transport-identifiable symbolic formula."
-                ),
+            trace.append("ctf_transportability: reduced law requires target observation support")
+        else:
+            if len(normalized_domains) > 1:
+                proof_steps.append(
+                    ProofStep(
+                        rule_name="CTF_TRANSPORT_MZ",
+                        antecedent_vars=tuple(sorted(selection_vars)),
+                        consequent_vars=(ctf_query.outcome,),
+                        applied_to_graph_state=(
+                            f"Assigned reduced Layer-2 leaves across source domains "
+                            f"{[domain.domain_id for domain in normalized_domains]}"
+                        ),
+                    )
+                )
+            proof_steps.append(
+                ProofStep(
+                    rule_name="CTF_TRANSPORT_EXACT",
+                    antecedent_vars=tuple(sorted(selection_vars)),
+                    consequent_vars=(ctf_query.outcome,),
+                    applied_to_graph_state=(
+                        "Counterfactual query reduced to a transport-identifiable symbolic formula."
+                    ),
+                )
             )
-        )
-        trace.append("ctf_transportability: exact symbolic Layer-3 transport formula identified")
+            trace.append(
+                "ctf_transportability: exact symbolic Layer-3 transport formula identified"
+            )
         return IdentificationResult(
             status=IdentificationStatus.IDENTIFIED,
             estimand_ast=rewritten_ast,

@@ -150,8 +150,24 @@ def test_proximal_identify_v1_rejects_district_disconnected_proxy() -> None:
 
 
 def test_proximal_identify_v1_rejects_pag_as_out_of_scope() -> None:
+    graph = CausalGraphModel(
+        graph_type=GraphType.PAG,
+        nodes=["A", "Y", "Z", "W", "X"],
+        edges=[
+            _directed("X", "A"),
+            _directed("X", "Y"),
+            _directed("Z", "A"),
+            CausalEdge(
+                src="A",
+                dst="Y",
+                mark_src=EdgeMark.CIRCLE,
+                mark_dst=EdgeMark.ARROW,
+            ),
+            _bidirected("Y", "W"),
+        ],
+    )
     result = proximal_identify_v1(
-        _pci_core_graph(graph_type=GraphType.PAG),
+        graph,
         _query(),
         ProxyAnnotation(treatment_inducing=("Z",), outcome_inducing=("W",), covariates=("X",)),
     )
@@ -159,6 +175,7 @@ def test_proximal_identify_v1_rejects_pag_as_out_of_scope() -> None:
     assert isinstance(result, NegativeCertificate)
     assert result.blocking_type is BlockingType.OUT_OF_SCOPE_FOR_PROXIMAL_V1
     assert result.quantitative_diagnostics["failed_check"] == "graph_type_supported"
+    assert result.quantitative_diagnostics["witness"]["graph_type"] == "pag"
 
 
 def test_proximal_identify_v1_rejects_non_interventional_query() -> None:

@@ -77,6 +77,17 @@ CtfPostPass = Callable[[EstimandAST, "CausalGraphModel"], tuple[EstimandAST, lis
 # ---------------------------------------------------------------------------
 
 
+def _rule1_observations_to_delete(
+    dist_ref: DistributionRef, candidates: frozenset[str]
+) -> frozenset[str]:
+    """Keep point assignments and the free profiles whose joint support is checked."""
+    if dist_ref.conditioning_values:
+        # Graph separation cannot prove that the assigned event occurs at each
+        # free profile. Retain the coordinates for the data owner's support check.
+        return frozenset()
+    return candidates & frozenset(dist_ref.conditioning)
+
+
 def apply_rule1(
     dist_ref: DistributionRef,
     graph: CausalGraphModel,
@@ -86,6 +97,7 @@ def apply_rule1(
 
     Transforms ``P(Y | do(X), Z, W)`` → ``P(Y | do(X), W)`` when
     ``Y ⊥ Z | X, W`` holds in ``G_{X̄}`` (all incoming edges to X removed).
+    A point-conditioned law retains its full observation profile for support checks.
 
     Parameters
     ----------
@@ -98,7 +110,7 @@ def apply_rule1(
     ``(new_ref, proof_step)`` if the rule fires, ``None`` otherwise.
     """
     graph = _validate_static_admg(graph)
-    z = z_vars & frozenset(dist_ref.conditioning)
+    z = _rule1_observations_to_delete(dist_ref, z_vars)
     if not z:
         return None
 

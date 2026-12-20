@@ -371,7 +371,22 @@ ID_STAR_CASES = (
         ),
         IdentificationStatus.IDENTIFIED,
         "P(Y_{X=1} | X=1)",
-        CounterfactualNode,
+        DistributionRef,
+    ),
+    (
+        "bow_arc_same_world_ett",
+        lambda: id_star_algorithm(
+            CtfQuery(
+                outcome="Y",
+                intervention=(("X", 1.0),),
+                evidence=(("X", 1.0),),
+                kind="ett",
+            ),
+            _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
+        ),
+        IdentificationStatus.IDENTIFIED,
+        "P(Y_{X=1} | X=1)",
+        DistributionRef,
     ),
     (
         "pn",
@@ -437,38 +452,60 @@ def test_symbolic_gold_id_star_cases(
     assert _canon(result.query_str) == _canon(expected_query)
     assert result.estimand_ast is not None
     assert isinstance(result.estimand_ast.root, expected_root)
-    _assert_rule_subsequence(
-        result, ("ID_STAR_STEP1", "ID_STAR_STEP2", "ID_STAR_STEP3", "ID_STAR_STEP5")
-    )
+    if _name in {"ett", "bow_arc_same_world_ett"}:
+        assert [step.rule_name for step in result.proof_steps] == ["CTF_CONSISTENCY"]
+        assert isinstance(result.estimand_ast.root, DistributionRef)
+        assert len(result.required_distributions) == 1
+        distribution = result.required_distributions[0]
+        assert distribution.variables == ("Y",)
+        assert distribution.conditioning == ("X",)
+        assert distribution.conditioning_values == (("X", 1.0),)
+        assert [condition.kind.value for condition in result.estimand_ast.side_conditions] == [
+            "consistency",
+            "positivity",
+        ]
+        assert result.estimand_ast.collect_distribution_refs() == [distribution]
+    else:
+        _assert_rule_subsequence(
+            result, ("ID_STAR_STEP1", "ID_STAR_STEP2", "ID_STAR_STEP3", "ID_STAR_STEP5")
+        )
 
 
 @pytest.mark.parametrize(
-    ("_name", "query"),
+    ("_name", "query", "expected_status"),
     (
         (
             "bow_arc_single_world",
             CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="single_world"),
+            IdentificationStatus.HEDGE_FOUND,
         ),
         (
-            "bow_arc_ett",
+            "bow_arc_ett_cross_world",
             CtfQuery(
                 outcome="Y",
                 intervention=(("X", 1.0),),
-                evidence=(("X", 1.0),),
+                evidence=(("X", 0.0),),
                 kind="ett",
             ),
+            IdentificationStatus.ORACLE_NEEDED,
         ),
     ),
-    ids=["bow_arc_single_world", "bow_arc_ett"],
+    ids=["bow_arc_single_world", "bow_arc_ett_cross_world"],
 )
-def test_symbolic_gold_id_star_negative_cases(_name: str, query: CtfQuery) -> None:
+def test_symbolic_gold_id_star_negative_cases(
+    _name: str, query: CtfQuery, expected_status: IdentificationStatus
+) -> None:
     result = id_star_algorithm(
         query,
         _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
     )
-    assert result.status is IdentificationStatus.HEDGE_FOUND
-    assert result.hedge_certificate is not None
-    assert result.hedge_certificate.hedge_root == frozenset({"Y"})
+    assert result.status is expected_status
+    if expected_status is IdentificationStatus.HEDGE_FOUND:
+        assert result.hedge_certificate is not None
+        assert result.hedge_certificate.hedge_root == frozenset({"Y"})
+    else:
+        assert result.hedge_certificate is None
+        assert any("treatment/outcome overlap" in item for item in result.trace)
 
 
 IDC_STAR_CASES = (
@@ -506,19 +543,33 @@ IDC_STAR_CASES = (
         "P(Y_{X=0} | Y=1, X)",
     ),
     (
-        "idc_star_bow_arc_negative",
+        "idc_star_same_world_bow_arc",
         lambda: idc_star_algorithm(
             CtfQuery(
                 outcome="Y",
                 intervention=(("X", 1.0),),
                 evidence=(("X", 1.0),),
+                kind="ett",
+            ),
+            _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
+        ),
+        IdentificationStatus.IDENTIFIED,
+        "P(Y_{X=1} | X=1)",
+    ),
+    (
+        "idc_star_bow_arc_cross_world_negative",
+        lambda: idc_star_algorithm(
+            CtfQuery(
+                outcome="Y",
+                intervention=(("X", 1.0),),
+                evidence=(("X", 0.0),),
                 conditioning=("X",),
                 kind="ett",
             ),
             _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
         ),
-        IdentificationStatus.HEDGE_FOUND,
-        "P(Y_{X=1} | X=1, X)",
+        IdentificationStatus.ORACLE_NEEDED,
+        "P(Y_{X=1} | X=0, X)",
     ),
 )
 
@@ -537,11 +588,28 @@ def test_symbolic_gold_idc_star_cases(
     result = runner()
     assert result.status is expected_status
     assert _canon(result.query_str) == _canon(expected_query)
+    if _name == "idc_star_bow_arc_cross_world_negative":
+        assert result.estimand_ast is None
+        assert result.metadata["limitation"] == "conflicting_event_joint_binding_unavailable"
+        assert result.proof_steps[0].rule_name == "IDC_STAR_CONFLICTING_EVENT_ORACLE_REQUIRED"
     if expected_status is IdentificationStatus.IDENTIFIED:
         assert result.estimand_ast is not None
-        _assert_rule_subsequence(result, ("IDC_STAR_RATIO",))
-    else:
+        if _name in {"idc_star_ett_with_z", "idc_star_same_world_bow_arc"}:
+            assert [step.rule_name for step in result.proof_steps] == ["CTF_CONSISTENCY"]
+            assert isinstance(result.estimand_ast.root, DistributionRef)
+            assert len(result.required_distributions) == 1
+            assert result.required_distributions[0].conditioning_values == (("X", 1.0),)
+            assert [condition.kind.value for condition in result.estimand_ast.side_conditions] == [
+                "consistency",
+                "positivity",
+            ]
+        else:
+            _assert_rule_subsequence(result, ("IDC_STAR_RATIO",))
+    elif expected_status is IdentificationStatus.HEDGE_FOUND:
         assert result.hedge_certificate is not None
+    else:
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
 
 
 Z_ID_CASES = (
@@ -790,8 +858,8 @@ TRANSPORT_CASES = (
                 "pag_seed": 17,
             },
         ),
-        TransportabilityStatus.IDENTIFIED,
-        TransportMode.TRANSPORT_FORMULA,
+        TransportabilityStatus.UNSUPPORTED,
+        TransportMode.NONE,
         None,
     ),
 )
@@ -815,11 +883,14 @@ def test_symbolic_gold_transport_cases(
     if expected_formula_fragment is not None:
         assert result.transport_formula is not None
         assert expected_formula_fragment in result.transport_formula.formula_str
-    if _name == "transport_unresolved_cpdag":
-        assert result.unsupported_reason == "simplified_unresolved_s_nodes"
+    if _name in {"transport_unresolved_cpdag", "transport_pag_probabilistic"}:
+        assert result.unsupported_reason == "partial_graph_completion_semantics_not_established"
     if _name == "transport_pag_probabilistic":
-        assert result.id_confidence_under_pag is not None
-        assert 0.0 <= result.id_confidence_under_pag <= 1.0
+        assert result.pag_identification_policy is None
+        assert result.id_confidence_under_pag is None
+        assert result.pag_dag_sample_size is None
+        assert result.pag_transportable_count is None
+        assert result.transport_formula is None
 
 
 CTF_TRANSPORT_CASES = (
@@ -935,7 +1006,8 @@ CYCLIC_CASES = (
                 [_edge("A", "B"), _edge("B", "A")],
                 metadata={
                     "well_posedness_spec": {
-                        "linear_system_matrix": np.array([[0.1, 0.1], [0.1, 0.1]])
+                        "linear_system_variables": ["A", "B"],
+                        "linear_system_matrix": np.array([[0.1, 0.1], [0.1, 0.1]]),
                     }
                 },
             ),
@@ -967,14 +1039,15 @@ CYCLIC_CASES = (
                 },
             ),
         ),
-        IdentificationStatus.HEDGE_FOUND,
+        IdentificationStatus.ORACLE_NEEDED,
         None,
         (
             "CYCLIC_START",
             "CYCLIC_SCC",
             "CYCLIC_WELL_POSED",
             "CYCLIC_SIGMA_WARN",
-            "CYCLIC_NON_WELL_POSED",
+            "CYCLIC_FIXED_POINT_UNCERTAIN",
+            "CYCLIC_FRONTIER_BOUNDARY",
         ),
     ),
 )
@@ -1321,7 +1394,8 @@ PROOF_TRACE_CASES = (
                 [_edge("A", "B"), _edge("B", "A")],
                 metadata={
                     "well_posedness_spec": {
-                        "linear_system_matrix": np.array([[0.1, 0.1], [0.1, 0.1]])
+                        "linear_system_variables": ["A", "B"],
+                        "linear_system_matrix": np.array([[0.1, 0.1], [0.1, 0.1]]),
                     }
                 },
             ),

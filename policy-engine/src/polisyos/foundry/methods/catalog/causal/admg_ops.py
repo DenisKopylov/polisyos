@@ -33,6 +33,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import OrderedDict, deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
@@ -132,9 +135,57 @@ class CachedAdjacency:
 
 
 _STATIC_GRAPH_CACHE_CAPACITY = 128
+_QUERY_ADJACENCY_SCOPE_CAPACITY = 64
 _ADJ_CACHE: OrderedDict[str, CachedAdjacency] = OrderedDict()
 _CC_CACHE: OrderedDict[str, tuple[frozenset[str], ...]] = OrderedDict()
 _CacheValue = TypeVar("_CacheValue")
+_TrustedAdjacencyScope = OrderedDict[int, tuple[Any, CachedAdjacency]]
+_ACTIVE_ADJACENCY_SCOPE: ContextVar[_TrustedAdjacencyScope | None] = ContextVar(
+    "polisyos_static_adjacency_scope", default=None
+)
+
+
+@contextmanager
+def _prepared_graph_scope() -> Iterator[None]:
+    """Reuse verified graph snapshots during one synchronous ID proof search.
+
+    Only canonical internal snapshots enter this bounded LRU. Caller aliases
+    are rebuilt on every public call, so mutations cannot reuse a stale snapshot.
+    """
+    existing = _ACTIVE_ADJACENCY_SCOPE.get()
+    if existing is not None:
+        yield
+        return
+
+    token = _ACTIVE_ADJACENCY_SCOPE.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _ACTIVE_ADJACENCY_SCOPE.reset(token)
+
+
+def _prepared_adjacency(graph: CausalGraphModel) -> CachedAdjacency | None:
+    """Return the query-local adjacency only for its exact verified snapshot."""
+    active = _ACTIVE_ADJACENCY_SCOPE.get()
+    if active is None:
+        return None
+    entry = active.get(id(graph))
+    if entry is None or entry[0] is not graph:
+        return None
+    active.move_to_end(id(graph))
+    return entry[1]
+
+
+def _remember_prepared_adjacency(prepared: CachedAdjacency) -> None:
+    """Keep only the verified canonical snapshot in the bounded query-local LRU."""
+    active = _ACTIVE_ADJACENCY_SCOPE.get()
+    if active is None:
+        return
+    key = id(prepared.graph)
+    active[key] = (prepared.graph, prepared)
+    active.move_to_end(key)
+    while len(active) > _QUERY_ADJACENCY_SCOPE_CAPACITY:
+        active.popitem(last=False)
 
 
 def _evict_lru_entries(cache: OrderedDict[str, _CacheValue]) -> None:
@@ -207,6 +258,10 @@ def _validate_static_adjacency_profile(graph: CausalGraphModel) -> None:
 
 
 def _get_cached_adjacency(graph: CausalGraphModel) -> CachedAdjacency:
+    prepared = _prepared_adjacency(graph)
+    if prepared is not None:
+        return prepared
+
     # Rebuild and admit the complete caller graph before deriving or consulting
     # a content key. No object identity, serializer override, or stale key can
     # bypass the current graph kind, endpoint, lag, or metadata fields.
@@ -219,11 +274,13 @@ def _get_cached_adjacency(graph: CausalGraphModel) -> CachedAdjacency:
         # detached canonical snapshots created under this content key, so
         # rehashing the stored value would repeat the same O(n) canonical work.
         _ADJ_CACHE.move_to_end(key)
+        _remember_prepared_adjacency(cached)
         return cached
 
     adjacency = CachedAdjacency(canonical, key)
     _ADJ_CACHE[key] = adjacency
     _evict_lru_entries(_ADJ_CACHE)
+    _remember_prepared_adjacency(adjacency)
     return adjacency
 
 

@@ -16,6 +16,7 @@ def test_register_causal_methods_queryable():
     assert infer_names == {
         "synthetic_control",
         "regression_discontinuity",
+        "regression_discontinuity_kernel_hc0",
         "structural_time_series",
         "dowhy_identify_estimate",
     }

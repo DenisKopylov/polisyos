@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import logging
-import sys
 from collections.abc import Sequence
 
 from polisyos.foundry.methods.catalog.causal.actual_causality import (
@@ -159,6 +158,7 @@ from polisyos.foundry.methods.catalog.causal.multi_treatment import (
 )
 from polisyos.foundry.methods.catalog.causal.ncm_engine import NCMEngineMethod
 from polisyos.foundry.methods.catalog.causal.nuisance_resolver import (
+    EmpiricalConditionalLawEstimator,
     MultinomialPropensityModel,
     ParametricConditionalDensity,
 )
@@ -238,19 +238,6 @@ def _optional_method_types(
     optional_deps: tuple[str, ...],
 ) -> tuple[type, ...]:
     """Import optional method classes without breaking unrelated registry use."""
-    package_name, _, _ = module_name.rpartition(".")
-    package = sys.modules.get(package_name)
-    if package is not None:
-        preloaded: list[type] = []
-        for type_name in type_names:
-            candidate = getattr(package, type_name, None)
-            if not isinstance(candidate, type):
-                preloaded = []
-                break
-            preloaded.append(candidate)
-        if preloaded:
-            return tuple(preloaded)
-
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
@@ -381,6 +368,7 @@ def register_causal_methods() -> Sequence[type]:
         SuperLearnerNuisanceModel,
         ParametricConditionalDensity,
         MultinomialPropensityModel,
+        EmpiricalConditionalLawEstimator,
         # Phase 8: Causal Fairness
         TVFairnessDecomposer,
         PathSpecificFairnessEstimator,

@@ -401,6 +401,16 @@ def _dag_g_formula(
                 variables=(variable,),
                 conditioning=conditioning,
                 dataset_ref=dataset_ref,
+                side_conditions=(
+                    SideCondition(
+                        kind=SideConditionKind.POSITIVITY,
+                        variables=tuple(sorted(set(treatment) | set(conditioning))),
+                        description=(
+                            "Observed support is required for the intervention assignment and "
+                            "every parent configuration used by the truncated factorization."
+                        ),
+                    ),
+                ),
             )
         )
 
@@ -439,6 +449,9 @@ def _dag_g_formula(
             outcome=y_str,
             all_variables=tuple(sorted(available_vars)),
             identification_method="g_formula",
+            side_conditions=tuple(
+                condition for factor in factors for condition in factor.side_conditions
+            ),
         ),
         hedge_certificate=None,
         trace=list(trace),
@@ -542,7 +555,7 @@ def _native_query_refusal_result(
 # ---------------------------------------------------------------------------
 
 
-def id_algorithm(
+def _id_algorithm_impl(
     *,
     treatment: frozenset[str],
     outcome: frozenset[str],
@@ -749,6 +762,38 @@ def id_algorithm(
             _depth=_depth + 1,
             _trace=_trace,
         )
+        if inner.status is not IdentificationStatus.IDENTIFIED:
+            # The expanded intervention query is an equivalent subproblem, but
+            # its refusal can lack the outer query's actual hedge (for example,
+            # when a valid IV variable was moved into X by Rule 3). Recompute the
+            # witness on the caller's exact query before preserving HEDGE_FOUND.
+            outer_hedge = find_hedge(
+                treatment=X,
+                outcome=Y,
+                graph=graph,
+                available_vars=V,
+            )
+            if outer_hedge is not None:
+                _trace.append(
+                    f"[depth={_depth}] Step 3: validated outer-query hedge after expanded query refusal"
+                )
+                return IdentificationResult(
+                    status=IdentificationStatus.HEDGE_FOUND,
+                    estimand_ast=None,
+                    hedge_certificate=outer_hedge,
+                    trace=list(_trace),
+                    required_distributions=[],
+                    proof_steps=list(_steps)
+                    + [
+                        ProofStep(
+                            rule_name="HEDGE",
+                            antecedent_vars=tuple(sorted(X)),
+                            consequent_vars=tuple(sorted(Y)),
+                            applied_to_graph_state=outer_hedge.description,
+                            depth=_depth,
+                        )
+                    ],
+                )
         return _rebind_result_query(
             dataclasses.replace(inner, proof_steps=list(_steps) + list(inner.proof_steps)),
             treatment=X,
@@ -756,10 +801,10 @@ def id_algorithm(
         )
 
     # ------------------------------------------------------------------
-    # Exact DAG fallback: truncated factorization when there is no latent
-    # confounding left in the current problem.
+    # Exact truncated factorization also applies to an admitted ADMG with no
+    # bidirected edges: its complete observed-node model is the same DAG law.
     # ------------------------------------------------------------------
-    if graph.graph_type is GraphType.DAG and not extract_bidirected_edges(graph):
+    if not extract_bidirected_edges(graph):
         exact = _dag_g_formula(
             treatment=X,
             outcome=Y,
@@ -1076,6 +1121,33 @@ def id_algorithm(
         required_distributions=[],
         proof_steps=list(_steps),
     )
+
+
+def id_algorithm(
+    *,
+    treatment: frozenset[str],
+    outcome: frozenset[str],
+    graph: CausalGraphModel,
+    available_vars: frozenset[str] | None = None,
+    dataset_ref: str | None = None,
+    domain: DistributionDomain = DistributionDomain.SOURCE,
+    _depth: int = 0,
+    _trace: list[str] | None = None,
+) -> IdentificationResult:
+    """Run native ID with a query-local verified adjacency memo."""
+    from polisyos.foundry.methods.catalog.causal.admg_ops import _prepared_graph_scope
+
+    with _prepared_graph_scope():
+        return _id_algorithm_impl(
+            treatment=treatment,
+            outcome=outcome,
+            graph=graph,
+            available_vars=available_vars,
+            dataset_ref=dataset_ref,
+            domain=domain,
+            _depth=_depth,
+            _trace=_trace,
+        )
 
 
 def idc_algorithm(

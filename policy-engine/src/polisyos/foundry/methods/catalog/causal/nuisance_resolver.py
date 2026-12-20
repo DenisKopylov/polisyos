@@ -63,6 +63,7 @@ from polisyos.foundry.methods.base import (
     Unit,
     foundry_method,
 )
+from polisyos.foundry.methods.catalog.causal._numeric_inputs import lossless_float_array
 from polisyos.foundry.methods.catalog.causal.treatment_effects import (
     _logistic_propensity,
 )
@@ -800,7 +801,7 @@ class EmpiricalDensityEstimator:
     """Empirical marginal density estimator P(Y | X) from tabular data.
 
     Used by the recursive compiler when a DataKB miss occurs — fits an
-    empirical conditional distribution from the available dataset.
+    empirical conditional mean from the available dataset.
     """
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.LIBRARY_DETERMINISTIC
@@ -839,7 +840,7 @@ class EmpiricalDensityEstimator:
     )
 
     metadata: ClassVar[MethodMetadata] = MethodMetadata(
-        description="Empirical density estimator: OLS-based conditional mean for unknown distributions.",
+        description="Empirical conditional-mean estimator for unknown distributions.",
         tags=frozenset({"causal", "nuisance", "empirical", "density", "fallback"}),
         citations=(),
         equations={},
@@ -864,7 +865,203 @@ class EmpiricalDensityEstimator:
         return {"density_estimate": density_estimate}
 
 
-# ---------------------------------------------------------------------------
+class ObservedConditionalSupportError(ValueError):
+    """Observed rows do not support the specified joint conditioning event."""
+
+
+@foundry_method(
+    namespace="causal.nuisance",
+    version="1.0.0",
+    tags={"causal", "nuisance", "empirical", "conditional_law"},
+)
+class EmpiricalConditionalLawEstimator:
+    """Return empirical outcome mass weights for a point-conditioned law.
+
+    The data adapter supplies X column names alongside its matrix. Fixed values
+    are matched exactly, and every observed free-conditioning profile must have
+    joint support with those assignments. The returned weights align with rows
+    of the outcome slot, so consumers can retain the empirical outcome support.
+    """
+
+    determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.LIBRARY_DETERMINISTIC
+    runtime_stack: ClassVar[tuple[str, ...]] = ("numpy",)
+
+    signature: ClassVar[MethodSignature] = MethodSignature(
+        name="empirical_conditional_law",
+        namespace="",
+        version="0.0.0",
+        input_slots=frozenset(
+            {
+                SlotSpec(
+                    "X", SlotType.MATRIX, Unit("covariate", "value"), shape=("n_obs", "n_features")
+                ),
+                SlotSpec(
+                    "X_column_names",
+                    SlotType.VECTOR,
+                    Unit("covariate", "name"),
+                    shape=("n_features",),
+                    description="Actual names in the input-column order of X.",
+                ),
+                SlotSpec("outcome", SlotType.VECTOR, Unit("outcome", "value"), shape=("n_obs",)),
+            }
+        ),
+        output_slots=frozenset(
+            {
+                SlotSpec(
+                    "conditional_law_atoms",
+                    SlotType.MATRIX,
+                    Unit("probability_measure", "atom_mass_and_profile"),
+                    shape=("n_obs", "n_law_columns"),
+                    description=(
+                        "Columns follow conditional_law_columns: outcome atom, mass, then "
+                        "every free conditioning profile value."
+                    ),
+                ),
+                SlotSpec(
+                    "conditional_law_columns",
+                    SlotType.VECTOR,
+                    Unit("metadata", "column_name"),
+                    shape=("n_law_columns",),
+                    description="Names the atom, mass, and free-profile columns.",
+                ),
+            }
+        ),
+        parameters=(
+            ParameterSpec(name="variables", default=()),
+            ParameterSpec(name="conditioning", default=()),
+            ParameterSpec(name="conditioning_values", default=()),
+            ParameterSpec(name="conditioning_column_order", default=()),
+            ParameterSpec(name="intervention_set", default=()),
+            ParameterSpec(name="domain", default="source"),
+        ),
+        fidelity=FidelityLevel.MEDIUM,
+        complexity=ComplexityClass.O_N,
+        backend=ComputeBackend.NUMPY,
+        supports_jit=False,
+        supports_vmap=False,
+        supports_grad=False,
+    )
+
+    metadata: ClassVar[MethodMetadata] = MethodMetadata(
+        description=(
+            "Empirical conditional measure weights over the observed outcome rows, "
+            "with exact joint-support checks for assigned covariates."
+        ),
+        tags=frozenset({"causal", "nuisance", "empirical", "conditional_law"}),
+        citations=(),
+        equations={},
+        determinism_tier=DeterminismTier.LIBRARY_DETERMINISTIC,
+        required_deps=("numpy",),
+        when_to_use="Point-conditioned DistributionRef with named dataset columns.",
+        when_not_to_use="When exact joint support or source-column order is unavailable.",
+        prerequisites=(),
+        diagnostic_checks=(),
+        typical_min_obs=1,
+        output_interpretation=(
+            "conditional_law_atoms contains named outcome atoms, their masses, and the "
+            "free-conditioning profile that selects the corresponding conditional measure."
+        ),
+    )
+
+    @staticmethod
+    def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
+        X = lossless_float_array(state["X"], ndim=2)
+        Y = lossless_float_array(state["outcome"], ndim=1)
+        if X is None or Y is None or X.shape[0] != len(Y) or not len(Y):
+            raise ValueError("conditional law requires aligned, non-empty, lossless finite inputs")
+
+        raw_interventions = params.get("intervention_set", ())
+        if (
+            not isinstance(raw_interventions, (list, tuple))
+            or any(type(name) is not str or not name for name in raw_interventions)
+            or len(set(raw_interventions)) != len(raw_interventions)
+        ):
+            raise ValueError("intervention_set must be a unique sequence of variable names")
+        if raw_interventions:
+            raise ValueError(
+                "empirical conditional law cannot evaluate interventional distributions"
+            )
+
+        variables = tuple(params.get("variables", ()))
+        if len(variables) != 1 or type(variables[0]) is not str or not variables[0]:
+            raise ValueError("empirical conditional law requires one named outcome variable")
+        conditioning = tuple(params.get("conditioning", ()))
+        desired_order = tuple(params.get("conditioning_column_order", ()))
+        if (
+            not conditioning
+            or any(type(name) is not str or not name for name in conditioning)
+            or len(set(conditioning)) != len(conditioning)
+            or any(type(name) is not str or not name for name in desired_order)
+            or len(set(desired_order)) != len(desired_order)
+            or set(desired_order) != set(conditioning)
+            or len(conditioning) != X.shape[1]
+        ):
+            raise ValueError("conditioning column order must exactly bind the requested variables")
+
+        raw_column_names = state.get("X_column_names")
+        if not isinstance(raw_column_names, (list, tuple)):
+            raise ValueError("point-conditioned law requires actual X column names")
+        column_names = tuple(raw_column_names)
+        if (
+            any(type(name) is not str or not name for name in column_names)
+            or len(column_names) != X.shape[1]
+            or len(set(column_names)) != len(column_names)
+            or column_names != desired_order
+        ):
+            raise ValueError("actual X column names do not match the bound dataset order")
+        X = X[:, [column_names.index(name) for name in conditioning]]
+
+        raw_values = params.get("conditioning_values", ())
+        if not isinstance(raw_values, (list, tuple)) or not raw_values:
+            raise ValueError("point-conditioned law requires assigned conditioning values")
+        assignments: dict[str, float] = {}
+        for pair in raw_values:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError("conditioning_values must contain (variable, value) pairs")
+            name, value = pair
+            if type(name) is not str or name not in conditioning or name in assignments:
+                raise ValueError("conditioning assignment is invalid, unbound, or duplicated")
+            numeric_value = lossless_float_array(value, ndim=0)
+            if numeric_value is None:
+                raise ValueError("conditioning assignment must be lossless finite numeric data")
+            assignments[name] = float(numeric_value.item())
+
+        assigned_positions = {conditioning.index(name) for name in assignments}
+        free_positions = tuple(
+            position for position in range(len(conditioning)) if position not in assigned_positions
+        )
+        support = np.ones(len(Y), dtype=bool)
+        for name, value in assignments.items():
+            support &= X[:, conditioning.index(name)] == value
+        if not bool(support.any()):
+            requested = ", ".join(f"{name}={value:g}" for name, value in assignments.items())
+            raise ObservedConditionalSupportError(
+                f"observed data have no support for conditioning event {requested}"
+            )
+
+        support_counts: dict[tuple[float, ...], int] = {}
+        for row_index in np.flatnonzero(support):
+            profile = tuple(float(X[row_index, position]) for position in free_positions)
+            support_counts[profile] = support_counts.get(profile, 0) + 1
+        weights = np.zeros(len(Y), dtype=float)
+        for row_index in range(len(Y)):
+            profile = tuple(float(X[row_index, position]) for position in free_positions)
+            if support_counts.get(profile, 0) == 0:
+                raise ObservedConditionalSupportError(
+                    "observed data have no joint support for assignments and a conditioning profile"
+                )
+            if support[row_index]:
+                weights[row_index] = 1.0 / support_counts[profile]
+        free_names = tuple(conditioning[position] for position in free_positions)
+        free_profiles = X[:, free_positions] if free_positions else np.empty((len(Y), 0))
+        atoms = np.column_stack((Y, weights, free_profiles))
+        column_names = (f"outcome:{variables[0]}", "mass", *free_names)
+        return {
+            "conditional_law_atoms": atoms,
+            "conditional_law_columns": column_names,
+        }
+
+
 # Generic alias foundry methods (used by ast_lowerer as routing targets)
 # ---------------------------------------------------------------------------
 
@@ -1705,6 +1902,7 @@ __all__ = [
     "LassoOutcomeModel",
     "MediatorDensityModel",
     "EmpiricalDensityEstimator",
+    "EmpiricalConditionalLawEstimator",
     "GenericPropensityModel",
     "GenericOutcomeModel",
     "Marginalizer",

@@ -184,11 +184,15 @@ class TestStructuralNestedMeanModel:
     def test_registered_under_correct_fqn_after_module_reload(self):
         stale_cls = StructuralNestedMeanModel
         sys.modules.pop("polisyos.foundry.methods.catalog.causal.g_estimation", None)
-        importlib.import_module("polisyos.foundry.methods.catalog.causal.g_estimation")
+        reloaded_module = importlib.import_module(
+            "polisyos.foundry.methods.catalog.causal.g_estimation"
+        )
+        fresh_cls = reloaded_module.StructuralNestedMeanModel
 
         ensure_causal_methods_registered()
 
         method_cls = MethodRegistry.get_instance().get(
             "causal.dynamic.snmm.snmm_g_estimation@1.0.0"
         )
-        assert method_cls is stale_cls
+        assert method_cls is fresh_cls
+        assert method_cls is not stale_cls

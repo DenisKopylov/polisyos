@@ -580,9 +580,35 @@ class CausalQueryValidator:
         treatment_covered = _treatment_covered_in_kb(treatment, knowledge_base)
 
         emitted_positivity = False
+        emitted_support = False
         emitted_consistency = False
         for sc in side_conditions:
             if sc.kind in (SideConditionKind.POSITIVITY, SideConditionKind.OVERLAP):
+                if sc.kind is SideConditionKind.POSITIVITY and not emitted_support:
+                    assigned = sorted(
+                        {
+                            (name, value)
+                            for distribution in dist_refs
+                            for name, value in distribution.conditioning_values
+                            if name in sc.variables
+                        }
+                    )
+                    warnings.append(
+                        ValidationWarning(
+                            code="POSITIVITY_SUPPORT_UNVERIFIED",
+                            message=(
+                                "The knowledge base records variable coverage but has no "
+                                "support witness for the assigned conditioning values."
+                            ),
+                            context={
+                                "variables": list(sc.variables),
+                                "conditioning_values": [
+                                    {"variable": name, "value": value} for name, value in assigned
+                                ],
+                            },
+                        )
+                    )
+                    emitted_support = True
                 if not emitted_positivity and not treatment_covered:
                     warnings.append(
                         ValidationWarning(

@@ -653,3 +653,41 @@ class TestOperatorContracts:
 
         assert report.is_valid is True
         assert "OPERATOR_LIFT_UNCERTIFIED" not in [e.code for e in report.errors]
+
+
+def test_positivity_column_coverage_does_not_establish_assigned_value_support() -> None:
+    graph = _make_dag(("X", "Y"))
+    distribution = DistributionRef(
+        domain=DistributionDomain.SOURCE,
+        variables=("Y",),
+        conditioning=("X",),
+        conditioning_values=(("X", 1.0),),
+        dataset_ref="ds1",
+        side_conditions=(SideCondition(kind=SideConditionKind.POSITIVITY, variables=("X",)),),
+    )
+    ast = EstimandAST(
+        schema_version="1.1",
+        query_str="P(Y|X=1)",
+        root=distribution,
+        treatment="X",
+        outcome="Y",
+        all_variables=("X", "Y"),
+        identification_method="observed_consistency",
+    )
+    kb = DataKnowledgeBase(
+        datasets=(
+            DatasetEntry(
+                dataset_ref="ds1",
+                variables=("X", "Y"),
+                domain=DistributionDomain.SOURCE,
+                n_obs=1000,
+            ),
+        )
+    )
+
+    report = CausalQueryValidator().validate(graph, ast, kb)
+    warning = next(item for item in report.warnings if item.code == "POSITIVITY_SUPPORT_UNVERIFIED")
+
+    assert warning.context["variables"] == ["X"]
+    assert warning.context["conditioning_values"] == [{"variable": "X", "value": 1.0}]
+    assert "POSITIVITY_DATA_ABSENT" not in {item.code for item in report.warnings}

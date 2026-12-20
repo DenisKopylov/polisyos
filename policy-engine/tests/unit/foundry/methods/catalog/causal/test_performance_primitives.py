@@ -86,6 +86,23 @@ def test_cached_adjacency_reuse() -> None:
     assert admg_ops._get_cached_adjacency(equivalent) is first
 
 
+def test_query_local_adjacency_scope_expires_and_revalidates_input() -> None:
+    _reset_caches()
+    graph = _cache_probe_graph(999)
+
+    with admg_ops._prepared_graph_scope():
+        prepared = admg_ops._get_cached_adjacency(graph)
+        assert admg_ops._get_cached_adjacency(graph) is prepared
+        assert admg_ops._get_cached_adjacency(prepared.graph) is prepared
+
+    original_key = prepared.content_key
+    object.__setattr__(graph, "metadata", {"cache-probe-index": "changed"})
+    refreshed = admg_ops._get_cached_adjacency(graph)
+
+    assert refreshed is not prepared
+    assert refreshed.content_key != original_key
+
+
 def test_cached_adjacency_and_components_are_content_lru_bounded() -> None:
     _reset_caches()
     capacity = admg_ops._STATIC_GRAPH_CACHE_CAPACITY
@@ -241,24 +258,28 @@ def test_model_construct_no_validation_overhead() -> None:
     kept_nodes = [n for n in graph.nodes if n in subset]
     kept_edges = [e for e in graph.edges if e.src in subset and e.dst in subset]
 
-    for _ in range(10):
-        admg_ops.induced_subgraph(graph, subset)
-        CausalGraphModel(
-            schema_version=graph.schema_version,
-            graph_type=graph.graph_type,
-            nodes=kept_nodes,
-            edges=kept_edges,
-            discovery_method=graph.discovery_method,
-            skg_version_id=graph.skg_version_id,
-            pag_identification_policy=graph.pag_identification_policy,
-            id_confidence_under_pag=graph.id_confidence_under_pag,
-            metadata=dict(graph.metadata),
-        )
+    with admg_ops._prepared_graph_scope():
+        # Match ID search: fully admit the caller graph once, then reuse that
+        # exact canonical snapshot while measuring derived subgraph creation.
+        prepared_graph = admg_ops._validate_static_admg(graph)
+        for _ in range(10):
+            admg_ops.induced_subgraph(prepared_graph, subset)
+            CausalGraphModel(
+                schema_version=graph.schema_version,
+                graph_type=graph.graph_type,
+                nodes=kept_nodes,
+                edges=kept_edges,
+                discovery_method=graph.discovery_method,
+                skg_version_id=graph.skg_version_id,
+                pag_identification_policy=graph.pag_identification_policy,
+                id_confidence_under_pag=graph.id_confidence_under_pag,
+                metadata=dict(graph.metadata),
+            )
 
-    t0 = time.perf_counter()
-    for _ in range(100):
-        admg_ops.induced_subgraph(graph, subset)
-    optimized_ms = (time.perf_counter() - t0) * 1000.0
+        t0 = time.perf_counter()
+        for _ in range(100):
+            admg_ops.induced_subgraph(prepared_graph, subset)
+        optimized_ms = (time.perf_counter() - t0) * 1000.0
 
     t1 = time.perf_counter()
     for _ in range(100):
@@ -315,3 +336,45 @@ def test_id_algorithm_multilayer_50x625() -> None:
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     assert result.trace
     assert elapsed_ms < 250.0
+
+
+def test_query_scope_revalidates_mutated_caller_alias() -> None:
+    _reset_caches()
+    graph = _make_graph(
+        ["X", "Y"],
+        [CausalEdge(src="X", dst="Y", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW)],
+    )
+
+    with admg_ops._prepared_graph_scope():
+        before = id_algorithm(
+            treatment=frozenset({"X"}),
+            outcome=frozenset({"Y"}),
+            graph=graph,
+        )
+        assert before.estimand_ast is not None
+        before_formula = before.estimand_ast.to_latex()
+
+        object.__setattr__(graph, "edges", [])
+        after = id_algorithm(
+            treatment=frozenset({"X"}),
+            outcome=frozenset({"Y"}),
+            graph=graph,
+        )
+
+        assert after.estimand_ast is not None
+        assert after.estimand_ast.to_latex() != before_formula
+        active = admg_ops._ACTIVE_ADJACENCY_SCOPE.get()
+        assert active is not None
+        assert all(graph is prepared.graph for graph, prepared in active.values())
+
+
+def test_query_scope_snapshot_cache_has_a_hard_entry_bound() -> None:
+    _reset_caches()
+    with admg_ops._prepared_graph_scope():
+        for index in range(admg_ops._QUERY_ADJACENCY_SCOPE_CAPACITY + 8):
+            graph = _make_graph([f"node-{index}"], [])
+            admg_ops._get_cached_adjacency(graph)
+
+        active = admg_ops._ACTIVE_ADJACENCY_SCOPE.get()
+        assert active is not None
+        assert len(active) == admg_ops._QUERY_ADJACENCY_SCOPE_CAPACITY

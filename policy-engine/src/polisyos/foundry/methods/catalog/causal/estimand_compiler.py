@@ -94,6 +94,7 @@ class EstimandShape(str, Enum):
     MEASUREMENT_ERROR_PROXY = "measurement_error_proxy"  # Kuroki & Pearl 2014
     CYCLIC = "cyclic"  # Feedback-loop / fixed-point estimand
     COUNTERFACTUAL_IDENTIFIED = "counterfactual_identified"  # ID*/IDC* symbolic result
+    OBSERVED_CONDITIONAL = "observed_conditional"  # source law at assigned conditioning values
     PROXIMAL_MEDIATION = "proximal_mediation"  # Oracle-backed path-specific proximal template
     MISSING_DATA_RECOVERY = "missing_data_recovery"  # ordered recovery / full-law compilation
 
@@ -238,6 +239,8 @@ def classify_estimand(ast: EstimandAST) -> EstimandShape:
         return EstimandShape.MEASUREMENT_ERROR_PROXY
     if "proximal_mediation" in id_method:
         return EstimandShape.PROXIMAL_MEDIATION
+    if "observed_consistency" in id_method and isinstance(ast.root, DistributionRef):
+        return EstimandShape.OBSERVED_CONDITIONAL
     if "cyclic" in id_method or "fixed_point" in id_method:
         return EstimandShape.CYCLIC
     if "id_star" in id_method or "idc_star" in id_method or "counterfactual" in id_method:
@@ -1248,6 +1251,22 @@ def recommend_estimator(
                 "Oracle-backed single-mediator proximal mediation template. "
                 "Use the proximal mediation theorem path and fall back to bounds "
                 "when completeness or oracle gates are not accepted."
+            ),
+        )
+        return _apply_knowledge_base(recommendation, ast, knowledge_base)
+
+    if shape is EstimandShape.OBSERVED_CONDITIONAL:
+        recommendation = EstimatorRecommendation(
+            shape=shape,
+            strategy=EstimationStrategy.PLUG_IN,
+            primary_method_fqn="causal.nuisance.empirical_conditional_law@1.0.0",
+            fallback_method_fqns=(),
+            requires_cross_fitting=False,
+            requires_density_ratio=False,
+            confidence=0.55,
+            notes=(
+                "Consistency identifies the observed conditional outcome law; preserve assigned "
+                "values, check support, and return the empirical conditional outcome law."
             ),
         )
         return _apply_knowledge_base(recommendation, ast, knowledge_base)
@@ -2318,9 +2337,13 @@ def compile_estimand(
         EstimationStrategy.KIV,
         EstimationStrategy.PROXIMAL_MINIMAX,
     }
-    if force_recursive or (
-        recommendation.shape is EstimandShape.UNKNOWN
-        and recommendation.strategy not in kernel_template_strategies
+    if (
+        force_recursive
+        or recommendation.shape is EstimandShape.OBSERVED_CONDITIONAL
+        or (
+            recommendation.shape is EstimandShape.UNKNOWN
+            and recommendation.strategy not in kernel_template_strategies
+        )
     ):
         try:
             from polisyos.foundry.methods.catalog.causal.ast_lowerer import recursive_compile

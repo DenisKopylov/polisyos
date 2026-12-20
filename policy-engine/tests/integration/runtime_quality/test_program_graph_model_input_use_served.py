@@ -2525,9 +2525,6 @@ def _run_activated_held_out_stock_scenario(
                 assert store.get_bytes(equal_result.current_basis_ref) == current_basis_bytes
                 assert store.get_bytes(equal_result.current_use_decision_ref) == decision_bytes
                 from polisyos.core.artifacts import ProducerInfo
-                from polisyos.runtime.quality.generic_simulation_admission import (
-                    GenericCycleSimulationAdmissionOwner,
-                )
                 from tests.unit.runtime.quality.test_candidate_experiment_reuse_occurrence import (
                     _write_profile_variant,
                 )

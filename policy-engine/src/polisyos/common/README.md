@@ -10,6 +10,8 @@ migration primitives. Keep domain logic out of this package.
 ## Where to Start
 
 - `src/polisyos/common/__init__.py` for the lazy facade contract.
+- `src/polisyos/common/atomic_files/__init__.py` publishes local bytes for Data Forge and
+  Foundry. A directory sync failure can follow a successful replacement.
 - `src/polisyos/common/serialization/__init__.py` owns canonical JSON conversion, LLM-response
   extraction, and the public strict object decoder. Its `_strict_json.py` child owns duplicate-key,
   non-finite, and overflowing-number rejection for persisted object intake.

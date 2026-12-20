@@ -7,6 +7,7 @@ os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
 import jax
 import numpy as np
+import pytest
 
 from polisyos.core.contracts import DataTrust, ValueOuterSet
 from polisyos.foundry.contracts.state import (
@@ -209,6 +210,26 @@ def test_global_state_with_agent_sim_runtime_round_trips_through_snapshot(tmp_pa
         np.asarray([1, 2], dtype=np.int32),
     )
     assert int(np.asarray(restored.agent_sim_runtime.procurement_graph.n_nodes)) == 3
+
+
+def test_seed_export_keeps_prior_snapshot_when_replacement_fails(tmp_path, monkeypatch) -> None:
+    state = GlobalState.empty(n_agents=2, n_firms=1)
+    target = export_seed_state_npz(state, tmp_path / "nested" / "seed")
+    before = target.read_bytes()
+    assert target.stat().st_mode & 0o077 == 0
+
+    def refuse(staged, final):
+        assert final == target
+        assert staged.parent == target.parent
+        assert staged.read_bytes() != before
+        raise OSError("seed replacement refused")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", refuse)
+        with pytest.raises(OSError, match="seed replacement refused"):
+            export_seed_state_npz(GlobalState.empty(n_agents=3, n_firms=1), target)
+    assert list(target.parent.iterdir()) == [target]
+    assert target.read_bytes() == before
 
 
 def test_foundry_seed_state_npz_roundtrip_preserves_multiscale_blocks(tmp_path) -> None:

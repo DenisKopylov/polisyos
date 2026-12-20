@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 from pydantic import BaseModel
 
+from polisyos.common.atomic_files import atomic_write_bytes
 from polisyos.core.artifacts import (
     ArtifactMemberReadBoundsError,
     ArtifactMemberReadIntegrityError,
@@ -50,7 +51,6 @@ from polisyos.core.artifacts.store import ArtifactIntegrityError, PutOptions
 from polisyos.core.contracts import ModelScalarStateLayout, ModelScalarStateLayoutRef
 from polisyos.core.contracts.foundry import StateSnapshot, StateSnapshotRef
 from polisyos.core.contracts.value_outer_set import ValueOuterSet
-from polisyos.data_forge.kernel.io.atomic import atomic_write_bytes
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.execute._internal.models import artifact_input_ref, load_model
 from polisyos.foundry.methods.artifacts._path_io import ArtifactPath, PathInput, path_text

@@ -30,7 +30,28 @@ def _require_nofollow_dirfd_support() -> None:
         or os.open not in os.supports_dir_fd
         or os.stat not in os.supports_dir_fd
     ):
-        pytest.skip("capture destination requires POSIX no-follow dirfd support")
+        pytest.fail(
+            "supported Linux/macOS test runtime requires POSIX no-follow dirfd support",
+            pytrace=False,
+        )
+
+
+def test_capture_destination_rejects_missing_nofollow_dirfd_support(tmp_path, monkeypatch):
+    unsupported_os = SimpleNamespace(
+        name="posix",
+        O_NOFOLLOW=1,
+        O_DIRECTORY=2,
+        open=os.open,
+        stat=os.stat,
+        supports_dir_fd=set(),
+    )
+    monkeypatch.setattr(capture_cli, "os", unsupported_os)
+
+    with pytest.raises(
+        RuntimeError,
+        match="versioned_capture_nofollow_dirfd_unsupported",
+    ):
+        capture_cli._admit_owned_capture_destination(str(tmp_path), "capture.json")
 
 
 def test_capture_destination_rejects_preexisting_dangling_leaf_without_touching_target(

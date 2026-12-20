@@ -3575,8 +3575,11 @@ def test_candidate_source_database_path_requires_canonical_descendant(
     symlink = inside.parent / "redirect.duckdb"
     try:
         symlink.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
 
     resolved_inside = inside.resolve(strict=True)
     assert (
@@ -3595,8 +3598,11 @@ def test_candidate_source_database_path_requires_canonical_descendant(
     root_alias = tmp_path / "repo-alias"
     try:
         root_alias.symlink_to(root, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
     assert (
         cycle_substrate_owner._candidate_source_database_path(
             root_alias,

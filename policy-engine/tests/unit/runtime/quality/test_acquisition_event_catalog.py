@@ -108,7 +108,16 @@ _SPECS = (
 )
 
 
-@pytest.fixture(params=_SPECS, ids=[spec.suffix for spec in _SPECS])
+@pytest.fixture(
+    params=_SPECS,
+    ids=[
+        "candidate_experiment_terminal.v1",
+        "candidate_experiment_phase.v1",
+        "route_loop.v2",
+        "route_loop.v3",
+        "candidate_unpriced_policy.v1",
+    ],
+)
 def event_spec(request: pytest.FixtureRequest) -> _EventSpec:
     return request.param
 

@@ -217,8 +217,11 @@ def test_split_l6_source_paths_reject_data_and_code_authority_symlink_escapes(
     data_knob.unlink()
     try:
         data_knob.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
     with pytest.raises(
         InterventionSubstrateError,
         match="l6_source_path_outside_owner_root",

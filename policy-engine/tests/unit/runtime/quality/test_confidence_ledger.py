@@ -53,6 +53,14 @@ from polisyos.runtime.quality.confidence_ledger import (
 )
 
 
+def _require_posix_fork() -> None:
+    if os.name != "posix" or not callable(getattr(os, "fork", None)):
+        pytest.fail(
+            "supported Linux/macOS runtime must provide POSIX fork",
+            pytrace=False,
+        )
+
+
 def _test_source_root() -> Path:
     """Find the product checkout when this test is staged in an evidence bundle."""
 
@@ -526,11 +534,11 @@ def test_multi_transition_session_performs_only_one_full_cas_reconciliation(
     assert calls <= 1
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork semantics")
 def test_open_session_recovers_writer_killed_after_event_cas_before_journal_commit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _require_posix_fork()
     factory = _SessionFactory(tmp_path)
     writer = factory()
     prepared = _prepare(writer)
@@ -5086,10 +5094,10 @@ def test_scope_wal_rejects_wrong_manifest_kind_for_every_contract(
     assert exc_info.value.code == "ledger_scope_journal_invalid"
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork semantics")
 def test_cross_process_negative_scope_membership_is_never_cached(
     tmp_path: Path,
 ) -> None:
+    _require_posix_fork()
     factory = _SessionFactory(tmp_path)
     factory(scope=_scope(owner_scope_key="design-problem:cache-primer"))
     target_scope = _scope(owner_scope_key="design-problem:cross-process-target")
@@ -5120,10 +5128,10 @@ def test_cross_process_negative_scope_membership_is_never_cached(
         factory(scope=target_scope.model_copy(update={"owner_projection_hash": _HASH_2}))
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork semantics")
 def test_unlinked_held_lock_cannot_admit_replacement_writer(
     sessions: _SessionFactory,
 ) -> None:
+    _require_posix_fork()
     session = sessions()
     ready_read, ready_write = os.pipe()
     release_read, release_write = os.pipe()
@@ -5295,10 +5303,10 @@ def test_recursive_same_thread_recovery_observes_live_invocation(
     assert completed.outcome == "supported"
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork semantics")
 def test_cross_process_recovery_cannot_close_a_live_owner_invocation(
     tmp_path: Path,
 ) -> None:
+    _require_posix_fork()
     ready_read, ready_write = os.pipe()
     release_read, release_write = os.pipe()
 
@@ -5351,8 +5359,8 @@ def test_cross_process_recovery_cannot_close_a_live_owner_invocation(
     assert factory().receipt().checks[0].outcome == "supported"
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork semantics")
 def test_replaced_lock_for_crash_open_claim_fails_closed(tmp_path: Path) -> None:
+    _require_posix_fork()
     ready_read, ready_write = os.pipe()
     release_read, release_write = os.pipe()
 
@@ -5435,10 +5443,10 @@ def test_started_check_retry_cannot_invoke_owner_twice(
     assert calls["resolver"] == 1
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork semantics")
 def test_fork_contenders_share_one_durable_owner_invocation_claim(
     tmp_path: Path,
 ) -> None:
+    _require_posix_fork()
     calls_path = tmp_path / "owner-calls.log"
 
     def resolver(check: ConfidenceLedgerCheck) -> OwnerCertificateEvidence:

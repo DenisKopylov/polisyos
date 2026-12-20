@@ -452,8 +452,11 @@ def test_split_l5_loader_rejects_missing_malformed_and_escaped_selected_sources(
     link = data_root / "production_data/measurement-link.json"
     try:
         link.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
     escaped_paths = replace(paths, measurement_registry_path=link)
     with pytest.raises(SubstrateRegistryError, match="substrate_source_path_outside_repo_root"):
         load_l5_catalog_authority(
@@ -482,8 +485,11 @@ def test_repo_ref_resolves_selected_root_and_rejects_symlink_escape(
     linked = source.parent / "external.json"
     try:
         linked.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
 
     assert (
         substrate_module._repo_ref(
@@ -514,8 +520,11 @@ def test_repo_ref_rejects_directory_symlink_escape_and_accepts_physical_owner_ro
     selected_alias = selected_code_root / "production_data"
     try:
         selected_alias.symlink_to(selected_data_root, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit directory-symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow directory-symlink fixtures: {exc}",
+            pytrace=False,
+        )
 
     selected_manifest = selected_alias / "manifest.json"
     with pytest.raises(

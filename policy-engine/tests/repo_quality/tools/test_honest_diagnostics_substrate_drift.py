@@ -17,6 +17,9 @@ REQUIRED_ANTI_DRIFT_FIELDS = {
     "adr_softening_findings",
     "non_goal_violations",
     "ci_tier_violations",
+    "ci_tier_dynamic_selector_files",
+    "ci_tier_default_parameter_id_unresolved_files",
+    "ci_tier_unresolved_by_construction",
     "temporary_exception_violations",
     "violations",
     "status",
@@ -124,6 +127,56 @@ def test_honest_diagnostics_substrate_drift_rejects_module_level_skip(
     assert payload["status"] == "fail"
     assert payload["skip_count_substrate_tests"] == 1
     assert _codes(payload) == {"hds_permanent_skip"}
+
+
+def test_hds_reports_profile_prerequisites_without_treating_them_as_executed(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "test_profile.py"
+    target.write_text(
+        "import os, pytest\n"
+        "from pytest import skip as defer\n"
+        "@pytest.mark.skipif(not os.environ.get('PROFILE'), reason='needs launcher')\n"
+        "def test_profile():\n"
+        "    if os.name != 'posix':\n"
+        "        defer('needs posix')\n"
+        "    assert True\n"
+    )
+    report = drift.build_substrate_drift_payload(repo_root=tmp_path, scan_paths=[target])
+    assert report["source_audit_status"] == "pass"
+    assert report["status"] == "fail"
+    assert _codes(report) == {"hds_conditional_skip_execution_not_established"}
+    assert report["skip_count_substrate_tests"] == 0
+    assert report["skip_site_count"] == 2
+    assert report["conditional_skip_execution"] == "not_established"
+    gates = report["conditional_skip_sites"]
+    assert [(row["path"], row["line"], row["reason"]) for row in gates] == [
+        ("test_profile.py", 3, "needs launcher"),
+        ("test_profile.py", 6, "needs posix"),
+    ]
+    assert "PROFILE" in gates[0]["condition"]
+    assert "posix" in gates[1]["condition"]
+    rendered = drift.render_text(report)
+    assert "not_established" in rendered and "test_profile.py:6" in rendered
+
+
+def test_hds_rejects_permanent_runtime_and_module_wide_skip_controls(tmp_path: Path) -> None:
+    target = tmp_path / "test_omission.py"
+    for source in (
+        "@pytest.mark.skipif(True, reason='permanent')\ndef test_case(): pass",
+        "@pytest.mark.skip\ndef test_case(): pass",
+        "def test_case(): pytest.skip('permanent')",
+        "defer = pytest.skip\ndef test_case(): defer('always')",
+        "def test_case():\n    if True: pytest.skip('always')",
+        "if os.name == 'posix': pytest.skip('broad', allow_module_level=True)",
+        "pytestmark = pytest.mark.skipif(os.name == 'posix', reason='broad')",
+        "gate = pytest.mark.skipif(os.name == 'posix', reason='broad')\npytestmark = [gate]",
+    ):
+        target.write_text("import os, pytest\n" + source + "\n")
+        report = drift.build_substrate_drift_payload(repo_root=tmp_path, scan_paths=[target])
+        assert report["status"] == "fail", source
+        assert report["skip_count_substrate_tests"] == 1
+        assert _codes(report) == {"hds_permanent_skip"}
 
 
 def test_honest_diagnostics_substrate_drift_rejects_fixture_serious_consumption(
@@ -252,6 +305,259 @@ def test_honest_diagnostics_substrate_drift_rejects_slow_test_without_tier(
 
     assert payload["status"] == "fail"
     assert _codes(payload) >= {"hds_test_tier_missing", "hds_slow_test_tier_missing"}
+
+
+def test_honest_diagnostics_substrate_drift_requires_non_fast_tier_for_mixed_files(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "tests" / "test_mixed.py"
+    target.parent.mkdir(parents=True)
+    tiers = tmp_path / "tiers.toml"
+    decision_log = _write_decision_log(tmp_path / "decision-log.md")
+    registry = _write_invariant_registry(tmp_path / "invariants.toml")
+
+    def codes(tier: str) -> set[str]:
+        _write_ci_tiers(tiers, tests=[{"path": "tests/test_mixed.py", "tier": tier}])
+        payload = drift.build_substrate_drift_payload(
+            repo_root=tmp_path,
+            scan_paths=[target],
+            ci_tiers_path=tiers,
+            decision_log_path=decision_log,
+            invariant_registry_path=registry,
+        )
+        assert _codes(payload) == {issue["code"] for issue in payload["ci_tier_violations"]}
+        return _codes(payload)
+
+    for marker in (
+        "@pytest.mark.slow",
+        "@pytest.mark.integration",
+        "pytestmark = pytest.mark.performance",
+        "@pytest.mark.parametrize('x', [1, pytest.param(2, marks=pytest.mark.integration)])",
+        "from pytest import mark as pm\n@pm.integration",
+        "import pytest as pt\n@pt.mark.performance",
+        "from pytest import mark\n@mark.slow",
+    ):
+        target.write_text(f"import pytest\n{marker}\ndef test_mixed(x):\n    assert x\n")
+        assert codes("fast-pr") == {"hds_slow_test_tier_fast"}
+        assert codes("integration-pr") == set()
+    target.write_text('def test_text():\n    assert "pytest.mark.integration"\n')
+    assert codes("fast-pr") == set()
+
+
+def test_honest_diagnostics_substrate_drift_reads_literal_slow_parameter_ids(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "tests" / "test_parameter_ids.py"
+    target.parent.mkdir(parents=True)
+    tiers = tmp_path / "tiers.toml"
+    decision_log = _write_decision_log(tmp_path / "decision-log.md")
+    registry = _write_invariant_registry(tmp_path / "invariants.toml")
+    sources = (
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', [1, 2], ids=['ordinary', 'slow-case'])\n"
+        "def test_id(value):\n    assert value\n",
+        "from pytest import mark as pm, param as case\n"
+        "IDS = ('ordinary', 'slow-alias')\n"
+        "@pm.parametrize('value', [1, 2], ids=IDS)\n"
+        "def test_id_alias(value):\n    assert value\n"
+        "SLOW_ID = 'slow-row'\n"
+        "@pm.parametrize('value', [case(3, id=SLOW_ID)])\n"
+        "def test_param_alias(value):\n    assert value\n"
+        "@pm.parametrize('value', [case('slow-default')])\n"
+        "def test_param_value_alias(value):\n    assert value\n",
+        "import pytest\n"
+        "@pytest.fixture(params=[1, 2], ids=['ordinary', 'slow-fixture'])\n"
+        "def value(request):\n    return request.param\n"
+        "def test_fixture_id(value):\n    assert value\n",
+        "import pytest as pt\n"
+        "@pt.fixture(params=['ordinary', 'slow-default'])\n"
+        "def value(request):\n    return request.param\n"
+        "def test_fixture_default(value):\n    assert value\n",
+        "import pytest\n"
+        "@pytest.mark.parametrize('a,b', [[1, 'slow-default']])\n"
+        "def test_pair(a, b):\n    assert a and b\n",
+        "import pytest\n"
+        "@pytest.mark.parametrize('n', [1, 2], False, ['regular', 'slow-by-position'])\n"
+        "def test_positional(n):\n    assert n\n",
+        "import pytest\n"
+        "ID = 'slow-case'\n"
+        "@pytest.mark.parametrize('value', [ID], ids=[None])\n"
+        "def test_named(value):\n    assert value\n",
+        "from pytest import fixture as fx\n"
+        "@fx(params=[1, 2], ids=['ordinary', 'slow-fixture'])\n"
+        "def value(request):\n    return request.param\n"
+        "def test_fixture_id(value):\n    assert value\n",
+    )
+    for source in sources:
+        target.write_text(source, encoding="utf-8")
+        for tier, expected in (("fast-pr", "hds_slow_test_tier_fast"), ("integration-pr", None)):
+            _write_ci_tiers(tiers, tests=[{"path": "tests/test_parameter_ids.py", "tier": tier}])
+            payload = drift.build_substrate_drift_payload(
+                repo_root=tmp_path,
+                scan_paths=[target],
+                ci_tiers_path=tiers,
+                decision_log_path=decision_log,
+                invariant_registry_path=registry,
+            )
+            if expected is None:
+                assert _codes(payload) == set()
+            else:
+                assert expected in _codes(payload)
+
+    target.write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', ['ordinary'])\n"
+        "def test_text(value):\n    assert 'slow is ordinary text'\n"
+        "@pytest.fixture(params=['slow-label'], ids=['ordinary'])\n"
+        "def ready(request):\n    return request.param\n"
+        "def test_ordinary(ready):\n    assert ready\n"
+        "@pytest.mark.parametrize('value', [pytest.param('x', id='clean')], ids=['slow'])\n"
+        "def test_override(value):\n    assert value\n",
+        encoding="utf-8",
+    )
+    _write_ci_tiers(tiers, tests=[{"path": "tests/test_parameter_ids.py", "tier": "fast-pr"}])
+    payload = drift.build_substrate_drift_payload(
+        repo_root=tmp_path,
+        scan_paths=[target],
+        ci_tiers_path=tiers,
+        decision_log_path=decision_log,
+        invariant_registry_path=registry,
+    )
+    assert _codes(payload) == set()
+
+
+def test_honest_diagnostics_substrate_drift_discloses_dynamic_parameter_ids(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "tests" / "test_dynamic_parameter_ids.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('value', values, ids=parameter_ids)\n"
+        "def test_dynamic_id(value):\n    assert value\n",
+        encoding="utf-8",
+    )
+    tiers = tmp_path / "tiers.toml"
+    _write_ci_tiers(
+        tiers,
+        tests=[{"path": "tests/test_dynamic_parameter_ids.py", "tier": "fast-pr"}],
+    )
+    payload = drift.build_substrate_drift_payload(
+        repo_root=tmp_path,
+        scan_paths=[target],
+        ci_tiers_path=tiers,
+        decision_log_path=_write_decision_log(tmp_path / "decision-log.md"),
+        invariant_registry_path=_write_invariant_registry(tmp_path / "invariants.toml"),
+    )
+
+    assert payload["status"] == "fail"
+    assert _codes(payload) == {"hds_slow_test_tier_unresolved"}
+    assert payload["ci_tier_dynamic_selector_files"] == ["tests/test_dynamic_parameter_ids.py"]
+    assert "unresolved_by_construction" in drift.render_text(payload)
+
+    _write_ci_tiers(
+        tiers,
+        tests=[{"path": "tests/test_dynamic_parameter_ids.py", "tier": "integration-pr"}],
+    )
+    payload = drift.build_substrate_drift_payload(
+        repo_root=tmp_path,
+        scan_paths=[target],
+        ci_tiers_path=tiers,
+        decision_log_path=tmp_path / "decision-log.md",
+        invariant_registry_path=tmp_path / "invariants.toml",
+    )
+    assert _codes(payload) == set()
+
+    target.write_text(
+        "def pytest_collection_modifyitems(config, items):\n    pass\n"
+        "def test_hook_id():\n    assert True\n",
+        encoding="utf-8",
+    )
+    _write_ci_tiers(
+        tiers,
+        tests=[{"path": "tests/test_dynamic_parameter_ids.py", "tier": "fast-pr"}],
+    )
+    payload = drift.build_substrate_drift_payload(
+        repo_root=tmp_path,
+        scan_paths=[target],
+        ci_tiers_path=tiers,
+        decision_log_path=tmp_path / "decision-log.md",
+        invariant_registry_path=tmp_path / "invariants.toml",
+    )
+    assert _codes(payload) == {"hds_slow_test_tier_unresolved"}
+
+
+def test_honest_diagnostics_substrate_drift_reports_dynamic_default_parameter_ids(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "tests" / "test_dynamic_default_ids.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        "from pytest import fixture as fx, mark as pm\n"
+        "def generated_values():\n    return ['ordinary', 'possibly-slow']\n"
+        "@pm.parametrize('value', generated_values())\n"
+        "def test_parametrize_default(value):\n    assert value\n"
+        "@fx(params=generated_values())\n"
+        "def generated_fixture(request):\n    return request.param\n"
+        "def test_fixture_default(generated_fixture):\n    assert generated_fixture\n",
+        encoding="utf-8",
+    )
+    tiers = tmp_path / "tiers.toml"
+    _write_ci_tiers(tiers, tests=[{"path": "tests/test_dynamic_default_ids.py", "tier": "fast-pr"}])
+    payload = drift.build_substrate_drift_payload(
+        repo_root=tmp_path,
+        scan_paths=[target],
+        ci_tiers_path=tiers,
+        decision_log_path=_write_decision_log(tmp_path / "decision-log.md"),
+        invariant_registry_path=_write_invariant_registry(tmp_path / "invariants.toml"),
+    )
+
+    assert payload["ci_tier_violations"] == []
+    assert payload["ci_tier_default_parameter_id_unresolved_files"] == [
+        "tests/test_dynamic_default_ids.py"
+    ]
+    assert payload["ci_tier_dynamic_selector_files"] == []
+    assert payload["status"] == "pass"
+    assert "tests/test_dynamic_default_ids.py" in drift.render_text(payload)
+
+
+def test_honest_diagnostics_substrate_drift_uses_pytest_test_file_patterns(
+    tmp_path: Path,
+) -> None:
+    quality_tests = tmp_path / "tests" / "unit" / "runtime" / "quality"
+    quality_tests.mkdir(parents=True)
+    test_prefix = quality_tests / "test_hds_unregistered.py"
+    test_suffix = quality_tests / "local_data_only_test.py"
+    both_patterns = quality_tests / "test_local_data_only_test.py"
+    helper = quality_tests / "adapter_registry_test_support.py"
+    test_content = "def test_control():\n    assert True\n"
+    test_prefix.write_text(test_content, encoding="utf-8")
+    test_suffix.write_text(test_content, encoding="utf-8")
+    both_patterns.write_text(test_content, encoding="utf-8")
+    helper.write_text("def build_test_fixture():\n    return object()\n", encoding="utf-8")
+    ci_tiers = tmp_path / "ci_tiers.toml"
+    _write_ci_tiers(ci_tiers, tests=[])
+    decision_log = _write_decision_log(tmp_path / "decision-log.md")
+    invariant_registry = _write_invariant_registry(tmp_path / "invariants.toml")
+
+    payload = drift.build_substrate_drift_payload(
+        repo_root=tmp_path,
+        scan_paths=[quality_tests],
+        ci_tiers_path=ci_tiers,
+        decision_log_path=decision_log,
+        invariant_registry_path=invariant_registry,
+    )
+
+    assert payload["status"] == "fail"
+    assert {
+        violation["path"]
+        for violation in payload["ci_tier_violations"]
+        if violation["code"] == "hds_test_tier_missing"
+    } == {
+        "tests/unit/runtime/quality/test_hds_unregistered.py",
+        "tests/unit/runtime/quality/local_data_only_test.py",
+        "tests/unit/runtime/quality/test_local_data_only_test.py",
+    }
 
 
 def test_honest_diagnostics_substrate_drift_rejects_unregistered_strict_xfail(

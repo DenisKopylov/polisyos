@@ -36,6 +36,14 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactManifest
 
 
+def _require_posix_fork() -> None:
+    if os.name != "posix" or not callable(getattr(os, "fork", None)):
+        pytest.fail(
+            "supported Linux/macOS runtime must provide POSIX fork",
+            pytrace=False,
+        )
+
+
 def _private(name: str) -> Any:
     return getattr(chronology_proof, name)
 
@@ -1439,10 +1447,10 @@ def test_concurrent_second_borrow_rejects_without_another_store_call(
     assert isinstance(outcome[0], contract.PersistedChronologyProof)
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
 def test_fork_while_borrowed_and_store_locked_tombstones_child_without_store_call(
     tmp_path: Path,
 ) -> None:
+    _require_posix_fork()
     case = _seed_case(tmp_path / "cas")
     blocking = _BlockingStore(case.store)
     owner = _appointed_owner(blocking)
@@ -1606,10 +1614,10 @@ def test_bundle_reader_recomputes_native_owner_manifest_inputs(
     assert result.disposition == "rejected"
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
 def test_fork_during_parent_factory_resolution_cannot_resume_factory_in_child(
     tmp_path: Path,
 ) -> None:
+    _require_posix_fork()
     case = _seed_case(tmp_path / "cas")
     counting = _CountingStore(case.store)
     registry = _private("_PERSISTENCE_REGISTRY")
@@ -1658,10 +1666,10 @@ def test_fork_during_parent_factory_resolution_cannot_resume_factory_in_child(
     assert len(parent_owner) == 1 and parent_owner[0] is not None
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
 def test_fork_tombstones_inherited_owner_and_requires_child_local_appointment(
     tmp_path: Path,
 ) -> None:
+    _require_posix_fork()
     case = _seed_case(tmp_path / "parent")
     counting = _CountingStore(case.store)
     owner = _appointed_owner(counting)
@@ -1720,10 +1728,10 @@ def test_fork_tombstones_inherited_owner_and_requires_child_local_appointment(
     assert message == ("persistence_process_generation_not_established|0|True|True|True|True|True")
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
 def test_fork_after_issue_rejects_inherited_continuation_without_store_calls(
     tmp_path: Path,
 ) -> None:
+    _require_posix_fork()
     case = _seed_case(tmp_path / "cas")
     counting = _CountingStore(case.store)
     owner = _appointed_owner(counting)

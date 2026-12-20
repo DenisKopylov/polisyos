@@ -314,8 +314,11 @@ def test_split_data_state_source_paths_reject_a_symlink_escape(tmp_path: Path) -
     escaped.parent.mkdir(parents=True, exist_ok=True)
     try:
         escaped.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("filesystem does not permit symlink fixtures")
+    except (OSError, NotImplementedError) as exc:
+        pytest.fail(
+            f"supported Linux/macOS filesystem must allow symlink fixtures: {exc}",
+            pytrace=False,
+        )
     for path in (
         selected.l1_dcat_path,
         selected.firm_fundamentals_annual,

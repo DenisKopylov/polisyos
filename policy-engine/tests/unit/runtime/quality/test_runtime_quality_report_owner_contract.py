@@ -74,6 +74,7 @@ def _persist_report(
     closure_inputs: list[InputRef] | None = None,
     closure_refs: dict[str, str] | None = None,
     authority_role: AuthorityRole = "runtime_blocker",
+    validation_status: Literal["pass", "fail"] = "pass",
     evidence_class: EvidenceClass = "authority_bearing",
 ) -> tuple[FileSystemCAS, Any, dict[str, Any], dict[str, Any]]:
     """Persist real CAS ownership as blocked evidence by default.
@@ -164,8 +165,10 @@ def _persist_report(
         input_refs=[str(item.artifact_id) for item in write_inputs],
         effective_mode_ref="sha256:" + "2" * 64,
         degradation_ledger_ref="sha256:" + "3" * 64,
-        validation_status="pass",
-        blocking_status="non_blocking" if authority_role == "producer_authority" else "blocking",
+        validation_status=validation_status,
+        blocking_status="non_blocking"
+        if authority_role == "producer_authority" and validation_status == "pass"
+        else "blocking",
         canon_spec=CanonSpec(forbid_floats=False) if derive_closure else None,
         governance=GovernanceMetadata(
             classification="internal",

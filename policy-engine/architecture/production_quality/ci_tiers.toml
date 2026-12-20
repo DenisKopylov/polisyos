@@ -77,12 +77,6 @@ owner = "team-runtime-quality"
 purpose = "Honest Diagnostics substrate coverage."
 
 [[tests]]
-path = "tests/unit/runtime/quality/test_legacy_migration_sandbox.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Honest Diagnostics Wave 4 substrate coverage."
-
-[[tests]]
 path = "tests/unit/runtime/quality/test_quality_refs.py"
 tier = "fast-pr"
 owner = "team-runtime-quality"
@@ -234,7 +228,7 @@ purpose = "Honest Diagnostics substrate coverage."
 
 [[tests]]
 path = "tests/repo_quality/tools/test_honest_diagnostics_substrate_drift.py"
-tier = "fast-pr"
+tier = "integration-pr"
 owner = "team-runtime-quality"
 purpose = "Honest Diagnostics substrate coverage."
 
@@ -389,7 +383,7 @@ owner = "team-quality-closeout"
 purpose = "Policy Design Case observability static-audit coverage."
 
 [[tests]]
-path = "tests/unit/runtime/quality/test_policy_design_case_pass1b_hardening.py"
+path = "tests/repo_quality/tools/test_policy_design_case_pass1b_hardening.py"
 tier = "fast-pr"
 owner = "team-quality-closeout"
 purpose = "Policy Design Case Pass 1B hardening coverage."
@@ -486,7 +480,7 @@ purpose = "Archived Policy Design Case validation ladder compatibility for bench
 
 [[tests]]
 path = "tests/unit/runtime/quality/test_acquisition_planner.py"
-tier = "fast-pr"
+tier = "integration-pr"
 owner = "team-runtime-quality"
 purpose = "Policy evidence capability graph acquisition-planning coverage."
 
@@ -624,7 +618,7 @@ purpose = "Lex legal authority surface coverage."
 
 [[tests]]
 path = "tests/unit/runtime/quality/test_memory_influence_records.py"
-tier = "fast-pr"
+tier = "integration-pr"
 owner = "team-runtime-quality"
 purpose = "Runtime memory influence record coverage."
 
@@ -689,52 +683,10 @@ owner = "team-runtime-quality"
 purpose = "Runtime status deficit coverage."
 
 [[tests]]
-path = "tests/unit/runtime/quality/test_wave2_walking_skeleton.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Wave 2 walking-skeleton coverage."
-
-[[tests]]
 path = "tests/unit/runtime/quality/test_wave7_requirement_pipeline_integration.py"
 tier = "fast-pr"
 owner = "team-runtime-quality"
 purpose = "Wave 7 requirement-pipeline integration coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_graded_outcomes.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 graded outcome coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s3_substrate_acquisition.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S3 substrate acquisition coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s4_epistemic_regime.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S4 epistemic regime coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s5_coupling_composition.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S5 coupling composition coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s6_blind_spot_firewalls.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S6 blind-spot firewall coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s7_delegation.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S7 delegation coverage."
 
 [[tests]]
 path = "tests/unit/runtime/quality/test_design_axes_value_choice_provenance.py"
@@ -743,58 +695,10 @@ owner = "team-quality-closeout"
 purpose = "Policy Design Case Layer 2 S8 value-choice provenance coverage."
 
 [[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s9_projection_lowering.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S9 projection lowering coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s10_outcome_prediction.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S10 outcome prediction coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s11_predictive_knowledge.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S11 predictive knowledge coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s12_resource_economics.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S12 resource economics coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s13_post_deploy_accountability.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S13 post-deploy accountability coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer2_s14_universality_assurance.py"
-tier = "fast-pr"
-owner = "team-quality-closeout"
-purpose = "Policy Design Case Layer 2 S14 universality assurance coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g0_grounding_inventory.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G0 grounding inventory coverage."
-
-[[tests]]
 path = "tests/unit/runtime/quality/test_agent_action_authority.py"
 tier = "fast-pr"
 owner = "team-runtime-quality"
 purpose = "GY-PA2 mandate-bounded pre-action agent authority and zero-effect refusal coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_gy_workspace_loop.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 GY Slice-0 workspace-loop coverage."
 
 [[tests]]
 path = "tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py"
@@ -803,73 +707,2125 @@ owner = "team-runtime-quality"
 purpose = "Policy Design Case Layer 3 G1 substrate grounding search coverage."
 
 [[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g2_causal_forecast.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G2 causal forecast search coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g3_analytics_search.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G3 analytics search coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g4_promotion_gate.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G4 promotion gate coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g5_proving_ground_conversion.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G5 proving-ground conversion coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g6_bounded_agent.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G6 bounded-agent coverage."
-
-[[tests]]
 path = "tests/unit/runtime/quality/test_compression_loss_ledger.py"
 tier = "fast-pr"
 owner = "team-runtime-quality"
 purpose = "G6 compression-loss receipt and orchestration authority-delta coverage."
 
 [[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g7_region_widening.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G7 region-widening coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_g8_health_metric_governance.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 G8 health metric governance coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_gl_legal_mandate_search.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 GL legal mandate search coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_gx_data_home.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 GX data-home coverage."
-
-[[tests]]
-path = "tests/unit/runtime/quality/test_layer3_status_reducers.py"
-tier = "fast-pr"
-owner = "team-runtime-quality"
-purpose = "Policy Design Case Layer 3 reducer truth-table coverage."
-
-[[tests]]
 path = "tests/unit/runtime/quality/test_required_reference_resolver.py"
 tier = "fast-pr"
 owner = "team-runtime-quality"
 purpose = "Policy Design Case Layer 3 required-reference resolver coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/design_axes/test_blind_spot_firewalls.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/design_axes/test_epistemic_regime.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/design_axes/test_outcome_prediction.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/design_axes/test_post_deploy_accountability.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/design_axes/test_value_choice_provenance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/design_axes/test_value_comparison.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test__installed_n6_build_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_activation_readback.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_admission_deferral.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_candidate_budget_window.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_epoch_admission.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_evaluation_dispatch.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_evaluation_history.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_event_catalog.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_evidence_transition.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_executor.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_model_transition.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_movement.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_movement_positive.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_overlay_visibility.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_owner_store_requirement.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_planner_source_offers.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_route_basis.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_route_loop.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_source_replay.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_acquisition_world_growth.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_adaptation_transition.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_adapter_contracts.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_adapter_registry_capability_discovery.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_adapter_registry_free_growth.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_agent_action_authority_replay.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_agent_action_authorization_preflight.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_attestation_authority.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_attestation_migration.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_authority_finite_facade_helper_routes.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_b31_owner_run_basis_v2.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_boundary_skg_source_selection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_c49_n6_budget_binding.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_c49_native_stopping_budget.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_acquisition_action.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_acquisition_evaluation_issuance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_acquisition_prefetch_world.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_acquisition_retained_continuation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_acquisition_world.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_budget_scope_guard.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_context_selected_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_currentness_access.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_data_snapshot_ancestry.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_data_snapshot_lineage.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_data_state_materialization.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_evaluation_artifact.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_evaluation_recovery_adversarial.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_evaluation_reentry_owner.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_evaluation_reference_identity.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_authorization_refresh.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_current_outcome.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_dispatch_currentness.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_dispatch_observer.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_evaluation_records.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_frontier_continuation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_live_action.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_policy_issuer.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_predecessor_basis.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_read_operation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_retained_result_protection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_reuse.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_reuse_occurrence.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_route_receipts.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_terminal_custody.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_experiment_terminal_history.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_history_implementation_reason.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_model_revision_basis.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_n4_blocked_retention.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_n5_l1_routing.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_n5_request_values.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_reentry_timing.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_retained_planner_snapshot.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_retained_port_capture.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_retention_budget_observation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_simulation_request_type_boundary.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_basis.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_basis_chained.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_current_projection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_dispatch.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_first_prior.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_plan_capture.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_receipt_recovery.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_reentry.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_source_reentry_history.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_state_edit_materialization.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_terminal_crash_matrix.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_terminal_marker_sql.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_unpriced_experiment_policy.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_unpriced_policy.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_value_method.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_world_selected_pointer.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_candidate_world_selected_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_capability_discovery.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_capability_index.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_capture_layer3_gy_design_generation_replay_writer.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_case_lifecycle.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_catalog_acquisition_source_binding.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_catalog_n7_source_refusal.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_catalog_source_identity.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_catalog_source_selection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_chronology_custody.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_chronology_projection_custody.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_chronology_proof.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_chronology_qualification.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_closure_authority_withdrawal.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_compiler_report_selected_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_conditional_model_decision.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_dataclass_source_transform.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_decorated_source_binding.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_deployment_evidence.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_execution_capture.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_execution_optional_import.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_packaged.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_security_facade.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_confidence_ledger_surface.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_configured_acquisition_escalation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_constrained_response.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_controlled_candidate_source_roots.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_correlated_policy_stress.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_credal_reference.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_credal_reference_capture_cost.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_cycle_substrate.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_cycle_substrate_query_coordinates.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_data_state_substrate.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_ddm_monitoring.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_declared_basis_cache_seal.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_depth_n_universality.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_derived_data_snapshot_lineage.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_derived_input_world.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_derived_observations.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_blind_spot_firewalls.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_coupling_composition.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_epistemic_regime.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_graded_outcomes.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_mandate_bounded_delegation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_outcome_prediction.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_post_deploy_accountability.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_predictive_knowledge.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_projection_lowering.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_resource_economics.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_substrate_acquisition.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_axes_universality_assurance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_feedback.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_generation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_generation_json_roundtrip.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_generation_query_coordinates.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_design_problem.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_diagnostic_event_cas_placement.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_did_request_route.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_certificate_issuance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_custody_audit.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_deployment.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_evidence_exchange.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_managed_source_cut.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_source_boundary.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_staleness_projection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_transition_inputs.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_transition_origin.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_transition_verification.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_transition_verification_properties.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_epoch_validity_cascade.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_evaluation_modes.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_evaluation_safety.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_event_log.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_evidence_independence.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_evidence_line.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_evidence_synthesis.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_exact_view_closure.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_explanation_reliability.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_forecast_profile_binding.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_cycle.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_cycle_historical_projection_fail_closed.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_cycle_history.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_cycle_model_input_wire.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_cycle_outer_artifact_replay.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_cycle_source_reaction_identities.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_source.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generation_source_selected_profiles.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_candidate_local_refusal.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_derived_method_world.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_method_input_numerical_values.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_method_provider_host.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_model_input_history.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_n4_served_replay.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_n5_v3_binding.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_program_graph_paired.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_simulation_admission_alternatives.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_simulation_admission_program_graph.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_generic_unresolved_method_inputs.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_global_case_index.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_graded_outcomes.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_active_controller.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_admission.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_benchmark.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_bind.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_calibration.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_phrasing_defense.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_relation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_grounding_risk.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_hte_source_projection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_hte_source_projection_selected_snapshot.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_installed_depth_owner.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_intervention_atom_binding.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_intervention_substrate.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_joint_simulation_horizon.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_l05_causal_structure_qualification.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_lane01_candidate_prefetch.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_lane01_candidate_provenance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_lane01_candidate_source.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_lane01_native_scope.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_lane01_wdi_source_candidates.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_lane01_wdi_transport.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_legacy_payload_migration_audit.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_limited_research_outcome.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_live_acquisition_executor.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_loaded_execution_capture.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_loaded_execution_discovery.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_loaded_execution_import_hooks.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_loaded_execution_lifecycle.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_loaded_module_facades.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_local_data_only_test.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_measured_decision_framing.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_model_input_requirements.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_model_input_reseal.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_model_input_routing.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_model_input_step_materialization.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_model_input_successor_selection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n4_provider_request_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n4_recorded_usage.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_bound_method_content.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_candidate_content.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_early_provider_observation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_execution_basis.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_execution_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_invocation_quota.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_modelwise_program_comparison.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_observer_interruption.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_physical_budget_scope.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_prepared_configuration_owner.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_quota_intake.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_replay_appointment.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_replay_execution.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_replay_numerical_projection.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_selected_callable.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n5_v5_request_isolation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_acq01_domain_qualification.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_candidate_handoff_bridge.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_candidate_planner_lineage.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_current_report_provenance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_derivation_bundle.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_descriptor_emission.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_descriptor_source_join.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_fenced_context_fixture.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_mixed_candidate_obligations.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_native_derivation_resolver.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_native_two_supplier_leaf.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_pre_numerical_source_contract.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_registered_derivation_plan.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_requirement_basis_persistence.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_n7_source_gap_projection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_derivation_action_history.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_derivation_leaf_cost_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_derivation_materialization.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_derivation_reentry.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_derivation_reentry_budget.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_derivation_reentry_context.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_generic_n5_request.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_paid_input_admission.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_selected_program_graph_linkage.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_settled_draft.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_native_source_reentry_history.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_non_data_acquisition.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_non_data_current_provenance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_obligation_coverage.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_observed_binding_diagnostic.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_opaque_owner_payload.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_open_world_risk.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_openalex_web_l2_firewall.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_operator_comprehension.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_package_recompute.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_phase_barriers.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_policy_design_case_integration_skeleton.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_policy_target_reachability.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_policy_trajectory.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_production_grounding_calibration.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_production_invocation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_projection_semantics.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_promotion_epoch_deployment.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_promotion_evidence_epoch.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_promotion_permit.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_promotion_safety.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_promotion_scope_guards.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_promotion_sequence.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_bounded_request_agent.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_causal_forecast_search.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_conversion.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_governed_promotion_gate.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_health_metric_governance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_legal_mandate_search.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_pinned_route_demand_home.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_pre_adapter_grounding_inventory.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_proof_carrying_analytics_search.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_region_widening.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_proving_ground_status_decision_reducers.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_quality_facade.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_real_source_unit_join.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_recursive_capability_resolver_bridge.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_recursive_generation_cycle.py"
+tier = "integration-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_recursive_generation_cycle_epoch_gate.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_recursive_generic_root.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_response_corpus_evaluator.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_rollout_evaluation.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_runtime_quality_report_owner_contract.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_s8_blocked_generation_owner.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_search_scale.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_second_domain_pack.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_selected_cas_owner_fixture.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_chronology_bridge.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_fabric_evidence.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_fixture_custody.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_live_source_roles.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_native_fixture_schema.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_native_qualification.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_receipt_compatibility.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_semantic_epoch_store.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_served_candidate_profile.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_source_resolved_annotation_matching.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_source_truth.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_substrate_registry.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_technical_inspection_evidence.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_temporal_derived_data_snapshot_lineage.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_tenant_cas_approval_governance.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_value_gate.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_vocabulary_crosswalk.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_workspace_agent_proposal_bridge.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_workspace_composition.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_workspace_foundry_consumption.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_workspace_loop.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_workspace_scientist_node_adapters.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_workspace_spine_repair_gates.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_workspace_workflow_playbook_projection.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/test_world_model_record.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/workspace/test_production_case_admission.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/workspace/test_production_case_proof_custody.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."
+
+[[tests]]
+path = "tests/unit/runtime/quality/workspace/test_production_case_public_contracts.py"
+tier = "fast-pr"
+owner = "team-runtime-quality"
+purpose = "HDS Runtime quality contracts step coverage."

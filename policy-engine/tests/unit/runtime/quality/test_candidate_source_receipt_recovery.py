@@ -71,7 +71,7 @@ _SPECS = (
 )
 
 
-@pytest.fixture(params=_SPECS, ids=lambda spec: spec.name)
+@pytest.fixture(params=_SPECS, ids=["intent", "checkpoint", "reentry"])
 def recovery_case(request: pytest.FixtureRequest, tmp_path: Path) -> Any:
     """Emit real authority-profile/event metadata around a clearly unit-owned body."""
     spec = request.param

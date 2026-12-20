@@ -16,6 +16,10 @@ from typing import TYPE_CHECKING, Any
 
 from tools.lib.fs import atomic_write_text
 from tools.lib.imports import ensure_repo_import_roots
+from tools.quality.validation._substrate_pytest_selectors import (
+    classify_skip_sites,
+    classify_test_tier,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -48,6 +52,10 @@ DEFAULT_DECISION_LOG = Path(
     "docs/system-design-decisions/honest-diagnostics-substrate-decision-log.md"
 )
 ALLOWED_CI_TIERS = frozenset({"fast-pr", "integration-pr", "nightly", "weekly-closeout"})
+CI_TIER_DYNAMIC_SELECTOR_LIMITATION = (
+    "nonliteral default parameter and fixture values are listed separately; static source "
+    "inspection does not collect runtime IDs or effects from external plugins and unscanned hooks"
+)
 
 ALLOW_FALLBACK_RE = re.compile(
     r"(?<![A-Za-z0-9_])[\"']?(?P<flag>allow_[A-Za-z0-9_]*fallback)[\"']?\s*(?:=|:)\s*(?:True|true)\b"
@@ -141,6 +149,9 @@ def build_substrate_drift_payload(
     scanned: list[str] = []
     scanned_test_files: set[str] = set()
     slow_test_files: set[str] = set()
+    unresolved_slow_test_files: set[str] = set()
+    unresolved_default_id_files: set[str] = set()
+    conditional_skips: list[dict[str, object]] = []
     strict_xfail_hits: list[dict[str, object]] = []
     fallback_hits: list[dict[str, object]] = []
 
@@ -177,8 +188,11 @@ def build_substrate_drift_payload(
                     path=file_rel,
                     counters=counters,
                     violations=violations,
+                    conditional_skips=conditional_skips,
                     strict_xfail_hits=strict_xfail_hits,
                     slow_test_files=slow_test_files,
+                    unresolved_slow_test_files=unresolved_slow_test_files,
+                    unresolved_default_id_files=unresolved_default_id_files,
                 )
             if file_rel not in TEXT_MARKER_EXEMPT_PATHS:
                 _audit_text_source(
@@ -199,6 +213,7 @@ def build_substrate_drift_payload(
                 config=ci_tiers,
                 scanned_test_files=scanned_test_files,
                 slow_test_files=slow_test_files,
+                unresolved_slow_test_files=unresolved_slow_test_files,
             )
         )
         violations.extend(decision_log_violations)
@@ -222,6 +237,8 @@ def build_substrate_drift_payload(
         "hds_ci_tiers_allowed_tiers_invalid",
         "hds_test_tier_missing",
         "hds_slow_test_tier_missing",
+        "hds_slow_test_tier_fast",
+        "hds_slow_test_tier_unresolved",
         "hds_test_tier_duplicate",
         "hds_test_tier_invalid",
         "hds_test_tier_row_invalid",
@@ -246,17 +263,40 @@ def build_substrate_drift_payload(
         for violation in violations
         if violation.code in temporary_exception_codes
     ]
-    status = "fail" if violations or adr_softening_findings or non_goal_violations else "pass"
+    source_status = (
+        "fail" if violations or adr_softening_findings or non_goal_violations else "pass"
+    )
+    if conditional_skips:
+        first = conditional_skips[0]
+        violations.append(
+            DriftViolation(
+                code="hds_conditional_skip_execution_not_established",
+                path=str(first["path"]),
+                line=int(first["line"]),
+                message=(
+                    f"Execution coverage of {len(conditional_skips)} conditional skip sites cannot "
+                    "be established from source. See conditional_skip_sites for prerequisites."
+                ),
+            )
+        )
+    status = "fail" if violations else source_status
     return {
         "schema_version": SCHEMA_VERSION,
         "tool": TOOL_NAME,
         "status": status,
+        "source_audit_status": source_status,
         "repo_root": str(repo_root),
         "scan_paths": scanned,
         **counters,
+        "skip_site_count": counters["skip_count_substrate_tests"] + len(conditional_skips),
+        "conditional_skip_sites": conditional_skips,
+        "conditional_skip_execution": "not_established" if conditional_skips else "not_applicable",
         "adr_softening_findings": adr_softening_findings,
         "non_goal_violations": non_goal_violations,
         "ci_tier_violations": ci_tier_violations,
+        "ci_tier_dynamic_selector_files": sorted(unresolved_slow_test_files),
+        "ci_tier_default_parameter_id_unresolved_files": sorted(unresolved_default_id_files),
+        "ci_tier_unresolved_by_construction": [CI_TIER_DYNAMIC_SELECTOR_LIMITATION],
         "temporary_exception_violations": temporary_exception_violations,
         "violations": [violation.as_dict() for violation in violations],
     }
@@ -271,19 +311,32 @@ def render_text(payload: dict[str, Any]) -> str:
         f"{TOOL_NAME}: {payload['status']}",
         (
             "strict_xfail={xfail_strict_count} non_strict_xfail={xfail_non_strict_count} "
-            "skips={skip_count_substrate_tests} allow_fallback={allow_fallback_count} "
+            "source_audit={source_audit_status} permanent_skips={skip_count_substrate_tests} skip_sites={skip_site_count} "
+            "conditional_execution={conditional_skip_execution} allow_fallback={allow_fallback_count} "
             "fixture_serious={fixture_serious_consumption_count} "
             "warn_closeout={warn_closeout_acceptance_count} "
             "adr_softening={adr_count} non_goals={non_goal_count} "
-            "ci_tiers={ci_tier_count} temporary_exceptions={exception_count}"
+            "ci_tiers={ci_tier_count} dynamic_ci_tier_selectors={dynamic_selector_count} "
+            "default_parameter_ids_unresolved={default_id_unresolved_count} "
+            "temporary_exceptions={exception_count}"
         ).format(
             **payload,
             adr_count=len(payload["adr_softening_findings"]),
             non_goal_count=len(payload["non_goal_violations"]),
             ci_tier_count=len(payload["ci_tier_violations"]),
+            dynamic_selector_count=len(payload["ci_tier_dynamic_selector_files"]),
+            default_id_unresolved_count=len(
+                payload["ci_tier_default_parameter_id_unresolved_files"]
+            ),
             exception_count=len(payload["temporary_exception_violations"]),
         ),
+        "[dynamic_ci_tier_selectors] " + ", ".join(payload["ci_tier_dynamic_selector_files"]),
+        "[default_parameter_ids_unresolved] "
+        + ", ".join(payload["ci_tier_default_parameter_id_unresolved_files"]),
+        "[unresolved_by_construction] " + "; ".join(payload["ci_tier_unresolved_by_construction"]),
     ]
+    for site in payload["conditional_skip_sites"]:
+        lines.append("[conditional] {path}:{line} {condition} ({reason})".format(**site))
     for violation in payload.get("violations", []):
         if not isinstance(violation, dict):
             continue
@@ -297,8 +350,11 @@ def _audit_python_source(
     path: str,
     counters: dict[str, int],
     violations: list[DriftViolation],
+    conditional_skips: list[dict[str, object]],
     strict_xfail_hits: list[dict[str, object]],
     slow_test_files: set[str],
+    unresolved_slow_test_files: set[str],
+    unresolved_default_id_files: set[str],
 ) -> None:
     try:
         tree = ast.parse(text)
@@ -313,16 +369,30 @@ def _audit_python_source(
         )
         return
 
-    if _is_test_file(path) and "@pytest.mark.slow" in text:
-        slow_test_files.add(path)
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        if any(
-            _pytest_mark_name_from_expr(decorator) == "slow" for decorator in node.decorator_list
-        ):
+    if _is_test_file(path):
+        requires_non_fast, dynamic_selector_unresolved, default_id_unresolved = classify_test_tier(
+            tree, path
+        )
+        if requires_non_fast:
             slow_test_files.add(path)
+        if dynamic_selector_unresolved:
+            unresolved_slow_test_files.add(path)
+        if default_id_unresolved:
+            unresolved_default_id_files.add(path)
+
+    if "skip" in text:
+        permanent, conditional = classify_skip_sites(tree, path)
+        conditional_skips.extend(conditional)
+        counters["skip_count_substrate_tests"] += len(permanent)
+        violations.extend(
+            DriftViolation(
+                code="hds_permanent_skip",
+                path=path,
+                line=line,
+                message="HDS substrate tests must not use permanent, broad or unresolved skips.",
+            )
+            for line in permanent
+        )
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -342,17 +412,7 @@ def _audit_python_source(
                         message="HDS red controls must use strict xfail markers.",
                     )
                 )
-        if mark_name in {"skip", "skipif"}:
-            counters["skip_count_substrate_tests"] += 1
-            violations.append(
-                DriftViolation(
-                    code="hds_permanent_skip",
-                    path=path,
-                    line=getattr(node, "lineno", 1),
-                    message="HDS substrate tests must not use skip or broad module skips.",
-                )
-            )
-        if mark_name == "slow":
+        if _is_test_file(path) and mark_name == "slow":
             slow_test_files.add(path)
 
 
@@ -568,7 +628,10 @@ def _decision_log_field_key(label: str) -> str:
 
 
 def _is_test_file(path: str) -> bool:
-    return path.startswith("tests/") and path.endswith(".py")
+    filename = Path(path).name
+    return path.startswith("tests/") and (
+        (filename.startswith("test_") and filename.endswith(".py")) or filename.endswith("_test.py")
+    )
 
 
 def _audit_ci_tiers(
@@ -577,6 +640,7 @@ def _audit_ci_tiers(
     config: dict[str, Any],
     scanned_test_files: set[str],
     slow_test_files: set[str],
+    unresolved_slow_test_files: set[str],
 ) -> list[DriftViolation]:
     violations: list[DriftViolation] = []
     allowed = config.get("allowed_tiers")
@@ -660,13 +724,30 @@ def _audit_ci_tiers(
             )
         )
     for test_path in sorted(slow_test_files):
-        if test_path not in tier_by_path:
+        if test_path not in tier_by_path or tier_by_path[test_path] == "fast-pr":
             violations.append(
                 DriftViolation(
-                    code="hds_slow_test_tier_missing",
+                    code=(
+                        "hds_slow_test_tier_missing"
+                        if test_path not in tier_by_path
+                        else "hds_slow_test_tier_fast"
+                    ),
                     path=test_path,
                     line=1,
                     message="HDS slow test must declare an explicit non-fast CI tier.",
+                )
+            )
+    for test_path in sorted(unresolved_slow_test_files):
+        if tier_by_path.get(test_path) == "fast-pr":
+            violations.append(
+                DriftViolation(
+                    code="hds_slow_test_tier_unresolved",
+                    path=test_path,
+                    line=1,
+                    message=(
+                        "Dynamic pytest parameter IDs or collection hooks may produce a slow "
+                        "node ID; a fast-pr tier cannot be established from this source."
+                    ),
                 )
             )
     return violations

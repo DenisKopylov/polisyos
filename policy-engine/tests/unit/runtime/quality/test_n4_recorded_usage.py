@@ -620,67 +620,85 @@ def test_canonical_replay_projection_preserves_quantity_and_component_presence_f
 
 
 _ROUNDTRIP_WIRE_CASES = [
-    ({}, set()),
-    ({"usage": None}, set()),
-    ({"usage": None, "prompt_tokens": 9, "completion_tokens": 9}, set()),
-    ({"usage": []}, set()),
-    ({"usage": {}}, set()),
-    ({"usage": {"prompt_tokens": 2}}, {"prompt_tokens"}),
-    ({"usage": {"completion_tokens": 1}}, {"completion_tokens"}),
-    ({"usage": {"total_tokens": 3}}, {"total_tokens"}),
-    (
+    pytest.param({}, set(), id="wire-00"),
+    pytest.param({"usage": None}, set(), id="wire-01"),
+    pytest.param({"usage": None, "prompt_tokens": 9, "completion_tokens": 9}, set(), id="wire-02"),
+    pytest.param({"usage": []}, set(), id="wire-03"),
+    pytest.param({"usage": {}}, set(), id="wire-04"),
+    pytest.param({"usage": {"prompt_tokens": 2}}, {"prompt_tokens"}, id="wire-05"),
+    pytest.param({"usage": {"completion_tokens": 1}}, {"completion_tokens"}, id="wire-06"),
+    pytest.param({"usage": {"total_tokens": 3}}, {"total_tokens"}, id="wire-07"),
+    pytest.param(
         {"usage": {"prompt_tokens": None, "completion_tokens": 1}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-08",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": None, "input_tokens": 2, "completion_tokens": 1}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-09",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": 2, "completion_tokens": None, "output_tokens": 1}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-10",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": "bad", "completion_tokens": 1}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-11",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": 0, "completion_tokens": 0}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-12",
     ),
-    ({"usage": {"input_tokens": "2", "output_tokens": 1}}, {"prompt_tokens", "completion_tokens"}),
-    (
+    pytest.param(
+        {"usage": {"input_tokens": "2", "output_tokens": 1}},
+        {"prompt_tokens", "completion_tokens"},
+        id="wire-13",
+    ),
+    pytest.param(
         {"usage": {"prompt_tokens": 0, "input_tokens": 9, "completion_tokens": 1}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-14",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": 2, "completion_tokens": 1}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-15",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 0}},
         {"prompt_tokens", "completion_tokens", "total_tokens"},
+        id="wire-16",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": "bad"}},
         {"prompt_tokens", "completion_tokens", "total_tokens"},
+        id="wire-17",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": 2, "completion_tokens": 1, "usage_status": "missing"}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-18",
     ),
-    (
+    pytest.param(
         {"usage": {"prompt_tokens": 2, "completion_tokens": 1, "usage_status": "invalid"}},
         {"prompt_tokens", "completion_tokens"},
+        id="wire-19",
     ),
-    ({"prompt_tokens": 2, "completion_tokens": 1}, {"prompt_tokens", "completion_tokens"}),
+    pytest.param(
+        {"prompt_tokens": 2, "completion_tokens": 1},
+        {"prompt_tokens", "completion_tokens"},
+        id="wire-20",
+    ),
 ]
 
 
 @pytest.mark.parametrize(
     ("body", "expected_presence"),
     _ROUNDTRIP_WIRE_CASES,
-    ids=[f"wire-{index:02}" for index in range(len(_ROUNDTRIP_WIRE_CASES))],
 )
 def test_capture_to_both_replay_wire_stages_preserves_canonical_quantity_and_presence(
     body, expected_presence, tmp_path

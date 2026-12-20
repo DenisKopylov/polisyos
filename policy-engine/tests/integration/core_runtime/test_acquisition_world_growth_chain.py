@@ -2,9 +2,11 @@
 
 import json
 import uuid
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import duckdb
 import pytest
@@ -49,7 +51,84 @@ from tests._helpers.runtime_http import _build_control_service
 _SERVED_WDI_FIXTURE_TENANT_ID = "7cf3b2a8-0d6b-4d25-a01c-f248e933e1f0"
 
 
-def _closure_with_synthetic_revised_basis(closure):
+def _lease_direct_acquisition_job(control, *, job_id: str, closure):
+    """Give a direct owner-chain action the same durable lease the handler requires."""
+
+    store = control._control_store
+    submitted_by = "wdi-world-growth-integration-test"
+    payload_ref = gy_content_hash({"job_id": job_id, "run_id": closure.run_id, "role": "payload"})
+    capability_manifest_ref = gy_content_hash({"job_id": job_id, "role": "capability_manifest"})
+    execution_scope = {
+        "schema_version": "polisyos.runtime.control_execution_scope.v1",
+        "status": "established",
+        "tenant_id": closure.tenant_id,
+        "cell_id": closure.cell_id,
+        "actor_subject": submitted_by,
+        "actor_authenticated": True,
+        "actor_roles": ["operator"],
+    }
+    creation_event_payload = {
+        "job_id": job_id,
+        "run_id": closure.run_id,
+        "job_kind": "acquisition",
+        "pipeline_id": None,
+        "payload_ref": payload_ref,
+        "submitted_by": submitted_by,
+        "requested_execution_profile": None,
+        "effective_execution_profile": "governed",
+        "policy_flags": {},
+        "capability_manifest_ref": capability_manifest_ref,
+        "execution_scope": execution_scope,
+    }
+    store.create_job(
+        job_id=job_id,
+        kind="acquisition",
+        run_id=closure.run_id,
+        pipeline_id=None,
+        requested_execution_profile=None,
+        effective_execution_profile="governed",
+        policy_flags={},
+        capability_manifest_ref=capability_manifest_ref,
+        payload_ref=payload_ref,
+        submitted_by=submitted_by,
+        creation_event_payload=creation_event_payload,
+    )
+    worker_id = f"wdi-world-growth-worker-{uuid.uuid4().hex}"
+    leased = store.lease_next_job(worker_id=worker_id, lease_seconds=600)
+    assert leased is not None and leased.job_id == job_id
+    return leased, worker_id
+
+
+@contextmanager
+def _leased_wdi_execution(control, closure, action_job=None):
+    """Bind a durable action to each handler entry, including recovery."""
+    if action_job is None:
+        action_job = _lease_direct_acquisition_job(
+            control, job_id=f"direct-bridge-action-{uuid.uuid4().hex}", closure=closure
+        )
+    job, worker_id = action_job
+    with control._control_store.job_execution_fence(
+        job_id=job.job_id, worker_id=worker_id, attempt=job.attempt
+    ):
+        admission = control._control_store.current_execution_job_admission()
+        with control._install_execution_scope(admission.scope):
+            yield action_job
+
+
+def _commit_selected_wdi_growth(control, closure, case):
+    with _leased_wdi_execution(control, closure) as leased:
+        action = begin_current_wdi_action(control, closure, job_id=leased[0].job_id)
+        committed = case.port.execute(closure, action_phase_ref=action.executing_head.receipt_ref)
+        assert committed.disposition == "world_committed"
+        assert committed.admitted_observation_delta == 1
+        assert case.bridge.artifact_store is control._artifact_store
+        assert case.port.project_world_growth_outcome(closure) == ("not_established", None)
+        selected_head = select_current_wdi_action_outcome(control, action, committed)
+        assert selected_head.receipt_phase == "outcome_selected"
+    return leased, committed
+
+
+def _closure_with_synthetic_revised_basis(closure, monkeypatch):
     """Give the real binding seam a typed S/B divergence without forging route closure."""
 
     basis = closure.design_problem_basis
@@ -60,13 +139,18 @@ def _closure_with_synthetic_revised_basis(closure):
             )
         }
     )
-    return SimpleNamespace(
-        **{
-            **closure.__dict__,
-            "design_problem_basis": revised_basis,
-            "design_problem_basis_ref": gy_content_hash(revised_basis.model_dump(mode="json")),
-        }
-    )
+    # Preserve the real route's typed source and receipt bindings. The
+    # synthetic basis is used only at the pre-execution rejection boundary.
+    perturbed = closure.model_copy()
+    basis_property = type(closure).design_problem_basis
+
+    def selected_basis(instance):
+        if instance is perturbed:
+            return revised_basis
+        return basis_property.__get__(instance, type(instance))
+
+    monkeypatch.setattr(type(closure), "design_problem_basis", property(selected_basis))
+    return perturbed
 
 
 def _executor_probe_port(case):
@@ -301,13 +385,28 @@ async def test_bridge_resume_reenters_after_current_source_passport_and_epoch(
         control,
         generation_cycle_repo_root=source_root,
     )
+    from polisyos.runtime.quality.confidence_ledger import capture_loaded_deployment_identity
+
     run = closure.generation_run
-    assert run.deployment_identity_status == "established"
-    assert run.deployment_identity is not None
+    loaded = capture_loaded_deployment_identity()
+    assert run.deployment_identity_status == loaded.status
+    assert run.deployment_identity == loaded.deployment_identity
+    assert run.deployment_identity_reason == loaded.reason_code
+    if loaded.status == "established":
+        assert run.deployment_identity is not None
+        assert run.deployment_identity_reason is None
+        expected_reason = "n6_census_issuer_not_appointed"
+    else:
+        # A source checkout without an admitted runtime binding can retain
+        # a candidate, but may neither invent a build identity nor promote.
+        assert run.deployment_identity is None
+        assert run.deployment_identity_reason == "canonical_loaded_runtime_mismatch"
+        assert "loaded_deployment_identity_not_established" in run.strangle_receipt.limitation_refs
+        expected_reason = "historical_deployment_identity_not_recorded"
     currentness = currentness_for_generation_cycle_run(run)
     assert currentness.status == "not_established"
     assert currentness.census_verdict == "UNRUN"
-    assert currentness.reason_code == "n6_census_issuer_not_appointed"
+    assert currentness.reason_code == expected_reason
     assert currentness.unresolved_by_construction == (
         "packaged_build_identity_issuer_not_appointed",
         "n6_strangle_census_not_established",
@@ -328,7 +427,7 @@ async def test_bridge_resume_reenters_after_current_source_passport_and_epoch(
     )
     assert currentness_issue == {
         "code": "strangle_receipt_currentness_not_established",
-        "reason": "n6_census_issuer_not_appointed",
+        "reason": expected_reason,
         "census_verdict": "UNRUN",
         "unresolved_by_construction": currentness.unresolved_by_construction,
     }
@@ -341,18 +440,9 @@ async def test_bridge_resume_reenters_after_current_source_passport_and_epoch(
     assert quarantined.admitted_observation_delta == 0
     case.appoint_native_policy()
     case.port.prepare_route_execution(closure)
-    action = begin_current_wdi_action(
-        control, closure, job_id=f"direct-bridge-action-{uuid.uuid4().hex}"
-    )
-    committed = case.port.execute(closure, action_phase_ref=action.executing_head.receipt_ref)
-    assert committed.disposition == "world_committed"
-    assert committed.admitted_observation_delta == 1
-    assert case.bridge.artifact_store is control._artifact_store
-    assert case.port.project_world_growth_outcome(closure) == ("not_established", None)
-    selected_head = select_current_wdi_action_outcome(control, action, committed)
-    assert selected_head.receipt_phase == "outcome_selected"
-
-    reentry_ref = case.bridge.resume(closure, committed.owner_receipt_refs)
+    leased, committed = _commit_selected_wdi_growth(control, closure, case)
+    with _leased_wdi_execution(control, closure, leased):
+        reentry_ref = case.bridge.resume(closure, committed.owner_receipt_refs)
     reentry = AcquisitionOverlayReentryReceipt.model_validate(
         canon.from_canonical_bytes(control._artifact_store.get_bytes(reentry_ref))
     )
@@ -371,6 +461,16 @@ async def test_bridge_resume_reenters_after_current_source_passport_and_epoch(
     assert reentry.admitted_observation_count > 0
     assert reentry.semantic_epoch_ref == str(growth.activation.semantic_epoch_stamp.epoch_ref)
     assert reentry.semantic_epoch_production_receipt_content_hash
+    assert reentry.continuation_currentness is not None
+    assert reentry.continuation_currentness.census_verdict == "UNRUN"
+    assert reentry.continuation_currentness.status == "not_established"
+    continuation = reentry.continued_generation_run
+    assert continuation is not None
+    assert continuation.deployment_identity_status == run.deployment_identity_status
+    assert continuation.deployment_identity == run.deployment_identity
+    assert continuation.promotion_port.status == "not_promoted"
+    assert continuation.promotion_port.certified_candidate_ids == ()
+    assert continuation.promotion_port.receipts == ()
 
 
 @pytest.mark.asyncio
@@ -388,9 +488,7 @@ async def test_served_resume_refuses_selected_value_drift_with_receipt_markers_r
     assert quarantined.disposition == "quarantined_no_growth"
     case.appoint_native_policy()
     case.port.prepare_route_execution(closure)
-    committed = case.port.execute(closure)
-    assert committed.disposition == "world_committed"
-    assert committed.admitted_observation_delta == 1
+    leased, committed = _commit_selected_wdi_growth(control, closure, case)
 
     selected = case.bridge.selection(closure)
     assert selected is not None
@@ -464,7 +562,10 @@ async def test_served_resume_refuses_selected_value_drift_with_receipt_markers_r
     finally:
         con.close()
 
-    with pytest.raises(SemanticEpochAdmissionResolutionError) as refused:
+    with (
+        _leased_wdi_execution(control, closure, leased),
+        pytest.raises(SemanticEpochAdmissionResolutionError) as refused,
+    ):
         case.bridge.resume(closure, committed.owner_receipt_refs)
     assert refused.value.code == "basis_mismatch"
     assert "active_epoch_observation_content_mismatch" in refused.value.detail
@@ -501,18 +602,9 @@ async def test_revised_cycle_basis_survives_served_native_admission_and_reentry(
     assert quarantined.disposition == "quarantined_no_growth"
     case.appoint_native_policy()
     case.port.prepare_route_execution(closure)
-    action = begin_current_wdi_action(
-        control, closure, job_id=f"direct-bridge-action-{uuid.uuid4().hex}"
-    )
-    committed = case.port.execute(closure, action_phase_ref=action.executing_head.receipt_ref)
-    assert committed.disposition == "world_committed"
-    assert committed.admitted_observation_delta == 1
-    assert case.bridge.artifact_store is control._artifact_store
-    assert case.port.project_world_growth_outcome(closure) == ("not_established", None)
-    selected_head = select_current_wdi_action_outcome(control, action, committed)
-    assert selected_head.receipt_phase == "outcome_selected"
-
-    reentry_ref = case.bridge.resume(closure, committed.owner_receipt_refs)
+    leased, committed = _commit_selected_wdi_growth(control, closure, case)
+    with _leased_wdi_execution(control, closure, leased):
+        reentry_ref = case.bridge.resume(closure, committed.owner_receipt_refs)
     reentry = AcquisitionOverlayReentryReceipt.model_validate(
         canon.from_canonical_bytes(control._artifact_store.get_bytes(reentry_ref))
     )
@@ -573,7 +665,7 @@ async def test_revised_basis_scope_refuses_before_egress_and_selector_removal_is
     # Keep this as a boundary-only negative: the mutated B is deliberately not
     # an admitted source record or an external authority input. It must be refused
     # before the live executor or transport sees a request.
-    closure = _closure_with_synthetic_revised_basis(served_closure)
+    closure = _closure_with_synthetic_revised_basis(served_closure, monkeypatch)
     subject = closure.design_problem_ref
     basis = closure.design_problem_basis_ref
     assert closure.design_problem.jurisdiction_time.region == "UKR"
@@ -769,9 +861,17 @@ async def _run_actual_wdi_admits_delta_and_reenters_same_case_impl(
     case.appoint_native_policy()
     case.port.prepare_route_execution(closure)
     action_job_id = f"direct-owner-action-{uuid.uuid4().hex}"
-    action = begin_current_wdi_action(control, closure, job_id=action_job_id)
-    executing_head = action.executing_head
-    result = case.port.execute(closure, action_phase_ref=executing_head.receipt_ref)
+    action_job, action_worker_id = _lease_direct_acquisition_job(
+        control, job_id=action_job_id, closure=closure
+    )
+    with control._control_store.job_execution_fence(
+        job_id=action_job.job_id, worker_id=action_worker_id, attempt=action_job.attempt
+    ):
+        admission = control._control_store.current_execution_job_admission()
+        with control._install_execution_scope(admission.scope):
+            action = begin_current_wdi_action(control, closure, job_id=action_job_id)
+            executing_head = action.executing_head
+            result = case.port.execute(closure, action_phase_ref=executing_head.receipt_ref)
     assert result.disposition == "world_committed"
     assert tuple(case.transport_calls) == fetched
     assert all(control._artifact_store.get_bytes(ref) == raw for ref, raw in original_bytes.items())
@@ -819,25 +919,42 @@ async def _run_actual_wdi_admits_delta_and_reenters_same_case_impl(
         changed_epoch_bridge.recover_admission(closure, executing_head.receipt_ref)
     assert tuple(case.transport_calls) == before
     assert case.port.project_world_growth_outcome(closure) == ("not_established", None)
-    selected_head = select_current_wdi_action_outcome(control, action, result)
+    with control._control_store.job_execution_fence(
+        job_id=action_job.job_id, worker_id=action_worker_id, attempt=action_job.attempt
+    ):
+        admission = control._control_store.current_execution_job_admission()
+        with control._install_execution_scope(admission.scope):
+            selected_head = select_current_wdi_action_outcome(control, action, result)
     assert selected_head.receipt_phase == "outcome_selected"
     growth_status, selected_growth = case.port.project_world_growth_outcome(closure)
     assert growth_status == "admitted_delta"
     assert selected_growth is not None
     assert selected_growth.admitted_observation_delta == 1
-    ref = case.port.reenter(closure, result)
-    receipt = AcquisitionOverlayReentryReceipt.model_validate(
-        canon.from_canonical_bytes(control._artifact_store.get_bytes(ref))
-    )
-    assert receipt.source_run_id == closure.generation_run.run_id
-    assert receipt.design_problem_ref == closure.design_problem_ref
-    assert receipt.new_cycle.cycle_index == closure.source_cycle.cycle_index + 1
-    before = tuple(case.transport_calls)
-    assert case.port.resume_reentry(closure, result.owner_receipt_refs) == ref
-    assert (
-        case.port.recover_owned_result(closure, action_phase_ref=executing_head.receipt_ref)
-        == result
-    )
+    from polisyos.runtime.http.services.control_plane_store import ControlJobLeaseLostError
+
+    with pytest.raises(
+        ControlJobLeaseLostError,
+        match="control job execution identity is not bound to this handler",
+    ):
+        case.port.reenter(closure, result)
+    with control._control_store.job_execution_fence(
+        job_id=action_job.job_id, worker_id=action_worker_id, attempt=action_job.attempt
+    ):
+        admission = control._control_store.current_execution_job_admission()
+        with control._install_execution_scope(admission.scope):
+            ref = case.port.reenter(closure, result)
+            receipt = AcquisitionOverlayReentryReceipt.model_validate(
+                canon.from_canonical_bytes(control._artifact_store.get_bytes(ref))
+            )
+            assert receipt.source_run_id == closure.generation_run.run_id
+            assert receipt.design_problem_ref == closure.design_problem_ref
+            assert receipt.new_cycle.cycle_index == closure.source_cycle.cycle_index + 1
+            before = tuple(case.transport_calls)
+            assert case.port.resume_reentry(closure, result.owner_receipt_refs) == ref
+            assert (
+                case.port.recover_owned_result(closure, action_phase_ref=executing_head.receipt_ref)
+                == result
+            )
     assert tuple(case.transport_calls) == before
     growth_refs = tuple(
         ref
@@ -1168,7 +1285,11 @@ async def _admit_served_wdi_projection(
         artifact_store=artifact_store,
     )
 
-    assert len(projections) == 1
+    # Re-entry reads the selected projection once, then re-reads it under the
+    # admission fence before persisting the result. The second read must match
+    # the exact first selection, including its content-bound references.
+    assert len(projections) == 2
+    assert projections[1] == projections[0]
     return SimpleNamespace(
         served=served,
         projection=projections[0],
@@ -1205,6 +1326,7 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
     from polisyos.runtime.quality import generation_cycle as generation_cycle_module
     from polisyos.runtime.quality.acquisition_executor import AdmissionPassport
     from polisyos.runtime.quality.data_snapshot_lineage import (
+        DATA_SNAPSHOT_OWNER_BAND_READ_LIMITS,
         DataSnapshotLineageError,
         validate_data_snapshot_owner_lineage,
     )
@@ -1529,34 +1651,29 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
             canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
             return_selected_profile=True,
         )
-        marker_reads: list[object] = []
-        marker_verifications: list[object] = []
-        store_type = type(store)
-        original_get_bytes = store_type.get_bytes
-        original_verify = store_type.verify
-
-        def _track_marker_reads(instance, ref):
-            if instance is store:
-                marker_reads.append(ref)
-            return original_get_bytes(instance, ref)
-
-        def _track_marker_verifications(instance, ref):
-            if instance is store:
-                marker_verifications.append(ref)
-            return original_verify(instance, ref)
-
-        monkeypatch.setattr(store_type, "get_bytes", _track_marker_reads)
-        monkeypatch.setattr(store_type, "verify", _track_marker_verifications)
-        with pytest.raises(DataSnapshotLineageError, match="owner_profile_unselected"):
-            validate_data_snapshot_owner_lineage(
-                store,
-                profileless_marker_snapshot_ref,
-                profileless_marker_snapshot,
+        with monkeypatch.context() as observer:
+            bounded = Mock(wraps=store.open_member_bounded)
+            observer.setattr(store, "open_member_bounded", bounded)
+            read = Mock(wraps=store.get_bytes)
+            verify = Mock(wraps=store.verify)
+            observer.setattr(store, "get_bytes", read)
+            observer.setattr(store, "verify", verify)
+            with pytest.raises(DataSnapshotLineageError, match="owner_profile_unselected"):
+                validate_data_snapshot_owner_lineage(
+                    store, profileless_marker_snapshot_ref, profileless_marker_snapshot
+                )
+            read.assert_not_called()
+            verify.assert_not_called()
+            # Family discovery is a bounded JSON read. Refuse before
+            # any recursive owner read or unbounded payload verification.
+            bounded.assert_called_once()
+            opened, member = bounded.call_args.args
+            assert member == "blob"
+            assert opened.artifact_id == profileless_marker_payload_ref.artifact_id
+            assert (
+                bounded.call_args.kwargs["max_member_bytes"]
+                == DATA_SNAPSHOT_OWNER_BAND_READ_LIMITS.max_bytes
             )
-        assert marker_reads == []
-        assert marker_verifications == []
-        monkeypatch.setattr(store_type, "get_bytes", original_get_bytes)
-        monkeypatch.setattr(store_type, "verify", original_verify)
 
         legacy_missing_passport_ref = store.put_json(
             legacy_snapshot,
@@ -1660,34 +1777,29 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
             canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
             return_selected_profile=True,
         )
-        payload_reads: list[object] = []
-        verifications: list[object] = []
-        store_type = type(store)
-        original_get_bytes = store_type.get_bytes
-        original_verify = store_type.verify
-
-        def _track_payload_reads(instance, ref):
-            if instance is store:
-                payload_reads.append(ref)
-            return original_get_bytes(instance, ref)
-
-        def _track_verifications(instance, ref):
-            if instance is store:
-                verifications.append(ref)
-            return original_verify(instance, ref)
-
-        monkeypatch.setattr(store_type, "get_bytes", _track_payload_reads)
-        monkeypatch.setattr(store_type, "verify", _track_verifications)
-        with pytest.raises(DataSnapshotLineageError, match="owner_profile_unselected"):
-            validate_data_snapshot_owner_lineage(
-                store,
-                profileless_snapshot_ref,
-                profileless_snapshot,
+        with monkeypatch.context() as observer:
+            bounded = Mock(wraps=store.open_member_bounded)
+            observer.setattr(store, "open_member_bounded", bounded)
+            read = Mock(wraps=store.get_bytes)
+            verify = Mock(wraps=store.verify)
+            observer.setattr(store, "get_bytes", read)
+            observer.setattr(store, "verify", verify)
+            with pytest.raises(DataSnapshotLineageError, match="owner_profile_unselected"):
+                validate_data_snapshot_owner_lineage(
+                    store, profileless_snapshot_ref, profileless_snapshot
+                )
+            read.assert_not_called()
+            verify.assert_not_called()
+            # Family discovery is a bounded JSON read. Refuse before
+            # any recursive owner read or unbounded payload verification.
+            bounded.assert_called_once()
+            opened, member = bounded.call_args.args
+            assert member == "blob"
+            assert opened.artifact_id == profileless_snapshot.data_ref.artifact_id
+            assert (
+                bounded.call_args.kwargs["max_member_bytes"]
+                == DATA_SNAPSHOT_OWNER_BAND_READ_LIMITS.max_bytes
             )
-        assert payload_reads == []
-        assert verifications == []
-        monkeypatch.setattr(store_type, "get_bytes", original_get_bytes)
-        monkeypatch.setattr(store_type, "verify", original_verify)
         assert payload_manifest.artifact_schema == wmr_fixture.SchemaInfo(
             name="polisyos.runtime.quality.AcquisitionDataStatePayload",
             version="policyos.runtime.acquisition_data_state.v2",
@@ -1703,11 +1815,8 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
                     name="polisyos.runtime.quality.AcquisitionDataStatePayload",
                     version="policyos.runtime.acquisition_data_state.v2",
                 ),
-                inputs=[
-                    edge
-                    for edge in payload_manifest.inputs
-                    if edge.role != "input.base_data_snapshot"
-                ],
+                # Isolate the omitted payload field from manifest edge checks.
+                inputs=payload_manifest.inputs,
             ),
             canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
             return_selected_profile=True,
@@ -1741,9 +1850,6 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
         missing_base_ref = ArtifactRef.model_validate(
             base_snapshot_ref.model_dump(mode="json") | {"artifact_id": "sha256:" + "f" * 64}
         )
-        missing_base_lineage = snapshot.source_lineage.model_copy(
-            update={"base_data_snapshot_ref": missing_base_ref}
-        )
         missing_base_payload = deepcopy(payload)
         missing_base_payload["_policyos_acquisition"]["base_data_snapshot_ref"] = (
             missing_base_ref.model_dump(mode="json")
@@ -1758,53 +1864,50 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
             ),
             *(edge for edge in payload_manifest.inputs if edge.role != "input.base_data_snapshot"),
         ]
-        missing_base_payload_ref = store.put_json(
-            missing_base_payload,
-            wmr_fixture.PutOptions(
-                kind="fabric.production_data_state_payload",
-                media_type="application/json",
-                schema=wmr_fixture.SchemaInfo(
-                    name="polisyos.runtime.quality.AcquisitionDataStatePayload",
-                    version="policyos.runtime.acquisition_data_state.v2",
-                ),
-                inputs=missing_base_payload_inputs,
-            ),
-            canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
-            return_selected_profile=True,
-        )
-        missing_base_snapshot = snapshot.model_copy(
-            update={
-                "data_ref": missing_base_payload_ref,
-                "source_lineage": missing_base_lineage,
-            }
-        )
-        missing_base_snapshot_inputs = [
-            input_ref_from_artifact_ref(ref, role=role)
-            for ref, role in data_snapshot_owner_input_requirements(missing_base_snapshot)
-        ]
-        missing_base_snapshot_ref = store.put_json(
-            missing_base_snapshot,
-            wmr_fixture.PutOptions(
-                kind="fabric.data_snapshot",
-                media_type="application/json",
-                schema=wmr_fixture.SchemaInfo(
-                    name="polisyos.core.DataSnapshot",
-                    version="0.3.0",
-                ),
-                inputs=missing_base_snapshot_inputs,
-            ),
-            canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
-            return_selected_profile=True,
-        )
+        # New writes must reject a reference with no readable source.
         with pytest.raises(
-            DataSnapshotLineageError,
-            match="acquired_observation_base_snapshot_unavailable",
+            artifacts.ArtifactOwnershipError, match=r"write input:input\.base_data_snapshot"
         ):
-            validate_data_snapshot_owner_lineage(
-                store,
-                missing_base_snapshot_ref,
-                missing_base_snapshot,
+            store.put_json(
+                missing_base_payload,
+                wmr_fixture.PutOptions(
+                    kind="fabric.production_data_state_payload",
+                    media_type="application/json",
+                    schema=wmr_fixture.SchemaInfo(
+                        name="polisyos.runtime.quality.AcquisitionDataStatePayload",
+                        version="policyos.runtime.acquisition_data_state.v2",
+                    ),
+                    inputs=missing_base_payload_inputs,
+                ),
+                canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
             )
+        # Independently lose access to the base after a real snapshot was
+        # committed. Only this selected manifest is unavailable to the reader.
+        read_manifest = store.get_manifest_by_profile
+        unavailable = FileNotFoundError(str(base_snapshot_ref.artifact_id))
+
+        def missing_base_manifest(artifact_id, profile):
+            if (artifact_id, profile) == (
+                base_snapshot_ref.artifact_id,
+                base_snapshot_ref.manifest_profile_sha256,
+            ):
+                raise unavailable
+            return read_manifest(artifact_id, profile)
+
+        with monkeypatch.context() as removal:
+            removal.setattr(store, "get_manifest_by_profile", missing_base_manifest)
+            with pytest.raises(
+                DataSnapshotLineageError,
+                match="acquired_observation_base_snapshot_unavailable",
+            ) as refused:
+                validate_data_snapshot_owner_lineage(
+                    store, materialized.data_snapshot_ref, snapshot, candidate_only=True
+                )
+            assert refused.value.__cause__ is unavailable
+        validate_data_snapshot_owner_lineage(
+            store, materialized.data_snapshot_ref, snapshot, candidate_only=True
+        )
 
         payload["acquisition"]["selected"].pop("value")
         removed_payload_ref = store.put_json(
@@ -1816,8 +1919,10 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
                     name="polisyos.runtime.quality.AcquisitionDataStatePayload",
                     version="policyos.runtime.acquisition_data_state.v2",
                 ),
+                inputs=payload_manifest.inputs,
             ),
             canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
         )
         removed_snapshot = snapshot.model_copy(update={"data_ref": removed_payload_ref})
         removed_snapshot_ref = store.put_json(
@@ -1829,15 +1934,24 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
                     name="polisyos.core.DataSnapshot",
                     version="0.3.0",
                 ),
+                inputs=[
+                    input_ref_from_artifact_ref(ref, role=role)
+                    for ref, role in data_snapshot_owner_input_requirements(removed_snapshot)
+                ],
             ),
             canon_spec=wmr_fixture.CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
         )
         removed = replace(
             materialized,
             data_snapshot_ref=removed_snapshot_ref,
             payload_content_hash=str(removed_payload_ref.artifact_id),
         )
-        with pytest.raises(ValueError, match="required source_path missing"):
+        # The world owner must reject the altered payload before binding.
+        with pytest.raises(
+            ValueError,
+            match="data_snapshot_owner_lineage_invalid: acquired_observation_owner_replay_failed",
+        ) as rejected:
             build_acquired_observation_candidate_world(
                 store,
                 base_world_model=base_world.record,
@@ -1847,6 +1961,73 @@ async def test_active_dataforge_row_builds_limited_candidate_world_with_source_t
                 workspace_dir=tmp_path / "removed-candidate-fabric-world",
                 transaction_time=datetime(2026, 10, 2, 12, 1, tzinfo=UTC),
             )
+        assert isinstance(rejected.value.__cause__, DataSnapshotLineageError)
+        assert "acquisition_snapshot_owner_replay_mismatch" in str(
+            rejected.value.__cause__.__cause__
+        )
+
+        # Exercise the independent binding owner on the same positive and
+        # removed value. The earlier lineage refusal cannot prove this gate.
+        from polisyos.foundry.data_plane.bindings import build_input_bindings
+
+        def bind(ref):
+            return build_input_bindings(
+                store,
+                data_snapshot_ref=ref,
+                registry_bundle_ref=registry_bundle.bundle_ref,
+                rules=[materialized.foundry_binding_rule],
+                return_selected_profile=True,
+            )
+
+        assert (
+            materialized.foundry_binding_rule.binding_id
+            in bind(materialized.data_snapshot_ref).applied_binding_ids
+        )
+        with pytest.raises(
+            ValueError, match=r"required source_path missing 'acquisition[.]selected[.]value'"
+        ):
+            bind(removed_snapshot_ref)
+
+
+@pytest.mark.asyncio
+async def test_n7_generic_fallback_refuses_substituted_selected_source_gap(tmp_path, monkeypatch):
+    """The generic N7 row must still bind the selected cycle's exact L1 gap."""
+    from polisyos.runtime.quality.generation_cycle import (
+        _n7_generic_fallback_source_record_matches,
+    )
+
+    install_fixture_wdi_cost_basis(monkeypatch)
+    control = _build_control_service(tmp_path / "control")
+    try:
+        closure, _request = await persist_wdi_route(control)
+        source = closure.route_source_cycle.value_port.acquisition_requirement
+        assert source is not None
+        assert _n7_generic_fallback_source_record_matches(source, closure.planner_record)
+        assert (
+            acquisition_surface_execution_module._require_live_variable_route(
+                closure, artifact_store=control._artifact_store
+            )
+            == "government.balance"
+        )
+
+        substituted_record = closure.planner_record.model_copy(
+            update={
+                "scenario_requirement_refs": tuple(
+                    ref
+                    for ref in closure.planner_record.scenario_requirement_refs
+                    if ref != source.requirement_gap_id
+                )
+            }
+        )
+        assert not _n7_generic_fallback_source_record_matches(source, substituted_record)
+        substituted_closure = closure.model_copy(update={"planner_record": substituted_record})
+        with pytest.raises(LiveAcquisitionExecutionError) as refused:
+            acquisition_surface_execution_module._require_live_variable_route(
+                substituted_closure, artifact_store=control._artifact_store
+            )
+        assert refused.value.code == "live_route_generic_fallback_source_unbound"
+    finally:
+        control.close()
 
 
 @pytest.mark.asyncio
@@ -1892,7 +2073,7 @@ async def test_served_wdi_admits_selected_row_but_n5_refusal_prevents_n8(
     assert cycle.simulation.status == "simulation_blocked"
     assert cycle.simulation.authority_blockers == (
         "joint_simulation_request_missing",
-        "production_data_bundle_missing",
+        "boundary_skg_source_not_established",
     )
     assert cycle.value_port.status == "value_blocked"
     assert cycle.value_port.authority_blockers == ("eval_safety_simulation_provenance_mismatch",)
@@ -1901,10 +2082,10 @@ async def test_served_wdi_admits_selected_row_but_n5_refusal_prevents_n8(
 
 
 @pytest.mark.asyncio
-async def test_real_value_owner_gateway_projects_selected_wdi_iso3_row_into_iso2_profile(
+async def test_real_value_owner_gateway_refuses_unadmitted_iso2_rows_around_selected_wdi_member(
     tmp_path, monkeypatch, request
 ):
-    """Only the active verified WDI member may bridge ISO3 source to ISO2 profile."""
+    """Unadmitted baseline rows cannot pad a one-row active WDI projection."""
     admitted = await _admit_served_wdi_projection(
         tmp_path, monkeypatch, request, baseline_country_code="UA"
     )
@@ -1924,9 +2105,9 @@ async def test_real_value_owner_gateway_projects_selected_wdi_iso3_row_into_iso2
         activated_observation_projection=projection,
     )
 
-    # This calls the real owner API directly with the verified active projection.
-    # The three L1 ISO2 rows and selected WDI ISO3 row form one four-period profile.
-    # The served N5/EvalSafety path remains a separate typed refusal witness.
+    # The production route is scoped to 2024, so only its admitted WDI row is
+    # present in the active projection. L1 baseline rows are not admitted members
+    # and cannot pad that projection into a four-period N8 profile.
     from polisyos.runtime.quality.generation_cycle import _resolve_owner_scope_region
 
     assert _resolve_owner_scope_region("UKR", owner_access_ref="test://scope") == "UA"
@@ -1969,42 +2150,53 @@ async def test_real_value_owner_gateway_projects_selected_wdi_iso3_row_into_iso2
             == marker_snapshot
         )
     from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.quality import generation_cycle as generation_cycle_module
 
-    with tenant_scope(
-        None,
-        tenant_id=served.closure.tenant_id,
-        cell_id=served.closure.cell_id,
+    projected_owner_rows = []
+    original_owner_row_selection = generation_cycle_module._value_owner_rows_from_source_rows
+
+    def capture_projected_owner_rows(**kwargs):
+        projected_owner_rows.append((kwargs["outcome"], tuple(kwargs["raw_rows"])))
+        return original_owner_row_selection(**kwargs)
+
+    monkeypatch.setattr(
+        generation_cycle_module,
+        "_value_owner_rows_from_source_rows",
+        capture_projected_owner_rows,
+    )
+    with (
+        tenant_scope(
+            None,
+            tenant_id=served.closure.tenant_id,
+            cell_id=served.closure.cell_id,
+        ),
+        pytest.raises(ValueOwnerAccessError) as insufficient_history,
     ):
-        profile = gateway.load_value_data_profile(
+        gateway.load_value_data_profile(
             candidate=object(),
             problem=served.closure.design_problem_basis,
             world_record=object(),
         )
-    assert profile.unit_count == 1
-    assert profile.period_count == 4
-    assert profile.owner_row_count == 4
-    selected_profile_rows = tuple(row for row in profile.rows if row.period_id == 2024)
-    assert len(selected_profile_rows) == 1
-    selected_profile_row = selected_profile_rows[0]
-    assert selected_profile_row.unit_id == "UA"
-    assert selected_profile_row.outcome_value == pytest.approx(selected.value)
-    assert selected_profile_row.source_row_content_hashes == (
-        gy_content_hash(
-            {
-                "outcome": "government.balance",
-                "unit_id": "UA",
-                "period_id": 2024,
-                "value": selected.value,
-                "dataset_id": selected.dataset_id,
-                "observation_id": selected.observation_id,
-                "measurement_unit": "percent_gdp",
-            }
-        ),
-    )
-    assert all(row.period_id != 2025 for row in profile.rows)
+    assert insufficient_history.value.code == "acquire_data:value_owner_rows_missing"
+    assert projected_owner_rows == [
+        (
+            "government.balance",
+            (
+                (
+                    "UA",
+                    2024,
+                    selected.value,
+                    selected.dataset_id,
+                    selected.observation_id,
+                    selected.condition_json,
+                ),
+            ),
+        )
+    ]
+    assert all(row.observation.year != 2025 for row in projection.observations)
 
-    # A content-valid CAS passport for a different connector must not authorize
-    # ISO3→ISO2 normalization, even when the active-row and epoch markers remain.
+    # A newly persisted passport that is not the active owner's canonical passport
+    # cannot authorize ISO3→ISO2 normalization, even when its shape and row data match.
     from polisyos.core import contracts
     from polisyos.fabric.data_plane import canonical_json_bytes, content_sha256
 
@@ -2061,7 +2253,7 @@ async def test_real_value_owner_gateway_projects_selected_wdi_iso3_row_into_iso2
             )
     assert (
         wrong_registration_refusal.value.code
-        == "acquire_data:active_observation_country_scheme_not_established"
+        == "acquire_data:active_observation_owner_readback_failed"
     )
 
     with duckdb.connect(str(overlay_path)) as con:
@@ -2099,13 +2291,17 @@ async def test_real_value_owner_gateway_projects_selected_wdi_iso3_row_into_iso2
             problem=served.closure.design_problem_basis,
             world_record=object(),
         )
-    assert after_tamper.value.code == "acquire_data:active_observation_projection_drift"
+    assert after_tamper.value.code == "acquire_data:active_observation_owner_readback_failed"
     assert len(admitted.profile_calls) == 3
-    assert len(admitted.profile_errors) == 2
-    assert "registered WDI ISO3 source code" in admitted.profile_errors[0]
+    assert len(admitted.profile_errors) == 3
+    assert "no usable owner rows" in admitted.profile_errors[0]
     assert (
-        "N8 query rows differ from the Data Forge verified active member"
+        "N8 could not re-resolve the active Data Forge owner projection"
         in (admitted.profile_errors[1])
+    )
+    assert (
+        "N8 could not re-resolve the active Data Forge owner projection"
+        in (admitted.profile_errors[2])
     )
 
 

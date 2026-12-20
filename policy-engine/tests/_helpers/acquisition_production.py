@@ -372,13 +372,13 @@ async def persist_wdi_route(
             compiled = CompiledRecursiveGenerationCycleRun.model_validate(
                 {**payload, "content_hash": gy_content_hash(payload)}
             )
-            route_cycles = [
-                cycle
+            route_cycle_entries = tuple(
+                (leaf.node_ref, cycle)
                 for leaf in compiled.recursive_run.leaf_nodes
                 if leaf.cycle_run is not None
                 for cycle in leaf.cycle_run.cycles
-                if cycle.acquisition_routing_report is not None
-            ]
+            )
+            route_cycles = tuple(cycle for _node_ref, cycle in route_cycle_entries)
             route_diagnostics = tuple(
                 {
                     "node_ref": getattr(leaf, "node_ref", None),
@@ -439,12 +439,43 @@ async def persist_wdi_route(
                 }
                 for leaf in compiled.recursive_run.leaf_nodes
             )
-            assert len(route_cycles) == 1, {
-                "message": "the canonical N7 producer must emit one route report for this fixture",
-                "route_cycle_count": len(route_cycles),
+            expected_route_cycle_indexes = tuple(range(2 if revised_source else 1))
+            route_cycle_keys = tuple(
+                (node_ref, cycle.cycle_index) for node_ref, cycle in route_cycle_entries
+            )
+            actual_route_cycle_indexes = tuple(sorted(cycle.cycle_index for cycle in route_cycles))
+            assert (
+                len(route_cycle_entries) == len(set(route_cycle_keys))
+                and actual_route_cycle_indexes == expected_route_cycle_indexes
+                and len({node_ref for node_ref, _cycle in route_cycle_entries}) == 1
+            ), {
+                "message": "The route must preserve the fixture's distinct cycle lineage",
+                "expected_route_cycle_indexes": expected_route_cycle_indexes,
+                "route_cycle_keys": route_cycle_keys,
                 "cycle_diagnostics": route_diagnostics,
             }
-            source_cycle = route_cycles[0]
+            value_source_cycles = tuple(
+                cycle
+                for cycle in route_cycles
+                if cycle.value_port.acquisition_requirement is not None
+            )
+            assert len(value_source_cycles) == 1, {
+                "message": "the WDI route must bind exactly one value-port source gap",
+                "value_source_cycle_indexes": tuple(
+                    cycle.cycle_index for cycle in value_source_cycles
+                ),
+                "cycle_diagnostics": route_diagnostics,
+            }
+            source_cycle = value_source_cycles[0]
+            # The initial grounding gap in the revised fixture has no routable
+            # value requirement. Only the final cycle may issue the N7 report.
+            assert source_cycle.cycle_index == expected_route_cycle_indexes[-1]
+            assert tuple(
+                cycle.cycle_index
+                for cycle in route_cycles
+                if cycle.acquisition_routing_report is not None
+                or cycle.acquisition_routing_report_ref is not None
+            ) == (source_cycle.cycle_index,), route_diagnostics
             planner_ref = source_cycle.acquisition_routing_report_ref
             planner_report = source_cycle.acquisition_routing_report
             requirement = source_cycle.value_port.acquisition_requirement
@@ -569,12 +600,18 @@ async def persist_wdi_route(
                 "compiled_recursive_generation_cycle_ref": compiled_ref,
             },
         )
-        return resolve_completed_wdi_route(
+        closure, request = resolve_completed_wdi_route(
             control,
             run_id=run_id,
             tenant_id=tenant_id,
             cell_id=cell_id,
         )
+        if (
+            closure.route_source_cycle != source_cycle
+            or closure.planner_record != linked_records[0]
+        ):
+            raise AssertionError("resolved WDI route does not preserve its selected N7 value cycle")
+        return closure, request
 
 
 def intercepted_wdi_transport(

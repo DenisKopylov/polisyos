@@ -21,6 +21,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from polisyos.core.llm.response import (
@@ -276,15 +277,14 @@ def _verify_recording_content_hash(recording: Mapping[str, Any]) -> None:
 def _resolve_current_wmr_owner_projection(repo_root: Path) -> dict[str, str]:
     """Resolve and structurally verify the current composed-WMR owner."""
 
-    from polisyos.runtime.quality.intervention_substrate import (
-        production_composed_world_model_record,
-    )
+    from polisyos.runtime.quality import intervention_substrate as model
     from polisyos.runtime.quality.world_model_record import (
         WorldModelRecord,
         world_model_record_content_hash,
     )
 
-    owner = production_composed_world_model_record(repo_root.resolve())
+    with TemporaryDirectory() as tmp:
+        owner = model.production_composed_world_model_record(repo_root, workspace_dir=Path(tmp))
     validated = WorldModelRecord.model_validate(owner.model_dump(mode="json"))
     recomputed_hash = world_model_record_content_hash(validated)
     if validated.content_hash != recomputed_hash:

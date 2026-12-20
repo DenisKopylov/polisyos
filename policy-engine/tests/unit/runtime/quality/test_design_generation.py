@@ -1625,6 +1625,31 @@ async def test_n4_replay_refuses_owner_emitted_effective_config_drift(
         await contract._run_live_generation(REPO_ROOT, recording=recording)
 
 
+def test_n4_current_wmr_identity_rebuilds_without_reusing_snapshot_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recompute twice against real owner inputs without claiming retained scratch."""
+    from polisyos.runtime.quality import intervention_substrate as substrate
+
+    build = substrate.production_composed_world_model_record
+    workspaces: list[Path] = []
+
+    def observe(root: Path, *, workspace_dir: Path | None = None) -> Any:
+        assert root.resolve() == REPO_ROOT.resolve()
+        assert workspace_dir is not None and workspace_dir.is_dir()
+        assert not workspace_dir.resolve().is_relative_to(REPO_ROOT.resolve())
+        assert not any(workspace_dir.iterdir())
+        workspaces.append(workspace_dir)
+        return build(root, workspace_dir=workspace_dir)
+
+    monkeypatch.setattr(substrate, "production_composed_world_model_record", observe)
+    first = contract._resolve_current_wmr_owner_projection(REPO_ROOT)
+    second = contract._resolve_current_wmr_owner_projection(REPO_ROOT)
+    assert first == second
+    assert len(workspaces) == len(set(workspaces)) == 2
+    assert all(not workspace.exists() for workspace in workspaces)
+
+
 def test_n4_current_wmr_rebind_preserves_historical_recording_and_raw_bytes() -> None:
     historical = copy.deepcopy(_recordings()[0])
     historical_before = copy.deepcopy(historical)

@@ -468,6 +468,11 @@ def test_phase2_repeated_workspace_finalizes_distinct_attempts_and_failed_execut
     last = loop.run_intent(problem)
     assert first.workspace_id == last.workspace_id
     assert len(ids) == len(set(ids)) == 3
+    assert (first.core_run_id, last.core_run_id) == (ids[0], ids[2])
+    assert (
+        first.adapter_admissions[0].conformance.input_state_hash
+        != last.adapter_admissions[0].conformance.input_state_hash
+    )
     assert first.terminal_state.kind == last.terminal_state.kind
     expected = (
         "ok" if first.terminal_state.kind == SearchTerminalKind.FRONTIER_STABLE else "blocked"
@@ -485,7 +490,24 @@ def test_phase2_repeated_workspace_finalizes_distinct_attempts_and_failed_execut
     refused = loop.run_intent(_design_problem(observational_data_ref="unbound-input"))
     assert refused.terminal_state.kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED
     assert not refused.operation_invocations
+    assert refused.core_run_id is None
     assert sorted(path.name for path in (tmp_path / "runs").iterdir()) == sorted(ids)
+
+
+def test_phase2_isolated_replay_preserves_run_input_and_distinguishes_other_ids(tmp_path) -> None:
+    hashes = []
+    for index, run_id in enumerate(("proof-a", "proof-a", "proof-b")):
+        root = tmp_path / str(index)
+        result = WorkspaceLoop(
+            artifact_store=FileSystemCAS(root), phase2_run_id_factory=lambda value=run_id: value
+        ).run_intent(_design_problem(verification_required=True))
+        assert result.core_run_id == run_id
+        assert (root / "runs" / run_id).is_dir()
+        (admission,) = result.adapter_admissions
+        assert admission.conformance.input_state_hash
+        hashes.append(admission.conformance.input_state_hash)
+    assert hashes[0] == hashes[1]
+    assert hashes[0] != hashes[2]
 
 
 def test_phase2_recorded_binding_refusal_is_a_typed_terminal(monkeypatch) -> None:

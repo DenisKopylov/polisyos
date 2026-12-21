@@ -15,6 +15,7 @@ import re
 import sys
 import tempfile
 import tomllib
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -400,7 +401,14 @@ def build_live_proof_payloads(repo_root: Path) -> dict[str, dict[str, Any] | Non
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="proof-", dir=root) as temporary:
         store = FileSystemCAS(Path(temporary) / "cas")
-        loop = WorkspaceLoop(artifact_store=store)
+        # The run identifier is a real adapter input. Each isolated proof
+        # store replays the same sequence without sharing a lease or erasing
+        # that input from conformance. Production uses fresh Core identifiers.
+        runs = count(1)
+        loop = WorkspaceLoop(
+            artifact_store=store,
+            phase2_run_id_factory=lambda: f"run-phase2-proof-{next(runs)}",
+        )
         attempts = {
             name: _attempt_phase2_scenario(loop, name, design_problem(**kwargs))
             for name, kwargs in PHASE2_SCENARIOS

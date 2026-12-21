@@ -160,6 +160,8 @@ from polisyos.scientist.orchestration.workflows.builder import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from polisyos.pdc import Layer2S2DesignSearchInput
     from polisyos.runtime.http.services.run_design_workspace import PreparedDesignWorkspaceLaunch
     from polisyos.runtime.quality.workspace.s2_design_search_operation import (
@@ -448,6 +450,8 @@ class WorkspaceIntentRunResult(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     workspace_id: str
+    # No execution is allocated when preflight refuses the request.
+    core_run_id: str | None = Field(default=None, min_length=1)
     terminal_state: SearchTerminalState
     phase2_playbook_trace: WorkflowPlaybookTrace | None
     search_blockers: list[SearchBlockerRecord] = Field(default_factory=list)
@@ -1601,6 +1605,7 @@ class WorkspaceLoop:
         registry: OperationRegistry | None = None,
         catalog_graph: CatalogGraphProtocol | None = None,
         artifact_store: ArtifactStore | None = None,
+        phase2_run_id_factory: Callable[[], str] = new_run_id,
         staged_foundry_inputs: StagedFoundryInputBinding | None = None,
         eval_safety_execution_context: EvaluationExecutionContext | None = None,
         eval_safety_verifier: EvalSafetyVerifierPort | None = None,
@@ -1617,6 +1622,7 @@ class WorkspaceLoop:
         self._producer_profile_witnesses: list[MeasurementRootProfileWitness] = []
         self._staged_foundry_inputs = staged_foundry_inputs
         self._eval_safety_execution_context = eval_safety_execution_context
+        self._phase2_run_id_factory = phase2_run_id_factory
         self._eval_safety_verifier = eval_safety_verifier
         self._registry = registry or build_workspace_operation_registry()
         self._artifact_store = artifact_store
@@ -1921,7 +1927,7 @@ class WorkspaceLoop:
         observational_data_ref = binding.observational_data_ref
         binding_receipt_ref = binding.binding_receipt_ref
         state = ExperimentState(
-            run_id=new_run_id(),
+            run_id=self._phase2_run_id_factory(),
             observational_data_ref=observational_data_ref,
             causal_method_fqn=method_fqn,
             causal_method_params={},
@@ -2528,6 +2534,7 @@ class WorkspaceLoop:
             )
             result = WorkspaceIntentRunResult(
                 workspace_id=workspace_id,
+                core_run_id=ctx.run.run_manifest.run_id,
                 terminal_state=terminal,
                 phase2_playbook_trace=trace,
                 search_blockers=blockers,

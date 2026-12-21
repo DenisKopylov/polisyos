@@ -2260,6 +2260,69 @@ def test_gy_loop_trace_index_follows_the_observed_authority_result() -> None:
     assert rejected == {"verifier_stamped", "acquisition_required"}
 
 
+def test_gy_l_observed_trace_matches_output_bytes_and_durable_index(
+    gy_l_complete_live_population,
+) -> None:
+    _, observations, _ = gy_l_complete_live_population
+    owner = check_layer3_gy_loop_artifacts
+    key = "authority_derivation_trace_refs"
+    observed = next(row for row in observations if row["artifacts_index"][key])
+    proof = observed["proof"]
+    index = observed["artifacts_index"]
+    contract = observed["search_exit_contract"]
+    assert owner._authority_trace_chain_matches(contract, proof, index)
+    # A real output of this very run still cannot stand in for the trace.
+    other = [proof["output_search_exit_contract_ref"]]
+    assert other[0] in proof["output_cas_refs"]
+    changed = dict(index, authority_derivation_trace_refs=other)
+    progress = {key: other, "authority_result": "verifier_stamped"}
+    assert not owner._authority_trace_chain_matches(contract, proof, changed, progress=progress)
+    assert not owner._authority_trace_chain_matches(contract, proof, index, progress=progress)
+    incomplete = deepcopy(proof)
+    incomplete["output_cas_refs"].remove(index[key][0])
+    assert not owner._authority_trace_chain_matches(contract, incomplete, index)
+
+
+def test_gy_loop_rejects_unrecognized_authority_with_valid_store_markers() -> None:
+    owner = check_layer3_gy_loop_artifacts
+    proof = json.loads((REPO_ROOT / owner.PROOFS_PATH).read_bytes())["proofs"][0]
+    proof["surface_readbacks"][0]["observed_authority_result"] = "unrecognized"
+    issues: list[dict[str, str]] = []
+    owner._validate_production_loop_proof(0, proof, issues)
+    assert {"code": "layer3_gy_proof_control_store_observation_invalid", "index": "0"} in issues
+
+
+@pytest.mark.parametrize("limited", ["candidate_only", "repair_required"])
+def test_gy_loop_limited_decision_cannot_retain_a_verifier_trace(limited: str) -> None:
+    owner = check_layer3_gy_loop_artifacts
+    proofs = json.loads((REPO_ROOT / owner.PROOFS_PATH).read_bytes())["proofs"]
+    proof = next(
+        row for row in proofs if "authority_derivation_trace_refs" in row["artifacts_index_refs"]
+    )
+    proof["surface_readbacks"][0]["observed_authority_result"] = limited
+    issues: list[dict[str, str]] = []
+    owner._validate_production_loop_proof(0, proof, issues)
+    assert {"code": "layer3_gy_proof_control_store_observation_invalid", "index": "0"} in issues
+    proof["artifacts_index_refs"].remove("authority_derivation_trace_refs")
+    issues.clear()
+    owner._validate_production_loop_proof(0, proof, issues)
+    assert issues == []
+
+
+def test_gy_loop_rejects_resolved_non_trace_in_authority_index() -> None:
+    owner = check_layer3_gy_loop_artifacts
+    outcome = json.loads((REPO_ROOT / owner.OUTCOME_RUN_PATH).read_bytes())
+    replay = json.loads((REPO_ROOT / owner.OUTCOME_REPLAY_PATH).read_bytes())
+    issues: list[dict[str, str]] = []
+    owner._validate_outcome_terminal_and_replay(outcome, replay, issues)
+    assert issues == []
+    index = outcome["artifacts_index"]
+    assert index["authority_derivation_trace_refs"] == []
+    index["authority_derivation_trace_refs"] = [index["search_exit_contract_ref"]]
+    owner._validate_outcome_terminal_and_replay(outcome, replay, issues)
+    assert {"code": "layer3_gy_outcome_authority_trace_drift"} in issues
+
+
 def test_layer3_gy_proof_validator_rejects_route_markers_without_store_observation() -> None:
     payload = (
         REPO_ROOT / "architecture/policy_design_case/layer3_gy_production_loop_run_proofs.json"

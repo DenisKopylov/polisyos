@@ -169,6 +169,32 @@ def _has_finalized_control_store_observation(proof: Mapping[str, Any]) -> bool:
     readback = readbacks[0]
     if not isinstance(readback, Mapping):
         return False
+    from polisyos.pdc import SearchTerminalKind
+
+    terminal = readback.get("observed_terminal_kind")
+    result = readback.get("observed_authority_result")
+    if not isinstance(terminal, str) or terminal not in SearchTerminalKind:
+        return False
+    if terminal == SearchTerminalKind.ACQUISITION_REQUIRED:
+        valid_result = result == "acquisition_required"
+    elif terminal in (
+        SearchTerminalKind.GROUNDED_ADMISSIBLE,
+        SearchTerminalKind.GROUNDED_PARTIAL_ADMISSIBLE,
+        SearchTerminalKind.GROUNDED_ABSTENTION,
+    ):
+        valid_result = result in ("verifier_stamped", "candidate_only", "repair_required")
+    else:
+        valid_result = result == "repair_required"
+    markers = proof.get("artifacts_index_refs")
+    if (
+        not valid_result
+        or readback.get("observed_authority_path") != "workspace_loop"
+        or not isinstance(markers, list)
+        or not all(isinstance(key, str) for key in markers)
+        or "authority_derivation_trace_ref" in markers
+        or markers.count("authority_derivation_trace_refs") != int(result == "verifier_stamped")
+    ):
+        return False
     expected_ref = proof.get("output_search_exit_contract_ref")
     return (
         readback.get("surface") == "control_plane_store"
@@ -180,6 +206,49 @@ def _has_finalized_control_store_observation(proof: Mapping[str, Any]) -> bool:
         and readback.get("observed_job_state") == "completed"
         and readback.get("observed_search_exit_contract_ref") == expected_ref
         and readback.get("matched_search_exit_contract_ref") is True
+    )
+
+
+def _authority_trace_chain_matches(
+    contract: Mapping[str, Any],
+    proof: Mapping[str, Any],
+    index: object,
+    *,
+    progress: Mapping[str, Any] | None = None,
+) -> bool:
+    """Bind the completed store observation to the exact ordered trace payloads."""
+    from polisyos.core.canon import CanonSpec, to_canonical_bytes
+
+    traces = contract.get("authority_derivation_traces")
+    terminal = contract.get("terminal_state")
+    if not (
+        isinstance(index, Mapping)
+        and isinstance(terminal, Mapping)
+        and isinstance(traces, list)
+        and all(isinstance(trace, dict) for trace in traces)
+        and _has_finalized_control_store_observation(proof)
+    ):
+        return False
+    expected = [
+        "sha256:"
+        + hashlib.sha256(to_canonical_bytes(trace, CanonSpec(forbid_floats=False))).hexdigest()
+        for trace in traces
+    ]
+    readback = proof["surface_readbacks"][0]
+    result = readback["observed_authority_result"]
+    key = "authority_derivation_trace_refs"
+    outputs = proof.get("output_cas_refs")
+    return (
+        readback["observed_terminal_kind"] == terminal.get("kind")
+        and (result == "verifier_stamped") == (contract.get("authority_boundary") is not None)
+        and (result == "verifier_stamped") == bool(expected)
+        and index.get(key) == expected
+        and isinstance(outputs, list)
+        and all(ref in outputs for ref in expected)
+        and (
+            progress is None
+            or (progress.get(key) == expected and progress.get("authority_result") == result)
+        )
     )
 
 
@@ -447,6 +516,8 @@ def _validate_outcome_terminal_and_replay(
         key not in artifacts_index for key in proof.artifacts_index_refs
     ):
         issues.append({"code": "layer3_gy_outcome_artifacts_index_resolution_missing"})
+    if not _authority_trace_chain_matches(contract, proof_payload, artifacts_index):
+        issues.append({"code": "layer3_gy_outcome_authority_trace_drift"})
     if proof.output_replay_proof_ref != outcome.get("outcome_replay_proof_ref"):
         issues.append({"code": "layer3_gy_outcome_replay_ref_drift"})
     if proof.control_store_state_transitions != ["pending", "running", "completed"]:
@@ -570,7 +641,8 @@ def _validate_production_loop_proof(
             {"code": "layer3_gy_proof_control_store_observation_missing", "index": str(index)}
         )
         readbacks = []
-    observed_results = set()
+    markers = proof.get("artifacts_index_refs")
+    has_trace = isinstance(markers, list) and "authority_derivation_trace_refs" in markers
     for readback_index, readback in enumerate(readbacks):
         if not isinstance(readback, dict):
             issues.append(
@@ -581,7 +653,7 @@ def _validate_production_loop_proof(
                 }
             )
             continue
-        observed_results.add(str(readback.get("observed_authority_result") or ""))
+        observed = readback.get("observed_authority_result")
         expected_readback_values = {
             "surface": "control_plane_store",
             "read_method": "ControlPlaneStore.current_execution_completed_job_record",
@@ -601,15 +673,11 @@ def _validate_production_loop_proof(
                         "readback_index": str(readback_index),
                     }
                 )
-        if "verifier_stamped" in observed_results and (
-            "authority_derivation_trace_refs" not in set(proof.get("artifacts_index_refs") or [])
-        ):
+        if observed == "verifier_stamped" and not has_trace:
             issues.append(
                 {"code": "layer3_gy_proof_authority_trace_ref_missing", "index": str(index)}
             )
-        if "acquisition_required" in observed_results and (
-            "authority_derivation_trace_refs" in set(proof.get("artifacts_index_refs") or [])
-        ):
+        if observed == "acquisition_required" and has_trace:
             issues.append(
                 {
                     "code": "layer3_gy_proof_acquisition_must_not_claim_authority_trace",

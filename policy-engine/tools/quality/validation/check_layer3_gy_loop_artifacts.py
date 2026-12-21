@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from tools.lib.fs import atomic_write_bytes
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 from tools.quality.validation.layer3_gy_loop_readback import (
+    _authority_trace_chain_matches,
     _runtime_proof_shape_matches_history,
     _selected_output_profile_chain_issues,
     _validate_graded_outcome_report,
@@ -1258,15 +1259,16 @@ def _verify_live_loop_observation(
     )
     if expected_replay != replay:
         raise LoopFamilyCustodyError("live_loop_replay_recomputation_drift")
+    index = frozen["artifacts_index"]
+    if not _authority_trace_chain_matches(contract, frozen["proof"], index, progress=job.progress):
+        raise LoopFamilyCustodyError("live_loop_authority_trace_drift")
     readback_receipt = frozen.get("http_receipts", {}).get("readback")
     chain_issues = _selected_output_profile_chain_issues(
         contract,
         frozen["proof"],
         frozen["outcome_replay_proof"],
         readback_receipt if isinstance(readback_receipt, Mapping) else None,
-        frozen.get("artifacts_index")
-        if isinstance(frozen.get("artifacts_index"), Mapping)
-        else None,
+        index,
         artifact_store=store,
     )
     if chain_issues:

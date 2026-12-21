@@ -21,7 +21,6 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 from polisyos.core.llm.response import (
@@ -42,6 +41,7 @@ from polisyos.runtime.quality.design_generation import (
     DESIGN_GENERATION_SCHEMA_VERSION,
     NOT_CERTIFICATE_KINDS,
     SUPPORTED_GENERATION_MODEL_IDS,
+    DesignGenerationError,
     EffectiveGenerationRuntimeConfig,
     GenerationUnderAResult,
     GroundingDispositionRecord,
@@ -49,6 +49,7 @@ from polisyos.runtime.quality.design_generation import (
     _grounding_disposition_summary,
     _grounding_proposal_for_intervention,
     _json_for_prompt_size,
+    _recognized_confidence_layer_vintage,
     _with_generation_cycle_revision_context,
     _with_lever_space_prompt_slice,
     firewall_issues_for_result,
@@ -74,7 +75,14 @@ from polisyos.scientist.orchestration.llm.gateway_client import (
     GatewayUsage,
 )
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
-from tools.quality.validation.generation_replay_input import ReplayCaptureV3
+from tools.quality.validation.generation_replay_input import (
+    ReplayCaptureV3,
+    ReplayWorld,
+    current_replay_world,
+)
+from tools.quality.validation.generation_replay_input import (
+    validate_current_wmr_owner_projection as _validate_current_wmr_owner_projection,
+)
 
 OUTPUT_PATH = "architecture/policy_design_case/layer3_gy_design_generation_contract.json"
 RECORDING_FIXTURE_PATH = (
@@ -275,49 +283,9 @@ def _verify_recording_content_hash(recording: Mapping[str, Any]) -> None:
 
 
 def _resolve_current_wmr_owner_projection(repo_root: Path) -> dict[str, str]:
-    """Resolve and structurally verify the current composed-WMR owner."""
-
-    from polisyos.runtime.quality import intervention_substrate as model
-    from polisyos.runtime.quality.world_model_record import (
-        WorldModelRecord,
-        world_model_record_content_hash,
-    )
-
-    with TemporaryDirectory() as tmp:
-        owner = model.production_composed_world_model_record(repo_root, workspace_dir=Path(tmp))
-    validated = WorldModelRecord.model_validate(owner.model_dump(mode="json"))
-    recomputed_hash = world_model_record_content_hash(validated)
-    if validated.content_hash != recomputed_hash:
-        raise RuntimeError("gy_n4_current_wmr_owner_content_hash_mismatch")
-    projection = {
-        "schema_version": validated.schema_version,
-        "world_model_record_id": validated.world_model_record_id,
-        "world_model_record_content_hash": recomputed_hash,
-        "producer_ref": validated.producer_ref,
-    }
-    _validate_current_wmr_owner_projection(projection)
-    return projection
-
-
-def _validate_current_wmr_owner_projection(projection: Mapping[str, Any]) -> None:
-    content_hash = projection.get("world_model_record_content_hash")
-    record_id = projection.get("world_model_record_id")
-    schema_version = projection.get("schema_version")
-    producer_ref = projection.get("producer_ref")
-    if (
-        not isinstance(content_hash, str)
-        or not content_hash.startswith("sha256:")
-        or len(content_hash) != 71
-        or any(character not in "0123456789abcdef" for character in content_hash[7:])
-    ):
-        raise RuntimeError("gy_n4_current_wmr_owner_content_hash_invalid")
-    expected_record_id = f"world_model_record_{content_hash.removeprefix('sha256:')[:16]}"
-    if record_id != expected_record_id:
-        raise RuntimeError("gy_n4_current_wmr_owner_id_content_mismatch")
-    if not isinstance(schema_version, str) or not schema_version:
-        raise RuntimeError("gy_n4_current_wmr_owner_schema_missing")
-    if not isinstance(producer_ref, str) or not producer_ref:
-        raise RuntimeError("gy_n4_current_wmr_owner_producer_missing")
+    """Read only the durable identity from the scoped replay world."""
+    with current_replay_world(repo_root) as world:
+        return world.projection
 
 
 def _recording_non_wmr_projection(recording: Mapping[str, Any]) -> dict[str, Any]:
@@ -556,12 +524,15 @@ async def _run_live_generation(
     repo_root: Path,
     *,
     recording: dict[str, Any],
+    world: ReplayWorld | None = None,
 ) -> GenerationUnderAResult:
     client = RecordedGenerationReplayClient(recording)
     world_model_record_ref = recording.get("world_model_record_ref")
     with _recorded_runtime_environment(recording) as expected_config:
+        problem = _design_problem(recording)
         result = await generate_design_candidates_under_a(
-            _design_problem(recording),
+            problem,
+            cycle_substrate_context=world.for_problem(problem) if world is not None else None,
             model_id=str(recording["model_id"]),
             llm_client=client,
             repo_root=repo_root,
@@ -598,13 +569,19 @@ def build_live_payload(repo_root: Path) -> dict[str, Any]:
     historical_recordings = _load_recordings(repo_root)
     if not historical_recordings:
         raise RuntimeError("gy_n4_replay_recording_denominator_missing")
-    owner_projection = _resolve_current_wmr_owner_projection(repo_root)
+    with current_replay_world(repo_root) as world:
+        return _build_replay_payload(repo_root, historical_recordings, world)
+
+
+def _build_replay_payload(
+    repo_root: Path, historical_recordings: list[dict[str, Any]], world: ReplayWorld
+) -> dict[str, Any]:
     recordings, current_wmr_reissue_receipt = _reissue_recordings_to_current_wmr(
         historical_recordings,
-        owner_projection=owner_projection,
+        owner_projection=world.projection,
     )
     results = [
-        asyncio.run(_run_live_generation(repo_root.resolve(), recording=recording))
+        asyncio.run(_run_live_generation(repo_root.resolve(), recording=recording, world=world))
         for recording in recordings
     ]
     prompt_size_frame_issues = [
@@ -638,7 +615,7 @@ def build_live_payload(repo_root: Path) -> dict[str, Any]:
             "reason": "second_recording_not_required_for_rev13_cgf_hook",
             "cases": [],
         }
-    cg3_handoff_probe = _synthetic_cg3_handoff_probe(repo_root.resolve(), recordings[0])
+    cg3_handoff_probe = _synthetic_cg3_handoff_probe(repo_root.resolve(), recordings[0], world)
     grounding_payoff = _grounding_payoff_report(
         results,
         cg3_handoff_probe=cg3_handoff_probe,
@@ -1156,7 +1133,9 @@ def _prompt_size_projection_issues(
     return issues
 
 
-def _synthetic_cg3_handoff_probe(repo_root: Path, recording: dict[str, Any]) -> dict[str, Any]:
+def _synthetic_cg3_handoff_probe(
+    repo_root: Path, recording: dict[str, Any], world: ReplayWorld
+) -> dict[str, Any]:
     """Run a labeled near-miss addition through the N4 CGF handoff path."""
 
     problem = _design_problem(recording)
@@ -1205,7 +1184,8 @@ def _synthetic_cg3_handoff_probe(repo_root: Path, recording: dict[str, Any]) -> 
         critique_verdict="synthetic_probe",
         calls=(),
         repo_root=repo_root,
-        world_model_record_ref=None,
+        world_model_record_ref=recording["world_model_record_ref"],
+        cycle_substrate_context=world.for_problem(problem),
         reference=None,
     )
     summary = _grounding_disposition_summary(dispositions)
@@ -3931,14 +3911,26 @@ def main(argv: list[str] | None = None) -> int:
         results = run_source_flip_mutations(repo_root)
         print(json.dumps({"results": list(results)}, indent=2, sort_keys=True))
         return 0 if all(item.get("result") == "RED" for item in results) else 1
-    if args.write:
-        write(repo_root)
-    if args.corrupt_field_drift_check:
-        report = _corrupt_field_drift_report(repo_root)
-    elif args.rederive_audit:
-        report = validate_rederive_audit(repo_root)
-    else:
-        report = validate(repo_root)
+    try:
+        if args.write:
+            write(repo_root)
+        if args.corrupt_field_drift_check:
+            report = _corrupt_field_drift_report(repo_root)
+        elif args.rederive_audit:
+            report = validate_rederive_audit(repo_root)
+        else:
+            report = validate(repo_root)
+    except DesignGenerationError as error:
+        if error.code != "credal_reference_unavailable" or error.__cause__ is None:
+            raise
+        vintage = _recognized_confidence_layer_vintage(error.__cause__)
+        if vintage is None:
+            raise
+        report = {
+            "status": "fail",
+            "issues": [{"code": error.code, "confidence_layer_vintage": vintage.to_payload()}],
+            "outputs": declared_outputs(),
+        }
     if args.output_format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))
     elif report["status"] != "pass":

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Self
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -14,6 +17,88 @@ from polisyos.core.llm.response import _usage_quantity
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality._n4_usage_capture import CallUsageEvidenceV2
 from polisyos.runtime.quality.design_generation import LLMGenerationCall
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContext
+    from polisyos.runtime.quality.design_problem import DesignProblem
+    from polisyos.runtime.quality.world_model_record import WorldModelRecord
+
+
+@dataclass(frozen=True)
+class ReplayWorld:
+    """One verified world kept open for every recording and the synthetic probe."""
+
+    root: Path
+    record: WorldModelRecord
+    projection: dict[str, str]
+
+    def for_problem(self, problem: DesignProblem) -> CycleSubstrateContext:
+        """Bind this problem to the registry entries selected by the actual world."""
+        from polisyos.runtime.quality.cycle_substrate import build_cycle_substrate_context
+        from polisyos.runtime.quality.substrate_registry import (
+            build_substrate_registry_from_existing_catalogs,
+        )
+
+        entries = self.record.substrate_registry_ref.resolved_entries
+        return build_cycle_substrate_context(
+            design_problem_ref=gy_content_hash(problem.model_dump(mode="json")),
+            domain=problem.domain,
+            substrate_registry=build_substrate_registry_from_existing_catalogs(self.root),
+            selected_registry_entry_hashes=tuple(entry.entry_content_hash for entry in entries),
+            world_model_record=self.record,
+            intervention_substrate=None,
+            candidate_levers=(),
+            transport_context=None,
+            source_pack_content_hash=None,
+            substrate_input_content_hash=None,
+        )
+
+
+@contextmanager
+def current_replay_world(repo_root: Path) -> Iterator[ReplayWorld]:
+    """Retain native snapshots and bindings until all replay consumers have returned."""
+    from polisyos.runtime.quality import intervention_substrate as model
+    from polisyos.runtime.quality.world_model_record import (
+        WorldModelRecord,
+        world_model_record_content_hash,
+    )
+
+    with TemporaryDirectory() as tmp:
+        owner = model.production_composed_world_model_record(repo_root, workspace_dir=Path(tmp))
+        validated = WorldModelRecord.model_validate(owner.model_dump(mode="json"))
+        recomputed_hash = world_model_record_content_hash(validated)
+        if validated.content_hash != recomputed_hash:
+            raise RuntimeError("gy_n4_current_wmr_owner_content_hash_mismatch")
+        projection = {
+            "schema_version": validated.schema_version,
+            "world_model_record_id": validated.world_model_record_id,
+            "world_model_record_content_hash": recomputed_hash,
+            "producer_ref": validated.producer_ref,
+        }
+        validate_current_wmr_owner_projection(projection)
+        yield ReplayWorld(repo_root, validated, projection)
+
+
+def validate_current_wmr_owner_projection(projection: Mapping[str, Any]) -> None:
+    """Require a complete owner identity consistent with its content hash."""
+    content_hash = projection.get("world_model_record_content_hash")
+    record_id = projection.get("world_model_record_id")
+    schema_version = projection.get("schema_version")
+    producer_ref = projection.get("producer_ref")
+    if (
+        not isinstance(content_hash, str)
+        or not content_hash.startswith("sha256:")
+        or len(content_hash) != 71
+        or any(character not in "0123456789abcdef" for character in content_hash[7:])
+    ):
+        raise RuntimeError("gy_n4_current_wmr_owner_content_hash_invalid")
+    expected_record_id = f"world_model_record_{content_hash.removeprefix('sha256:')[:16]}"
+    if record_id != expected_record_id:
+        raise RuntimeError("gy_n4_current_wmr_owner_id_content_mismatch")
+    if not isinstance(schema_version, str) or not schema_version:
+        raise RuntimeError("gy_n4_current_wmr_owner_schema_missing")
+    if not isinstance(producer_ref, str) or not producer_ref:
+        raise RuntimeError("gy_n4_current_wmr_owner_producer_missing")
 
 
 class ReplayCaptureV3(BaseModel):

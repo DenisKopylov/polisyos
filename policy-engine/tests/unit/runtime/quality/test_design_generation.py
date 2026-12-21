@@ -1650,6 +1650,39 @@ def test_n4_current_wmr_identity_rebuilds_without_reusing_snapshot_paths(
     assert all(not workspace.exists() for workspace in workspaces)
 
 
+def test_n4_replay_and_synthetic_probe_share_a_live_world_until_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both generation paths must read the selected native world before it closes."""
+    roots: set[Path] = set()
+    reads: list[str] = []
+    probes: list[str] = []
+    probe = contract._synthetic_cg3_handoff_probe
+
+    def refuse_reference(root: Path, *, world_model_record: Any = None) -> None:
+        assert root.resolve() == REPO_ROOT.resolve()
+        assert world_model_record is not None
+        native = Path(world_model_record.fabric_world_ref.snapshot_root)
+        assert native.is_dir() and not native.resolve().is_relative_to(REPO_ROOT.resolve())
+        roots.add(native)
+        reads.append(world_model_record.world_model_record_id)
+        raise ValueError("test_reference_withheld")
+
+    def observe_probe(root: Path, recording: dict[str, Any], world: Any) -> Any:
+        assert reads and set(reads) == {recording["world_model_record_ref"]}
+        probes.append(recording["world_model_record_ref"])
+        reads.clear()
+        return probe(root, recording, world)
+
+    monkeypatch.setattr(dg, "build_credal_reference", refuse_reference)
+    monkeypatch.setattr(contract, "_synthetic_cg3_handoff_probe", observe_probe)
+    with pytest.raises(dg.DesignGenerationError, match="credal_reference_unavailable") as caught:
+        contract.build_live_payload(REPO_ROOT)
+    assert str(caught.value.__cause__) == "test_reference_withheld"
+    assert reads == probes and len(probes) == 1
+    assert len(roots) == 1 and not next(iter(roots)).exists()
+
+
 def test_n4_current_wmr_rebind_preserves_historical_recording_and_raw_bytes() -> None:
     historical = copy.deepcopy(_recordings()[0])
     historical_before = copy.deepcopy(historical)
@@ -2352,11 +2385,10 @@ def test_n4_build_live_payload_binds_prompt_size_to_actual_frames(
         "domain": "prompt_size_emission_probe",
     }
     monkeypatch.setattr(contract, "_load_recordings", lambda _repo_root: [recording])
-    monkeypatch.setattr(
-        contract,
-        "_resolve_current_wmr_owner_projection",
-        lambda _repo_root: {"owner": "separately_verified_test_seam"},
-    )
+    from contextlib import nullcontext
+
+    replay_world = SimpleNamespace(projection={"owner": "separately_verified_test_seam"})
+    monkeypatch.setattr(contract, "current_replay_world", lambda _root: nullcontext(replay_world))
     monkeypatch.setattr(
         contract,
         "_reissue_recordings_to_current_wmr",
@@ -3936,6 +3968,45 @@ async def test_selected_candidate_context_avoids_unused_reference_but_grounded_l
     assert grounded.result.status == "generation_unavailable"
     assert grounded.result.degraded_artifacts[0].reason == "cg1_index_prewarm_reference_unavailable"
     assert grounded.result.candidates == ()
+
+
+@pytest.mark.parametrize("mode", ["--write", "--rederive-audit"])
+def test_n4_cli_preserves_verified_confidence_refusal_without_overwriting(
+    mode: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from polisyos.data_forge.read_api.academic import confidence_layer_vintage_for_snapshot_digest
+
+    vintage = confidence_layer_vintage_for_snapshot_digest(
+        "583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967"
+    )
+    assert vintage is not None
+    declaration = json.loads(json.dumps(vintage.to_payload()))
+    target = tmp_path / contract.OUTPUT_PATH
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"prior output")
+
+    def withheld(root: Path) -> None:
+        assert root == tmp_path.resolve()
+        cause = ValueError(json.dumps({"confidence_layer_vintage": declaration}))
+        raise dg.DesignGenerationError("credal_reference_unavailable") from cause
+
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(contract, "build_live_payload", withheld)
+    args = [mode, "--repo-root", str(tmp_path), "--output-format", "json"]
+    assert contract.main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "fail"
+    assert report["issues"] == [
+        {"code": "credal_reference_unavailable", "confidence_layer_vintage": declaration}
+    ]
+    assert target.read_bytes() == b"prior output"
+    declaration["binding_status"] = "consumer_asserted"
+    with pytest.raises(dg.DesignGenerationError, match="credal_reference_unavailable"):
+        contract.main(args)
+    assert target.read_bytes() == b"prior output"
 
 
 def test_recognized_confidence_vintage_round_trips_exact_owner_json() -> None:

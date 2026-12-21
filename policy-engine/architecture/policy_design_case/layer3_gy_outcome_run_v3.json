@@ -1,39 +1,39 @@
 {
   "artifacts_index": {
     "authority_derivation_trace_refs": [],
-    "outcome_replay_proof_ref": "sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22",
+    "outcome_replay_proof_ref": "sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f",
     "output_artifact_payload_refs": [
-      "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5"
+      "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b"
     ],
     "output_cas_manifest_profiles": [],
-    "production_loop_run_proof_ref": "sha256:969b954738a58b75b99b9e305c0e520918236bb67ff5a6ee83449060ede04833",
-    "search_exit_contract_ref": "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
-    "search_ledger_ref": "sha256:959ae4d1791ccd646d6f85d1b2105c26abeedac622eac1d9315f1d7dbc8027f6"
+    "production_loop_run_proof_ref": "sha256:e0d9a83ba9f658599103f8c5fa7af05473f82eb0eaa69d1db3d00e981db145a0",
+    "search_exit_contract_ref": "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
+    "search_ledger_ref": "sha256:84a2252c27a998e61b8b75344eef7d3f56b8fe7eed27dc5bdfc15a2dacc785e2"
   },
   "cas_resolution_checks": [
     {
-      "artifact_ref": "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
-      "payload_sha256": "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
+      "artifact_ref": "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
+      "payload_sha256": "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:959ae4d1791ccd646d6f85d1b2105c26abeedac622eac1d9315f1d7dbc8027f6",
-      "payload_sha256": "sha256:959ae4d1791ccd646d6f85d1b2105c26abeedac622eac1d9315f1d7dbc8027f6",
+      "artifact_ref": "sha256:84a2252c27a998e61b8b75344eef7d3f56b8fe7eed27dc5bdfc15a2dacc785e2",
+      "payload_sha256": "sha256:84a2252c27a998e61b8b75344eef7d3f56b8fe7eed27dc5bdfc15a2dacc785e2",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
-      "payload_sha256": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+      "artifact_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
+      "payload_sha256": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22",
-      "payload_sha256": "sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22",
+      "artifact_ref": "sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f",
+      "payload_sha256": "sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:969b954738a58b75b99b9e305c0e520918236bb67ff5a6ee83449060ede04833",
-      "payload_sha256": "sha256:969b954738a58b75b99b9e305c0e520918236bb67ff5a6ee83449060ede04833",
+      "artifact_ref": "sha256:e0d9a83ba9f658599103f8c5fa7af05473f82eb0eaa69d1db3d00e981db145a0",
+      "payload_sha256": "sha256:e0d9a83ba9f658599103f8c5fa7af05473f82eb0eaa69d1db3d00e981db145a0",
       "resolved": true
     }
   ],
@@ -46,14 +46,14 @@
     "case_id": "ua-msme-affordable-loans-2022",
     "complete_gx_artifact_denominator": 316,
     "complete_gx_python_denominator": 2231,
-    "complete_input_basis_sha256": "sha256:66cf7677b3b184d3a11e1da69b21d061a9cfef8028f78d7bcd9ee3a10ec8105c",
-    "family_owner_sha256": "sha256:7ca925441e087f1ec50b7f3f3016991b7559047d5b9c5abad04fc48ea7d31f19",
+    "complete_input_basis_sha256": "sha256:47017eb31d916c237feb156f9beadbfb2514ff4bf05f4995f2755f5c155c7d6a",
+    "family_owner_sha256": "sha256:2471abfb0a427933473be7609ed3f4dacb582deeb3118d6dc7728cf25c3928b1",
     "finding_identities": [],
     "input_artifact_hashes": {
-      "architecture/policy_design_case/layer3_gy_graded_outcome_routing_report_v2.json": "sha256:24fc4373d799c2a213e37ef65ee2e1612d7d227889ec43c6901c523fa550ec68",
-      "architecture/policy_design_case/layer3_gy_outcome_replay_proof_v2.json": "sha256:c0ee8c9753ef86c4ba173bae4868e324b212e775f04febbfad1fc3e280339613",
-      "architecture/policy_design_case/layer3_gy_outcome_run_v3.json": "sha256:bc675b9fe0e46c34be478eff85b903515ff395f052e9ad0c349c7b2dfe8ff4e3",
-      "architecture/policy_design_case/layer3_gy_production_loop_run_proofs.json": "sha256:1d8512f7d6e9437eccc806f25799f70f5dcd38a357f743b63a8b200cd17e5530"
+      "architecture/policy_design_case/layer3_gy_graded_outcome_routing_report_v2.json": "sha256:fe73d3a87656c6cdf511d4dae3961c638d8b7b7194b20b6c23cbda3cfcfd2f29",
+      "architecture/policy_design_case/layer3_gy_outcome_replay_proof_v2.json": "sha256:47e5e5e0352fc0f8e7c6b462abca1305ad0ac5c2a4bcd1c668f82543dae3128a",
+      "architecture/policy_design_case/layer3_gy_outcome_run_v3.json": "sha256:b7be2db7b7e7cdaeb85e4b1f0b50cfd161bac45b716bcf68ce6ef26f9e93fd5f",
+      "architecture/policy_design_case/layer3_gy_production_loop_run_proofs.json": "sha256:59b69fd0ee1d1f4228e26e982fe9d87ec49f52f6b4e39766f26af39db7cf7e6e"
     },
     "input_projection_rule": "gy_outcome_v3_excludes_only_gx_validator_status_and_gx_validation_envelope",
     "materialized_source_namespace_sha256": "sha256:e7f624994e8561bec1da3a777f50d88cceb0062301c452959c6eea6b30f86929",
@@ -64,7 +64,7 @@
     "strangle_receipt": {
       "actual_execution_ref": {
         "claim": "Actual complete GX execution; current outcome admission independently requires pass.",
-        "input_basis_sha256": "sha256:66cf7677b3b184d3a11e1da69b21d061a9cfef8028f78d7bcd9ee3a10ec8105c",
+        "input_basis_sha256": "sha256:47017eb31d916c237feb156f9beadbfb2514ff4bf05f4995f2755f5c155c7d6a",
         "report_sha256": "sha256:32eb213d5cee514c168f8240995d9d438bb98a550bd12cd5cbd1f40480f977cd",
         "status": "pass"
       },
@@ -73,7 +73,7 @@
           "ast": 219,
           "tokenize": 219
         },
-        "source_basis_hash": "sha256:69de165e97a00f8ec2cc1f8392826468c417904bce2b332535485fd2576d7056",
+        "source_basis_hash": "sha256:13e7d273368e64f4c04994baae053a7091aa190a95a1d49a7e4321bc802893e6",
         "source_changed": [],
         "source_denominator": {
           "file_type": "all current .py",
@@ -90,7 +90,7 @@
       "default_before": "GX_on_prior_artifacts_before_durable_POST",
       "disposition": "fenced_default_flipped",
       "guard_ref": "tools/quality/validation/check_layer3_gy_loop_artifacts.py:_loop_gx_fence_issues",
-      "guard_source_sha256": "sha256:8a7387d75c4ae8fd56345b29e43822a05547074d0efacba96377e6a5e06220fc",
+      "guard_source_sha256": "sha256:f1c35c9fe33476edf93339f4e8104cabae732430917734cb315e61d0f1419092",
       "pattern_id": "P28",
       "predecessor_ref": "tools/quality/validation/check_layer3_gy_loop_artifacts.py@e2cf7f10f2853b7561034b8e0ba699e6bacd32ba:_run_durable_workspace_loop_observation",
       "predecessor_source_sha256": "sha256:e8a935d1d6c087459c55b3f47f5590dc148808c62fa952b56cb85a72af5084f9",
@@ -3115,7 +3115,7 @@
         {
           "column": 8,
           "function": "test_gy_l_uses_selected_source_root_for_catalog_consumption",
-          "line": 3098,
+          "line": 3185,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3124,7 +3124,7 @@
         {
           "column": 8,
           "function": "test_gy_l_uses_selected_source_root_for_catalog_consumption",
-          "line": 3098,
+          "line": 3185,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3133,7 +3133,7 @@
         {
           "column": 17,
           "function": "gy_l_complete_live_population",
-          "line": 3125,
+          "line": 3212,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3142,7 +3142,7 @@
         {
           "column": 19,
           "function": "gy_l_complete_live_population.capture",
-          "line": 3131,
+          "line": 3218,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": true,
@@ -3151,7 +3151,7 @@
         {
           "column": 19,
           "function": "gy_l_complete_live_population.capture",
-          "line": 3131,
+          "line": 3218,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3160,7 +3160,7 @@
         {
           "column": 17,
           "function": "gy_l_complete_live_population",
-          "line": 3167,
+          "line": 3254,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3169,7 +3169,7 @@
         {
           "column": 17,
           "function": "gy_l_complete_live_population",
-          "line": 3167,
+          "line": 3254,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3178,7 +3178,7 @@
         {
           "column": 8,
           "function": "_gy_l_pre_gx_issues",
-          "line": 3184,
+          "line": 3271,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3187,7 +3187,7 @@
         {
           "column": 8,
           "function": "_gy_l_pre_gx_issues",
-          "line": 3184,
+          "line": 3271,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3196,7 +3196,7 @@
         {
           "column": 12,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3315,
+          "line": 3402,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3205,7 +3205,7 @@
         {
           "column": 12,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3315,
+          "line": 3402,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3214,7 +3214,7 @@
         {
           "column": 12,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3318,
+          "line": 3405,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3223,7 +3223,7 @@
         {
           "column": 12,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3318,
+          "line": 3405,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3232,7 +3232,7 @@
         {
           "column": 12,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3320,
+          "line": 3407,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3241,7 +3241,7 @@
         {
           "column": 12,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3320,
+          "line": 3407,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3250,7 +3250,7 @@
         {
           "column": 8,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3322,
+          "line": 3409,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3259,7 +3259,7 @@
         {
           "column": 8,
           "function": "test_gy_l_deserialization_and_removed_verification_cannot_mint_admission",
-          "line": 3322,
+          "line": 3409,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3268,7 +3268,7 @@
         {
           "column": 4,
           "function": "test_gy_l_current_admission_requires_actual_gx_pass",
-          "line": 3377,
+          "line": 3464,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3277,7 +3277,7 @@
         {
           "column": 4,
           "function": "test_gy_l_current_admission_requires_actual_gx_pass",
-          "line": 3377,
+          "line": 3464,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3286,7 +3286,7 @@
         {
           "column": 4,
           "function": "test_gy_l_asserted_pass_without_current_execution_is_refused",
-          "line": 3393,
+          "line": 3480,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3295,7 +3295,7 @@
         {
           "column": 4,
           "function": "test_gy_l_asserted_pass_without_current_execution_is_refused",
-          "line": 3393,
+          "line": 3480,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3304,7 +3304,7 @@
         {
           "column": 4,
           "function": "test_gy_l_actual_post_gx_admission_binds_the_entire_emitted_family",
-          "line": 3417,
+          "line": 3504,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3313,7 +3313,7 @@
         {
           "column": 4,
           "function": "test_gy_l_actual_post_gx_admission_binds_the_entire_emitted_family",
-          "line": 3417,
+          "line": 3504,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3322,7 +3322,7 @@
         {
           "column": 4,
           "function": "test_gy_l_serialized_pass_and_changed_final_family_cannot_reuse_admission",
-          "line": 3439,
+          "line": 3526,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3331,7 +3331,7 @@
         {
           "column": 4,
           "function": "test_gy_l_serialized_pass_and_changed_final_family_cannot_reuse_admission",
-          "line": 3439,
+          "line": 3526,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3340,7 +3340,7 @@
         {
           "column": 18,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3512,
+          "line": 3599,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3349,7 +3349,7 @@
         {
           "column": 18,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3512,
+          "line": 3599,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3358,7 +3358,7 @@
         {
           "column": 16,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3513,
+          "line": 3600,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3367,7 +3367,7 @@
         {
           "column": 16,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3513,
+          "line": 3600,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3376,7 +3376,7 @@
         {
           "column": 14,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3516,
+          "line": 3603,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3385,7 +3385,7 @@
         {
           "column": 14,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3516,
+          "line": 3603,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3394,7 +3394,7 @@
         {
           "column": 4,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3564,
+          "line": 3651,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3403,7 +3403,7 @@
         {
           "column": 4,
           "function": "test_gy_l_full_gx_notices_unproven_positive_only_in_new_output",
-          "line": 3564,
+          "line": 3651,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -3412,7 +3412,7 @@
         {
           "column": 20,
           "function": "test_gy_l_full_gx_refuses_invalid_actual_mapping_input",
-          "line": 3838,
+          "line": 3925,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "call",
           "star_keyword": false,
@@ -3421,7 +3421,7 @@
         {
           "column": 20,
           "function": "test_gy_l_full_gx_refuses_invalid_actual_mapping_input",
-          "line": 3838,
+          "line": 3925,
           "path": "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py",
           "role": "reference",
           "star_keyword": false,
@@ -6526,7 +6526,7 @@
         {
           "column": 24,
           "function": "validate",
-          "line": 262,
+          "line": 264,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6535,7 +6535,7 @@
         {
           "column": 24,
           "function": "validate",
-          "line": 262,
+          "line": 264,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6544,7 +6544,7 @@
         {
           "column": 4,
           "function": "validate",
-          "line": 292,
+          "line": 294,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6553,7 +6553,7 @@
         {
           "column": 4,
           "function": "validate",
-          "line": 292,
+          "line": 294,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6562,7 +6562,7 @@
         {
           "column": 8,
           "function": "validate",
-          "line": 297,
+          "line": 299,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6571,7 +6571,7 @@
         {
           "column": 8,
           "function": "validate",
-          "line": 297,
+          "line": 299,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6580,7 +6580,7 @@
         {
           "column": 17,
           "function": "_RecordedProductionRecomputation.observe",
-          "line": 661,
+          "line": 663,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6589,7 +6589,7 @@
         {
           "column": 18,
           "function": "_RecordedProductionRecomputation.observe",
-          "line": 662,
+          "line": 664,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6598,7 +6598,7 @@
         {
           "column": 20,
           "function": "_RecordedProductionRecomputation.observe",
-          "line": 663,
+          "line": 665,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6607,7 +6607,7 @@
         {
           "column": 12,
           "function": "_RecordedProductionRecomputation.observe.observe_source",
-          "line": 667,
+          "line": 669,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6616,7 +6616,7 @@
         {
           "column": 12,
           "function": "_RecordedProductionRecomputation.observe.observe_source",
-          "line": 667,
+          "line": 669,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6625,7 +6625,7 @@
         {
           "column": 21,
           "function": "_RecordedProductionRecomputation.observe.observe_s1",
-          "line": 674,
+          "line": 676,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6634,7 +6634,7 @@
         {
           "column": 21,
           "function": "_RecordedProductionRecomputation.observe.observe_s1",
-          "line": 674,
+          "line": 676,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6643,7 +6643,7 @@
         {
           "column": 21,
           "function": "_RecordedProductionRecomputation.observe.observe_admission",
-          "line": 684,
+          "line": 686,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": true,
@@ -6652,7 +6652,7 @@
         {
           "column": 21,
           "function": "_RecordedProductionRecomputation.observe.observe_admission",
-          "line": 684,
+          "line": 686,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6660,44 +6660,44 @@
         },
         {
           "column": 18,
-          "function": "_ProductionDefaultWitness.install",
-          "line": 915,
-          "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "polisyos.runtime.quality.workspace.loop._compose_production_case_admission"
-        },
-        {
-          "column": 18,
-          "function": "_ProductionDefaultWitness.install",
-          "line": 916,
-          "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "polisyos.runtime.quality.workspace.loop.resolve_production_case_admission"
-        },
-        {
-          "column": 13,
           "function": "_ProductionDefaultWitness.install",
           "line": 917,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
-          "target": "polisyos.runtime.quality.workspace.loop.compose_graded_outcome"
+          "target": "polisyos.runtime.quality.workspace.loop._compose_production_case_admission"
         },
         {
-          "column": 19,
+          "column": 18,
           "function": "_ProductionDefaultWitness.install",
           "line": 918,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.loop.resolve_production_case_admission"
+        },
+        {
+          "column": 13,
+          "function": "_ProductionDefaultWitness.install",
+          "line": 919,
+          "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.loop.compose_graded_outcome"
+        },
+        {
+          "column": 19,
+          "function": "_ProductionDefaultWitness.install",
+          "line": 920,
+          "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
+          "role": "reference",
+          "star_keyword": false,
           "target": "polisyos.runtime.quality.workspace.loop.select_search_terminal"
         },
         {
           "column": 25,
           "function": "_ProductionDefaultWitness.install.observe_compose",
-          "line": 929,
+          "line": 931,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": true,
@@ -6706,7 +6706,7 @@
         {
           "column": 25,
           "function": "_ProductionDefaultWitness.install.observe_compose",
-          "line": 929,
+          "line": 931,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6715,7 +6715,7 @@
         {
           "column": 23,
           "function": "_ProductionDefaultWitness.install.observe_resolve",
-          "line": 940,
+          "line": 942,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": true,
@@ -6724,7 +6724,7 @@
         {
           "column": 23,
           "function": "_ProductionDefaultWitness.install.observe_resolve",
-          "line": 940,
+          "line": 942,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6733,7 +6733,7 @@
         {
           "column": 21,
           "function": "_ProductionDefaultWitness.install.observe_s1",
-          "line": 945,
+          "line": 947,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6742,7 +6742,7 @@
         {
           "column": 21,
           "function": "_ProductionDefaultWitness.install.observe_s1",
-          "line": 945,
+          "line": 947,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6751,7 +6751,7 @@
         {
           "column": 19,
           "function": "_ProductionDefaultWitness.install.observe_terminal",
-          "line": 964,
+          "line": 966,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6760,7 +6760,7 @@
         {
           "column": 19,
           "function": "_ProductionDefaultWitness.install.observe_terminal",
-          "line": 964,
+          "line": 966,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6769,7 +6769,7 @@
         {
           "column": 19,
           "function": "_verify_live_loop_observation",
-          "line": 1298,
+          "line": 1301,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6778,7 +6778,7 @@
         {
           "column": 19,
           "function": "_verify_live_loop_observation",
-          "line": 1298,
+          "line": 1301,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6787,7 +6787,7 @@
         {
           "column": 21,
           "function": "_gx_child",
-          "line": 2761,
+          "line": 2764,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6796,7 +6796,7 @@
         {
           "column": 21,
           "function": "_gx_child",
-          "line": 2761,
+          "line": 2764,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6805,7 +6805,7 @@
         {
           "column": 8,
           "function": "build_live_loop_artifacts",
-          "line": 2994,
+          "line": 2997,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6814,7 +6814,7 @@
         {
           "column": 8,
           "function": "build_live_loop_artifacts",
-          "line": 2994,
+          "line": 2997,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6823,7 +6823,7 @@
         {
           "column": 13,
           "function": "build_live_loop_artifacts",
-          "line": 3001,
+          "line": 3004,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6832,7 +6832,7 @@
         {
           "column": 13,
           "function": "build_live_loop_artifacts",
-          "line": 3001,
+          "line": 3004,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6841,7 +6841,7 @@
         {
           "column": 13,
           "function": "build_live_loop_artifacts",
-          "line": 3002,
+          "line": 3005,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6850,7 +6850,7 @@
         {
           "column": 13,
           "function": "build_live_loop_artifacts",
-          "line": 3002,
+          "line": 3005,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6859,7 +6859,7 @@
         {
           "column": 11,
           "function": "build_live_loop_artifacts",
-          "line": 3003,
+          "line": 3006,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6868,7 +6868,7 @@
         {
           "column": 11,
           "function": "build_live_loop_artifacts",
-          "line": 3003,
+          "line": 3006,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6877,7 +6877,7 @@
         {
           "column": 21,
           "function": "_compare_j_current_outputs",
-          "line": 3205,
+          "line": 3208,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6886,7 +6886,7 @@
         {
           "column": 21,
           "function": "_compare_j_current_outputs",
-          "line": 3205,
+          "line": 3208,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6895,7 +6895,7 @@
         {
           "column": 16,
           "function": "_recompute_j_family_semantics",
-          "line": 3482,
+          "line": 3485,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6904,7 +6904,7 @@
         {
           "column": 16,
           "function": "_recompute_j_family_semantics",
-          "line": 3482,
+          "line": 3485,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6913,7 +6913,7 @@
         {
           "column": 4,
           "function": "_restore_j_recorded_evidence",
-          "line": 3839,
+          "line": 3842,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6922,7 +6922,7 @@
         {
           "column": 4,
           "function": "_restore_j_recorded_evidence",
-          "line": 3839,
+          "line": 3842,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -6931,7 +6931,7 @@
         {
           "column": 11,
           "function": "_run_durable_workspace_loop_proof",
-          "line": 4279,
+          "line": 4282,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "call",
           "star_keyword": false,
@@ -6940,7 +6940,7 @@
         {
           "column": 11,
           "function": "_run_durable_workspace_loop_proof",
-          "line": 4279,
+          "line": 4282,
           "path": "tools/quality/validation/check_layer3_gy_loop_artifacts.py",
           "role": "reference",
           "star_keyword": false,
@@ -7156,15 +7156,15 @@
       ],
       "remaining_callers_disposition": "All current references are enumerated. This owner's GX caller is the isolated post-output child; other GX owners and native controls retain their own semantics. The compatibility proof helper emits no checked current outcome.",
       "removed_loc": {
-        "sequence_opcodes": 105,
-        "unified_diff": 105
+        "sequence_opcodes": 126,
+        "unified_diff": 126
       },
       "replacement_ref": "tools/quality/validation/check_layer3_gy_loop_artifacts.py:build_live_loop_artifacts",
       "schema_version": "policyos.layer3.gy.post_output_gx_strangle.v1",
       "successor_strangles": [
         {
-          "admission_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
-          "caller_basis_ref": "sha256:69de165e97a00f8ec2cc1f8392826468c417904bce2b332535485fd2576d7056",
+          "admission_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
+          "caller_basis_ref": "sha256:13e7d273368e64f4c04994baae053a7091aa190a95a1d49a7e4321bc802893e6",
           "default_after": "original_pinned_demand_to_actual_source_attempts_and_S1_before_terminal",
           "default_before": "production_catalog_with_fixture_demand_and_benchmark_path",
           "disposition": "fenced_default_flipped",
@@ -7189,7 +7189,7 @@
             "tests/unit/runtime/quality/workspace/test_production_case_admission.py::test_production_p28_witness_rejects_retained_decisions_without_actual_s1"
           ],
           "witness_ref": "architecture/policy_design_case/layer3_gy_outcome_run_v3.json#/production_default_witness",
-          "witness_sha256": "sha256:6f74bf67493d7d4bfc559fb4d8fef48f93ad6e9ff92db0b938d253a50528a497"
+          "witness_sha256": "sha256:abd888a381f3f39214b54ee0ac77d965edfbea4fce5d5da7e83adb4201f34396"
         }
       ],
       "verified_by": [
@@ -7204,7 +7204,7 @@
   "gx_validator_status": "pass",
   "http_receipts": {
     "launch": {
-      "job_id": "1588dbc60a3851a9a4c1b291a484fc0f",
+      "job_id": "15f921e865e25be284387ea24bae90c3",
       "method": "POST",
       "run_id": "run-gy-loop-proof-ua_msme_credit_worldbank_measurement",
       "status_code": 200,
@@ -7213,11 +7213,11 @@
     "readback": {
       "method": "GET",
       "observed_output_cas_manifest_profiles": [],
-      "observed_search_exit_contract_hash": "sha256:73a11dad1437bb168f3a7742eb56b9699787863d7ee98a8a3c9130e7a6fc6f7f",
-      "observed_search_exit_contract_ref": "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
+      "observed_search_exit_contract_hash": "sha256:d23395d25dd891420b6275503a03a994044b8f98158c4f87aff0d1170f1e409c",
+      "observed_search_exit_contract_ref": "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
       "observed_state": "completed",
       "status_code": 200,
-      "surface": "/api/v1/control/jobs/1588dbc60a3851a9a4c1b291a484fc0f"
+      "surface": "/api/v1/control/jobs/15f921e865e25be284387ea24bae90c3"
     }
   },
   "incompleteness": {
@@ -7272,17 +7272,17 @@
       "missing_data": [],
       "unmet_required_ports": [
         {
-          "attempt_receipt_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+          "attempt_receipt_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
           "construct_ref": "credit_access",
           "reason": "original_construct_evidence_admission_owner_missing"
         },
         {
-          "attempt_receipt_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+          "attempt_receipt_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
           "construct_ref": "firm_survival",
           "reason": "original_construct_evidence_admission_owner_missing"
         },
         {
-          "attempt_receipt_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+          "attempt_receipt_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
           "construct_ref": "credit_program_enrollment",
           "reason": "original_construct_evidence_admission_owner_missing"
         }
@@ -7295,8 +7295,8 @@
     "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728",
     "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab"
   },
-  "outcome_replay_proof_ref": "sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22",
-  "output_hash": "sha256:73a11dad1437bb168f3a7742eb56b9699787863d7ee98a8a3c9130e7a6fc6f7f",
+  "outcome_replay_proof_ref": "sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f",
+  "output_hash": "sha256:d23395d25dd891420b6275503a03a994044b8f98158c4f87aff0d1170f1e409c",
   "owner": "team-runtime-quality",
   "producer_roots": [
     {
@@ -7310,14 +7310,14 @@
   ],
   "production_case_outcome": {
     "case_id": "ua-msme-affordable-loans-2022",
-    "final_run_hash": "sha256:73a11dad1437bb168f3a7742eb56b9699787863d7ee98a8a3c9130e7a6fc6f7f",
+    "final_run_hash": "sha256:d23395d25dd891420b6275503a03a994044b8f98158c4f87aff0d1170f1e409c",
     "input_artifact_ref": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
     "outcome_kind": "a_spec_gap",
     "status": "refused",
     "useful_design_credit": false
   },
   "production_default_witness": {
-    "admission_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+    "admission_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
     "claim_ids": [
       "credit_access",
       "firm_survival",
@@ -7380,7 +7380,7 @@
     "schema_version": "policyos.gy.production_default_witness.v1"
   },
   "production_loop_run_proof": {
-    "_execute_workflow_invocation_id": "execute-workflow-3d8d20a6a4165fa2",
+    "_execute_workflow_invocation_id": "execute-workflow-9138cbb81155505b",
     "artifacts_index_refs": [
       "search_exit_contract_ref",
       "search_ledger_ref",
@@ -7400,28 +7400,28 @@
       "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728",
       "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab"
     ],
-    "job_id": "1588dbc60a3851a9a4c1b291a484fc0f",
+    "job_id": "15f921e865e25be284387ea24bae90c3",
     "job_kind": "workflow_run",
     "legacy_path_disposition": "routed_to_workspace_loop",
     "output_cas_manifest_profiles": [],
     "output_cas_refs": [
-      "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
-      "sha256:959ae4d1791ccd646d6f85d1b2105c26abeedac622eac1d9315f1d7dbc8027f6",
-      "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
-      "sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22"
+      "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
+      "sha256:84a2252c27a998e61b8b75344eef7d3f56b8fe7eed27dc5bdfc15a2dacc785e2",
+      "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
+      "sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f"
     ],
-    "output_replay_proof_ref": "sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22",
-    "output_search_exit_contract_ref": "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
+    "output_replay_proof_ref": "sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f",
+    "output_search_exit_contract_ref": "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
     "run_id": "run-gy-loop-proof-ua_msme_credit_worldbank_measurement",
     "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
     "surface_readbacks": [
       {
-        "job_id": "1588dbc60a3851a9a4c1b291a484fc0f",
+        "job_id": "15f921e865e25be284387ea24bae90c3",
         "matched_search_exit_contract_ref": true,
         "observed_authority_path": "workspace_loop",
         "observed_authority_result": "repair_required",
         "observed_job_state": "completed",
-        "observed_search_exit_contract_ref": "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
+        "observed_search_exit_contract_ref": "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
         "observed_terminal_kind": "a_spec_gap",
         "read_method": "ControlPlaneStore.current_execution_completed_job_record",
         "requested_endpoint": "/api/v1/control/runs",
@@ -7436,23 +7436,13 @@
     ],
     "worker_id": "control-worker-gy-loop-proof-production-ua-msme-credit-worldbank-measurement",
     "worker_lease_id": "control-worker-gy-loop-proof-production-ua-msme-credit-worldbank-measurement",
-    "workspace_loop_invocation_id": "workspace-loop-ab93791e81bb57e3"
+    "workspace_loop_invocation_id": "workspace-loop-cb3d8b6919f35a73"
   },
-  "production_loop_run_proof_ref": "sha256:969b954738a58b75b99b9e305c0e520918236bb67ff5a6ee83449060ede04833",
+  "production_loop_run_proof_ref": "sha256:e0d9a83ba9f658599103f8c5fa7af05473f82eb0eaa69d1db3d00e981db145a0",
   "proof_source": "production_http_route_recomputed",
   "recorded_production_evidence": {
     "additional_payloads": {
-      "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": {
-        "data_ref": {
-          "artifact_id": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
-          "kind": "gy.loop.proof.root",
-          "manifest_profile_sha256": "sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206",
-          "media_type": "application/json"
-        },
-        "notes": [],
-        "stats": {}
-      },
-      "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5": {
+      "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b": {
         "catalog_sources": [
           {
             "byte_size": 1320693760,
@@ -7462,7 +7452,7 @@
           null,
           null
         ],
-        "checked_at": "2026-12-21T03:48:27.834580Z",
+        "checked_at": "2026-12-21T04:39:30.819605Z",
         "custody_scope": "catalog_attempt_and_graded_refusal_recomputation_only",
         "graded_decisions": [
           {
@@ -7616,7 +7606,7 @@
             "rule_version_ref": "policyos.runtime.layer2.graded_outcome.v1",
             "schema_version": "policyos.runtime.layer2.graded_outcome.v1",
             "source_authority": "deterministic_producer",
-            "ttl_expires_at": "2026-12-21T03:48:27.834580Z"
+            "ttl_expires_at": "2026-12-21T04:39:30.819605Z"
           },
           {
             "authority_level": "governed",
@@ -7638,7 +7628,7 @@
             "rule_version_ref": "policyos.runtime.layer2.graded_outcome.v1",
             "schema_version": "policyos.runtime.layer2.graded_outcome.v1",
             "source_authority": "deterministic_producer",
-            "ttl_expires_at": "2026-12-21T03:48:27.834580Z"
+            "ttl_expires_at": "2026-12-21T04:39:30.819605Z"
           },
           {
             "authority_level": "governed",
@@ -7660,7 +7650,7 @@
             "rule_version_ref": "policyos.runtime.layer2.graded_outcome.v1",
             "schema_version": "policyos.runtime.layer2.graded_outcome.v1",
             "source_authority": "deterministic_producer",
-            "ttl_expires_at": "2026-12-21T03:48:27.834580Z"
+            "ttl_expires_at": "2026-12-21T04:39:30.819605Z"
           }
         ],
         "metric_population_basis": {
@@ -27542,9 +27532,19 @@
         "source_read_error": null,
         "substantive_source_support": "not_established",
         "transport_occurrence": "not_attempted"
+      },
+      "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": {
+        "data_ref": {
+          "artifact_id": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
+          "kind": "gy.loop.proof.root",
+          "manifest_profile_sha256": "sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206",
+          "media_type": "application/json"
+        },
+        "notes": [],
+        "stats": {}
       }
     },
-    "admission_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+    "admission_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
     "intake_context": {
       "authority_limit": "request_custody_only_not_source_evidence",
       "request_source_path": "architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_pinned_request.json",
@@ -27562,37 +27562,37 @@
       "scope_source_sha256": "sha256:cdf2a9c584d9102726c9598d72b9be315b9641bc0cc7f895aed7176c8b32b089"
     },
     "records": {
-      "sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22": {
-        "manifest_json": "{\"artifact_id\":\"sha256:538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22\",\"byte_size\":2826,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:53:53Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"538f9db493d42939722ae8e9b8c8e3c48895a186031b4b2efb8d627c04467b22\"},\"kind\":\"pdc.gy.outcome_replay_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.OutcomeReplayProof\",\"version\":\"2.0\"},\"warnings\":[]}",
-        "payload_locator": "outcome_replay"
+      "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b": {
+        "manifest_json": "{\"artifact_id\":\"sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b\",\"byte_size\":490656,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:42:06Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b\"},\"kind\":\"pdc.gy.production_case_admission\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_case_admission.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
+        "payload_locator": "additional"
       },
       "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": {
-        "manifest_json": "{\"artifact_id\":\"sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\",\"byte_size\":284,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":true,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:48:25Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"data_ref\"}],\"integrity\":{\"sha256\":\"5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\"},\"kind\":\"fabric.data_snapshot\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.core.DataSnapshot\",\"version\":\"0.2.0\"},\"warnings\":[]}",
+        "manifest_json": "{\"artifact_id\":\"sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\",\"byte_size\":284,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":true,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:39:28Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"data_ref\"}],\"integrity\":{\"sha256\":\"5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\"},\"kind\":\"fabric.data_snapshot\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.core.DataSnapshot\",\"version\":\"0.2.0\"},\"warnings\":[]}",
         "payload_locator": "additional"
       },
       "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab": {
-        "manifest_json": "{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"byte_size\":4220,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:48:25Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\"},\"kind\":\"gy.loop.proof.root\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.gy.loop.proof.root\",\"version\":\"1.0\"},\"warnings\":[]}",
+        "manifest_json": "{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"byte_size\":4220,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:39:28Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\"},\"kind\":\"gy.loop.proof.root\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.gy.loop.proof.root\",\"version\":\"1.0\"},\"warnings\":[]}",
         "payload_locator": "intake_source"
       },
-      "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9": {
-        "manifest_json": "{\"artifact_id\":\"sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9\",\"byte_size\":11732,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:53:53Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9\"},\"kind\":\"pdc.gy.search_exit_contract\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchExitContract\",\"version\":\"2.0\"},\"warnings\":[]}",
-        "payload_locator": "search_exit_contract"
-      },
-      "sha256:7957512b6caf32e9e3f7e4d7b3a9dda06258e335cfd99f8f7a59c959788b5c47": {
-        "manifest_json": "{\"artifact_id\":\"sha256:7957512b6caf32e9e3f7e4d7b3a9dda06258e335cfd99f8f7a59c959788b5c47\",\"byte_size\":1468,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:53:53Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"},{\"artifact_id\":\"sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"7957512b6caf32e9e3f7e4d7b3a9dda06258e335cfd99f8f7a59c959788b5c47\"},\"kind\":\"pdc.gy.production_workspace\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_workspace.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
+      "sha256:6a1cfb12cc68ad5f6b3da9a0463c5c92c66c71a291ceaa23e6ff4db37f2b7778": {
+        "manifest_json": "{\"artifact_id\":\"sha256:6a1cfb12cc68ad5f6b3da9a0463c5c92c66c71a291ceaa23e6ff4db37f2b7778\",\"byte_size\":1468,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:44:42Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"},{\"artifact_id\":\"sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"6a1cfb12cc68ad5f6b3da9a0463c5c92c66c71a291ceaa23e6ff4db37f2b7778\"},\"kind\":\"pdc.gy.production_workspace\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_workspace.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
         "payload_locator": "production_workspace"
       },
-      "sha256:959ae4d1791ccd646d6f85d1b2105c26abeedac622eac1d9315f1d7dbc8027f6": {
-        "manifest_json": "{\"artifact_id\":\"sha256:959ae4d1791ccd646d6f85d1b2105c26abeedac622eac1d9315f1d7dbc8027f6\",\"byte_size\":2461,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:53:53Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"959ae4d1791ccd646d6f85d1b2105c26abeedac622eac1d9315f1d7dbc8027f6\"},\"kind\":\"pdc.gy.search_ledger\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchLedger\",\"version\":\"2.0\"},\"warnings\":[]}",
+      "sha256:84a2252c27a998e61b8b75344eef7d3f56b8fe7eed27dc5bdfc15a2dacc785e2": {
+        "manifest_json": "{\"artifact_id\":\"sha256:84a2252c27a998e61b8b75344eef7d3f56b8fe7eed27dc5bdfc15a2dacc785e2\",\"byte_size\":2461,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:44:42Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"84a2252c27a998e61b8b75344eef7d3f56b8fe7eed27dc5bdfc15a2dacc785e2\"},\"kind\":\"pdc.gy.search_ledger\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchLedger\",\"version\":\"2.0\"},\"warnings\":[]}",
         "payload_locator": "search_ledger"
       },
-      "sha256:969b954738a58b75b99b9e305c0e520918236bb67ff5a6ee83449060ede04833": {
-        "manifest_json": "{\"artifact_id\":\"sha256:969b954738a58b75b99b9e305c0e520918236bb67ff5a6ee83449060ede04833\",\"byte_size\":2434,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:53:53Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"969b954738a58b75b99b9e305c0e520918236bb67ff5a6ee83449060ede04833\"},\"kind\":\"pdc.gy.production_loop_run_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.ProductionLoopRunProof\",\"version\":\"2.0\"},\"warnings\":[]}",
-        "payload_locator": "production_loop_run_proof"
+      "sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f": {
+        "manifest_json": "{\"artifact_id\":\"sha256:9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f\",\"byte_size\":2826,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:44:42Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"9667a8133234010f9b681bd9a7fc1d1a1b550e05e9f36d6249df4df41c458c2f\"},\"kind\":\"pdc.gy.outcome_replay_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.OutcomeReplayProof\",\"version\":\"2.0\"},\"warnings\":[]}",
+        "payload_locator": "outcome_replay"
       },
-      "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5": {
-        "manifest_json": "{\"artifact_id\":\"sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5\",\"byte_size\":490656,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T03:51:14Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5\"},\"kind\":\"pdc.gy.production_case_admission\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_case_admission.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
-        "payload_locator": "additional"
+      "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87": {
+        "manifest_json": "{\"artifact_id\":\"sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87\",\"byte_size\":11732,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:44:42Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87\"},\"kind\":\"pdc.gy.search_exit_contract\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchExitContract\",\"version\":\"2.0\"},\"warnings\":[]}",
+        "payload_locator": "search_exit_contract"
+      },
+      "sha256:e0d9a83ba9f658599103f8c5fa7af05473f82eb0eaa69d1db3d00e981db145a0": {
+        "manifest_json": "{\"artifact_id\":\"sha256:e0d9a83ba9f658599103f8c5fa7af05473f82eb0eaa69d1db3d00e981db145a0\",\"byte_size\":2434,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-21T04:44:42Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"e0d9a83ba9f658599103f8c5fa7af05473f82eb0eaa69d1db3d00e981db145a0\"},\"kind\":\"pdc.gy.production_loop_run_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.ProductionLoopRunProof\",\"version\":\"2.0\"},\"warnings\":[]}",
+        "payload_locator": "production_loop_run_proof"
       }
     },
     "request_ref": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
@@ -27625,7 +27625,7 @@
           "obligation-production-firm-survival",
           "obligation-production-credit-program-enrollment"
         ],
-        "payload_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+        "payload_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
         "payload_schema_ref": "policyos.gy.production_case_admission.v1",
         "producer_operation": {
           "operation_id": "workspace.production_case_admission",
@@ -27644,9 +27644,9 @@
         "ref": {
           "artifact_id": "admission-ua-msme-affordable-loans-2022",
           "artifact_type": "ProductionCaseAdmission",
-          "content_hash": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+          "content_hash": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
           "schema_ref": "policyos.gy.production_case_admission.v1",
-          "uri": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+          "uri": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
           "version": "v1"
         },
         "verification": {
@@ -27737,17 +27737,17 @@
         "missing_data": [],
         "unmet_required_ports": [
           {
-            "attempt_receipt_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+            "attempt_receipt_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
             "construct_ref": "credit_access",
             "reason": "original_construct_evidence_admission_owner_missing"
           },
           {
-            "attempt_receipt_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+            "attempt_receipt_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
             "construct_ref": "firm_survival",
             "reason": "original_construct_evidence_admission_owner_missing"
           },
           {
-            "attempt_receipt_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+            "attempt_receipt_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
             "construct_ref": "credit_program_enrollment",
             "reason": "original_construct_evidence_admission_owner_missing"
           }
@@ -27769,7 +27769,7 @@
         "obligation_id": "obligation-production-credit-access",
         "obligation_type": "original_construct_evidence_admission",
         "raised_by": {
-          "artifact_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5"
+          "artifact_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b"
         },
         "resolution_options": [
           {
@@ -27795,7 +27795,7 @@
         "obligation_id": "obligation-production-firm-survival",
         "obligation_type": "original_construct_evidence_admission",
         "raised_by": {
-          "artifact_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5"
+          "artifact_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b"
         },
         "resolution_options": [
           {
@@ -27821,7 +27821,7 @@
         "obligation_id": "obligation-production-credit-program-enrollment",
         "obligation_type": "original_construct_evidence_admission",
         "raised_by": {
-          "artifact_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5"
+          "artifact_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b"
         },
         "resolution_options": [
           {
@@ -27841,9 +27841,9 @@
       {
         "artifact_id": "admission-ua-msme-affordable-loans-2022",
         "artifact_type": "ProductionCaseAdmission",
-        "content_hash": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+        "content_hash": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
         "schema_ref": "policyos.gy.production_case_admission.v1",
-        "uri": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+        "uri": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
         "version": "v1"
       }
     ],
@@ -27859,7 +27859,7 @@
       "counterexample_conversion_rate": null,
       "counterexample_population_state": "not_applicable",
       "counterexample_refs": [],
-      "deterministic_replay_key": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+      "deterministic_replay_key": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
       "events": [
         {
           "actor": {
@@ -27874,7 +27874,7 @@
             "obligation-production-credit-program-enrollment"
           ],
           "cycle_index": 0,
-          "decision_record_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+          "decision_record_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
           "event_id": "event-ws-production-ua-msme-affordable-loans-2022-s1",
           "event_type": "production_source_admission_and_s1_refused",
           "input_artifacts": [
@@ -27892,13 +27892,13 @@
             {
               "artifact_id": "admission-ua-msme-affordable-loans-2022",
               "artifact_type": "ProductionCaseAdmission",
-              "content_hash": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+              "content_hash": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
               "schema_ref": "policyos.gy.production_case_admission.v1",
-              "uri": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+              "uri": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
               "version": "v1"
             }
           ],
-          "timestamp": "2026-12-21T03:48:27.834580+00:00",
+          "timestamp": "2026-12-21T04:39:30.819605+00:00",
           "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
         }
       ],
@@ -27909,7 +27909,7 @@
       "population_state": "not_established",
       "replay_levels": [],
       "schema_version": "policyos.gy.refused_workspace_search_ledger.v1",
-      "source_admission_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+      "source_admission_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
       "unavailable_reason": "original_construct_evidence_admission_owner_missing",
       "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
     },
@@ -27987,7 +27987,7 @@
         "max_depth": 0
       },
       "refusal_reason": "original_construct_evidence_admission_owner_missing",
-      "refusal_source_admission_ref": "sha256:d9502440fc148940475020959ac375f0c66647fef128a98a8a902d26ff1d25d5",
+      "refusal_source_admission_ref": "sha256:5229f25b26b4282b66122f7c6e6f57c4a2853117f7516efec14566a508941d7b",
       "scope": {
         "case_id": "ua-msme-affordable-loans-2022",
         "construct_scope_query": "Ukraine MSME credit access World Bank firm measurement",
@@ -27997,10 +27997,10 @@
       },
       "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
     },
-    "workspace_contract_ref": "sha256:7957512b6caf32e9e3f7e4d7b3a9dda06258e335cfd99f8f7a59c959788b5c47",
+    "workspace_contract_ref": "sha256:6a1cfb12cc68ad5f6b3da9a0463c5c92c66c71a291ceaa23e6ff4db37f2b7778",
     "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
   },
-  "search_exit_contract_ref": "sha256:73cfc3d3520b9527b68b90a2017d92ec40bbb95ed5da672b6df4ad94b95a53d9",
+  "search_exit_contract_ref": "sha256:d883c355640e4224ff094f8667aad6974044c56db5c312b0200bac3197e64a87",
   "terminal_outcome": "a_spec_gap",
   "trigger_kind": "http_control_route",
   "useful_design_credit": false

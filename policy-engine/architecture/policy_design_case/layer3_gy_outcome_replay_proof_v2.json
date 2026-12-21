@@ -6,13 +6,14 @@
     "canonicalizer_ref": "tools.quality.validation.gy_evidence_canon.canonical_evidence_hash",
     "case_id": "ua-msme-affordable-loans-2022",
     "input_hashes": {
+      "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728",
       "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab"
     },
     "level_proofs": [
       {
-        "input_hash": "sha256:1026fda734654f5c6e58801cef665981ab18b50f9ccbcfa86c0e21abc0aafe31",
+        "input_hash": "sha256:38e266b8cc2b5c1803bc9447d5a69a61e18a8786fed9a7232df7c483dca67db2",
         "level": "A",
-        "output_hash": "sha256:74165596cbd726ea6cf80eff18000ef61b89d660f9699c6d8bec40d318ee3631",
+        "output_hash": "sha256:82e6ac09c9b97774ad31659714f76d5d304f2ae7e8e1e939f308e7c7119c0687",
         "producer_roots": [
           {
             "artifact_id": "request-ua-msme-affordable-loans-2022",
@@ -27,9 +28,9 @@
         "status": "verified"
       },
       {
-        "input_hash": "sha256:17205f663f58b8b307869fff744baabc4b1aa0e1ecc852235f94291c30515fad",
+        "input_hash": "sha256:61c839bf590d3aed05959a1fbc5cf78fe5579e304bb49647a8d496d7a3043c9c",
         "level": "B",
-        "output_hash": "sha256:58d2d37bfe62a98eb44a0e5e9eab7701d1104dd9c10dcd392b40afc1ccc27c69",
+        "output_hash": "sha256:d2ab21c8dd47448b404b64b7bbec5f0f6f0d88b85592a78b26864ddab44c6fc2",
         "producer_roots": [
           {
             "artifact_id": "request-ua-msme-affordable-loans-2022",
@@ -44,9 +45,9 @@
         "status": "verified"
       },
       {
-        "input_hash": "sha256:72ae93f34418abafbb99ea0e87c9a5b1799b8b830684e6f9b0968f57c630f7b6",
+        "input_hash": "sha256:de083250858e20f1e0508390011b7192d51018b6166813b7e4f5284bc40ad7f5",
         "level": "C",
-        "output_hash": "sha256:c9c65187fc4a2883b5c5233775f5156e0ec9372ebda00b135618a74b900312e8",
+        "output_hash": "sha256:fba743fe1d00b291e6ce10c7fa6c9a6ed616119bf50507ad83ca83793db4d398",
         "producer_roots": [
           {
             "artifact_id": "request-ua-msme-affordable-loans-2022",
@@ -61,7 +62,8 @@
         "status": "verified"
       }
     ],
-    "output_hash": "sha256:c9c65187fc4a2883b5c5233775f5156e0ec9372ebda00b135618a74b900312e8",
+    "output_cas_manifest_profiles": [],
+    "output_hash": "sha256:fba743fe1d00b291e6ce10c7fa6c9a6ed616119bf50507ad83ca83793db4d398",
     "producer_roots": [
       {
         "artifact_id": "request-ua-msme-affordable-loans-2022",
@@ -77,7 +79,7 @@
       "B",
       "C"
     ],
-    "schema_version": "policyos.runtime.outcome_replay_proof.v1"
+    "schema_version": "policyos.runtime.outcome_replay_proof.v2"
   },
   "schema_version": "policyos.policy_design_case.layer3_gy.outcome_replay_artifact.v2"
 }

@@ -3,13 +3,14 @@
   "proof_source": "durable_worker_recomputed",
   "proofs": [
     {
-      "_execute_workflow_invocation_id": "execute-workflow-8f25c97fc6bd5938",
+      "_execute_workflow_invocation_id": "execute-workflow-fab7fc1201215270",
       "artifacts_index_refs": [
         "search_exit_contract_ref",
         "search_ledger_ref",
         "outcome_replay_proof_ref",
         "authority_derivation_trace_refs",
-        "output_artifact_payload_refs"
+        "output_artifact_payload_refs",
+        "output_cas_manifest_profiles"
       ],
       "control_store_state_transitions": [
         "pending",
@@ -20,53 +21,64 @@
       "enqueued_at": "2026-06-15T12:00:00+00:00",
       "http_request_id": "gy-loop-slice0_fixture-ua-msme-credit-worldbank-measurement",
       "input_artifacts": [
-        "sha256:cd2f73f88c4814db7d4427c6199ec31c3fd3b77ff6329911372d2fb1387db224"
+        "sha256:379864b8bfc8caba26b746c54f62b41e64017890cdc20e658f38a815a9668f67"
       ],
-      "job_id": "4379aa2571cf5ca8b82b66db90ce9e20",
+      "job_id": "f2b41d579f5e561bba12f8d005f6d0ea",
       "job_kind": "workflow_run",
       "legacy_path_disposition": "routed_to_workspace_loop",
-      "output_cas_refs": [
-        "sha256:fee6f5004c2866805a9b88526b176e4310c265193fbe4a531ad1278452eb7598",
-        "sha256:fdd712fdec99d251bc32975b413f81fc20e098d8d9c750312f343efc42a8cbe2",
-        "sha256:7d9891d5a0d34d816ccb2ee985dcaf08efea6ecdd2cddcc6f46bc509f80dcd8f",
-        "sha256:b9ae17e0ded639ffcd22d6c3602758d4204fd6c624a55c8b941201b3cbc1d94f",
-        "sha256:0c190a8d887476d93b2767bfa5e7dbeb5915b0d83031ed245fcb24a13bee3079",
-        "sha256:2bfc87a7993b4dc082c30ee3df3581ced78683084d043022efcf5ca53926763c"
+      "output_cas_manifest_profiles": [
+        {
+          "envelope_artifact_id": "base-ua-msme-credit-worldbank-measurement",
+          "envelope_artifact_type": "BaseDataset",
+          "manifest_profile_sha256": "sha256:baa0a60d8e0d950c31486a556e5971b65711b67c500f0f0af97b0e7935ee781f",
+          "payload_artifact_id": "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+          "payload_schema_ref": "policyos.policy_design_case.layer3_gy_loop.v1"
+        }
       ],
-      "output_replay_proof_ref": "sha256:2bfc87a7993b4dc082c30ee3df3581ced78683084d043022efcf5ca53926763c",
-      "output_search_exit_contract_ref": "sha256:fee6f5004c2866805a9b88526b176e4310c265193fbe4a531ad1278452eb7598",
+      "output_cas_refs": [
+        "sha256:80a657e96826846492330e878d948508be7a6bc7444a63e648e6b038af3c4668",
+        "sha256:04829bd174701d6e9cb20cc3a20de9ee94cf446f028b0125c20589cd9a5c3674",
+        "sha256:887566787702d83009ee76a751ef81c9b280f9dd3424cc9139a74d1f5cd0ebe9",
+        "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+        "sha256:0c190a8d887476d93b2767bfa5e7dbeb5915b0d83031ed245fcb24a13bee3079",
+        "sha256:e646a8c6975d57ac3b02018693b7c858a0de9639d6ab19d0d8ed34a2ca2974d8"
+      ],
+      "output_replay_proof_ref": "sha256:e646a8c6975d57ac3b02018693b7c858a0de9639d6ab19d0d8ed34a2ca2974d8",
+      "output_search_exit_contract_ref": "sha256:80a657e96826846492330e878d948508be7a6bc7444a63e648e6b038af3c4668",
       "run_id": "run-gy-loop-proof-ua_msme_credit_worldbank_measurement",
-      "schema_version": "policyos.policy_design_case.layer3_gy_loop.v1",
+      "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
       "surface_readbacks": [
         {
-          "job_id": "4379aa2571cf5ca8b82b66db90ce9e20",
+          "job_id": "f2b41d579f5e561bba12f8d005f6d0ea",
           "matched_search_exit_contract_ref": true,
           "observed_authority_path": "workspace_loop",
           "observed_authority_result": "verifier_stamped",
           "observed_job_state": "completed",
-          "observed_search_exit_contract_ref": "sha256:fee6f5004c2866805a9b88526b176e4310c265193fbe4a531ad1278452eb7598",
+          "observed_search_exit_contract_ref": "sha256:80a657e96826846492330e878d948508be7a6bc7444a63e648e6b038af3c4668",
           "observed_terminal_kind": "grounded_partial_admissible",
-          "read_method": "ControlPlaneStore.get_job",
+          "read_method": "ControlPlaneStore.current_execution_completed_job_record",
+          "requested_endpoint": "/api/v1/control/runs",
           "run_id": "run-gy-loop-proof-ua_msme_credit_worldbank_measurement",
-          "surface": "/api/v1/control/runs"
+          "surface": "control_plane_store"
         }
       ],
       "surface_reads_checked": [
         "control_worker_precompletion",
-        "control_job_status",
-        "runs_readback"
+        "served_control_job_status_not_established",
+        "control_store_current_execution_completed_job_record"
       ],
       "worker_id": "control-worker-gy-loop-proof-slice0_fixture-ua-msme-credit-worldbank-measurement",
       "worker_lease_id": "control-worker-gy-loop-proof-slice0_fixture-ua-msme-credit-worldbank-measurement",
-      "workspace_loop_invocation_id": "workspace-loop-f42610f182fe55d9"
+      "workspace_loop_invocation_id": "workspace-loop-a7f89a5074a552e9"
     },
     {
-      "_execute_workflow_invocation_id": "execute-workflow-4bf9a55970f151ba",
+      "_execute_workflow_invocation_id": "execute-workflow-391333b140a85b42",
       "artifacts_index_refs": [
         "search_exit_contract_ref",
         "search_ledger_ref",
         "outcome_replay_proof_ref",
-        "output_artifact_payload_refs"
+        "output_artifact_payload_refs",
+        "output_cas_manifest_profiles"
       ],
       "control_store_state_transitions": [
         "pending",
@@ -77,44 +89,46 @@
       "enqueued_at": "2026-06-15T12:00:00+00:00",
       "http_request_id": "gy-loop-slice0_fixture-tourism-local-development-ceiling-probe",
       "input_artifacts": [
-        "sha256:a8e9ab40b3f5403459b02b16e075757e610a8996aa89b679b3600399999597b1"
+        "sha256:c6a3ec8362aec1b497aa68c2b0554fe152b65936b3d36cdf02e648f681439109"
       ],
-      "job_id": "721d917b7a805999b69d14943f2069f8",
+      "job_id": "de3673f71c19535f93acb624716e861e",
       "job_kind": "workflow_run",
       "legacy_path_disposition": "routed_to_workspace_loop",
+      "output_cas_manifest_profiles": [],
       "output_cas_refs": [
-        "sha256:6f360e0f19df5c00d7a1402a7833b9af2ad7923d48748aece43d09e3e0a04039",
+        "sha256:fb60e4aeb1d8ca7196edc3782b4085d4e679210d96bd6092f690e4fc41bdbf5f",
         "sha256:fe8d092cf1831d9ba4f876ad7d0376a577d98a1b792de299065322a5644773bc",
         "sha256:42fef6bd0e0e16868332e270f4dbecae8d3e5ecb8295e2651aa1ab30eb0bfc33",
         "sha256:580766d6471bf02cdf088ca42b9fcda1fc57897faa5f007b746a2cc18438d1a1",
-        "sha256:31832b8e2ec832476a40f7219eaf58e1a3e925bd1e906fc74af206040083cf30"
+        "sha256:5f844cc0112b05af1c8719029f9037b9c42e87337797aae4eb6dd6e0eb53cf2b"
       ],
-      "output_replay_proof_ref": "sha256:31832b8e2ec832476a40f7219eaf58e1a3e925bd1e906fc74af206040083cf30",
-      "output_search_exit_contract_ref": "sha256:6f360e0f19df5c00d7a1402a7833b9af2ad7923d48748aece43d09e3e0a04039",
+      "output_replay_proof_ref": "sha256:5f844cc0112b05af1c8719029f9037b9c42e87337797aae4eb6dd6e0eb53cf2b",
+      "output_search_exit_contract_ref": "sha256:fb60e4aeb1d8ca7196edc3782b4085d4e679210d96bd6092f690e4fc41bdbf5f",
       "run_id": "run-gy-loop-proof-tourism_local_development_ceiling_probe",
-      "schema_version": "policyos.policy_design_case.layer3_gy_loop.v1",
+      "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
       "surface_readbacks": [
         {
-          "job_id": "721d917b7a805999b69d14943f2069f8",
+          "job_id": "de3673f71c19535f93acb624716e861e",
           "matched_search_exit_contract_ref": true,
           "observed_authority_path": "workspace_loop",
           "observed_authority_result": "acquisition_required",
           "observed_job_state": "completed",
-          "observed_search_exit_contract_ref": "sha256:6f360e0f19df5c00d7a1402a7833b9af2ad7923d48748aece43d09e3e0a04039",
+          "observed_search_exit_contract_ref": "sha256:fb60e4aeb1d8ca7196edc3782b4085d4e679210d96bd6092f690e4fc41bdbf5f",
           "observed_terminal_kind": "acquisition_required",
-          "read_method": "ControlPlaneStore.get_job",
+          "read_method": "ControlPlaneStore.current_execution_completed_job_record",
+          "requested_endpoint": "/api/v1/control/runs",
           "run_id": "run-gy-loop-proof-tourism_local_development_ceiling_probe",
-          "surface": "/api/v1/control/runs"
+          "surface": "control_plane_store"
         }
       ],
       "surface_reads_checked": [
         "control_worker_precompletion",
-        "control_job_status",
-        "runs_readback"
+        "served_control_job_status_not_established",
+        "control_store_current_execution_completed_job_record"
       ],
       "worker_id": "control-worker-gy-loop-proof-slice0_fixture-tourism-local-development-ceiling-probe",
       "worker_lease_id": "control-worker-gy-loop-proof-slice0_fixture-tourism-local-development-ceiling-probe",
-      "workspace_loop_invocation_id": "workspace-loop-fbea46dcaaad54d0"
+      "workspace_loop_invocation_id": "workspace-loop-00788da773485a1f"
     }
   ],
   "schema_version": "policyos.policy_design_case.layer3_gy.production_loop_run_proofs.v1"

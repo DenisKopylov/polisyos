@@ -80,7 +80,7 @@ def test_knowledge_tool_registry_exposes_all_core_toolkit_tools() -> None:
         "remember",
         "recall",
     }
-    adapter_owned_tools = {
+    audit_tool_names = {
         "find_causal_evidence_v1_audit",
         "get_mechanism_evidence_v1_audit",
         "audit_academic_claim_lineage",
@@ -88,9 +88,9 @@ def test_knowledge_tool_registry_exposes_all_core_toolkit_tools() -> None:
     tool_names = {definition.name for definition in registry.list_definitions()}
 
     assert len(core_tool_names) == 20
-    assert len(adapter_owned_tools) == 3
-    assert core_tool_names.isdisjoint(adapter_owned_tools)
-    assert tool_names == core_tool_names | adapter_owned_tools
+    assert len(audit_tool_names) == 3
+    assert core_tool_names.isdisjoint(audit_tool_names)
+    assert tool_names == core_tool_names | audit_tool_names
 
 
 def test_agent_event_bridge_persists_tool_loop_as_ring1_candidate_event() -> None:

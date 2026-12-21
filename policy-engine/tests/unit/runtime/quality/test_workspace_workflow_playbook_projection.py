@@ -445,22 +445,23 @@ def test_phase2_repeated_workspace_finalizes_distinct_attempts_and_failed_execut
 ) -> None:
     """Reopen each real Core run, including a crash, after the workspace returns."""
     from polisyos.core.run.context import read_terminal_run
+    from polisyos.runtime.quality.workspace import loop as owner
 
     store = FileSystemCAS(tmp_path)
     loop = WorkspaceLoop(artifact_store=store)
     problem = _design_problem(verification_required=True)
-    execute = WorkspaceLoop._execute_phase2_state
+    admit = owner.admit_playbook_step
     ids: list[str] = []
 
-    def capture(self, **kwargs):
+    def capture(step, **kwargs):
         run_id = kwargs["ctx"].run.run_manifest.run_id
         assert run_id == kwargs["state"].run_id
         ids.append(run_id)
         if len(ids) == 2:
             raise RuntimeError("controlled_execution_failure")
-        return execute(self, **kwargs)
+        return admit(step, **kwargs)
 
-    monkeypatch.setattr(WorkspaceLoop, "_execute_phase2_state", capture)
+    monkeypatch.setattr(owner, "admit_playbook_step", capture)
     first = loop.run_intent(problem)
     with pytest.raises(RuntimeError, match="controlled_execution_failure"):
         loop.run_intent(problem)
@@ -601,10 +602,10 @@ def test_phase2_replays_real_panel_but_requires_staged_inputs_before_execution(
 
         monkeypatch.setattr(owner, "produce_recorded_panel_method_input", unexpected_default)
 
-    execute = WorkspaceLoop._execute_phase2_state
+    admit = owner.admit_playbook_step
     bindings = []
 
-    def inspect_input(self, **kwargs):
+    def inspect_input(step, **kwargs):
         state = kwargs["state"]
         binding = verify_recorded_panel_method_input(
             store=store,
@@ -613,9 +614,9 @@ def test_phase2_replays_real_panel_but_requires_staged_inputs_before_execution(
         assert binding.observational_data_ref == state.observational_data_ref
         assert binding.receipt.method_fqn == state.causal_method_fqn == method
         bindings.append(binding)
-        return execute(self, **kwargs)
+        return admit(step, **kwargs)
 
-    monkeypatch.setattr(WorkspaceLoop, "_execute_phase2_state", inspect_input)
+    monkeypatch.setattr(owner, "admit_playbook_step", inspect_input)
     result = WorkspaceLoop(artifact_store=store).run_intent(problem)
     assert len(bindings) == 1
     if supply_binding:

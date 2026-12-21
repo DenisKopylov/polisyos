@@ -143,7 +143,6 @@ from polisyos.runtime.quality.workspace.spine_repair_gates import (
     LexBoundsApplicabilityGate,
 )
 from polisyos.runtime.quality.workspace.workflow_playbook_projection import (
-    PlaybookSelection,
     PlaybookStepAdmission,
     WorkflowPlaybookTrace,
     admit_playbook_step,
@@ -2305,16 +2304,247 @@ class WorkspaceLoop:
         # one Core trace. A refused input above never starts a Core run.
         ctx, _ = self._phase2_context(workspace_id=workspace_id, run_id=state.run_id)
         try:
-            result = self._execute_phase2_state(
-                workspace_id=workspace_id,
-                projected_intent=projected_intent,
+            required_inputs = [
+                "observational_data_ref",
+                "causal_variables",
+                "data_causal_graph",
+            ]
+            state_facts = {
+                "observational_data_ref": state.observational_data_ref,
+                "causal_variables": state.params.get("causal_variables"),
+                "data_causal_graph": state.params.get("data_causal_graph"),
+            }
+            blockers.extend(
+                BlockedInputProducer().produce(
+                    workspace_id=workspace_id,
+                    invocation_id="invoke-phase2-estimate",
+                    state_facts=state_facts,
+                    required_inputs=[item for item in required_inputs if not state_facts.get(item)],
+                )
+            )
+            operation_invocations: list[OperationInvocationRecord] = []
+            search_ledger_events: list[SearchLedgerEvent] = []
+            artifact_envelopes: list[ArtifactEnvelope] = []
+            adapter_admissions: list[PlaybookStepAdmission] = []
+            executed_aliases: list[str] = []
+            out_of_scope_steps: list[dict[str, str]] = []
+            executed_operation_classes: list[OperationClass] = []
+            method_output_consumption_record: MethodOutputConsumptionRecord | None = None
+            method_output_consumption_ref: ArtifactRef | None = None
+            authority_boundary: AuthorityBoundary | None = None
+            foundry_input_provenance: str | None = None
+            open_production_findings: list[str] = []
+            if not blockers:
+                node_registry = build_registry_with_builtin_nodes(include_discovered_nodes=False)
+                playbook_registry = build_workflow_playbook_registry(node_registry=node_registry)
+                playbook = playbook_registry.playbooks[selection.playbook_id]
+                execution_state = state
+                for step in playbook.steps:
+                    if step.legacy_alias == "plan_policy_request":
+                        out_of_scope_steps.append(
+                            {
+                                "step_id": step.step_id,
+                                "legacy_alias": step.legacy_alias,
+                                "disposition": "surface_out_of_scope",
+                                "rationale": (
+                                    "Phase-2 executes a pre-resolved intent; NL planning remains "
+                                    "owned by the policy request surface."
+                                ),
+                            }
+                        )
+                        continue
+                    if step.legacy_alias not in {
+                        "run_causal_evaluation",
+                        "run_normative_arbitration",
+                    }:
+                        out_of_scope_steps.append(
+                            {
+                                "step_id": step.step_id,
+                                "legacy_alias": step.legacy_alias,
+                                "disposition": "surface_out_of_scope",
+                                "rationale": (
+                                    "Phase-2 proof path is bounded to C3 Foundry consumption and "
+                                    "C2 governance-tail revalidation."
+                                ),
+                            }
+                        )
+                        continue
+                    if step.operation_class == OperationClass.VERIFY:
+                        current_constraints = _phase2_constraint_blockers(
+                            constraint_owner,
+                            constraint_admission,
+                            workspace_id=workspace_id,
+                        )
+                        if current_constraints:
+                            blockers.extend(current_constraints)
+                            break
+                    if step.legacy_alias == "run_normative_arbitration":
+                        execution_state = self._install_phase2_normative_inputs(
+                            state=execution_state,
+                            intent=projected_intent,
+                        )
+                    invocation_id = f"invoke-phase2-{_slug(step.legacy_alias)}"
+                    admission = admit_playbook_step(
+                        step,
+                        node_registry=node_registry,
+                        ctx=ctx,
+                        state=execution_state,
+                        workspace_id=workspace_id,
+                        invocation_id=invocation_id,
+                        cycle_index=len(adapter_admissions) + 1,
+                    )
+                    adapter_admissions.append(admission)
+                    if admission.step is None:
+                        if admission.blocker is None:
+                            raise WorkspaceInvariantError(
+                                "adapter_admission_refused_without_blocker"
+                            )
+                        blockers.append(admission.blocker)
+                        break
+                    execution = admission.conformance.execution
+                    if execution is None:
+                        raise WorkspaceInvariantError("adapter_admitted_without_checked_execution")
+                    operation_invocations.append(execution.invocation)
+                    search_ledger_events.append(execution.ledger_event)
+                    artifact_envelopes.extend(execution.artifact_envelopes)
+                    executed_aliases.append(step.legacy_alias)
+                    executed_operation_classes.append(step.operation_class)
+                    if execution.blocker is not None:
+                        blockers.append(execution.blocker)
+                        break
+                    if (
+                        execution.outcome is None
+                        or getattr(execution.outcome, "status", None) != "ok"
+                    ):
+                        blockers.extend(
+                            BlockedInputProducer().produce(
+                                workspace_id=workspace_id,
+                                invocation_id=invocation_id,
+                                state_facts={},
+                                required_inputs=[f"{step.legacy_alias}_output"],
+                            )
+                        )
+                        break
+                    execution_state = execution.outcome.state
+                    if step.legacy_alias == "run_causal_evaluation":
+                        try:
+                            foundry_store = constraint_store
+                            foundry = FoundryMethodOutputConsumer(
+                                store=foundry_store,
+                                staged_input_source=(
+                                    self._staged_foundry_inputs.source
+                                    if self._staged_foundry_inputs is not None
+                                    else None
+                                ),
+                            )
+                            consumed = foundry.consume_from_state(
+                                workspace_id=workspace_id,
+                                operation_invocation_id=execution.invocation.invocation_id,
+                                operation_class=OperationClass.ESTIMATE,
+                                state=execution.outcome.state,
+                                measurement_root_ref=state.observational_data_ref,
+                                binding_receipt_ref=state.artifacts_index.get(
+                                    "foundry_input_binding_receipt_ref"
+                                ),
+                            )
+                            # The initial result is verified computation, not yet an emitted
+                            # authority record. Reconcile the actual selected method first.
+                            constraint_admission = constraint_owner.reconcile_method(
+                                constraint_admission,
+                                method_owner=foundry,
+                                consumption=consumed,
+                            )
+                            self._phase2_constraint_readbacks[id(constraint_admission)] = (
+                                constraint_admission,
+                                constraint_owner,
+                            )
+                            consumed = foundry.bind_constraints(
+                                consumption=consumed,
+                                owner=constraint_owner,
+                                admission=constraint_admission,
+                            )
+                            constraint_blockers = _phase2_constraint_blockers(
+                                constraint_owner,
+                                constraint_admission,
+                                workspace_id=workspace_id,
+                            )
+                            method_output_consumption_ref = foundry.persist_consumption(
+                                store=foundry_store,
+                                consumption=consumed,
+                            )
+                            self._phase2_method_readbacks[id(method_output_consumption_ref)] = (
+                                method_output_consumption_ref,
+                                foundry,
+                                consumed,
+                                foundry_store,
+                            )
+                            method_output_consumption_record = consumed.record
+                            authority_boundary = consumed.authority_boundary
+                            foundry_input_provenance = consumed.input_provenance
+                            open_production_findings = list(consumed.open_production_findings)
+                        except (ValueError, OSError) as exc:
+                            # An actual computation does not authorize use when its
+                            # current constraint/source readback cannot be substantiated.
+                            blockers.append(
+                                SearchBlockerRecord(
+                                    blocker_id="blocker-foundry-constraint-consumption",
+                                    workspace_id=workspace_id,
+                                    operation_class=OperationClass.REFINE,
+                                    blocked_port="method_output_consumption",
+                                    missing_input="verified_foundry_constraint_consumption",
+                                    reason=str(exc)[:800],
+                                    severity="blocks_authority",
+                                    producer_missing_label="verification_missing",
+                                )
+                            )
+                            break
+
+            existing_blockers = {item.blocker_id for item in blockers}
+            blockers.extend(
+                item for item in constraint_blockers if item.blocker_id not in existing_blockers
+            )
+            trace = trace_playbook_execution(
                 selection=selection,
-                ctx=ctx,
-                state=state,
-                constraint_owner=constraint_owner,
-                constraint_store=constraint_store,
+                executed_operation_classes=list(dict.fromkeys(executed_operation_classes).keys()),
+                deviated_from_default=bool(blockers),
+                deviation_operation=OperationClass.REFINE if blockers else None,
+                deviation_reason="missing_phase2_input" if blockers else None,
+                blockers=blockers,
+                executed_legacy_aliases=executed_aliases,
+                out_of_scope_steps=out_of_scope_steps,
+            )
+            terminal = SearchTerminalState(
+                kind=(
+                    SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED
+                    if blockers
+                    else SearchTerminalKind.FRONTIER_STABLE
+                ),
+                reason=(
+                    "Phase-2 playbook requires missing input repair before legacy execution."
+                    if blockers
+                    else "Phase-2 playbook trajectory reached a stable candidate-only frontier."
+                ),
+                blocking_obligations=[blocker.blocker_id for blocker in blockers],
+            )
+            result = WorkspaceIntentRunResult(
+                workspace_id=workspace_id,
+                terminal_state=terminal,
+                phase2_playbook_trace=trace,
+                search_blockers=blockers,
                 constraint_admission=constraint_admission,
-                constraint_blockers=constraint_blockers,
+                legacy_workflow_id_disposition=selection.legacy_workflow_id_disposition,
+                authority_boundary=authority_boundary,
+                operation_invocations=operation_invocations,
+                search_ledger_events=search_ledger_events,
+                artifact_envelopes=artifact_envelopes,
+                adapter_admissions=adapter_admissions,
+                phase2_method_selection=InputContractMethodSelection.model_validate(
+                    state.params["causal_method_selection"],
+                ),
+                method_output_consumption_record=method_output_consumption_record,
+                method_output_consumption_ref=method_output_consumption_ref,
+                foundry_input_provenance=foundry_input_provenance,
+                open_production_findings=open_production_findings,
             )
         except BaseException as exc:
             self._finalize_phase2_failure(ctx.run, exc)
@@ -2325,258 +2555,6 @@ class WorkspaceLoop:
             else "blocked"
         )
         return result
-
-    def _execute_phase2_state(
-        self,
-        *,
-        workspace_id: str,
-        projected_intent: dict[str, Any],
-        selection: PlaybookSelection,
-        ctx: ClaimCapableExecutionContext,
-        state: ExperimentState,
-        constraint_owner: ConstraintStoreIngestor,
-        constraint_store: ArtifactStore,
-        constraint_admission: Phase2ConstraintAdmission,
-        constraint_blockers: list[SearchBlockerRecord],
-    ) -> WorkspaceIntentRunResult:
-        blockers: list[SearchBlockerRecord] = []
-        required_inputs = [
-            "observational_data_ref",
-            "causal_variables",
-            "data_causal_graph",
-        ]
-        state_facts = {
-            "observational_data_ref": state.observational_data_ref,
-            "causal_variables": state.params.get("causal_variables"),
-            "data_causal_graph": state.params.get("data_causal_graph"),
-        }
-        blockers.extend(
-            BlockedInputProducer().produce(
-                workspace_id=workspace_id,
-                invocation_id="invoke-phase2-estimate",
-                state_facts=state_facts,
-                required_inputs=[item for item in required_inputs if not state_facts.get(item)],
-            )
-        )
-        operation_invocations: list[OperationInvocationRecord] = []
-        search_ledger_events: list[SearchLedgerEvent] = []
-        artifact_envelopes: list[ArtifactEnvelope] = []
-        adapter_admissions: list[PlaybookStepAdmission] = []
-        executed_aliases: list[str] = []
-        out_of_scope_steps: list[dict[str, str]] = []
-        executed_operation_classes: list[OperationClass] = []
-        method_output_consumption_record: MethodOutputConsumptionRecord | None = None
-        method_output_consumption_ref: ArtifactRef | None = None
-        authority_boundary: AuthorityBoundary | None = None
-        foundry_input_provenance: str | None = None
-        open_production_findings: list[str] = []
-        if not blockers:
-            node_registry = build_registry_with_builtin_nodes(include_discovered_nodes=False)
-            playbook_registry = build_workflow_playbook_registry(node_registry=node_registry)
-            playbook = playbook_registry.playbooks[selection.playbook_id]
-            execution_state = state
-            for step in playbook.steps:
-                if step.legacy_alias == "plan_policy_request":
-                    out_of_scope_steps.append(
-                        {
-                            "step_id": step.step_id,
-                            "legacy_alias": step.legacy_alias,
-                            "disposition": "surface_out_of_scope",
-                            "rationale": (
-                                "Phase-2 executes a pre-resolved intent; NL planning remains "
-                                "owned by the policy request surface."
-                            ),
-                        }
-                    )
-                    continue
-                if step.legacy_alias not in {
-                    "run_causal_evaluation",
-                    "run_normative_arbitration",
-                }:
-                    out_of_scope_steps.append(
-                        {
-                            "step_id": step.step_id,
-                            "legacy_alias": step.legacy_alias,
-                            "disposition": "surface_out_of_scope",
-                            "rationale": (
-                                "Phase-2 proof path is bounded to C3 Foundry consumption and "
-                                "C2 governance-tail revalidation."
-                            ),
-                        }
-                    )
-                    continue
-                if step.operation_class == OperationClass.VERIFY:
-                    current_constraints = _phase2_constraint_blockers(
-                        constraint_owner,
-                        constraint_admission,
-                        workspace_id=workspace_id,
-                    )
-                    if current_constraints:
-                        blockers.extend(current_constraints)
-                        break
-                if step.legacy_alias == "run_normative_arbitration":
-                    execution_state = self._install_phase2_normative_inputs(
-                        state=execution_state,
-                        intent=projected_intent,
-                    )
-                invocation_id = f"invoke-phase2-{_slug(step.legacy_alias)}"
-                admission = admit_playbook_step(
-                    step,
-                    node_registry=node_registry,
-                    ctx=ctx,
-                    state=execution_state,
-                    workspace_id=workspace_id,
-                    invocation_id=invocation_id,
-                    cycle_index=len(adapter_admissions) + 1,
-                )
-                adapter_admissions.append(admission)
-                if admission.step is None:
-                    if admission.blocker is None:
-                        raise WorkspaceInvariantError("adapter_admission_refused_without_blocker")
-                    blockers.append(admission.blocker)
-                    break
-                execution = admission.conformance.execution
-                if execution is None:
-                    raise WorkspaceInvariantError("adapter_admitted_without_checked_execution")
-                operation_invocations.append(execution.invocation)
-                search_ledger_events.append(execution.ledger_event)
-                artifact_envelopes.extend(execution.artifact_envelopes)
-                executed_aliases.append(step.legacy_alias)
-                executed_operation_classes.append(step.operation_class)
-                if execution.blocker is not None:
-                    blockers.append(execution.blocker)
-                    break
-                if execution.outcome is None or getattr(execution.outcome, "status", None) != "ok":
-                    blockers.extend(
-                        BlockedInputProducer().produce(
-                            workspace_id=workspace_id,
-                            invocation_id=invocation_id,
-                            state_facts={},
-                            required_inputs=[f"{step.legacy_alias}_output"],
-                        )
-                    )
-                    break
-                execution_state = execution.outcome.state
-                if step.legacy_alias == "run_causal_evaluation":
-                    try:
-                        foundry_store = constraint_store
-                        foundry = FoundryMethodOutputConsumer(
-                            store=foundry_store,
-                            staged_input_source=(
-                                self._staged_foundry_inputs.source
-                                if self._staged_foundry_inputs is not None
-                                else None
-                            ),
-                        )
-                        consumed = foundry.consume_from_state(
-                            workspace_id=workspace_id,
-                            operation_invocation_id=execution.invocation.invocation_id,
-                            operation_class=OperationClass.ESTIMATE,
-                            state=execution.outcome.state,
-                            measurement_root_ref=state.observational_data_ref,
-                            binding_receipt_ref=state.artifacts_index.get(
-                                "foundry_input_binding_receipt_ref"
-                            ),
-                        )
-                        # The initial result is verified computation, not yet an emitted
-                        # authority record. Reconcile the actual selected method first.
-                        constraint_admission = constraint_owner.reconcile_method(
-                            constraint_admission,
-                            method_owner=foundry,
-                            consumption=consumed,
-                        )
-                        self._phase2_constraint_readbacks[id(constraint_admission)] = (
-                            constraint_admission,
-                            constraint_owner,
-                        )
-                        consumed = foundry.bind_constraints(
-                            consumption=consumed,
-                            owner=constraint_owner,
-                            admission=constraint_admission,
-                        )
-                        constraint_blockers = _phase2_constraint_blockers(
-                            constraint_owner,
-                            constraint_admission,
-                            workspace_id=workspace_id,
-                        )
-                        method_output_consumption_ref = foundry.persist_consumption(
-                            store=foundry_store,
-                            consumption=consumed,
-                        )
-                        self._phase2_method_readbacks[id(method_output_consumption_ref)] = (
-                            method_output_consumption_ref,
-                            foundry,
-                            consumed,
-                            foundry_store,
-                        )
-                        method_output_consumption_record = consumed.record
-                        authority_boundary = consumed.authority_boundary
-                        foundry_input_provenance = consumed.input_provenance
-                        open_production_findings = list(consumed.open_production_findings)
-                    except (ValueError, OSError) as exc:
-                        # An actual computation does not authorize use when its
-                        # current constraint/source readback cannot be substantiated.
-                        blockers.append(
-                            SearchBlockerRecord(
-                                blocker_id="blocker-foundry-constraint-consumption",
-                                workspace_id=workspace_id,
-                                operation_class=OperationClass.REFINE,
-                                blocked_port="method_output_consumption",
-                                missing_input="verified_foundry_constraint_consumption",
-                                reason=str(exc)[:800],
-                                severity="blocks_authority",
-                                producer_missing_label="verification_missing",
-                            )
-                        )
-                        break
-
-        existing_blockers = {item.blocker_id for item in blockers}
-        blockers.extend(
-            item for item in constraint_blockers if item.blocker_id not in existing_blockers
-        )
-        trace = trace_playbook_execution(
-            selection=selection,
-            executed_operation_classes=list(dict.fromkeys(executed_operation_classes).keys()),
-            deviated_from_default=bool(blockers),
-            deviation_operation=OperationClass.REFINE if blockers else None,
-            deviation_reason="missing_phase2_input" if blockers else None,
-            blockers=blockers,
-            executed_legacy_aliases=executed_aliases,
-            out_of_scope_steps=out_of_scope_steps,
-        )
-        terminal = SearchTerminalState(
-            kind=(
-                SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED
-                if blockers
-                else SearchTerminalKind.FRONTIER_STABLE
-            ),
-            reason=(
-                "Phase-2 playbook requires missing input repair before legacy execution."
-                if blockers
-                else "Phase-2 playbook trajectory reached a stable candidate-only frontier."
-            ),
-            blocking_obligations=[blocker.blocker_id for blocker in blockers],
-        )
-        return WorkspaceIntentRunResult(
-            workspace_id=workspace_id,
-            terminal_state=terminal,
-            phase2_playbook_trace=trace,
-            search_blockers=blockers,
-            constraint_admission=constraint_admission,
-            legacy_workflow_id_disposition=selection.legacy_workflow_id_disposition,
-            authority_boundary=authority_boundary,
-            operation_invocations=operation_invocations,
-            search_ledger_events=search_ledger_events,
-            artifact_envelopes=artifact_envelopes,
-            adapter_admissions=adapter_admissions,
-            phase2_method_selection=InputContractMethodSelection.model_validate(
-                state.params["causal_method_selection"],
-            ),
-            method_output_consumption_record=method_output_consumption_record,
-            method_output_consumption_ref=method_output_consumption_ref,
-            foundry_input_provenance=foundry_input_provenance,
-            open_production_findings=open_production_findings,
-        )
 
     def run_production_case(
         self, *, request_ref: str | CoreArtifactRef, fixture_id: str | None = None

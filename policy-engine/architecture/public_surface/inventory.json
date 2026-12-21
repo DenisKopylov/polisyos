@@ -752,8 +752,8 @@
                 "path": "src/polisyos/common/canonical.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 41477,
-                "sha256": "84dafbfed8852efdab14727600ce17dd1bb29783c614216c069adafb2448090c"
+                "bytes": 42172,
+                "sha256": "bfd3a946a13aa9c1948846dee803dcb3752378267d454de4df039a496ced21e0"
               }
             ],
             "unresolved_by_construction": [

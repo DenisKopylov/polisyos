@@ -8348,9 +8348,17 @@ def test_cycle_context_revision_discovers_generation_port_context() -> None:
 def test_cycle_context_revision_rejects_stale_context_content() -> None:
     """A stale context self-hash is refused before any new owner artifact is written."""
 
+    from pydantic import ValidationError
+
     problem, context, _candidate = _canonical_strict_world_case()
     stale_context = context.model_copy(update={"content_hash": "sha256:" + "0" * 64})
-    controller = GenerationCycleController(cycle_substrate_context=stale_context)
+    with pytest.raises(ValidationError, match="cycle_substrate_content_hash_mismatch"):
+        GenerationCycleController(cycle_substrate_context=stale_context)
+
+    # A port may also supply a stale context after the controller was constructed.
+    generation_port = SimpleNamespace(_cycle_substrate_context=context)
+    controller = GenerationCycleController(generation_port=generation_port)
+    generation_port._cycle_substrate_context = stale_context
     revised = problem.model_copy(
         update={
             "runtime_hints": {

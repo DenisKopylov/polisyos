@@ -252,14 +252,7 @@ def validate(
         return {
             "status": "fail",
             "issues": issues,
-            "checked_artifacts": [
-                MANIFEST_PATH,
-                PROOFS_PATH,
-                GRADED_OUTCOME_PATH,
-                OUTCOME_RUN_PATH,
-                OUTCOME_REPLAY_PATH,
-                BENCHMARK_PATH,
-            ],
+            "checked_artifacts": [MANIFEST_PATH, *declared_outputs(), BENCHMARK_PATH],
             "family_id": FAMILY_ID,
             "source_family_id": SOURCE_FAMILY_ID,
             "write": write,
@@ -340,14 +333,7 @@ def validate(
     return {
         "status": "pass" if not issues else "fail",
         "issues": issues,
-        "checked_artifacts": [
-            MANIFEST_PATH,
-            PROOFS_PATH,
-            GRADED_OUTCOME_PATH,
-            OUTCOME_RUN_PATH,
-            OUTCOME_REPLAY_PATH,
-            BENCHMARK_PATH,
-        ],
+        "checked_artifacts": [MANIFEST_PATH, *declared_outputs(), BENCHMARK_PATH],
         "family_id": FAMILY_ID,
         "source_family_id": SOURCE_FAMILY_ID,
         "write": write,

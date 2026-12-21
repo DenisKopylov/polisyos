@@ -816,7 +816,17 @@ def _continue_genuine_candidate_experiment_generations(
             assert action.terminal_outcome == "candidate_evaluation_retained"
             assert action.evaluation_disposition == "retained"
             assert action.selected_receipt_ref == history.terminal_ref
-            assert action.selected_evaluation == initial_selected_evaluation
+            # Check each retained response while its generation is still current.
+            # A later GET can only select the newest action.
+            initial_action_evaluation = first.current_action.selected_evaluation
+            retained_action_evaluation = action.selected_evaluation
+            assert initial_action_evaluation is not None
+            assert retained_action_evaluation == initial_selected_evaluation
+            assert retained_action_evaluation is not None
+            for field in ("n5_input_ref", "n5_execution_ref", "n5_result_ref"):
+                assert getattr(retained_action_evaluation, field) == getattr(
+                    initial_action_evaluation, field
+                )
             assert action.candidate_n5_result is None
 
     def post_fresh_reuse_execute(envelope: dict[str, object], *, subject: str):
@@ -1363,12 +1373,15 @@ def _continue_genuine_candidate_experiment_generations(
                     == "policyos.runtime.run_candidate_simulation_acquisition_history.v5"
                 )
                 assert tuple(row["action_generation"] for row in history_rows) == (1, 2, 3, 4)
-                assert tuple(
-                    row["comparison_result"] for row in history_rows
-                ) == tuple(
-                    item.terminal_history.decision.comparison_result
-                    for item in (first, b2, b3, history)
+                expected_histories = (
+                    initial_history,
+                    b2.terminal_history,
+                    b3.terminal_history,
+                    history,
                 )
+                for row, expected in zip(history_rows, expected_histories, strict=True):
+                    assert expected.decision is not None
+                    assert row["comparison_result"] == expected.decision.comparison_result
                 first_result_ref = first.terminal_history.terminal.selected_evaluation.n5_result_ref
                 assert first_result_ref is not None
                 for row in history_rows[:3]:
@@ -1567,15 +1580,6 @@ def _continue_genuine_candidate_experiment_generations(
     b2 = run_reuse(generation=2, predecessor=b1)
     assert_independently(lambda: assert_wrong_reuse_refused(predecessor=b2))
     b3 = run_reuse(generation=3, predecessor=b2)
-    initial_action_evaluation = b1.current_action.selected_evaluation
-    retained_action_evaluation = b3.current_action.selected_evaluation
-    assert initial_action_evaluation is not None
-    assert b3.current_action.evaluation_disposition == "retained"
-    assert retained_action_evaluation is not None
-    for field in ("n5_input_ref", "n5_execution_ref", "n5_result_ref"):
-        assert getattr(retained_action_evaluation, field) == getattr(
-            initial_action_evaluation, field
-        )
     _assert_genuine_ordered_history_replay(
         control=control,
         origin=origin,

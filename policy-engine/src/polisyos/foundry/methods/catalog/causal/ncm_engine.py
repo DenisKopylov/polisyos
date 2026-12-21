@@ -878,15 +878,12 @@ def _parallel_worlds(
     intervened_in_all_worlds = set(interventions[0])
     for intervention in interventions[1:]:
         intervened_in_all_worlds.intersection_update(intervention)
-    all_observed_root_samples = {
+    observed_root_samples = {
         node: values for node, values in _observed_root_samples(mech_map).items() if node in order
     }
-    compatible_root_indices = _compatible_joint_root_indices(all_observed_root_samples, evidence)
-    observed_root_samples = {
-        node: values
-        for node, values in all_observed_root_samples.items()
-        if node not in intervened_in_all_worlds
-    }
+    compatible_root_indices = _compatible_joint_root_indices(observed_root_samples, evidence)
+
+    unavailable_replaced_laws: set[str] = set()
 
     # Initialise output arrays
     worlds: list[dict[str, list[float]]] = [{} for _ in range(k)]
@@ -901,16 +898,25 @@ def _parallel_worlds(
         )
         fresh_noise: dict[str, float] = {}
         for node in order:
-            if node in intervened_in_all_worlds:
-                continue  # Every world replaces this mechanism; its natural law is unused.
+            if node in unavailable_replaced_laws:
+                continue
             mech = mech_map.get(node)
             observed_root_value = None
             if node in observed_root_samples and root_sample_index is not None:
                 values = observed_root_samples[node]
                 observed_root_value = float(values[root_sample_index % len(values)])
-            fresh_noise[node] = _sample_node_noise(
-                mech, rng, observed_root_value=observed_root_value
-            )
+            # Keep the no-op draw order across separate seeded calls. Skipping
+            # a valid draw for do(X) would also change the noise of Y.
+            try:
+                fresh_noise[node] = _sample_node_noise(
+                    mech, rng, observed_root_value=observed_root_value
+                )
+            except ValueError:
+                if node not in intervened_in_all_worlds:
+                    raise
+                # No arm consumes this natural law. Its sampler refused before
+                # drawing. Empirical support and factual abduction stay strict.
+                unavailable_replaced_laws.add(node)
 
         # ── Step 2: If evidence provided, abduct U from it ────────────────────
         if evidence:

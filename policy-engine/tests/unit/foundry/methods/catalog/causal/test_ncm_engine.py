@@ -475,6 +475,80 @@ class TestCounterfactualWorld:
 
 
 class TestParallelWorlds:
+    @pytest.mark.parametrize(
+        ("family", "parameters", "refusal"),
+        [
+            (MechanismFamily.EMPIRICAL, {"mean": 0.0, "std": 1.0}, "has no observed rows"),
+            (
+                MechanismFamily.PARAMETRIC_PRIOR,
+                {"mean": 0.0, "std": -1.0},
+                "invalid parametric prior",
+            ),
+        ],
+    )
+    def test_only_fully_replaced_root_can_omit_a_natural_draw(
+        self, family: MechanismFamily, parameters: dict[str, float], refusal: str
+    ) -> None:
+        payload = _chain_ncm().model_dump(mode="python")
+        payload["scm_spec"]["mechanisms"][0].update(family=family, family_params=parameters)
+        ncm = NCMSpec.model_validate(payload)
+
+        def run(interventions: list[dict[str, float]]) -> list[dict[str, np.ndarray]]:
+            return _parallel_worlds(
+                ncm,
+                interventions,
+                {},
+                "exact",
+                n_samples=3,
+                rng=np.random.default_rng(11),
+                warnings=[],
+            )
+
+        first, second = run([{"X": 1.0}, {"X": 2.0}])
+        np.testing.assert_array_equal(second["Y"] - first["Y"], np.full(3, 2.0))
+        for worlds in ([{}], [{"X": 1.0}, {}]):
+            with pytest.raises(ValueError, match=refusal):
+                run(worlds)
+
+    @pytest.mark.parametrize("root", ["symbolic", "prior", "observed"])
+    def test_same_seed_separate_worlds_match_paired_draws(self, root: str) -> None:
+        """Changing a treatment must not change the noise of its descendants."""
+        ncm = _symbolic_chain_ncm() if root == "symbolic" else _chain_ncm(noise_std=0.4)
+        if root == "observed":
+            payload = ncm.model_dump(mode="python")
+            payload["scm_spec"]["mechanisms"][0].update(
+                family=MechanismFamily.EMPIRICAL,
+                source=MechanismSource.DATA_FITTED,
+                family_params={
+                    "observed_samples": [0.0, 2.0],
+                    "observed_samples_source": "synthetic paired fixture",
+                    "observed_sample_alignment": "fixture row order",
+                    "joint_sample_group": "paired fixture",
+                    "observed_row_ids": ["fixture:0", "fixture:1"],
+                },
+            )
+            ncm = NCMSpec.model_validate(payload)
+
+        def draw(
+            interventions: list[dict[str, float]], seed: int = 11
+        ) -> list[dict[str, np.ndarray]]:
+            return _parallel_worlds(
+                ncm,
+                interventions,
+                {},
+                "exact",
+                n_samples=32,
+                rng=np.random.default_rng(seed),
+                warnings=[],
+            )
+
+        natural, treated = draw([{}, {"X": 1.0}])
+        separate = draw([{"X": 1.0}])[0]
+        np.testing.assert_array_equal(draw([{}])[0]["Y"], natural["Y"])
+        np.testing.assert_array_equal(separate["Y"], treated["Y"])
+        assert np.ptp(treated["Y"]) > 0
+        assert not np.array_equal(treated["Y"], draw([{"X": 1.0}], seed=12)[0]["Y"])
+
     def test_parallel_worlds_k3_share_same_u(self):
         """K=3 worlds with different X values — should share noise."""
         ncm = _chain_ncm(noise_std=0.5)

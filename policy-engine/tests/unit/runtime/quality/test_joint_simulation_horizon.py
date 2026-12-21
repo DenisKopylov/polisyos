@@ -5289,6 +5289,8 @@ def test_semantic_source_replay_uses_all_owner_codes_instead_of_copied_notes(
             points.append(
                 SimpleNamespace(
                     step=step_index,
+                    outcomes={},
+                    effect={},
                     replication_sampling=SimpleNamespace(
                         samples=(
                             SimpleNamespace(
@@ -5337,7 +5339,7 @@ def test_semantic_source_replay_uses_all_owner_codes_instead_of_copied_notes(
     )
     monkeypatch.setattr(owner, "load_state_snapshot", lambda *args, **kwargs: object())
     monkeypatch.setattr(owner, "_program_graph_outcomes", lambda *args: {})
-    request = SimpleNamespace(selected_outcomes=())
+    request = SimpleNamespace(selected_outcomes=(), program_graph_comparator_profile=None)
     if None in admission_codes:
         with pytest.raises(
             ValueError, match="semantic_program_graph_input_limitations_not_established"
@@ -5365,6 +5367,11 @@ def test_semantic_source_replay_uses_all_owner_codes_instead_of_copied_notes(
         )
         == expected
     )
+    trajectories[0].points[0].outcomes["unselected"] = 1.0
+    with pytest.raises(ValueError, match="semantic_program_graph_result_aggregate_mismatch"):
+        owner.verify_semantic_program_graph_result_sources(
+            object(), result, expected_request=request
+        )
 
 
 def test_receipt_binding_snapshot_and_selected_comparison_fallback(

@@ -813,8 +813,8 @@ def test_candidate_terminal_cas_crash_reuses_timestamp_and_n5(
                             response = reader.get(
                                 f"/api/v1/runs/{retry_origin.run_id}/candidate-acquisition-experiment",
                                 headers={
-                                    "Authorization": (
-                                        f"Bearer {trust.tokens['acquisition-operator']}"
+                                    "Authorization": trust.authorization_header(
+                                        "acquisition-operator"
                                     ),
                                     "X-Tenant-ID": served.TENANT,
                                 },
@@ -1120,7 +1120,11 @@ def test_candidate_terminal_cas_crash_reuses_timestamp_and_n5(
     assert result is not None
     assert observed["source_status"] == "completed"
     execution = observed["execution"]
-    assert execution.terminal_history.origin.generation_run.run_id == result["run_id"]
+    history = execution.terminal_history
+    assert history.origin.run_id == history.terminal.run_id == result["run_id"]
+    assert history.origin.source_job_id == history.terminal.source_job_id == result["job_id"]
+    assert history.reentry is not None
+    assert history.reentry.source_generation_run_id == history.origin.generation_run.run_id
 
 
 @pytest.mark.integration
@@ -1787,11 +1791,32 @@ def test_candidate_n5_checkpoint_crash_reuses_exact_result_in_fresh_worker(
                 checkpoint = crash["checkpoint"]
                 if type(checkpoint) is not CandidateSourceReentryN5Checkpoint:
                     raise AssertionError("crash did not retain the selected typed checkpoint")
-                if (
+                # Reentry keeps the candidate identity but produces a new occurrence.
+                history = execution.terminal_history
+                before = history.origin.effective_source_cycle
+                reentry = history.reentry
+                selected = history.terminal.selected_evaluation
+                assert reentry is not None and selected is not None
+                assert history.selected_basis is not None
+                assert history.selected_basis.source_candidate_content_hash == (
+                    before.selected_candidate_content_hash
+                )
+                assert reentry.source_cycle_index == before.cycle_index
+                after = reentry.new_cycle
+                assert (
+                    before.selected_candidate_ref
+                    == after.selected_candidate_ref
+                    == selected.candidate_id
+                )
+                assert checkpoint.cycle_index == after.cycle_index == selected.cycle_index
+                assert checkpoint.cycle_index == before.cycle_index + 1
+                assert (
                     checkpoint.candidate_content_hash
-                    != execution.terminal_history.origin.effective_source_cycle.selected_candidate_content_hash
-                ):
-                    raise AssertionError("checkpoint candidate differs from the selected source")
+                    == after.selected_candidate_content_hash
+                    == selected.candidate_content_hash
+                )
+                assert checkpoint.candidate_content_hash != before.selected_candidate_content_hash
+                assert checkpoint.n5_execution_ref == selected.n5_execution_ref
                 control = execution_values["values"]["control"]
                 _assert_candidate_experiment_n5_uses_current_wmr(
                     control=control,
@@ -1846,4 +1871,8 @@ def test_candidate_n5_checkpoint_crash_reuses_exact_result_in_fresh_worker(
         )
     assert result is not None
     execution = observed["execution"]
-    assert execution.terminal_history.origin.generation_run.run_id == result["run_id"]
+    history = execution.terminal_history
+    assert history.origin.run_id == history.terminal.run_id == result["run_id"]
+    assert history.origin.source_job_id == history.terminal.source_job_id == result["job_id"]
+    assert history.reentry is not None
+    assert history.reentry.source_generation_run_id == history.origin.generation_run.run_id

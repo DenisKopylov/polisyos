@@ -90,13 +90,16 @@ def _run_genuine_first_b(
         assert seed_problem is not None
         levers = seed_problem.candidate_lever_space.candidate_levers
         assert len(levers) == 1
-        seed_observed.append(
-            assert_live_initial_a_capture(
-                **values,
-                expected_target_slot=levers[0].target_slot,
-                expected_outcome_slot=seed_problem.outcome_of_interest.target_variable,
-            )
+        control_run_id, candidate_id = assert_live_initial_a_capture(
+            **values,
+            expected_target_slot=levers[0].target_slot,
+            expected_outcome_slot=seed_problem.outcome_of_interest.target_variable,
         )
+        # The initial capture addresses the control run. The history endpoint
+        # addresses the core run bound by that same completed source job.
+        job = values["job"]
+        assert control_run_id == str(job.run_id)
+        seed_observed.append((job.progress["core_run_id"], candidate_id))
 
     def after_real_b(**values: Any) -> None:
         if seed_problem is not None:
@@ -173,7 +176,7 @@ def _run_genuine_first_b(
     assert result is not None and result["run_id"] and result["candidate_id"]
     assert len(called) == 1, "the callback must follow one genuine first-B witness"
     if seed_problem is not None:
-        assert len(seed_observed) == 1 and seed_observed[0][0] == result["run_id"]
+        assert seed_observed == [(result["run_id"], result["candidate_id"])]
 
 
 def test_real_b_receiver_dispatch_and_settings_are_consumed(

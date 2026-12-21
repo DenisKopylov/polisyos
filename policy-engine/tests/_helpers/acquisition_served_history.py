@@ -1431,6 +1431,11 @@ def _produce_served_acquisition_history(
     fiscal_nl_request = acquisition_chain.SERVED_WDI_FISCAL_REQUEST
     fiscal_scope_source = acquisition_chain.SERVED_WDI_FISCAL_SCOPE_SOURCE
     candidate_only_source = acquisition_chain.SERVED_WDI_CANDIDATE_ONLY_SOURCE
+    if candidate_acquisition_intent is not None and not labor_seed:
+        fiscal_nl_request = (
+            f"{fiscal_nl_request} Use the general government population at country scope, "
+            "with annual observation time from 2024-01-01 through 2024-12-31."
+        )
     if labor_seed and seed_only_observer is None and seed_only_context_observer is None:
         raise ValueError("served_labor_fixture_requires_seed_observer")
 
@@ -1588,7 +1593,12 @@ def _produce_served_acquisition_history(
             served_labor_candidate_problem,
         )
 
-        fiscal_nl_request = f"{LABOR_SCOPE_SOURCE} {candidate_only_source}"
+        fiscal_nl_request = f"{LABOR_SCOPE_SOURCE} " + (
+            "For the country scope, use annual observation time from 2024-01-01 "
+            f"through 2024-12-31. {candidate_only_source}"
+            if candidate_acquisition_intent is not None
+            else candidate_only_source
+        )
         recorded_problem = served_labor_candidate_problem(
             recorded_problem, raw_request=fiscal_nl_request
         )
@@ -1597,16 +1607,25 @@ def _produce_served_acquisition_history(
         fiscal_nl_request = recorded_problem.nl_provenance.raw_request
         if candidate_only_source not in fiscal_nl_request:
             raise ValueError("served_candidate_seed_limitation_missing")
-    else:
+    owner_scope_profile = (
+        acquisition_chain.served_wdi_candidate_scope_profile(recorded_problem)
+        if candidate_acquisition_intent is not None and seed_problem is None
+        else None
+    )
+    compiler_problem = acquisition_chain.served_wdi_compiler_reply_problem(
+        recorded_problem, owner_scope_profile=owner_scope_profile
+    )
+    compiler_reply_factory = acquisition_chain.served_wdi_compiler_reply_factory(compiler_problem)
+    if seed_problem is None:
         controlled_recording = acquisition_chain.controlled_served_wdi_generation_recording(
             served_n4_recording,
             outcome_variable=recorded_problem.outcome_of_interest.target_variable,
-            labor_problem=recorded_problem if labor_seed else None,
+            labor_problem=compiler_problem if labor_seed else None,
         )
         provider_profile = (
             acquisition_chain.synthetic_served_wdi_provider_profile(
                 served_n4_recording,
-                problem=recorded_problem,
+                problem=compiler_problem,
                 evidence_root=tmp_path / "synthetic-provider-exchanges",
                 labor_scope=labor_seed,
             )
@@ -1614,7 +1633,10 @@ def _produce_served_acquisition_history(
             else None
         )
         served_recorded_candidate_gateway.set_fixture(
-            controlled_recording, problem=recorded_problem, provider_profile=provider_profile
+            controlled_recording,
+            problem=compiler_problem,
+            provider_profile=provider_profile,
+            compiler_reply_factory=compiler_reply_factory,
         )
     profile_builder = candidate_profile_builder or _served_wdi_candidate_profile
     if catalog_serving_source is None:
@@ -1622,7 +1644,7 @@ def _produce_served_acquisition_history(
             profile_builder,
             tmp_path=tmp_path / "served-candidate-profile",
             store=artifacts.FileSystemCAS(cas_root, ownership_enforced=True),
-            problem=recorded_problem,
+            problem=compiler_problem,
             source_owner_root=selected_source_root,
             prepared_substrate_registry=prepared_substrate_registry,
             invocation_quota_policy=invocation_quota_policy,
@@ -1638,7 +1660,7 @@ def _produce_served_acquisition_history(
                 profile_builder,
                 tmp_path=tmp_path / "served-candidate-profile",
                 store=artifacts.FileSystemCAS(cas_root, ownership_enforced=True),
-                problem=recorded_problem,
+                problem=compiler_problem,
                 source_owner_root=selected_source_root,
                 prepared_substrate_registry=prepared_substrate_registry,
                 invocation_quota_policy=invocation_quota_policy,
@@ -1656,13 +1678,16 @@ def _produce_served_acquisition_history(
         controlled_recording, provider_profile = _within_fixture_owner(
             candidate_provider_builder,
             served_n4_recording,
-            problem=recorded_problem,
+            problem=compiler_problem,
             profile=profile,
             store=artifacts.FileSystemCAS(cas_root, ownership_enforced=True),
             evidence_root=tmp_path / "synthetic-provider-exchanges",
         )
         served_recorded_candidate_gateway.set_fixture(
-            controlled_recording, problem=recorded_problem, provider_profile=provider_profile
+            controlled_recording,
+            problem=compiler_problem,
+            provider_profile=provider_profile,
+            compiler_reply_factory=compiler_reply_factory,
         )
     expected_candidate_outcome = recorded_problem.outcome_of_interest.target_variable
     expected_candidate_target = profile.rule.target_world_slot
@@ -1873,25 +1898,162 @@ def _produce_served_acquisition_history(
         nl_pipeline_service, "build_design_problem_from_nl_request", run_real_compiler
     )
 
-    from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
+    from polisyos.runtime.quality.design_problem import (
+        DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY,
+        DesignProblemAuthorityError,
+    )
 
-    with pytest.raises(DesignProblemAuthorityError) as mismatched_request:
-        asyncio.run(
-            original_compiler(
-                nl_request=legacy_industrial_request,
-                context={"requested_authority_level": "research"},
-                model_name=served_n4_model_id,
-                span_support_client=_DeterministicSpanSupportClient(),
-            )
-        )
-    assert mismatched_request.value.code == "design_problem_admissibility_unverified"
     expected_scope_id = (
         recorded_problem.constraints[0].constraint_id
         if seed_problem is not None
         else ("labor_request_scope" if labor_seed else "fiscal_request_scope")
     )
+    recorded_owner_scope_profile = recorded_problem.runtime_hints.get("n7_scope_profile")
+    if recorded_owner_scope_profile is not None:
+        assert owner_scope_profile == recorded_owner_scope_profile
+        assert "n7_scope_profile" not in compiler_problem.runtime_hints
+        assert (
+            recorded_problem.runtime_hints.get("n7_scope_profile") == recorded_owner_scope_profile
+        )
+    candidate_intents = compiler_problem.candidate_acquisition_intents
+    if candidate_intents is not None:
+        assert len(candidate_intents.intents) == 1
+        candidate_intent = candidate_intents.intents[0]
+        assert candidate_intent.need_id in {
+            need.need_id
+            for need in compiler_problem.evidence_acquisition_needs.needs
+            if need.status == "required"
+        }
+        outcome_world_slot = compiler_problem.outcome_of_interest.target_variable
+        if candidate_intent.construct_ref.value != outcome_world_slot:
+            from polisyos.runtime.quality.capability_resolver import (
+                RequirementToCapabilityResolver,
+            )
+
+            registered = RequirementToCapabilityResolver.governed_fixture(REPO_ROOT)
+            construct_bindings = tuple(
+                capability
+                for capability in registered.capabilities
+                if capability.construct_id == candidate_intent.construct_ref.value
+                and capability.capability_lifecycle.state == "draft"
+                and capability.identification_mode == "candidate_unverified"
+                and not capability.rights_envelope.claim_evidence_use_allowed
+                and any(
+                    asset.metadata.get("target_world_slot") == outcome_world_slot
+                    for asset in capability.source_assets
+                )
+            )
+            assert len(construct_bindings) == 1, (
+                "served_candidate_intent_construct_world_slot_binding_not_unique"
+            )
+        if owner_scope_profile is not None:
+            projected_scope = candidate_intent.to_scope_profile(
+                design_problem_id=compiler_problem.design_problem_id
+            )
+            assert projected_scope is not None
+            for field_name in (
+                "jurisdiction",
+                "population",
+                "time_window",
+                "time_role",
+                "granularity",
+            ):
+                assert projected_scope[field_name] == owner_scope_profile[field_name]
+            if "entity_scope" in owner_scope_profile:
+                assert projected_scope["entity_scope"] == owner_scope_profile["entity_scope"]
+    negative_payload = acquisition_chain.served_wdi_compiler_tool_reply(compiler_problem)
+    if candidate_intents is not None:
+        from polisyos.runtime.quality.design_problem import (
+            NL_COMPILER_CANDIDATE_ACQUISITION_FIELD,
+        )
+
+        assert NL_COMPILER_CANDIDATE_ACQUISITION_FIELD in negative_payload
+        assert (
+            DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY
+            not in negative_payload["runtime_hints"]
+        )
+    negative_constraints = negative_payload.get("constraints")
+    if not isinstance(negative_constraints, list):
+        raise AssertionError("served_candidate_negative_control_constraints_missing")
+    negative_constraint = next(
+        (
+            row
+            for row in negative_constraints
+            if isinstance(row, dict) and row.get("constraint_id") == expected_scope_id
+        ),
+        None,
+    )
+    if negative_constraint is None:
+        raise AssertionError("served_candidate_negative_control_scope_missing")
+    unbound_source_text = "fixture-only source phrase absent from the captured request"
+    if unbound_source_text.casefold() in fiscal_nl_request.casefold():
+        raise AssertionError("served_candidate_negative_control_source_phrase_present")
+    negative_constraint["admissibility_basis"] = "request_text"
+    negative_constraint["source_text"] = unbound_source_text
+    negative_constraint.pop("evidence_ref", None)
+    from types import SimpleNamespace
+
+    class CompilerToolReplyGateway:
+        def __init__(self, payload: dict[str, object], *, expected_request: str) -> None:
+            self.payload = payload
+            self.expected_request = expected_request
+            self.generate_calls = 0
+
+        async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
+            del timeout
+            return [served_n4_model_id]
+
+        async def generate(self, **kwargs: object) -> object:
+            self.generate_calls += 1
+            user_payload = json.loads(str(kwargs.get("user") or "{}"))
+            if user_payload.get("raw_request") != self.expected_request:
+                raise AssertionError("served_candidate_negative_control_request_changed")
+            return SimpleNamespace(
+                tool_calls=[
+                    SimpleNamespace(
+                        name=nl_pipeline_service._DESIGN_PROBLEM_TOOL_NAME,
+                        arguments=self.payload,
+                    )
+                ]
+            )
+
+    owner_payload = recorded_problem.model_dump(mode="json")
+    owner_runtime_hints = owner_payload.get("runtime_hints")
+    if isinstance(owner_runtime_hints, dict) and "n7_scope_profile" in owner_runtime_hints:
+        owner_runtime_hints.pop(DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY, None)
+        owner_scope_gateway = CompilerToolReplyGateway(
+            owner_payload, expected_request=legacy_industrial_request
+        )
+        with pytest.raises(DesignProblemAuthorityError) as unowned_scope:
+            asyncio.run(
+                original_compiler(
+                    nl_request=legacy_industrial_request,
+                    context={"requested_authority_level": "research"},
+                    model_name=served_n4_model_id,
+                    gateway_client=owner_scope_gateway,
+                    span_support_client=_DeterministicSpanSupportClient(),
+                )
+            )
+        assert owner_scope_gateway.generate_calls == 1
+        assert unowned_scope.value.code == "n7_scope_profile_tool_hint_refused"
+
+    negative_gateway = CompilerToolReplyGateway(
+        negative_payload, expected_request=fiscal_nl_request
+    )
+    with pytest.raises(DesignProblemAuthorityError) as mismatched_request:
+        asyncio.run(
+            original_compiler(
+                nl_request=fiscal_nl_request,
+                context={"requested_authority_level": "research"},
+                model_name=served_n4_model_id,
+                gateway_client=negative_gateway,
+                span_support_client=_DeterministicSpanSupportClient(),
+            )
+        )
+    assert negative_gateway.generate_calls == 1
+    assert mismatched_request.value.code == "design_problem_admissibility_unverified"
     assert f"{expected_scope_id}:source_span_unbound:request_text" in str(mismatched_request.value)
-    assert cycle_job_profile_selection_ref(recorded_problem) == profile.profile_selection_ref
+    assert cycle_job_profile_selection_ref(compiler_problem) == profile.profile_selection_ref
 
     def appoint_mandate(control, request, resource_digest):
         return _appoint_served_acquisition_mandate(
@@ -2176,7 +2338,7 @@ def _produce_served_acquisition_history(
             active_source = substrate_registry.current_catalog_serving_source()
             bootstrap = (
                 _independent_fixture_bootstrap
-                if candidate_refresh_profile is not None
+                if candidate_refresh_profile is not None or selected_source_root is not None
                 else _within_fixture_owner
             )
             case = bootstrap(
@@ -4469,7 +4631,8 @@ def served_recorded_candidate_gateway(monkeypatch):
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for name, value in gateway.environment().items():
+            monkeypatch.setenv(name, value)
         yield gateway
 
 

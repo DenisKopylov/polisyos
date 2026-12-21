@@ -3,7 +3,7 @@
   "proof_source": "durable_worker_recomputed",
   "proofs": [
     {
-      "_execute_workflow_invocation_id": "execute-workflow-fab7fc1201215270",
+      "_execute_workflow_invocation_id": "execute-workflow-19204fc5344d576b",
       "artifacts_index_refs": [
         "search_exit_contract_ref",
         "search_ledger_ref",
@@ -30,21 +30,21 @@
         {
           "envelope_artifact_id": "base-ua-msme-credit-worldbank-measurement",
           "envelope_artifact_type": "BaseDataset",
-          "manifest_profile_sha256": "sha256:baa0a60d8e0d950c31486a556e5971b65711b67c500f0f0af97b0e7935ee781f",
+          "manifest_profile_sha256": "sha256:7bb08eaa3fff109fae5e1e8b484b8a0dce748f6a696fd633eb0aebaf822e59dc",
           "payload_artifact_id": "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
           "payload_schema_ref": "policyos.policy_design_case.layer3_gy_loop.v1"
         }
       ],
       "output_cas_refs": [
-        "sha256:80a657e96826846492330e878d948508be7a6bc7444a63e648e6b038af3c4668",
+        "sha256:f7f8dff6a7fc33ad3980bd81cdaf83b0e4c82168060ba0123961f3965d4883dd",
         "sha256:04829bd174701d6e9cb20cc3a20de9ee94cf446f028b0125c20589cd9a5c3674",
         "sha256:887566787702d83009ee76a751ef81c9b280f9dd3424cc9139a74d1f5cd0ebe9",
         "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
         "sha256:0c190a8d887476d93b2767bfa5e7dbeb5915b0d83031ed245fcb24a13bee3079",
-        "sha256:e646a8c6975d57ac3b02018693b7c858a0de9639d6ab19d0d8ed34a2ca2974d8"
+        "sha256:c4f7c7b3fe70c5576fae9e991c9aadffc0e44c258e7543e63a9924015f0cee4e"
       ],
-      "output_replay_proof_ref": "sha256:e646a8c6975d57ac3b02018693b7c858a0de9639d6ab19d0d8ed34a2ca2974d8",
-      "output_search_exit_contract_ref": "sha256:80a657e96826846492330e878d948508be7a6bc7444a63e648e6b038af3c4668",
+      "output_replay_proof_ref": "sha256:c4f7c7b3fe70c5576fae9e991c9aadffc0e44c258e7543e63a9924015f0cee4e",
+      "output_search_exit_contract_ref": "sha256:f7f8dff6a7fc33ad3980bd81cdaf83b0e4c82168060ba0123961f3965d4883dd",
       "run_id": "run-gy-loop-proof-ua_msme_credit_worldbank_measurement",
       "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
       "surface_readbacks": [
@@ -54,7 +54,7 @@
           "observed_authority_path": "workspace_loop",
           "observed_authority_result": "verifier_stamped",
           "observed_job_state": "completed",
-          "observed_search_exit_contract_ref": "sha256:80a657e96826846492330e878d948508be7a6bc7444a63e648e6b038af3c4668",
+          "observed_search_exit_contract_ref": "sha256:f7f8dff6a7fc33ad3980bd81cdaf83b0e4c82168060ba0123961f3965d4883dd",
           "observed_terminal_kind": "grounded_partial_admissible",
           "read_method": "ControlPlaneStore.current_execution_completed_job_record",
           "requested_endpoint": "/api/v1/control/runs",
@@ -69,10 +69,10 @@
       ],
       "worker_id": "control-worker-gy-loop-proof-slice0_fixture-ua-msme-credit-worldbank-measurement",
       "worker_lease_id": "control-worker-gy-loop-proof-slice0_fixture-ua-msme-credit-worldbank-measurement",
-      "workspace_loop_invocation_id": "workspace-loop-a7f89a5074a552e9"
+      "workspace_loop_invocation_id": "workspace-loop-fab7fc1201215270"
     },
     {
-      "_execute_workflow_invocation_id": "execute-workflow-391333b140a85b42",
+      "_execute_workflow_invocation_id": "execute-workflow-00788da773485a1f",
       "artifacts_index_refs": [
         "search_exit_contract_ref",
         "search_ledger_ref",
@@ -128,7 +128,7 @@
       ],
       "worker_id": "control-worker-gy-loop-proof-slice0_fixture-tourism-local-development-ceiling-probe",
       "worker_lease_id": "control-worker-gy-loop-proof-slice0_fixture-tourism-local-development-ceiling-probe",
-      "workspace_loop_invocation_id": "workspace-loop-00788da773485a1f"
+      "workspace_loop_invocation_id": "workspace-loop-3e9b7d036ad2564d"
     }
   ],
   "schema_version": "policyos.policy_design_case.layer3_gy.production_loop_run_proofs.v1"

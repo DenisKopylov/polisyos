@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import hashlib
+import json
+import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,6 +59,15 @@ class _DeterministicKnowledgeToolkit:
                 }
             ],
         }
+
+
+_AUDIT_LINEAGE_KNOWLEDGE_TOOL_NAMES = frozenset(
+    {
+        "find_causal_evidence_v1_audit",
+        "get_mechanism_evidence_v1_audit",
+        "audit_academic_claim_lineage",
+    }
+)
 
 
 def _pinned_design_problem_factory(repo_root: Path) -> Callable[..., DesignProblem]:
@@ -288,7 +302,10 @@ def _build_agent_projection(proof_store: Any) -> dict[str, Any]:
         normalize_agent_voi_scores,
     )
     from polisyos.scientist.agent.knowledge_tools import KnowledgeToolkit
-    from polisyos.scientist.agent.tools.knowledge_tools_adapter import build_knowledge_tool_registry
+    from polisyos.scientist.agent.tools.knowledge_tools_adapter import (
+        _INCLUDE_METHODS,
+        build_knowledge_tool_registry,
+    )
 
     agent_bridge = AgentEventBridge()
     deterministic_client = _DeterministicToolLoopClient()
@@ -323,8 +340,22 @@ def _build_agent_projection(proof_store: Any) -> dict[str, Any]:
         supported_action_refs={"phase2.acquire", "phase2.refine"},
     )
     toolkit_registry = build_knowledge_tool_registry(KnowledgeToolkit())
+    registered_tool_names = [definition.name for definition in toolkit_registry.list_definitions()]
+    if len(registered_tool_names) != len(set(registered_tool_names)):
+        raise AssertionError("phase2_knowledge_tool_registry_duplicate_tool_identity")
+    registered_tool_name_set = set(registered_tool_names)
+    if registered_tool_name_set != _INCLUDE_METHODS:
+        raise AssertionError(
+            "phase2_knowledge_tool_registry_membership_mismatch:"
+            f"missing={sorted(_INCLUDE_METHODS - registered_tool_name_set)}:"
+            f"extra={sorted(registered_tool_name_set - _INCLUDE_METHODS)}"
+        )
+    core_tool_names = sorted(registered_tool_name_set - _AUDIT_LINEAGE_KNOWLEDGE_TOOL_NAMES)
+    audit_lineage_tool_names = sorted(
+        registered_tool_name_set & _AUDIT_LINEAGE_KNOWLEDGE_TOOL_NAMES
+    )
     return {
-        "schema_version": "policyos.policy_design_case.layer3_gy_phase2.agent_event_audit.v2",
+        "schema_version": "policyos.policy_design_case.layer3_gy_phase2.agent_event_audit.v3",
         "audit": {
             "agent_role_event_bridge": "polisyos.runtime.quality.workspace.agent_proposal_bridge.AgentEventBridge",
             "event_builder_home": "polisyos.runtime.quality.proving_ground.bounded_request_agent",
@@ -338,7 +369,15 @@ def _build_agent_projection(proof_store: Any) -> dict[str, Any]:
             },
             "candidate_only_required": agent_event.decision_record.candidate_only,
             "method_plan_admission_state": agent_event.method_plan.admission_state,
-            "knowledge_tool_registry_core_tool_count": len(toolkit_registry.list_definitions()),
+            "knowledge_tool_registry_tool_names": sorted(registered_tool_names),
+            "knowledge_tool_registry_tool_count": len(registered_tool_names),
+            "knowledge_tool_registry_core_tool_names": core_tool_names,
+            "knowledge_tool_registry_core_tool_count": len(core_tool_names),
+            "knowledge_tool_registry_audit_lineage_tool_names": audit_lineage_tool_names,
+            "knowledge_tool_registry_audit_lineage_tool_count": len(audit_lineage_tool_names),
+            "knowledge_tool_registry_missing_audit_lineage_tool_names": sorted(
+                _AUDIT_LINEAGE_KNOWLEDGE_TOOL_NAMES - registered_tool_name_set
+            ),
             "no_client_disposition": {
                 "status": blocked.applicability.status,
                 "synthetic_audit_created": blocked.synthetic_audit_created,
@@ -348,4 +387,156 @@ def _build_agent_projection(proof_store: Any) -> dict[str, Any]:
             "voi_rejected_or_clipped_count": len(audit.rejected_or_clipped_inputs),
             "ring2_write_negative_test": "AgentDecisionRecord(candidate_only=false) is rejected",
         },
+    }
+
+
+_LEX_COMPATIBILITY_ALLOWLIST = [
+    "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py"
+]
+_LEGACY_FLAGS = {
+    "require_explicit_parameter_bounds": False,
+    "allow_legacy_shadow_inferred_bounds": True,
+}
+
+
+def _build_lex_bounds_strangle_receipt(repo_root: Path) -> dict[str, Any]:
+    src_false_assignments, source_scope = _find_flag_assignments(repo_root, "src")
+    compatibility_test_assignments, test_scope = _find_flag_assignments(repo_root, "tests")
+    unexpected_compatibility_assignments = [
+        item
+        for item in compatibility_test_assignments
+        if item.split(":", maxsplit=1)[0] not in _LEX_COMPATIBILITY_ALLOWLIST
+    ]
+    return {
+        "schema_version": "policyos.policy_design_case.layer3_gy_phase2.strangle_receipt.v2",
+        "strangle_receipt": {
+            "receipt_id": "layer3-gy-phase2-lex-bounds-strangle",
+            "pattern_id": "P28",
+            "predecessor_ref": "scientist.policy_design.search._derive_bounds",
+            "replacement_ref": "scientist.policy_design.search.derive_phase2_parameter_bounds",
+            "replaced_behavior": "optional_bounds_none_to_inferred_legacy_shadow_bounds",
+            "default_flipped": True,
+            "assignment_census": {
+                "inputs": [source_scope, test_scope],
+                "selector": "Python keyword or named assignment of a literal legacy boolean",
+                "unresolved_by_construction": [
+                    "dynamic values",
+                    "mapping expansion",
+                    "starred unpacking",
+                ],
+            },
+            "src_false_assignments": src_false_assignments,
+            "compatibility_allowlist": list(_LEX_COMPATIBILITY_ALLOWLIST),
+            "compatibility_test_assignments": compatibility_test_assignments,
+            "unexpected_compatibility_assignments": unexpected_compatibility_assignments,
+            "fence_status": "fenced_compatibility_only",
+            "runtime_state_param_fence_status": "rejects_legacy_flags_before_adapter",
+            "runtime_injection_path_ref": (
+                "polisyos.scientist.nodes.builtins.planning."
+                "run_hierarchical_policy_search.RunHierarchicalPolicySearchNode"
+            ),
+            "runtime_state_param_disallowed_flags": [
+                "require_explicit_parameter_bounds=False",
+                "allow_legacy_shadow_inferred_bounds=True",
+            ],
+            "runtime_guard_tests": [
+                "tests/unit/scientist/nodes/builtins/planning/"
+                "test_run_hierarchical_policy_search.py::"
+                "test_run_hierarchical_policy_search_rejects_runtime_legacy_inferred_bounds_config"
+            ],
+            "deletion_status": "pending_compatibility_tests_only",
+            "deletion_condition": (
+                "Remove compatibility tests and the legacy inferred-bounds branch after "
+                "downstream callers have migrated to explicit bounds."
+            ),
+            "guard_tests": [
+                "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py::"
+                "test_layer3_gy_legacy_inferred_bounds_are_fenced_out_of_src",
+                "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py::"
+                "test_layer3_gy_lex_bounds_strangle_receipt_is_committed_and_fenced",
+            ],
+        },
+    }
+
+
+def _literal_flag_lines(source: str) -> list[int]:
+    """Count actual literal assignments, including inline and split keywords."""
+    hits = []
+
+    def record(target: ast.expr | ast.keyword, value: ast.expr | None) -> None:
+        if isinstance(target, (ast.List, ast.Tuple)) and isinstance(value, (ast.List, ast.Tuple)):
+            if len(target.elts) == len(value.elts):
+                for left, right in zip(target.elts, value.elts, strict=True):
+                    record(left, right)
+            return
+        if isinstance(target, ast.keyword):
+            name = target.arg
+        elif isinstance(target, ast.Name):
+            name = target.id
+        elif isinstance(target, ast.Attribute):
+            name = target.attr
+        else:
+            return
+        if (
+            name in _LEGACY_FLAGS
+            and isinstance(value, ast.Constant)
+            and value.value is _LEGACY_FLAGS[name]
+        ):
+            hits.append(target.lineno)
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.keyword):
+            record(node, node.value)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            record(node.target, node.value)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                record(target, node.value)
+    return sorted(hits)
+
+
+def _find_flag_assignments(repo_root: Path, folder: str) -> tuple[list[str], dict[str, Any]]:
+    """Read every Python member and refuse incomplete traversal or parsing."""
+    root = repo_root / folder
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError(f"phase2_lex_missing_source_root:{folder}")
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    paths = []
+    for parent, directories, files in os.walk(root, onerror=unreadable):
+        directory = Path(parent)
+        if any((directory / name).is_symlink() for name in directories):
+            raise ValueError(f"phase2_lex_unresolved_directory:{directory}")
+        paths.extend(directory / name for name in files if name.endswith(".py"))
+    if not paths:
+        raise ValueError(f"phase2_lex_empty_source_root:{folder}")
+    findings = []
+    inputs = {}
+    reads = {}
+    for path in sorted(paths):
+        relative = path.relative_to(repo_root).as_posix()
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"phase2_lex_unresolved_file:{relative}")
+        raw = path.read_bytes()
+        reads[relative] = "sha256:" + hashlib.sha256(raw).hexdigest()
+        source = raw.decode("utf-8")
+        if not any(name in source for name in _LEGACY_FLAGS):
+            continue
+        inputs[relative] = reads[relative]
+        findings.extend(f"{relative}:{line}" for line in _literal_flag_lines(source))
+    if set(paths) != set(root.rglob("*.py")):
+        raise ValueError(f"phase2_lex_source_membership_changed:{folder}")
+    # Retain the full input population in the command evidence, as with
+    # admission manifests. Bind it without duplicating the file list in Git.
+    raw_reads = json.dumps(reads, sort_keys=True)
+    print(json.dumps({"phase2_lex_reads": reads, "root": folder}, sort_keys=True), file=sys.stderr)
+    return findings, {
+        "root": folder,
+        "selector": "**/*.py",
+        "files_read": len(reads),
+        "read_set_sha256": "sha256:" + hashlib.sha256(raw_reads.encode()).hexdigest(),
+        "files_with_flag_names": inputs,
+        "files_without_flag_names": len(reads) - len(inputs),
     }

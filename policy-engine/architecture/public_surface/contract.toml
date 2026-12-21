@@ -37,11 +37,11 @@ owner = "team-runtime-quality"
 regenerate = "uv run python tools/quality/validation/check_layer3_gy_phase2_artifacts.py --repo-root . --write --output-format json"
 stale_output_behavior = "fail"
 outputs = [
-  "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs.json",
+  "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs_v4.json",
   "architecture/policy_design_case/layer3_gy_phase2_spine_repair_proofs.json",
-  "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs.json",
-  "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json",
-  "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json",
+  "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs_v3.json",
+  "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit_v3.json",
+  "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt_v2.json",
 ]
 
 [[generated_artifact_family]]

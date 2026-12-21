@@ -1789,38 +1789,46 @@
     {
       "id": "layer3_gy_phase2_agent_event_audit",
       "path": "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json",
-      "kind": "layer3_gy_generated_artifact",
+      "kind": "layer3_gy_lifecycle_artifact",
       "owner": "team-runtime-quality",
       "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
-      "authority_boundary": "audit_or_proof_surface_only_no_publication_authority",
-      "status": "active"
+      "authority_boundary": "historical_audit_custody_only_no_current_conformance_or_publication_authority",
+      "status": "active",
+      "family_id": "policy-design-case-layer3-gy-phase2-history-artifacts",
+      "lifecycle": "source_committed"
     },
     {
       "id": "layer3_gy_phase2_foundry_consumption_proofs",
       "path": "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs.json",
-      "kind": "layer3_gy_generated_artifact",
+      "kind": "layer3_gy_lifecycle_artifact",
       "owner": "team-runtime-quality",
       "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
-      "authority_boundary": "audit_or_proof_surface_only_no_publication_authority",
-      "status": "active"
+      "authority_boundary": "historical_audit_custody_only_no_current_conformance_or_publication_authority",
+      "status": "active",
+      "family_id": "policy-design-case-layer3-gy-phase2-history-artifacts",
+      "lifecycle": "source_committed"
     },
     {
       "id": "layer3_gy_phase2_lex_bounds_strangle_receipt",
       "path": "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json",
-      "kind": "layer3_gy_generated_artifact",
+      "kind": "layer3_gy_lifecycle_artifact",
       "owner": "team-runtime-quality",
       "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
-      "authority_boundary": "audit_or_proof_surface_only_no_publication_authority",
-      "status": "active"
+      "authority_boundary": "historical_audit_custody_only_no_current_conformance_or_publication_authority",
+      "status": "active",
+      "family_id": "policy-design-case-layer3-gy-phase2-history-artifacts",
+      "lifecycle": "source_committed"
     },
     {
       "id": "layer3_gy_phase2_playbook_run_proofs",
       "path": "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs.json",
-      "kind": "layer3_gy_generated_artifact",
+      "kind": "layer3_gy_lifecycle_artifact",
       "owner": "team-runtime-quality",
       "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
-      "authority_boundary": "audit_or_proof_surface_only_no_publication_authority",
-      "status": "active"
+      "authority_boundary": "historical_audit_custody_only_no_current_conformance_or_publication_authority",
+      "status": "active",
+      "family_id": "policy-design-case-layer3-gy-phase2-history-artifacts",
+      "lifecycle": "source_committed"
     },
     {
       "id": "layer3_gy_phase2_spine_repair_proofs",
@@ -3163,6 +3171,17 @@
       "status": "active"
     },
     {
+      "id": "gy_lifecycle_tests_fixtures_layer3_gy_recursive_run_pre_cas_v1_json",
+      "path": "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json",
+      "kind": "layer3_gy_lifecycle_artifact",
+      "owner": "team-runtime-quality",
+      "family_id": "policy-design-case-layer3-gy-historical-recursive-run-test-input",
+      "lifecycle": "source_committed",
+      "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
+      "authority_boundary": "lifecycle_custody_only_no_new_runtime_or_publication_authority",
+      "status": "active"
+    },
+    {
       "id": "gy_lifecycle_docs_superpowers_journals_gy_phase5_evidence_pr1_promotion_comparison_complete_observation_json",
       "path": "docs/superpowers/journals/gy-phase5-evidence/pr1/promotion-comparison-complete-observation.json",
       "kind": "layer3_gy_lifecycle_artifact",
@@ -4177,6 +4196,28 @@
     {
       "id": "gy_lifecycle_architecture_policy_design_case_layer3_gy_phase2_foundry_consumption_proofs_v3_json",
       "path": "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs_v3.json",
+      "kind": "layer3_gy_lifecycle_artifact",
+      "owner": "team-runtime-quality",
+      "family_id": "policy-design-case-layer3-gy-phase2-artifacts",
+      "lifecycle": "generated_committed",
+      "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
+      "authority_boundary": "lifecycle_custody_only_no_new_runtime_or_publication_authority",
+      "status": "active"
+    },
+    {
+      "id": "gy_lifecycle_architecture_policy_design_case_layer3_gy_phase2_agent_event_audit_v3_json",
+      "path": "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit_v3.json",
+      "kind": "layer3_gy_lifecycle_artifact",
+      "owner": "team-runtime-quality",
+      "family_id": "policy-design-case-layer3-gy-phase2-artifacts",
+      "lifecycle": "generated_committed",
+      "validator": "tools/quality/validation/check_layer3_gy_generated_public_lifecycle_audit.py",
+      "authority_boundary": "lifecycle_custody_only_no_new_runtime_or_publication_authority",
+      "status": "active"
+    },
+    {
+      "id": "gy_lifecycle_architecture_policy_design_case_layer3_gy_phase2_lex_bounds_strangle_receipt_v2_json",
+      "path": "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt_v2.json",
       "kind": "layer3_gy_lifecycle_artifact",
       "owner": "team-runtime-quality",
       "family_id": "policy-design-case-layer3-gy-phase2-artifacts",

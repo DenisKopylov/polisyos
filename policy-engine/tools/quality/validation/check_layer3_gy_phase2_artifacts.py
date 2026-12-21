@@ -11,7 +11,6 @@ import argparse
 import contextlib
 import hashlib
 import json
-import re
 import sys
 import tempfile
 import tomllib
@@ -34,6 +33,7 @@ from tools.quality.validation.layer3_gy_phase2_foundry import (
 )
 from tools.quality.validation.layer3_gy_phase2_projections import (
     _build_agent_projection,
+    _build_lex_bounds_strangle_receipt,
     _build_spine_projection,
     _pinned_design_problem_factory,
 )
@@ -64,15 +64,17 @@ HISTORY_FAMILY_ID = "policy-design-case-layer3-gy-phase2-history-artifacts"
 HISTORICAL_OUTPUTS_SHA256 = {
     "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs.json": "sha256:fe3a082ba981ce27d2dc459219ea0081609085b5e467277bb66a9049ee7297e3",
     "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs.json": "sha256:4beee967f38b77738b13ed59a86a70d1100d23ea48bc1e6f1e521a54db7929c0",
+    "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json": "sha256:067248a226208d5fde6e0a793f1d2b948d8449a082ce49fac104202275c19e29",
+    "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json": "sha256:fc32acc5a94b84318838ea13091da6032a9e42dee4669cc403e8cea33ad57cb2",
 }
 PLAYBOOK_PROOF_PATH = "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs_v4.json"
 SPINE_PROOF_PATH = "architecture/policy_design_case/layer3_gy_phase2_spine_repair_proofs.json"
 FOUNDRY_PROOF_PATH = (
     "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs_v3.json"
 )
-AGENT_AUDIT_PATH = "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json"
+AGENT_AUDIT_PATH = "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit_v3.json"
 STRANGLE_RECEIPT_PATH = (
-    "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json"
+    "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt_v2.json"
 )
 OUTPUTS = [
     PLAYBOOK_PROOF_PATH,
@@ -85,7 +87,7 @@ OUTPUTS = [
 
 C1_PROOF_SCHEMA = "policyos.policy_design_case.layer3_gy_phase2.playbook_run_proofs.v4"
 C3_PROOF_SCHEMA = "policyos.policy_design_case.layer3_gy_phase2.foundry_consumption_proofs.v3"
-PROTECTED_OUTPUTS = (SPINE_PROOF_PATH, AGENT_AUDIT_PATH, STRANGLE_RECEIPT_PATH)
+PROTECTED_OUTPUTS = (SPINE_PROOF_PATH,)
 PHASE2_SCENARIOS = (
     ("stable", {"verification_required": True}),
     ("synthetic_probe", {"observational_data_ref": "validator-synthetic-probe"}),
@@ -97,15 +99,6 @@ def declared_outputs() -> list[str]:
     """Return the complete measured family, including protected compare-only members."""
 
     return list(OUTPUTS)
-
-
-_LEX_COMPATIBILITY_ALLOWLIST = [
-    "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py"
-]
-_LEX_LEGACY_FLAG_PATTERNS = [
-    r"^\s*require_explicit_parameter_bounds\s*=\s*False\b",
-    r"^\s*allow_legacy_shadow_inferred_bounds\s*=\s*True\b",
-]
 
 
 def _phase2_json_nodes(value: Any, path: str = "") -> dict[str, Any]:
@@ -742,83 +735,6 @@ def build_playbook_admission_proof(
         "strangle_receipt": strangle,
         "return_strangles": _project_return_strangles(repo_root, "GY-C1", return_snapshot),
     }
-
-
-def _build_lex_bounds_strangle_receipt(repo_root: Path) -> dict[str, Any]:
-    src_false_assignments = _find_flag_assignments(
-        repo_root=repo_root,
-        root=repo_root / "src",
-        patterns=_LEX_LEGACY_FLAG_PATTERNS,
-    )
-    compatibility_test_assignments = _find_flag_assignments(
-        repo_root=repo_root,
-        root=repo_root / "tests",
-        patterns=_LEX_LEGACY_FLAG_PATTERNS,
-    )
-    unexpected_compatibility_assignments = [
-        item
-        for item in compatibility_test_assignments
-        if item.split(":", maxsplit=1)[0] not in _LEX_COMPATIBILITY_ALLOWLIST
-    ]
-    return {
-        "schema_version": "policyos.policy_design_case.layer3_gy_phase2.strangle_receipt.v1",
-        "strangle_receipt": {
-            "receipt_id": "layer3-gy-phase2-lex-bounds-strangle",
-            "pattern_id": "P28",
-            "predecessor_ref": "scientist.policy_design.search._derive_bounds",
-            "replacement_ref": "scientist.policy_design.search.derive_phase2_parameter_bounds",
-            "replaced_behavior": "optional_bounds_none_to_inferred_legacy_shadow_bounds",
-            "default_flipped": True,
-            "src_false_assignments": src_false_assignments,
-            "compatibility_allowlist": list(_LEX_COMPATIBILITY_ALLOWLIST),
-            "compatibility_test_assignments": compatibility_test_assignments,
-            "unexpected_compatibility_assignments": unexpected_compatibility_assignments,
-            "fence_status": "fenced_compatibility_only",
-            "runtime_state_param_fence_status": "rejects_legacy_flags_before_adapter",
-            "runtime_injection_path_ref": (
-                "polisyos.scientist.nodes.builtins.planning."
-                "run_hierarchical_policy_search.RunHierarchicalPolicySearchNode"
-            ),
-            "runtime_state_param_disallowed_flags": [
-                "require_explicit_parameter_bounds=False",
-                "allow_legacy_shadow_inferred_bounds=True",
-            ],
-            "runtime_guard_tests": [
-                "tests/unit/scientist/nodes/builtins/planning/"
-                "test_run_hierarchical_policy_search.py::"
-                "test_run_hierarchical_policy_search_rejects_runtime_legacy_inferred_bounds_config"
-            ],
-            "deletion_status": "pending_compatibility_tests_only",
-            "deletion_condition": (
-                "Remove compatibility tests and the legacy inferred-bounds branch after "
-                "downstream callers have migrated to explicit bounds."
-            ),
-            "guard_tests": [
-                "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py::"
-                "test_layer3_gy_legacy_inferred_bounds_are_fenced_out_of_src",
-                "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py::"
-                "test_layer3_gy_lex_bounds_strangle_receipt_is_committed_and_fenced",
-            ],
-        },
-    }
-
-
-def _find_flag_assignments(
-    *,
-    repo_root: Path,
-    root: Path,
-    patterns: list[str],
-) -> list[str]:
-    findings: list[str] = []
-    if not root.exists():
-        return findings
-    compiled = [re.compile(pattern) for pattern in patterns]
-    for path in sorted(root.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        for line_number, line in enumerate(source.splitlines(), start=1):
-            if any(pattern.search(line) for pattern in compiled):
-                findings.append(f"{path.relative_to(repo_root)}:{line_number}")
-    return findings
 
 
 def _validate_lex_bounds_strangle_receipt(

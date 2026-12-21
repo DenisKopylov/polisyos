@@ -2489,6 +2489,32 @@ def test_layer3_gy_phase2_proof_artifacts_are_committed_and_semantic() -> None:
         committed = json.loads((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
         assert committed == live_payload
 
+    current_agent = live_payloads[owner.AGENT_AUDIT_PATH]
+    assert current_agent["schema_version"].endswith(".agent_event_audit.v3")
+    audit = current_agent["audit"]
+    names = audit["knowledge_tool_registry_tool_names"]
+    core = audit["knowledge_tool_registry_core_tool_names"]
+    lineage = audit["knowledge_tool_registry_audit_lineage_tool_names"]
+    assert audit["knowledge_tool_registry_tool_count"] == len(set(names)) == 23
+    assert audit["knowledge_tool_registry_core_tool_count"] == len(set(core)) == 20
+    assert audit["knowledge_tool_registry_audit_lineage_tool_count"] == 3
+    assert audit["knowledge_tool_registry_missing_audit_lineage_tool_names"] == []
+    assert lineage == [
+        "audit_academic_claim_lineage",
+        "find_causal_evidence_v1_audit",
+        "get_mechanism_evidence_v1_audit",
+    ]
+    assert names == sorted([*core, *lineage])
+    assert audit["candidate_only_required"] is True
+    assert audit["tool_loop_execution"]["tool_calls"] == ["search_datasets"]
+    assert audit["tool_loop_execution"]["client_generate_calls"] == 2
+    assert audit["tool_loop_execution"]["persisted_event_ref_count"] == 4
+    current_lex = live_payloads[owner.STRANGLE_RECEIPT_PATH]
+    assert current_lex["schema_version"].endswith(".strangle_receipt.v2")
+    assert current_lex["strangle_receipt"]["unexpected_compatibility_assignments"] == []
+    assert current_lex["strangle_receipt"]["src_false_assignments"] == []
+    assert len(current_lex["strangle_receipt"]["compatibility_test_assignments"]) == 11
+
     current_playbook = live_payloads[owner.PLAYBOOK_PROOF_PATH]
     assert current_playbook["schema_version"] == owner.C1_PROOF_SCHEMA
     assert current_playbook["measurement"]["status"] == "pass"
@@ -2985,12 +3011,14 @@ def test_layer3_workflow_failure_authority_refuses_unclaimed_progress_output(
 
 
 def test_layer3_gy_lex_bounds_strangle_receipt_is_committed_and_fenced() -> None:
-    receipt = json.loads(
-        (
-            REPO_ROOT
-            / "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json"
-        ).read_text(encoding="utf-8")
-    )["strangle_receipt"]
+    _assert_lex_receipt_fenced(
+        "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json"
+    )
+    _assert_lex_receipt_fenced(check_layer3_gy_phase2_artifacts.STRANGLE_RECEIPT_PATH)
+
+
+def _assert_lex_receipt_fenced(path: str) -> None:
+    receipt = json.loads((REPO_ROOT / path).read_text(encoding="utf-8"))["strangle_receipt"]
 
     assert receipt["pattern_id"] == "P28"
     assert receipt["predecessor_ref"] == "scientist.policy_design.search._derive_bounds"

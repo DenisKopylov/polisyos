@@ -1,0 +1,91 @@
+{
+  "audit": {
+    "agent_role_event_bridge": "polisyos.runtime.quality.workspace.agent_proposal_bridge.AgentEventBridge",
+    "candidate_only_required": true,
+    "event_builder_home": "polisyos.runtime.quality.proving_ground.bounded_request_agent",
+    "knowledge_tool_registry_audit_lineage_tool_count": 3,
+    "knowledge_tool_registry_audit_lineage_tool_names": [
+      "audit_academic_claim_lineage",
+      "find_causal_evidence_v1_audit",
+      "get_mechanism_evidence_v1_audit"
+    ],
+    "knowledge_tool_registry_core_tool_count": 20,
+    "knowledge_tool_registry_core_tool_names": [
+      "assemble_legal_candidate_pack",
+      "expand_legal_source_pack",
+      "expand_reference_neighborhood",
+      "find_causal_evidence",
+      "find_datasets_for_metric",
+      "find_legal_constraints",
+      "get_applicable_norms",
+      "get_dataset_connector",
+      "get_mechanism_evidence",
+      "get_parameter_prior",
+      "load_doc_version_chain",
+      "load_provisions_by_anchor",
+      "load_source_bundle",
+      "recall",
+      "remember",
+      "search_datasets",
+      "search_evidence",
+      "search_legal_facts",
+      "search_legal_provisions",
+      "search_legal_thresholds"
+    ],
+    "knowledge_tool_registry_missing_audit_lineage_tool_names": [],
+    "knowledge_tool_registry_tool_count": 23,
+    "knowledge_tool_registry_tool_names": [
+      "assemble_legal_candidate_pack",
+      "audit_academic_claim_lineage",
+      "expand_legal_source_pack",
+      "expand_reference_neighborhood",
+      "find_causal_evidence",
+      "find_causal_evidence_v1_audit",
+      "find_datasets_for_metric",
+      "find_legal_constraints",
+      "get_applicable_norms",
+      "get_dataset_connector",
+      "get_mechanism_evidence",
+      "get_mechanism_evidence_v1_audit",
+      "get_parameter_prior",
+      "load_doc_version_chain",
+      "load_provisions_by_anchor",
+      "load_source_bundle",
+      "recall",
+      "remember",
+      "search_datasets",
+      "search_evidence",
+      "search_legal_facts",
+      "search_legal_provisions",
+      "search_legal_thresholds"
+    ],
+    "method_plan_admission_state": "candidate_only",
+    "no_client_disposition": {
+      "missing_input": "agent_client",
+      "status": "repair_required",
+      "synthetic_audit_created": false
+    },
+    "ring1_event_types": [
+      "AgentDecisionRecord",
+      "MethodPlan",
+      "OperationInvocationRecord",
+      "SearchLedgerEvent"
+    ],
+    "ring2_write_negative_test": "AgentDecisionRecord(candidate_only=false) is rejected",
+    "tool_loop_execution": {
+      "client_generate_calls": 2,
+      "client_kind": "deterministic_real_client",
+      "module": "polisyos.scientist.agent.tools.tool_loop.run_tool_loop",
+      "persisted_event_ref_count": 4,
+      "tool_calls": [
+        "search_datasets"
+      ]
+    },
+    "voi_normalized_scores": {
+      "phase2.acquire": 1.0,
+      "phase2.refine": 0.0
+    },
+    "voi_rejected_or_clipped_count": 4
+  },
+  "schema_version": "policyos.policy_design_case.layer3_gy_phase2.agent_event_audit.v3"
+}

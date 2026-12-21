@@ -2735,7 +2735,7 @@ label = "policy design case layer3 gy phase2 artifacts"
 owner = "team-runtime-quality"
 approval_owner = "team-runtime-quality"
 lifecycle = "generated_committed"
-generator = "Existing Phase-2 owner measures all five outputs; --write reissues C1 v4 and C3 v3 only, while the three closed proof members are compare-only"
+generator = "The Phase-2 owner measures all five outputs, reissues C1 v4, C3 v3, the agent-event audit v3 and the Lex receipt v2, and compares the closed spine proof without writing it"
 gy_lifecycle_family = true
 verifier = "Existing semantic owner and generated artifact lifecycle accounting"
 promotion_target = "Custody and audit projection only; registration grants no task completion or evidence authority"
@@ -2745,14 +2745,14 @@ outputs = [
   "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs_v4.json",
   "architecture/policy_design_case/layer3_gy_phase2_spine_repair_proofs.json",
   "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs_v3.json",
-  "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json",
-  "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json",
+  "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit_v3.json",
+  "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt_v2.json",
 ]
 regenerate_commands = [
   ".venv/bin/python -m tools.quality.validation.check_layer3_gy_phase2_artifacts --write",
 ]
 commit_policy = "committed"
-freshness_rule = "Recompute the complete five-member family; preserve the three closed proof outputs byte-for-byte and reissue only the governed current C1/C3 epochs."
+freshness_rule = "Recompute all five current outputs. Preserve the closed spine bytes and verify all four historical predecessors against their independent integrity pins."
 drift_gate = "automated"
 workflow = "tools/quality/validation/check_layer3_gy_phase2_artifacts.py"
 check_cwd = "."
@@ -2766,23 +2766,27 @@ check_command = [
 
 [[family]]
 id = "policy-design-case-layer3-gy-phase2-history-artifacts"
-label = "policy design case layer3 GY Phase-2 historical schema-v2 proofs"
+label = "policy design case layer3 GY Phase-2 historical playbook, consumption, agent and Lex evidence"
 owner = "team-runtime-quality"
 approval_owner = "team-runtime-quality"
 lifecycle = "source_committed"
-generator = "Original schema-v2 C1/C3 evidence retained under its recorded rules; the current owner emits only the explicit C1 v4 and C3 v3 paths"
+generator = "Archived C1 v2, C3 v2, agent-event v2 and Lex v1 evidence retained under the original rules. The current writer uses separate versioned paths."
 gy_lifecycle_family = true
 verifier = "The existing Phase-2 owner checks exact current/history ownership and independently verifies every immutable historical byte hash"
 promotion_target = "Historical audit custody only; these old proofs confer no current conformance, measurement or task-completion authority"
 stale_output_behavior = "fail"
-source_of_truth = "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs.json and architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs.json"
-source_committed_rationale = "Preserve the complete original C1/C3 schema-v2 proof evidence without rewriting it under the repaired current epochs."
+source_of_truth = "Original immutable Phase-2 outputs listed below, checked by tools/quality/validation/check_layer3_gy_phase2_artifacts.py"
+source_committed_rationale = "Preserve original admissions, method records, tool counts and compatibility locations for historical readback without granting present authority."
 outputs = [
   "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs.json",
   "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs.json",
+  "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json",
+  "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json",
 ]
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs.json" = "sha256:fe3a082ba981ce27d2dc459219ea0081609085b5e467277bb66a9049ee7297e3"
 source_integrity_sha256."architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs.json" = "sha256:4beee967f38b77738b13ed59a86a70d1100d23ea48bc1e6f1e521a54db7929c0"
+source_integrity_sha256."architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json" = "sha256:067248a226208d5fde6e0a793f1d2b948d8449a082ce49fac104202275c19e29"
+source_integrity_sha256."architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json" = "sha256:fc32acc5a94b84318838ea13091da6032a9e42dee4669cc403e8cea33ad57cb2"
 regenerate_commands = [".venv/bin/python -m tools.quality.validation.check_layer3_gy_phase2_artifacts --check"]
 commit_policy = "committed"
 freshness_rule = "Historical bytes are immutable; a new proof must use its explicit current epoch."
@@ -3687,6 +3691,35 @@ check_command = [
 ]
 
 [[family]]
+id = "policy-design-case-layer3-gy-historical-recursive-run-test-input"
+label = "policy design case layer3 GY historical recursive run test input"
+owner = "team-runtime-quality"
+approval_owner = "team-runtime-quality"
+lifecycle = "source_committed"
+generator = "Preserved pre-CAS recursive run, checked against current composition"
+gy_lifecycle_family = true
+verifier = "Frozen depth-N owner test and lifecycle source integrity"
+promotion_target = "Historical test input only, with no current simulation or publication authority"
+stale_output_behavior = "fail"
+source_of_truth = "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
+source_committed_rationale = "The distinct historical run is required to test stale composition and missing receipt refusals."
+outputs = ["tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"]
+source_integrity_sha256."tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json" = "sha256:54126672858ce6617f15b9bc605d93ce5305fc3fcd773ec371b362bf2d7e63c5"
+regenerate_commands = [".venv/bin/python -m pytest tests/unit/runtime/quality/test_depth_n_universality.py::test_frozen_check_refuses_stale_composition_run_and_missing_receipt -q"]
+commit_policy = "committed"
+freshness_rule = "Retain the original pre-CAS input. Use a separate epoch for new simulation results."
+drift_gate = "automated"
+workflow = "tests/unit/runtime/quality/test_depth_n_universality.py"
+check_cwd = "."
+check_command = [
+  ".venv/bin/python",
+  "-m",
+  "pytest",
+  "tests/unit/runtime/quality/test_depth_n_universality.py::test_frozen_check_refuses_stale_composition_run_and_missing_receipt",
+  "-q",
+]
+
+[[family]]
 id = "policy-design-case-layer3-gy-historical-comparison-observation"
 label = "policy design case layer3 gy historical comparison observation"
 owner = "team-runtime-quality"
@@ -4275,7 +4308,7 @@ stale_output_behavior = "fail"
 source_of_truth = "architecture/policy_design_case/inventory.json and architecture/generated_artifacts.toml"
 source_committed_rationale = "The authored control-plane inventory has its own hash-checked custody; it does not assert completion of the capabilities it lists."
 outputs = ["architecture/policy_design_case/inventory.json"]
-source_integrity_sha256."architecture/policy_design_case/inventory.json" = "sha256:84ecfc086c8e792b66ad5e1cdfb4b3cb5b295892e061a34e634b0da7085a641b"
+source_integrity_sha256."architecture/policy_design_case/inventory.json" = "sha256:6c9674e137004272beea590e3d331d091a72b2e407a750eb392fd8df5729234c"
 regenerate_commands = ["Review inventory membership against real owners, then rebind its source integrity; python -m tools.quality.validation.check_layer3_gy_generated_public_lifecycle_audit --check --json"]
 commit_policy = "committed"
 freshness_rule = "A byte change must be reviewed and independently bound by the registered source digest."

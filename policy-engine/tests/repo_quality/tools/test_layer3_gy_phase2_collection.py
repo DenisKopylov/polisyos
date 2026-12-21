@@ -130,7 +130,9 @@ def test_phase2_write_preserves_closed_owners_and_stays_red_on_failed_conjunct(
 ):
     payloads = _validator_only_population()
     _install_validator_scope(monkeypatch, tmp_path, payloads)
-    before = {path: (tmp_path / path).read_bytes() for path in checker.PROTECTED_OUTPUTS}
+    _phase2_epoch_registry(tmp_path)
+    protected = [*checker.PROTECTED_OUTPUTS, *_PHASE2_HISTORY_PINS]
+    before = {path: (tmp_path / path).read_bytes() for path in protected}
     payloads[checker.SPINE_PROOF_PATH]["new_closed_owner_drift"] = None
     payloads[checker.FOUNDRY_PROOF_PATH]["measurement"] = {
         "status": "fail",
@@ -139,7 +141,7 @@ def test_phase2_write_preserves_closed_owners_and_stays_red_on_failed_conjunct(
     report = checker.validate(tmp_path, write=True)
     assert report["status"] == "fail"
     assert report["task_measurements"] == {"GY-C1": "pass", "GY-C3": "fail"}
-    assert {path: (tmp_path / path).read_bytes() for path in checker.PROTECTED_OUTPUTS} == before
+    assert {path: (tmp_path / path).read_bytes() for path in protected} == before
     assert set(report["checked_artifacts"]) == set(checker.OUTPUTS)
     assert set(report["written_artifacts"]) == set(checker.OUTPUTS) - set(checker.PROTECTED_OUTPUTS)
     assert "phase2_protected_owner_drift" in {item["code"] for item in report["issues"]}
@@ -368,11 +370,17 @@ _PHASE2_HISTORY_PINS = {
     "architecture/policy_design_case/layer3_gy_phase2_foundry_consumption_proofs.json": (
         "sha256:4beee967f38b77738b13ed59a86a70d1100d23ea48bc1e6f1e521a54db7929c0"
     ),
+    "architecture/policy_design_case/layer3_gy_phase2_agent_event_audit.json": (
+        "sha256:067248a226208d5fde6e0a793f1d2b948d8449a082ce49fac104202275c19e29"
+    ),
+    "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json": (
+        "sha256:fc32acc5a94b84318838ea13091da6032a9e42dee4669cc403e8cea33ad57cb2"
+    ),
 }
 
 
 def _phase2_epoch_registry(tmp_path):
-    """Copy only the complete two-file immutable history; no proof manufacture."""
+    """Copy all four immutable predecessors without manufacturing evidence."""
     import hashlib
 
     actual_root = Path(__file__).resolve().parents[3]
@@ -563,7 +571,9 @@ def test_phase2_return_strangle_refuses_new_aliased_predecessor(tmp_path, source
 @pytest.fixture(scope="module")
 def phase2_return_strangle_current():
     root = Path(__file__).resolve().parents[3]
-    path = root / checker.STRANGLE_RECEIPT_PATH
+    path = (
+        root / "architecture/policy_design_case/layer3_gy_phase2_lex_bounds_strangle_receipt.json"
+    )
     before = path.read_bytes()
     result = checker.recompute_phase2_return_strangles(root)
     return result, before, path.read_bytes()
@@ -700,3 +710,76 @@ def test_phase2_return_strangle_recomputes_deletions_and_semantic_receipt_refs(
 def test_phase2_return_strangle_keeps_closed_lex_packet_bytes(phase2_return_strangle_current):
     _, before, after = phase2_return_strangle_current
     assert after == before
+
+
+@pytest.mark.parametrize("change", ["omit", "duplicate"])
+def test_phase2_agent_audit_refuses_an_incomplete_registry(tmp_path, monkeypatch, change):
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.scientist.agent.tools.registry import ToolRegistry
+
+    original = ToolRegistry.list_definitions
+    observed = []
+
+    def altered(registry):
+        definitions = original(registry)
+        target = next((d for d in definitions if d.name == "audit_academic_claim_lineage"), None)
+        if target is None:
+            return definitions
+        observed.append(target.name)
+        if change == "duplicate":
+            return [*definitions, target]
+        return [d for d in definitions if d is not target]
+
+    monkeypatch.setattr(ToolRegistry, "list_definitions", altered)
+    failure = "duplicate_tool_identity" if change == "duplicate" else "membership_mismatch"
+    with pytest.raises(AssertionError, match=f"phase2_knowledge_tool_registry_{failure}"):
+        checker._build_agent_projection(FileSystemCAS(tmp_path))
+    assert observed == ["audit_academic_claim_lineage"]
+
+
+def test_phase2_lex_receipt_finds_inline_and_multiline_calls_outside_compatibility(
+    tmp_path, capsys
+):
+    import hashlib
+
+    src = tmp_path / "src"
+    tests = tmp_path / "tests"
+    src.mkdir()
+    tests.mkdir()
+    (src / "caller.py").write_text(
+        'hint = "require_explicit_parameter_bounds=False"\n'
+        "config(require_explicit_parameter_bounds=False)\n"
+        "first, (second, allow_legacy_shadow_inferred_bounds) = 1, (2, True)\n",
+        encoding="utf-8",
+    )
+    (tests / "fresh.py").write_text(
+        "config(allow_legacy_shadow_inferred_bounds=\n True)\n", encoding="utf-8"
+    )
+    (tests / "other.py").write_text("value = 1\n", encoding="utf-8")
+    proof = checker._build_lex_bounds_strangle_receipt(tmp_path)
+    scopes = proof["strangle_receipt"]["assignment_census"]["inputs"]
+    assert [scope["files_read"] for scope in scopes] == [1, 2]
+    seen = set()
+    for record, scope in zip(capsys.readouterr().err.splitlines(), scopes, strict=True):
+        raw = json.loads(record)
+        assert raw["root"] == scope["root"]
+        reads = raw["phase2_lex_reads"]
+        assert len(reads) == scope["files_read"]
+        for path, digest in reads.items():
+            assert digest == "sha256:" + hashlib.sha256((tmp_path / path).read_bytes()).hexdigest()
+            seen.add(path)
+        assert (
+            scope["read_set_sha256"]
+            == "sha256:" + hashlib.sha256(json.dumps(reads, sort_keys=True).encode()).hexdigest()
+        )
+    assert seen == {"src/caller.py", "tests/fresh.py", "tests/other.py"}
+    issues = []
+    checker._validate_lex_bounds_strangle_receipt(proof, issues)
+    assert issues == [
+        {"code": "phase2_lex_legacy_bounds_flag_in_src", "path": "src/caller.py:2"},
+        {"code": "phase2_lex_legacy_bounds_flag_in_src", "path": "src/caller.py:3"},
+        {"code": "phase2_lex_unallowlisted_compatibility_flag", "path": "tests/fresh.py:1"},
+    ]
+    (src / "caller.py").unlink()
+    with pytest.raises(ValueError, match="phase2_lex_empty_source_root:src"):
+        checker._build_lex_bounds_strangle_receipt(tmp_path)

@@ -3843,6 +3843,49 @@ def test_gy_l_full_gx_refuses_invalid_actual_mapping_input(gy_l_complete_live_po
     print(json.dumps(result, sort_keys=True))
 
 
+def test_gy_l_current_writer_rejects_missing_check_command_before_production(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = check_layer3_gy_loop_artifacts
+    registry = Path("architecture/generated_artifacts.toml")
+    paths = [
+        registry,
+        owner.MANIFEST_PATH,
+        owner.BENCHMARK_PATH,
+        *owner.HISTORICAL_LOOP_OUTPUTS_SHA256,
+    ]
+    for name in paths:
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO_ROOT / name).read_bytes())
+    text = (tmp_path / registry).read_text(encoding="utf-8")
+    start = text.index(f'id = "{owner.FAMILY_ID}"')
+    end = text.index("[[family]]", start)
+    damaged = text[start:end].replace('"--check"', '"--unavailable"')
+    assert damaged != text[start:end]
+    (tmp_path / registry).write_text(text[:start] + damaged + text[end:], encoding="utf-8")
+
+    def unexpected_producer(root: Path) -> None:
+        pytest.fail(f"invalid registry reached the live writer at {root}")
+
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(owner, "build_live_loop_artifacts", unexpected_producer)
+    report = owner.validate(tmp_path, write=True)
+    assert report["issues"] == [{"code": "layer3_gy_check_command_missing_check_mode"}]
+    assert report["status"] == "fail"
+    assert not any((tmp_path / name).exists() for name in owner.declared_outputs())
+
+
+def test_gy_l_current_writer_cannot_run_the_corruption_probe(tmp_path: Path) -> None:
+    owner = check_layer3_gy_loop_artifacts
+    with pytest.raises(SystemExit) as caught:
+        owner.main(["--repo-root", str(tmp_path), "--write", "--corrupt-field-drift-check"])
+    assert caught.value.code == 2
+    with pytest.raises(ValueError, match="corrupt-field-drift-check"):
+        owner.validate(tmp_path, write=True, corrupt_field_drift_check=True)
+    assert not list(tmp_path.iterdir())
+
+
 def test_gy_l_current_writer_checks_immutable_history_before_live_production(monkeypatch):
     owner = check_layer3_gy_loop_artifacts
     historical = getattr(owner, "HISTORICAL_OUTCOME_RUN_PATH", owner.OUTCOME_RUN_PATH)

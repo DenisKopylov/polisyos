@@ -35,6 +35,7 @@ from unittest.mock import patch
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tools.lib.fs import atomic_write_bytes
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 from tools.quality.validation.layer3_gy_loop_readback import (
     _runtime_proof_shape_matches_history,
@@ -90,6 +91,8 @@ def validate(
     write: bool = False,
     corrupt_field_drift_check: bool = False,
 ) -> dict[str, Any]:
+    if write and corrupt_field_drift_check:
+        raise ValueError("--write and --corrupt-field-drift-check are mutually exclusive")
     issues: list[dict[str, str]] = []
     _ensure_src_path(repo_root)
     generated = tomllib.loads(
@@ -236,7 +239,7 @@ def validate(
                             }
                         )
 
-    if any(
+    if (write and issues) or any(
         issue.get("code")
         in {
             "layer3_gy_source_output_integrity_drift",
@@ -306,12 +309,15 @@ def validate(
         else:
             issues.append({"code": "layer3_gy_graded_outcome_corrupt_field_drift_not_detected"})
     final_payloads = _freeze_final_loop_family(live_payloads)
-    if write:
-        for relative_path, payload in final_payloads.items():
-            output_path = repo_root / relative_path
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_bytes(serialize_loop_artifact(payload))
-    else:
+    if write and not issues:
+        # Encode the entire checked family first. Each replacement is atomic;
+        # --check still has to reopen and reconcile the four persisted files.
+        encoded = {
+            name: serialize_loop_artifact(payload) for name, payload in final_payloads.items()
+        }
+        for name, data in encoded.items():
+            atomic_write_bytes(repo_root / name, data)
+    elif not write:
         _compare_j_current_outputs(
             committed={
                 PROOFS_PATH: proofs,
@@ -4722,6 +4728,8 @@ def main(argv: list[str] | None = None) -> int:
         return _gx_child(args.child.resolve())
     if args.check and args.write:
         parser.error("--check and --write are mutually exclusive")
+    if args.write and args.corrupt_field_drift_check:
+        parser.error("--write and --corrupt-field-drift-check are mutually exclusive")
 
     with contextlib.redirect_stdout(sys.stderr):
         report = validate(

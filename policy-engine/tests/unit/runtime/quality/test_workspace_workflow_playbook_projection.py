@@ -197,10 +197,8 @@ def test_loop_refuses_nonproducing_node_before_operation_or_foundry_consumption(
         PlaybookRegistry,
         PlaybookTrajectory,
     )
-    from tests.unit.runtime.quality.test_workspace_scientist_node_adapters import _node, _station
+    from tests.unit.runtime.quality.test_workspace_scientist_node_adapters import _node
 
-    ctx, state = _station(tmp_path)
-    state.params["data_causal_graph"] = {"x": ["y"]}
     candidate, registry = _admission_candidate(_node())
     playbook_id = "scientist_causal_full"
     playbooks = PlaybookRegistry(
@@ -214,8 +212,6 @@ def test_loop_refuses_nonproducing_node_before_operation_or_foundry_consumption(
             )
         }
     )
-    monkeypatch.setattr(WorkspaceLoop, "_phase2_context", lambda self, **kwargs: (ctx, None))
-    monkeypatch.setattr(WorkspaceLoop, "_phase2_state", lambda self, **kwargs: state)
     monkeypatch.setattr(loop_module, "build_registry_with_builtin_nodes", lambda **kwargs: registry)
     monkeypatch.setattr(loop_module, "build_workflow_playbook_registry", lambda **kwargs: playbooks)
     monkeypatch.setattr(projection, "build_workflow_playbook_registry", lambda **kwargs: playbooks)
@@ -228,8 +224,8 @@ def test_loop_refuses_nonproducing_node_before_operation_or_foundry_consumption(
     monkeypatch.setattr(
         loop_module.FoundryMethodOutputConsumer, "consume_from_state", consumer_escape
     )
-    result = WorkspaceLoop(artifact_store=ctx.store).run_intent(
-        _design_problem(causal_variables=["x", "y"]),
+    result = WorkspaceLoop(artifact_store=FileSystemCAS(tmp_path)).run_intent(
+        _design_problem(),
     )
     assert result.terminal_state.kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED
     assert result.operation_invocations == []
@@ -444,6 +440,53 @@ def test_phase2_state_carries_the_real_recorded_binding_without_faking_stage_int
     assert len(observed) == 1
 
 
+def test_phase2_repeated_workspace_finalizes_distinct_attempts_and_failed_execution(
+    tmp_path, monkeypatch
+) -> None:
+    """Reopen each real Core run, including a crash, after the workspace returns."""
+    from polisyos.core.run.context import read_terminal_run
+
+    store = FileSystemCAS(tmp_path)
+    loop = WorkspaceLoop(artifact_store=store)
+    problem = _design_problem(verification_required=True)
+    execute = WorkspaceLoop._execute_phase2_state
+    ids: list[str] = []
+
+    def capture(self, **kwargs):
+        run_id = kwargs["ctx"].run.run_manifest.run_id
+        assert run_id == kwargs["state"].run_id
+        ids.append(run_id)
+        if len(ids) == 2:
+            raise RuntimeError("controlled_execution_failure")
+        return execute(self, **kwargs)
+
+    monkeypatch.setattr(WorkspaceLoop, "_execute_phase2_state", capture)
+    first = loop.run_intent(problem)
+    with pytest.raises(RuntimeError, match="controlled_execution_failure"):
+        loop.run_intent(problem)
+    last = loop.run_intent(problem)
+    assert first.workspace_id == last.workspace_id
+    assert len(ids) == len(set(ids)) == 3
+    assert first.terminal_state.kind == last.terminal_state.kind
+    expected = (
+        "ok" if first.terminal_state.kind == SearchTerminalKind.FRONTIER_STABLE else "blocked"
+    )
+    for run_id, status in zip(ids, [expected, "error", expected], strict=True):
+        reopened = read_terminal_run(
+            store, tmp_path / "runs" / run_id, run_id=run_id, access_scope=None
+        )
+        assert reopened.run_manifest.status == status
+        if status == "error":
+            assert reopened.run_manifest.errors == [
+                {"code": "phase2_execution_failed", "error_type": "RuntimeError"}
+            ]
+
+    refused = loop.run_intent(_design_problem(observational_data_ref="unbound-input"))
+    assert refused.terminal_state.kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED
+    assert not refused.operation_invocations
+    assert sorted(path.name for path in (tmp_path / "runs").iterdir()) == sorted(ids)
+
+
 def test_phase2_recorded_binding_refusal_is_a_typed_terminal(monkeypatch) -> None:
     from polisyos.runtime.quality.data_forge_binding import MeasurementRootBindingError
 
@@ -452,7 +495,10 @@ def test_phase2_recorded_binding_refusal_is_a_typed_terminal(monkeypatch) -> Non
             "selected.method: recorded_input_method_contract_incompatible"
         )
 
-    monkeypatch.setattr(WorkspaceLoop, "_phase2_context", lambda *a, **k: (None, None))
+    def unexpected_context(*args, **kwargs):
+        pytest.fail("a refused binding must not open an execution lease")
+
+    monkeypatch.setattr(WorkspaceLoop, "_phase2_context", unexpected_context)
     monkeypatch.setattr(WorkspaceLoop, "_phase2_state", refuse)
     result = WorkspaceLoop().run_intent(_design_problem())
     assert result.terminal_state.kind is SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED
@@ -486,85 +532,101 @@ def test_workspace_loop_phase2_playbook_can_deviate_to_refine_blocker(
     assert result.phase2_playbook_trace is not None
     assert result.phase2_playbook_trace.deviated_from_default is True
     assert result.phase2_playbook_trace.deviation_operation == OperationClass.REFINE
-    assert [blocker.blocker_id for blocker in result.search_blockers] == ["blocker-missing-bound"]
-    assert result.terminal_state.blocking_obligations == ["blocker-missing-bound"]
+    _assert_unexecuted_refusal(result, "blocker-missing-bound")
     assert result.phase2_playbook_trace.deviation_reason == "counterexample_missing_bounds"
     assert operation_calls == []
 
 
-def test_workspace_loop_phase2_executes_real_adapter_event_on_stable_path() -> None:
-    result = WorkspaceLoop().run_intent(
-        _design_problem(
-            causal_variables=["credit_access", "firm_survival"],
-            observational_data_ref="measurement-root-ref",
-        )
+def _assert_unexecuted_refusal(result, primary: str) -> None:
+    expected = [primary, "blocker-constraint-0"]
+    assert result.terminal_state.kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED
+    assert [blocker.blocker_id for blocker in result.search_blockers] == expected
+    assert result.terminal_state.blocking_obligations == expected
+    assert result.search_blockers[1].missing_input == "constraint_requirement_basis_missing"
+    assert result.constraint_admission is not None
+    assert result.search_blockers[1].applicability_result_ref == str(
+        result.constraint_admission.artifact_ref.artifact_id
     )
-
-    assert result.terminal_state.kind == SearchTerminalKind.FRONTIER_STABLE
-    assert result.operation_invocations
-    assert result.search_ledger_events
-    assert result.artifact_envelopes
-    assert {
-        invocation.internal_trace["legacy_alias"] for invocation in result.operation_invocations
-    } >= {"run_causal_evaluation", "run_normative_arbitration"}
-    assert all(envelope.lifecycle_state == "shadow" for envelope in result.artifact_envelopes)
-
-
-def test_workspace_loop_phase2_default_consumes_recorded_measurement_root(tmp_path) -> None:
-    result = WorkspaceLoop(artifact_store=FileSystemCAS(tmp_path)).run_intent(
-        _design_problem(
-            causal_variables=["credit_access", "firm_survival"],
-            verification_required=True,
-        )
-    )
-
-    assert result.terminal_state.kind == SearchTerminalKind.FRONTIER_STABLE
-    assert result.search_blockers == []
-    assert result.foundry_input_provenance == "measurement_rooted"
-    assert result.authority_boundary is not None
-    assert result.authority_boundary.evidence_kind == "measurement"
-    assert result.method_output_consumption_record is not None
-    assert result.method_output_consumption_record.measurement_root_refs
-    assert result.method_output_consumption_record.consumed_method_output_refs
+    assert result.operation_invocations == []
+    assert result.search_ledger_events == []
+    assert result.artifact_envelopes == []
+    assert result.authority_boundary is None
+    assert result.foundry_input_provenance is None
+    assert result.method_output_consumption_record is None
+    assert result.method_output_consumption_ref is None
     assert result.phase2_playbook_trace is not None
-    assert set(result.phase2_playbook_trace.executed_legacy_aliases) >= {
-        "run_causal_evaluation",
-        "run_normative_arbitration",
-    }
+    assert result.phase2_playbook_trace.executed_legacy_aliases == []
 
 
-def test_workspace_loop_phase2_synthetic_probe_stays_separate_simulation(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "marker", ["measurement-root-ref", "validator-synthetic-probe", "validator-measurement-root"]
+)
+def test_phase2_markers_cannot_establish_measurement_or_simulation(tmp_path, marker) -> None:
     result = WorkspaceLoop(artifact_store=FileSystemCAS(tmp_path)).run_intent(
-        _design_problem(
-            causal_variables=["credit_access", "firm_survival"],
-            observational_data_ref="validator-synthetic-probe",
-        )
+        _design_problem(observational_data_ref=marker)
     )
-
-    assert result.authority_boundary is not None
-    assert result.foundry_input_provenance == "synthetic_probe"
-    assert result.authority_boundary.evidence_kind == "simulation"
-    assert result.method_output_consumption_record is not None
-    assert result.method_output_consumption_record.measurement_root_refs == []
+    _assert_unexecuted_refusal(result, "blocker-foundry-method-input-binding")
+    assert result.search_blockers[0].reason == "supplied_observation_contract_unestablished"
+    assert result.adapter_admissions == []
+    assert result.phase2_playbook_trace.deviation_reason == "foundry_method_input_binding_refused"
 
 
-def test_workspace_loop_phase2_synthetic_probe_cannot_claim_measurement_authority() -> None:
-    result = WorkspaceLoop().run_intent(
-        _design_problem(
-            causal_variables=["credit_access", "firm_survival"],
-            observational_data_ref="validator-measurement-root",
-        )
+@pytest.mark.parametrize("supply_binding", [False, True])
+def test_phase2_replays_real_panel_but_requires_staged_inputs_before_execution(
+    tmp_path, monkeypatch, supply_binding
+) -> None:
+    from polisyos.runtime.quality.data_forge_binding import (
+        produce_recorded_panel_method_input,
+        verify_recorded_panel_method_input,
     )
+    from polisyos.runtime.quality.workspace import loop as owner
 
-    assert result.authority_boundary is not None
-    assert result.authority_boundary.evidence_kind == "simulation"
-    assert "measurement_rooted_authority" in result.authority_boundary.may_not_use_for
-    assert result.method_output_consumption_record is not None
-    assert result.method_output_consumption_record.measurement_root_refs == []
-    assert result.authority_boundary.evidence_basis is not None
-    assert (
-        result.authority_boundary.evidence_basis.producer_roots[0].artifact_type
-        == "SyntheticObservationInput"
+    store = FileSystemCAS(tmp_path)
+    problem = _design_problem(verification_required=True)
+    selected = owner._phase2_value_method_selection(
+        problem.to_workspace_intent(), design_problem=problem
+    )
+    method = selected["selected_method_fqn"]
+    if supply_binding:
+        supplied = produce_recorded_panel_method_input(store=store, method_fqn=method)
+        payload = problem.model_dump(mode="json")
+        payload["runtime_hints"].update(
+            observational_data_ref=supplied.observational_data_ref.model_dump(mode="json"),
+            foundry_input_binding_receipt_ref=supplied.binding_receipt_ref.model_dump(mode="json"),
+        )
+        problem = DesignProblem.model_validate(payload)
+
+        def unexpected_default(**kwargs):
+            pytest.fail("the supplied binding was replaced with a default")
+
+        monkeypatch.setattr(owner, "produce_recorded_panel_method_input", unexpected_default)
+
+    execute = WorkspaceLoop._execute_phase2_state
+    bindings = []
+
+    def inspect_input(self, **kwargs):
+        state = kwargs["state"]
+        binding = verify_recorded_panel_method_input(
+            store=store,
+            binding_receipt_ref=state.artifacts_index["foundry_input_binding_receipt_ref"],
+        )
+        assert binding.observational_data_ref == state.observational_data_ref
+        assert binding.receipt.method_fqn == state.causal_method_fqn == method
+        bindings.append(binding)
+        return execute(self, **kwargs)
+
+    monkeypatch.setattr(WorkspaceLoop, "_execute_phase2_state", inspect_input)
+    result = WorkspaceLoop(artifact_store=store).run_intent(problem)
+    assert len(bindings) == 1
+    if supply_binding:
+        assert bindings[0] == supplied
+    _assert_unexecuted_refusal(result, "blocker-inputs-ukraine-foundry-method-input-bundle-ref")
+    (admission,) = result.adapter_admissions
+    assert admission.step is None
+    assert not admission.conformance.passed
+    assert admission.blocker == result.search_blockers[0]
+    assert admission.conformance.failures[0].startswith(
+        "semantic_blocked:inputs.ukraine_foundry_method_input_bundle_ref"
     )
 
 

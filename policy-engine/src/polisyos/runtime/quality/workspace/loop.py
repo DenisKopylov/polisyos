@@ -35,7 +35,7 @@ from polisyos.core.artifacts.manifest import (
 )
 from polisyos.core.canon import CanonSpec
 from polisyos.core.registry import build_default_registry_bundle
-from polisyos.core.run.context import RunContext
+from polisyos.core.run.context import RunContext, new_run_id
 from polisyos.core.security import (
     get_current_cell_id,
     get_current_tenant_id_or_none,
@@ -143,6 +143,7 @@ from polisyos.runtime.quality.workspace.spine_repair_gates import (
     LexBoundsApplicabilityGate,
 )
 from polisyos.runtime.quality.workspace.workflow_playbook_projection import (
+    PlaybookSelection,
     PlaybookStepAdmission,
     WorkflowPlaybookTrace,
     admit_playbook_step,
@@ -1748,31 +1749,47 @@ class WorkspaceLoop:
             ),
         )
 
-    def _phase2_context(self, *, workspace_id: str) -> tuple[ClaimCapableExecutionContext, object]:
+    def _phase2_context(
+        self, *, workspace_id: str, run_id: str | None = None
+    ) -> tuple[ClaimCapableExecutionContext, object]:
         store = self._phase2_store()
-        bundle = build_default_registry_bundle(store)
+        bundle = build_default_registry_bundle(store, return_selected_profile=True)
         # The ControlWorker installs persisted execution scope around this call.
         # Tenant/cell qualify artifact custody; AccessScope remains absent, so
         # this candidate computation cannot inherit request authority.
         run = RunContext.start(
             store=store,
             registry_bundle=bundle.bundle_ref,
-            run_id=f"run-{_slug(workspace_id)}",
+            run_id=run_id,
             tenant_id=get_current_tenant_id_or_none(),
             cell_id=get_current_cell_id(),
             access_scope=None,
         )
-        return (
-            ClaimCapableExecutionContext(
+        try:
+            ctx = ClaimCapableExecutionContext(
                 store=store,
                 run=run,
                 logger=logging.getLogger(f"polisyos.gy.phase2.{workspace_id}"),
                 claim_ledger_owner=build_default_claim_ledger_owner(store=store),
                 eval_safety_execution_context=self._eval_safety_execution_context,
                 eval_safety_verifier=self._eval_safety_verifier,
-            ),
-            bundle.bundle_ref,
-        )
+            )
+        except BaseException as exc:
+            self._finalize_phase2_failure(run, exc)
+            raise
+        return ctx, bundle.bundle_ref
+
+    @staticmethod
+    def _finalize_phase2_failure(run: RunContext, error: BaseException) -> None:
+        """Close a failed execution without replacing its original failure."""
+        try:
+            run.finalize(
+                status="error",
+                errors=[{"code": "phase2_execution_failed", "error_type": type(error).__name__}],
+            )
+        except Exception as finalization_error:
+            error.add_note(f"phase2_finalization_failed: {type(finalization_error).__name__}")
+            raise error from finalization_error
 
     def _phase2_observational_data_ref(self, *, intent: dict[str, Any]) -> object:
         observed = intent.get("observational_data_ref")
@@ -1905,7 +1922,7 @@ class WorkspaceLoop:
         observational_data_ref = binding.observational_data_ref
         binding_receipt_ref = binding.binding_receipt_ref
         state = ExperimentState(
-            run_id=f"run-{_slug(workspace_id)}",
+            run_id=new_run_id(),
             observational_data_ref=observational_data_ref,
             causal_method_fqn=method_fqn,
             causal_method_params={},
@@ -2233,7 +2250,6 @@ class WorkspaceLoop:
                 constraint_admission=constraint_admission,
             )
 
-        ctx, _bundle_ref = self._phase2_context(workspace_id=workspace_id)
         try:
             state = self._phase2_state(
                 workspace_id=workspace_id,
@@ -2285,6 +2301,45 @@ class WorkspaceLoop:
                 legacy_workflow_id_disposition=selection.legacy_workflow_id_disposition,
                 constraint_admission=constraint_admission,
             )
+        # A workspace can serve multiple attempts, but each execution owns
+        # one Core trace. A refused input above never starts a Core run.
+        ctx, _ = self._phase2_context(workspace_id=workspace_id, run_id=state.run_id)
+        try:
+            result = self._execute_phase2_state(
+                workspace_id=workspace_id,
+                projected_intent=projected_intent,
+                selection=selection,
+                ctx=ctx,
+                state=state,
+                constraint_owner=constraint_owner,
+                constraint_store=constraint_store,
+                constraint_admission=constraint_admission,
+                constraint_blockers=constraint_blockers,
+            )
+        except BaseException as exc:
+            self._finalize_phase2_failure(ctx.run, exc)
+            raise
+        ctx.run.finalize(
+            status="ok"
+            if result.terminal_state.kind == SearchTerminalKind.FRONTIER_STABLE
+            else "blocked"
+        )
+        return result
+
+    def _execute_phase2_state(
+        self,
+        *,
+        workspace_id: str,
+        projected_intent: dict[str, Any],
+        selection: PlaybookSelection,
+        ctx: ClaimCapableExecutionContext,
+        state: ExperimentState,
+        constraint_owner: ConstraintStoreIngestor,
+        constraint_store: ArtifactStore,
+        constraint_admission: Phase2ConstraintAdmission,
+        constraint_blockers: list[SearchBlockerRecord],
+    ) -> WorkspaceIntentRunResult:
+        blockers: list[SearchBlockerRecord] = []
         required_inputs = [
             "observational_data_ref",
             "causal_variables",

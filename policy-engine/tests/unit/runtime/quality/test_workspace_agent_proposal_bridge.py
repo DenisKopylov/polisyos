@@ -58,13 +58,39 @@ class _DeterministicToolkit:
 def test_knowledge_tool_registry_exposes_all_core_toolkit_tools() -> None:
     registry = build_knowledge_tool_registry(KnowledgeToolkit())
 
-    assert len(registry.list_definitions()) == 20
-    assert {definition.name for definition in registry.list_definitions()} >= {
+    core_tool_names = {
         "search_datasets",
+        "find_datasets_for_metric",
+        "get_dataset_connector",
+        "search_evidence",
+        "get_parameter_prior",
         "find_causal_evidence",
+        "get_mechanism_evidence",
+        "search_legal_facts",
+        "search_legal_provisions",
+        "find_legal_constraints",
+        "search_legal_thresholds",
+        "get_applicable_norms",
+        "load_provisions_by_anchor",
+        "load_doc_version_chain",
+        "expand_reference_neighborhood",
+        "load_source_bundle",
         "assemble_legal_candidate_pack",
+        "expand_legal_source_pack",
+        "remember",
         "recall",
     }
+    adapter_owned_tools = {
+        "find_causal_evidence_v1_audit",
+        "get_mechanism_evidence_v1_audit",
+        "audit_academic_claim_lineage",
+    }
+    tool_names = {definition.name for definition in registry.list_definitions()}
+
+    assert len(core_tool_names) == 20
+    assert len(adapter_owned_tools) == 3
+    assert core_tool_names.isdisjoint(adapter_owned_tools)
+    assert tool_names == core_tool_names | adapter_owned_tools
 
 
 def test_agent_event_bridge_persists_tool_loop_as_ring1_candidate_event() -> None:

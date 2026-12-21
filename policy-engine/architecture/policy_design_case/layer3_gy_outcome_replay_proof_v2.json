@@ -13,7 +13,7 @@
       {
         "input_hash": "sha256:38e266b8cc2b5c1803bc9447d5a69a61e18a8786fed9a7232df7c483dca67db2",
         "level": "A",
-        "output_hash": "sha256:bec9b578cbb105853ad7708c7c274deb242d4912b59bc804199ede5f64c6b28c",
+        "output_hash": "sha256:937d2b1f0defe71bc1555d3500729245669d76bb902c188233acf1c9bcac4738",
         "producer_roots": [
           {
             "artifact_id": "request-ua-msme-affordable-loans-2022",
@@ -28,9 +28,9 @@
         "status": "verified"
       },
       {
-        "input_hash": "sha256:c21236311a0098a2bdccc2851b60038062a6e385e6edb7953f5177088506ad95",
+        "input_hash": "sha256:31527a8b7463753d17bd380d6057a308259241dc604bc817f01878efcc11152c",
         "level": "B",
-        "output_hash": "sha256:47c1762807ee05c669582d0b949dfab68053bd8621732ff5d10b93b929e25a03",
+        "output_hash": "sha256:462d177af1cc1a61b582f5cb96898505e026a9fb827f956b0c85ea9345b73f49",
         "producer_roots": [
           {
             "artifact_id": "request-ua-msme-affordable-loans-2022",
@@ -45,9 +45,9 @@
         "status": "verified"
       },
       {
-        "input_hash": "sha256:9654e7610a0af9a5d16a234b94aa8d08d3edfbb08f59b5967d475ac6dd81ab8a",
+        "input_hash": "sha256:a7b5b234569b61a8b9e028a112e7446e8e3746f51e321858c4a48fe532981226",
         "level": "C",
-        "output_hash": "sha256:d23395d25dd891420b6275503a03a994044b8f98158c4f87aff0d1170f1e409c",
+        "output_hash": "sha256:3cedecc4e9527d56c1432a9e715bd3bb39f56ba2af847cc6485435208d64f227",
         "producer_roots": [
           {
             "artifact_id": "request-ua-msme-affordable-loans-2022",
@@ -63,7 +63,7 @@
       }
     ],
     "output_cas_manifest_profiles": [],
-    "output_hash": "sha256:d23395d25dd891420b6275503a03a994044b8f98158c4f87aff0d1170f1e409c",
+    "output_hash": "sha256:3cedecc4e9527d56c1432a9e715bd3bb39f56ba2af847cc6485435208d64f227",
     "producer_roots": [
       {
         "artifact_id": "request-ua-msme-affordable-loans-2022",

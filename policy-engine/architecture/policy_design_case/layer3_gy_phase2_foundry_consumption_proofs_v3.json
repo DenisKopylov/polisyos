@@ -4386,7 +4386,7 @@
           "target": "polisyos.foundry.methods.catalog.causal.synthetic_control.SyntheticControlMethod"
         }
       ],
-      "source_basis_hash": "sha256:13e7d273368e64f4c04994baae053a7091aa190a95a1d49a7e4321bc802893e6",
+      "source_basis_hash": "sha256:ea6531367a75d93366b39f947b481ca9281e4cb865b55ab8d548d48ccd2505de",
       "source_changed": [],
       "source_denominator": {
         "file_type": "all current .py",

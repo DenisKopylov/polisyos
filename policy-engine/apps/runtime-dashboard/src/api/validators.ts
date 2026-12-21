@@ -3300,6 +3300,95 @@ const runCandidateEvaluationAttemptFields = {
     .optional(),
 };
 
+const candidateBlockedAcquisitionHistoryRefSchema = <Kind extends string>(
+  kind: Kind,
+) =>
+  coreArtifactRefSchema.extend({
+    kind: z.literal(kind),
+    media_type: z.literal("application/json"),
+    manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  });
+
+export const runCandidateBlockedAcquisitionHistoryEntryV1Schema = z
+  .object({
+    schema_version: z.literal(
+      "policyos.runtime.run_candidate_blocked_acquisition_history.v1",
+    ),
+    source_job_id: z.string().min(1),
+    action_job_id: z.string().min(1),
+    candidate_id: z.string().min(1),
+    route_id: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+    action_generation: z.number().int().positive(),
+    route_receipt_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime_quality.acquisition_route_loop_receipt",
+    ),
+    reentry_receipt_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime_quality.acquisition_overlay_reentry_receipt",
+    ),
+    evaluation_decision_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime_quality.acquisition_evaluation_decision",
+    ),
+    selected_basis_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime_quality.acquisition_evaluation_basis",
+    ),
+    previous_n4_source_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime.quality.n4_candidate_scenario_source",
+    ),
+    new_candidate_source_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime.quality.n4_candidate_scenario_source",
+    ),
+    origin_source_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime.quality.n4_candidate_scenario_source",
+    ),
+    expected_origin_source_ref: candidateBlockedAcquisitionHistoryRefSchema(
+      "runtime.quality.n4_candidate_scenario_source",
+    ),
+    source_cycle_index: z.number().int().nonnegative(),
+    continued_cycle_index: z.number().int().positive(),
+    terminal_outcome: z.literal("reentry_completed"),
+    simulation_status: z.literal("simulation_blocked"),
+    scheduler_action: z.literal("defer"),
+    blocker_code: z.literal("budget_exhausted_for_next_level"),
+    numerical_result_status: z.literal("not_established"),
+    currentness_status: z.literal("not_established"),
+    authority_purpose: z.literal("candidate_observation_only"),
+    publication_authority: z.literal(false),
+  })
+  .strict()
+  .superRefine((row, context) => {
+    if (row.continued_cycle_index !== row.source_cycle_index + 1) {
+      context.addIssue({
+        code: "custom",
+        path: ["continued_cycle_index"],
+        message: "candidate_blocked_history_cycle_order_invalid",
+      });
+    }
+    if (
+      sameCoreArtifactRefView(
+        row.previous_n4_source_ref,
+        row.new_candidate_source_ref,
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["new_candidate_source_ref"],
+        message: "candidate_blocked_history_source_not_replaced",
+      });
+    }
+    if (
+      !sameCoreArtifactRefView(
+        row.origin_source_ref,
+        row.expected_origin_source_ref,
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["expected_origin_source_ref"],
+        message: "candidate_blocked_history_origin_binding_invalid",
+      });
+    }
+  });
+
 const runCandidateSimulationProjectionSchema = z
   .object({
     candidate_source_current_projection:
@@ -3372,6 +3461,7 @@ const runCandidateSimulationProjectionSchema = z
     acquisition_history: z
       .array(
         z.union([
+          runCandidateBlockedAcquisitionHistoryEntryV1Schema,
           runCandidateSimulationAcquisitionHistoryEntryV5Schema,
           runCandidateSimulationAcquisitionHistoryEntryV4Schema,
           runCandidateSimulationAcquisitionHistoryEntryV3Schema,
@@ -3423,6 +3513,16 @@ const runCandidateSimulationProjectionSchema = z
       context.addIssue({
         code: "custom",
         message: "candidate_current_projection_source_not_resolved",
+      });
+    }
+    if (
+      projection.artifact_status !== "resolved" &&
+      (projection.acquisition_history.length > 0 ||
+        projection.acquisition_history_limitation_code != null)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "candidate_projection_refusal_not_fail_closed",
       });
     }
     // Preserve the legacy default discriminator only for the real compiled source.

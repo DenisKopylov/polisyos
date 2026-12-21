@@ -47787,6 +47787,288 @@
         "title": "RunBoundDesignRecordBinding",
         "type": "object"
       },
+      "RunCandidateBlockedAcquisitionHistoryEntryV1": {
+        "additionalProperties": false,
+        "description": "Candidate-only N6 blocked re-entry evidence with no numerical result.",
+        "properties": {
+          "action_generation": {
+            "minimum": 1.0,
+            "title": "Action Generation",
+            "type": "integer"
+          },
+          "action_job_id": {
+            "minLength": 1,
+            "title": "Action Job Id",
+            "type": "string"
+          },
+          "authority_purpose": {
+            "const": "candidate_observation_only",
+            "default": "candidate_observation_only",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "blocker_code": {
+            "const": "budget_exhausted_for_next_level",
+            "default": "budget_exhausted_for_next_level",
+            "title": "Blocker Code",
+            "type": "string"
+          },
+          "candidate_id": {
+            "minLength": 1,
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "continued_cycle_index": {
+            "minimum": 1.0,
+            "title": "Continued Cycle Index",
+            "type": "integer"
+          },
+          "currentness_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Currentness Status",
+            "type": "string"
+          },
+          "evaluation_decision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime_quality.acquisition_evaluation_decision"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "expected_origin_source_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime.quality.n4_candidate_scenario_source"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "new_candidate_source_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime.quality.n4_candidate_scenario_source"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "numerical_result_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Numerical Result Status",
+            "type": "string"
+          },
+          "origin_source_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime.quality.n4_candidate_scenario_source"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "previous_n4_source_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime.quality.n4_candidate_scenario_source"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "publication_authority": {
+            "const": false,
+            "default": false,
+            "title": "Publication Authority",
+            "type": "boolean"
+          },
+          "reentry_receipt_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime_quality.acquisition_overlay_reentry_receipt"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "route_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Route Id",
+            "type": "string"
+          },
+          "route_receipt_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime_quality.acquisition_route_loop_receipt"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "scheduler_action": {
+            "const": "defer",
+            "default": "defer",
+            "title": "Scheduler Action",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "policyos.runtime.run_candidate_blocked_acquisition_history.v1",
+            "default": "policyos.runtime.run_candidate_blocked_acquisition_history.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "selected_basis_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output",
+            "properties": {
+              "kind": {
+                "const": "runtime_quality.acquisition_evaluation_basis"
+              },
+              "manifest_profile_sha256": {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              "media_type": {
+                "const": "application/json"
+              }
+            },
+            "required": [
+              "artifact_id",
+              "kind",
+              "media_type",
+              "manifest_profile_sha256"
+            ]
+          },
+          "simulation_status": {
+            "const": "simulation_blocked",
+            "default": "simulation_blocked",
+            "title": "Simulation Status",
+            "type": "string"
+          },
+          "source_cycle_index": {
+            "minimum": 0.0,
+            "title": "Source Cycle Index",
+            "type": "integer"
+          },
+          "source_job_id": {
+            "minLength": 1,
+            "title": "Source Job Id",
+            "type": "string"
+          },
+          "terminal_outcome": {
+            "const": "reentry_completed",
+            "default": "reentry_completed",
+            "title": "Terminal Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_job_id",
+          "action_job_id",
+          "candidate_id",
+          "route_id",
+          "action_generation",
+          "route_receipt_ref",
+          "reentry_receipt_ref",
+          "evaluation_decision_ref",
+          "selected_basis_ref",
+          "previous_n4_source_ref",
+          "new_candidate_source_ref",
+          "origin_source_ref",
+          "expected_origin_source_ref",
+          "source_cycle_index",
+          "continued_cycle_index"
+        ],
+        "title": "RunCandidateBlockedAcquisitionHistoryEntryV1",
+        "type": "object"
+      },
       "RunCandidateEvaluationAttemptProjection": {
         "additionalProperties": false,
         "description": "One owner-history-replayed local refusal, not a numerical verification.",
@@ -50933,6 +51215,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/RunCandidateSimulationAcquisitionHistoryEntryV5"
+                },
+                {
+                  "$ref": "#/components/schemas/RunCandidateBlockedAcquisitionHistoryEntryV1"
                 },
                 {
                   "$ref": "#/components/schemas/RunNativeGenericAcquisitionHistoryEntryV1"

@@ -1,6 +1,9 @@
 import { failedCandidateSimulationFixture } from "@/test/fixtures/failedCandidateSimulation";
+import actualPartialCapacityRunDetails from "./__fixtures__/partial-capacity-run-details.json";
 import {
+  runCandidateBlockedAcquisitionHistoryEntryV1Schema,
   runDetailsSchema,
+  runNativeGenericBlockedAcquisitionHistoryEntryV1Schema,
   runCandidateSimulationCurrentOccurrenceSchema,
   runCandidateSourceCurrentProjectionSchema,
 } from "./validators";
@@ -693,6 +696,161 @@ describe("candidate-basis current view", () => {
 });
 
 describe("candidate acquisition lineage", () => {
+  it("accepts only profile-bound blocked N6 candidate history with distinct source lineage", () => {
+    const ref = (kind: string, id: string, profile: string) => ({
+      artifact_id: "sha256:" + id.repeat(64),
+      kind,
+      media_type: "application/json",
+      manifest_profile_sha256: "sha256:" + profile.repeat(64),
+    });
+    const n4Kind = "runtime.quality.n4_candidate_scenario_source";
+    const row = {
+      schema_version:
+        "policyos.runtime.run_candidate_blocked_acquisition_history.v1",
+      source_job_id: "source-job-1",
+      action_job_id: "action-job-6",
+      candidate_id: "candidate-after-reentry",
+      route_id: "sha256:" + "1".repeat(64),
+      action_generation: 6,
+      route_receipt_ref: ref(
+        "runtime_quality.acquisition_route_loop_receipt",
+        "2",
+        "3",
+      ),
+      reentry_receipt_ref: ref(
+        "runtime_quality.acquisition_overlay_reentry_receipt",
+        "4",
+        "5",
+      ),
+      evaluation_decision_ref: ref(
+        "runtime_quality.acquisition_evaluation_decision",
+        "6",
+        "7",
+      ),
+      selected_basis_ref: ref(
+        "runtime_quality.acquisition_evaluation_basis",
+        "8",
+        "9",
+      ),
+      previous_n4_source_ref: ref(n4Kind, "a", "b"),
+      new_candidate_source_ref: ref(n4Kind, "c", "d"),
+      origin_source_ref: ref(n4Kind, "e", "f"),
+      expected_origin_source_ref: ref(n4Kind, "e", "f"),
+      source_cycle_index: 4,
+      continued_cycle_index: 5,
+      terminal_outcome: "reentry_completed",
+      simulation_status: "simulation_blocked",
+      scheduler_action: "defer",
+      blocker_code: "budget_exhausted_for_next_level",
+      numerical_result_status: "not_established",
+      currentness_status: "not_established",
+      authority_purpose: "candidate_observation_only",
+      publication_authority: false,
+    };
+    expect(
+      runCandidateBlockedAcquisitionHistoryEntryV1Schema.parse(row),
+    ).toMatchObject({
+      simulation_status: "simulation_blocked",
+      scheduler_action: "defer",
+      previous_n4_source_ref: row.previous_n4_source_ref,
+      new_candidate_source_ref: row.new_candidate_source_ref,
+    });
+
+    const projection = {
+      schema_version: "policyos.runtime.run_candidate_simulation_projection.v1",
+      run_id: "run-1",
+      artifact_status: "resolved",
+      authority_purpose: "candidate_observation_only",
+      publication_authority: false,
+      source_ref: ref("runtime.compiled_recursive_generation_cycle", "a", "f"),
+      source_content_hash: "sha256:" + "b".repeat(64),
+      acquisition_history: [row],
+    };
+    expect(
+      runDetailsSchema.parse(response(projection)).run.candidate_simulation,
+    ).toMatchObject({ acquisition_history: [row] });
+
+    const refusedWithoutHistory = {
+      ...projection,
+      artifact_status: "not_established",
+      source_ref: null,
+      source_content_hash: null,
+      limitation_code: "compiled_cycle_artifact_content_invalid",
+      acquisition_history: [],
+    };
+    expect(
+      runDetailsSchema.parse(response(refusedWithoutHistory)).run
+        .candidate_simulation?.artifact_status,
+    ).toBe("not_established");
+    expect(
+      runDetailsSchema.safeParse(
+        response({
+          ...refusedWithoutHistory,
+          acquisition_history: [row],
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      runDetailsSchema.safeParse(
+        response({
+          ...refusedWithoutHistory,
+          acquisition_history_limitation_code:
+            "acquisition_reentry_source_not_established",
+        }),
+      ).success,
+    ).toBe(false);
+
+    expect(
+      runNativeGenericBlockedAcquisitionHistoryEntryV1Schema.safeParse(row)
+        .success,
+    ).toBe(false);
+
+    expect(
+      runDetailsSchema.safeParse(actualPartialCapacityRunDetails).success,
+    ).toBe(true);
+    const genericPayload = structuredClone(
+      actualPartialCapacityRunDetails,
+    ) as unknown as { run: Record<string, unknown> };
+    const genericProjection = genericPayload.run
+      .generic_cycle_simulation as Record<string, unknown>;
+    genericProjection.acquisition_history = [row];
+    expect(runDetailsSchema.safeParse(genericPayload).success).toBe(false);
+
+    for (const change of [
+      {
+        new_candidate_source_ref: row.previous_n4_source_ref,
+      },
+      {
+        expected_origin_source_ref: ref(n4Kind, "e", "0"),
+      },
+      {
+        route_receipt_ref: ref("runtime.other", "2", "3"),
+      },
+      {
+        route_receipt_ref: {
+          ...row.route_receipt_ref,
+          manifest_profile_sha256: null,
+        },
+      },
+      { continued_cycle_index: 6 },
+      { publication_authority: true },
+      {
+        n5_result_ref: ref(
+          "polisyos.runtime.joint_simulation_result",
+          "c",
+          "d",
+        ),
+      },
+    ]) {
+      expect(
+        runCandidateBlockedAcquisitionHistoryEntryV1Schema.safeParse({
+          ...row,
+          ...change,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it("keeps candidate-only blocked N5 and rejects observed admission or wrong source kinds", async () => {
     const { runCandidateSimulationAcquisitionHistoryEntryV4Schema } =
       await import("./validators");

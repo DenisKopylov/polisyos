@@ -21,6 +21,7 @@ import {
   runCandidateSimulationAcquisitionHistoryEntryV3Schema,
   runCandidateSimulationAcquisitionHistoryEntryV4Schema,
   runCandidateSimulationAcquisitionHistoryEntryV5Schema,
+  runCandidateBlockedAcquisitionHistoryEntryV1Schema,
   runNativeGenericAcquisitionHistoryEntryV1Schema,
   runNativeGenericBlockedAcquisitionHistoryEntryV1Schema,
   runCandidateSourceCurrentProjectionSchema,
@@ -935,12 +936,14 @@ function AcquisitionHistorySection({
   projectionKnown,
   artifactStatus,
   testIdPrefix = "overview-acquisition",
+  allowCandidateBlockedHistory = false,
 }: {
   rows: readonly unknown[];
   limitation?: string | null;
   projectionKnown: boolean;
   artifactStatus: "resolved" | "not_established";
   testIdPrefix?: string;
+  allowCandidateBlockedHistory?: boolean;
 }) {
   const { t } = useI18n();
   const acquisitionHistory = rows;
@@ -967,6 +970,124 @@ function AcquisitionHistorySection({
           ) : null}
           {acquisitionHistory.map((value, index) => {
             const row = asRecord(value);
+            if (
+              row?.schema_version ===
+              "policyos.runtime.run_candidate_blocked_acquisition_history.v1"
+            ) {
+              const parsed =
+                runCandidateBlockedAcquisitionHistoryEntryV1Schema.safeParse(
+                  row,
+                );
+              if (
+                !allowCandidateBlockedHistory ||
+                !projectionKnown ||
+                artifactStatus !== "resolved" ||
+                !parsed.success
+              ) {
+                return (
+                  <p
+                    key={index}
+                    data-testid={testIdPrefix + "-history-refused"}
+                  >
+                    {t(
+                      "pages.runs.candidateSimulation.acquisitionHistoryRefused",
+                    )}
+                  </p>
+                );
+              }
+              const blocked = parsed.data;
+              const refs = {
+                "route-receipt": {
+                  label: "Route receipt",
+                  ref: blocked.route_receipt_ref,
+                },
+                "reentry-receipt": {
+                  label: "Re-entry receipt",
+                  ref: blocked.reentry_receipt_ref,
+                },
+                "evaluation-decision": {
+                  label: "Evaluation decision",
+                  ref: blocked.evaluation_decision_ref,
+                },
+                "selected-basis": {
+                  label: "Selected basis",
+                  ref: blocked.selected_basis_ref,
+                },
+                "previous-n4-source": {
+                  label: "Previous N4 source",
+                  ref: blocked.previous_n4_source_ref,
+                },
+                "origin-source": {
+                  label: "Original origin source",
+                  ref: blocked.origin_source_ref,
+                },
+                "new-candidate-source": {
+                  label: "New candidate source",
+                  ref: blocked.new_candidate_source_ref,
+                },
+                "expected-origin-source": {
+                  label: "Expected origin source",
+                  ref: blocked.expected_origin_source_ref,
+                },
+              };
+              return (
+                <div
+                  key={index}
+                  className="space-y-1 border-t pt-2"
+                  data-testid={testIdPrefix + "-history-candidate-blocked"}
+                >
+                  <p className="font-medium">
+                    {t("pages.runs.candidateSimulation.acquisitionRoute", {
+                      route: blocked.route_id,
+                      generation: String(blocked.action_generation),
+                    })}
+                  </p>
+                  <p>
+                    {t(
+                      "pages.runs.candidateSimulation.modelInputContinuationN6Deferred",
+                    )}
+                  </p>
+                  <p>
+                    {t(
+                      "pages.runs.candidateSimulation.modelInputContinuationSimulation",
+                      { status: blocked.simulation_status },
+                    )}
+                  </p>
+                  <p>
+                    <code>{blocked.blocker_code}</code>
+                  </p>
+                  <p data-testid={testIdPrefix + "-candidate-blocked-boundary"}>
+                    {t(
+                      "pages.runs.candidateSimulation.modelInputContinuationBoundary",
+                      {
+                        purpose: blocked.authority_purpose,
+                        currentness: blocked.currentness_status,
+                        publication: String(blocked.publication_authority),
+                      },
+                    )}
+                  </p>
+                  <ul className="space-y-1">
+                    {Object.entries(refs).map(([name, { label, ref }]) => (
+                      <li key={name}>
+                        <span>{label}: </span>
+                        <Link
+                          className="text-accent text-xs break-all underline"
+                          to={buildArtifactHref(ref.artifact_id, {
+                            tab: "content",
+                            artifactRef: ref,
+                          })}
+                          data-testid={
+                            testIdPrefix + "-candidate-blocked-" + name + "-ref"
+                          }
+                        >
+                          {ref.kind}: {ref.artifact_id}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            }
             if (
               row?.schema_version ===
               "policyos.runtime.run_native_generic_blocked_acquisition_history.v1"
@@ -2016,6 +2137,7 @@ function CandidateSimulationPanel({ run }: { run: RunDetailsView }) {
         limitation={acquisitionHistoryLimitation}
         projectionKnown={projectionKnown}
         artifactStatus={projection.artifact_status}
+        allowCandidateBlockedHistory
       />
       {values.map((value, index) => {
         const observation = asRecord(value);

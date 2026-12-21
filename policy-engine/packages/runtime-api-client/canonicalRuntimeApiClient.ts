@@ -2013,6 +2013,9 @@ export type RunAuthorityProjection =
 export type RunBoundDesignRecordBinding =
   RuntimeApiComponents["schemas"]["RunBoundDesignRecordBinding"];
 
+export type RunCandidateBlockedAcquisitionHistoryEntryV1 =
+  RuntimeApiComponents["schemas"]["RunCandidateBlockedAcquisitionHistoryEntryV1"];
+
 export type RunCandidateEvaluationAttemptProjection =
   RuntimeApiComponents["schemas"]["RunCandidateEvaluationAttemptProjection"];
 

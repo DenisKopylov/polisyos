@@ -391,6 +391,59 @@ function sameCandidateAcquisitionHistoryProjection() {
   };
 }
 
+function blockedCandidateAcquisitionHistoryEntryFixture() {
+  const ref = (kind: string, id: string, profile: string) => ({
+    artifact_id: "sha256:" + id.repeat(64),
+    kind,
+    media_type: "application/json",
+    manifest_profile_sha256: "sha256:" + profile.repeat(64),
+  });
+  const n4Kind = "runtime.quality.n4_candidate_scenario_source";
+  return {
+    schema_version:
+      "policyos.runtime.run_candidate_blocked_acquisition_history.v1",
+    source_job_id: "source-job-1",
+    action_job_id: "action-job-6",
+    candidate_id: "candidate-after-reentry",
+    route_id: "sha256:" + "1".repeat(64),
+    action_generation: 6,
+    route_receipt_ref: ref(
+      "runtime_quality.acquisition_route_loop_receipt",
+      "2",
+      "3",
+    ),
+    reentry_receipt_ref: ref(
+      "runtime_quality.acquisition_overlay_reentry_receipt",
+      "4",
+      "5",
+    ),
+    evaluation_decision_ref: ref(
+      "runtime_quality.acquisition_evaluation_decision",
+      "6",
+      "7",
+    ),
+    selected_basis_ref: ref(
+      "runtime_quality.acquisition_evaluation_basis",
+      "8",
+      "9",
+    ),
+    previous_n4_source_ref: ref(n4Kind, "a", "b"),
+    new_candidate_source_ref: ref(n4Kind, "c", "d"),
+    origin_source_ref: ref(n4Kind, "e", "f"),
+    expected_origin_source_ref: ref(n4Kind, "e", "f"),
+    source_cycle_index: 4,
+    continued_cycle_index: 5,
+    terminal_outcome: "reentry_completed",
+    simulation_status: "simulation_blocked",
+    scheduler_action: "defer",
+    blocker_code: "budget_exhausted_for_next_level",
+    numerical_result_status: "not_established",
+    currentness_status: "not_established",
+    authority_purpose: "candidate_observation_only",
+    publication_authority: false,
+  };
+}
+
 function genericCycleSimulationProjection(
   runId: string,
   terminalKinds?: Record<string, string> | null,
@@ -4172,6 +4225,70 @@ describe("current candidate basis surface", () => {
 });
 
 describe("candidate acquisition history surface", () => {
+  it("renders candidate N6 budget deferral with previous, origin, and new source refs", () => {
+    const projection = sameCandidateAcquisitionHistoryProjection();
+    Reflect.set(projection, "acquisition_history", [
+      blockedCandidateAcquisitionHistoryEntryFixture(),
+    ]);
+    overviewState.run = parsedRun(projection);
+
+    renderWithProviders(<OverviewTab />);
+
+    const row = screen.getByTestId(
+      "overview-acquisition-history-candidate-blocked",
+    );
+    expect(row).toHaveTextContent(
+      "The generation cycle (N6) deferred the calculation because the remaining budget was not enough for simulation (N5). No numerical result was produced for this continuation.",
+    );
+    expect(row).toHaveTextContent("simulation_blocked");
+    expect(row).toHaveTextContent("budget_exhausted_for_next_level");
+    expect(
+      within(row).getByTestId(
+        "overview-acquisition-candidate-blocked-boundary",
+      ),
+    ).toHaveTextContent(
+      "Authority purpose: candidate_observation_only; currentness: not_established; publication authority: false.",
+    );
+
+    const sourceLinks = {
+      "previous-n4-source": "sha256:" + "a".repeat(64),
+      "origin-source": "sha256:" + "e".repeat(64),
+      "new-candidate-source": "sha256:" + "c".repeat(64),
+      "expected-origin-source": "sha256:" + "e".repeat(64),
+    };
+    expect(within(row).getAllByRole("link")).toHaveLength(8);
+    expect(row).toHaveTextContent("Previous N4 source:");
+    expect(row).toHaveTextContent("Original origin source:");
+    expect(row).toHaveTextContent("New candidate source:");
+    for (const [name, artifactId] of Object.entries(sourceLinks)) {
+      expect(
+        within(row).getByTestId(
+          "overview-acquisition-candidate-blocked-" + name + "-ref",
+        ),
+      ).toHaveTextContent(artifactId);
+    }
+  });
+
+  it("withholds candidate blocked N6 history from the generic acquisition surface", () => {
+    const run = parsedRunWithGenericCycleSimulation();
+    const projection = run.generic_cycle_simulation as Record<string, unknown>;
+    projection.acquisition_history = [
+      blockedCandidateAcquisitionHistoryEntryFixture(),
+    ];
+    overviewState.run = run;
+
+    renderWithProviders(<OverviewTab />);
+
+    expect(
+      screen.getByTestId("overview-generic-cycle-simulation-refused"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId(
+        "overview-generic-acquisition-history-candidate-blocked",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders candidate lineage with its blocked N5 and without observed admission", () => {
     const ref = (kind: string, digit: string) => ({
       artifact_id: "sha256:" + digit.repeat(64),

@@ -23457,6 +23457,168 @@ export interface components {
       tenant_id: string;
     };
     /**
+     * RunCandidateBlockedAcquisitionHistoryEntryV1
+     * @description Candidate-only N6 blocked re-entry evidence with no numerical result.
+     */
+    RunCandidateBlockedAcquisitionHistoryEntryV1: {
+      /** Action Generation */
+      action_generation: number;
+      /** Action Job Id */
+      action_job_id: string;
+      /**
+       * Authority Purpose
+       * @default candidate_observation_only
+       * @constant
+       */
+      authority_purpose: "candidate_observation_only";
+      /**
+       * Blocker Code
+       * @default budget_exhausted_for_next_level
+       * @constant
+       */
+      blocker_code: "budget_exhausted_for_next_level";
+      /** Candidate Id */
+      candidate_id: string;
+      /** Continued Cycle Index */
+      continued_cycle_index: number;
+      /**
+       * Currentness Status
+       * @default not_established
+       * @constant
+       */
+      currentness_status: "not_established";
+      evaluation_decision_ref: {
+        /** @constant */
+        kind: "runtime_quality.acquisition_evaluation_decision";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      expected_origin_source_ref: {
+        /** @constant */
+        kind: "runtime.quality.n4_candidate_scenario_source";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      new_candidate_source_ref: {
+        /** @constant */
+        kind: "runtime.quality.n4_candidate_scenario_source";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      /**
+       * Numerical Result Status
+       * @default not_established
+       * @constant
+       */
+      numerical_result_status: "not_established";
+      origin_source_ref: {
+        /** @constant */
+        kind: "runtime.quality.n4_candidate_scenario_source";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      previous_n4_source_ref: {
+        /** @constant */
+        kind: "runtime.quality.n4_candidate_scenario_source";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      /**
+       * Publication Authority
+       * @default false
+       * @constant
+       */
+      publication_authority: false;
+      reentry_receipt_ref: {
+        /** @constant */
+        kind: "runtime_quality.acquisition_overlay_reentry_receipt";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      /** Route Id */
+      route_id: string;
+      route_receipt_ref: {
+        /** @constant */
+        kind: "runtime_quality.acquisition_route_loop_receipt";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      /**
+       * Scheduler Action
+       * @default defer
+       * @constant
+       */
+      scheduler_action: "defer";
+      /**
+       * Schema Version
+       * @default policyos.runtime.run_candidate_blocked_acquisition_history.v1
+       * @constant
+       */
+      schema_version: "policyos.runtime.run_candidate_blocked_acquisition_history.v1";
+      selected_basis_ref: {
+        /** @constant */
+        kind: "runtime_quality.acquisition_evaluation_basis";
+        manifest_profile_sha256: string;
+        /** @constant */
+        media_type: "application/json";
+        artifact_id: unknown;
+      } & WithRequired<
+        components["schemas"]["ArtifactRef-Output"],
+        "artifact_id" | "kind" | "media_type" | "manifest_profile_sha256"
+      >;
+      /**
+       * Simulation Status
+       * @default simulation_blocked
+       * @constant
+       */
+      simulation_status: "simulation_blocked";
+      /** Source Cycle Index */
+      source_cycle_index: number;
+      /** Source Job Id */
+      source_job_id: string;
+      /**
+       * Terminal Outcome
+       * @default reentry_completed
+       * @constant
+       */
+      terminal_outcome: "reentry_completed";
+    };
+    /**
      * RunCandidateEvaluationAttemptProjection
      * @description One owner-history-replayed local refusal, not a numerical verification.
      */
@@ -24794,6 +24956,7 @@ export interface components {
         | components["schemas"]["RunCandidateSimulationAcquisitionHistoryEntryV3"]
         | components["schemas"]["RunCandidateSimulationAcquisitionHistoryEntryV4"]
         | components["schemas"]["RunCandidateSimulationAcquisitionHistoryEntryV5"]
+        | components["schemas"]["RunCandidateBlockedAcquisitionHistoryEntryV1"]
         | components["schemas"]["RunNativeGenericAcquisitionHistoryEntryV1"]
         | components["schemas"]["RunNativeGenericBlockedAcquisitionHistoryEntryV1"]
       )[];

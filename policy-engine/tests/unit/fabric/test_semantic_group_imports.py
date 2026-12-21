@@ -280,11 +280,18 @@ def test_identity_facade_exports_bind_all_manifest_owners() -> None:
     from polisyos.fabric import identity
     from polisyos.fabric.identity import manifest, segment_manifest
 
-    manifest_exports = getattr(manifest, "__all__", None)
-    if manifest_exports is None:
-        manifest_exports = tuple(name for name in vars(manifest) if not name.startswith("_"))
+    assert set(manifest.__all__) == {
+        "MANIFEST_CURRENT_VERSION",
+        "CoverageMetrics",
+        "DatasetManifest",
+        "QualityMetrics",
+        "ReconciliationReport",
+    }
+    assert set(identity.__all__) == {*manifest.__all__, "write_segment_manifest"}
+    assert not hasattr(identity, "re")
+    assert not hasattr(identity, "Final")
 
-    for name in manifest_exports:
+    for name in manifest.__all__:
         assert getattr(identity, name) is getattr(manifest, name)
 
     for name in identity.__all__:

@@ -8,6 +8,10 @@ Last updated: 2026-10-29.
 
 ## Purpose
 
+`polisyos.fabric.data_plane.decode_arrow_ipc_stream` reads a complete Arrow IPC
+stream into columns for Foundry bindings. It preserves null values and rejects
+invalid stream bytes before the consumer writes any binding outputs.
+
 Use this package when you need to control how Fabric ingestion executes without
 changing connector contracts: batch, replay, and streaming modes live here, as
 do the operational recovery surfaces for quarantine and schema-drift evidence.

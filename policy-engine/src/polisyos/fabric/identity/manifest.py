@@ -7,6 +7,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.fabric.data_plane.temporal import utc_now
 
+__all__ = [
+    "MANIFEST_CURRENT_VERSION",
+    "CoverageMetrics",
+    "DatasetManifest",
+    "QualityMetrics",
+    "ReconciliationReport",
+]
+
 MANIFEST_CURRENT_VERSION: Final[str] = "1.0"
 
 

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    ArtifactStoreConfig,
     Ed25519Verifier,
     FileSystemCAS,
     ProducerInfo,
@@ -16,10 +17,10 @@ from polisyos.core.artifacts import (
     SchemaInfo,
     artifact_manifest_profile_sha256,
     artifact_ref_identity_key,
+    build_artifact_store,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
-from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.core.security import tenant_scope
 from polisyos.scientist import DecisionValidityService
 from polisyos.scientist.evidence.claims import AppendOnlyClaimLedger

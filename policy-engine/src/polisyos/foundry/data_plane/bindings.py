@@ -7199,9 +7199,9 @@ def _reconcile_artifact_ref(
 def _decode_arrow_binding_payload(payload: bytes) -> dict[str, Any]:
     """Decode one Arrow IPC stream into the mapping shape used by bindings."""
 
-    from polisyos.fabric.data_plane.tabular import _decode_arrow_ipc_stream
+    from polisyos.fabric.data_plane import decode_arrow_ipc_stream
 
-    return _decode_arrow_ipc_stream(payload)
+    return decode_arrow_ipc_stream(payload)
 
 
 def _load_binding_payload(store: CoreJSONArtifactStore, snapshot: DataSnapshot) -> Any:

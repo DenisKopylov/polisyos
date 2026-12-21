@@ -8,11 +8,12 @@ from typing import TYPE_CHECKING, ClassVar, Literal, cast
 from pydantic import BaseModel, ConfigDict
 
 from polisyos.core.artifacts import (
+    ArtifactStoreConfig,
     FileSystemCAS,
+    build_artifact_store,
     read_core_json_artifact,
     validate_core_model_json_artifact,
 )
-from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.scientist import (

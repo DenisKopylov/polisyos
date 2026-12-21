@@ -174,6 +174,7 @@
       "reference_doc": "docs/reference/public-surface.md",
       "supported_entrypoints": [
         "polisyos.common",
+        "polisyos.common.atomic_files",
         "polisyos.common.serialization",
         "polisyos.common.text",
         "polisyos.common.config",
@@ -500,6 +501,63 @@
                 "operation": "is_file",
                 "status": "present",
                 "result": true
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.common.atomic_files",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 2,
+          "known_export_count": 2,
+          "exports": [
+            "atomic_write_bytes",
+            "sync_published_directory"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/common/atomic_files/__init__.py",
+          "summary": "Publish a local byte payload through a private, same-directory staging file.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/common/atomic_files.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/atomic_files/__init__.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/atomic_files/__init__.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1249,
+                "sha256": "722ee02e0a2146a9f068ebe8edda57db0f2bdaa71810cc2c972ab98e28140752"
+              },
+              {
+                "path": "src/polisyos/common/atomic_files",
+                "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/atomic_files/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
+                "result": false
               }
             ],
             "unresolved_by_construction": [
@@ -11590,8 +11648,8 @@
         {
           "module": "polisyos.fabric.data_plane",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 63,
-          "known_export_count": 63,
+          "export_count": 64,
+          "known_export_count": 64,
           "exports": [
             "AppendOnlyEvidenceJournal",
             "EvidenceJournalError",
@@ -11624,6 +11682,7 @@
             "canonical_json_bytes",
             "compare_historical_rows",
             "content_sha256",
+            "decode_arrow_ipc_stream",
             "derive_harness_authorization_evidence",
             "derive_live_http_budget",
             "ingestion_is_complete",
@@ -11681,8 +11740,8 @@
                 "path": "src/polisyos/fabric/data_plane/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10489,
-                "sha256": "76893019aee9066945f22b1b7c6fd7288bc764d7d57359a578bb1e108b4eb52a"
+                "bytes": 10618,
+                "sha256": "f8b8754d99a0e4158d77a9e9db3e889be77b793555451fd8b76f50b66a0a6080"
               },
               {
                 "path": "src/polisyos/fabric/data_plane",

@@ -22,6 +22,7 @@ readme = "src/polisyos/common/README.md"
 root_facade_policy = "root package is a lazy public facade over shared helpers and migration primitives"
 implementation_roots = [
   "src/polisyos/common/async_tools",
+  "src/polisyos/common/atomic_files",
   "src/polisyos/common/_producer_request",
   "src/polisyos/common/_selected_artifact_intake",
   "src/polisyos/common/config",
@@ -49,7 +50,7 @@ classification = "public_stable"
 facade_mode = "lazy_facade"
 registry_owner = "team-polisyos"
 reference_doc = "docs/reference/public-surface.md"
-supported_entrypoints = ["polisyos.common", "polisyos.common.serialization", "polisyos.common.text", "polisyos.common.config", "polisyos.common.canonical", "polisyos.common.canonical_profile", "polisyos.common.producer_request", "polisyos.common.hashing", "polisyos.common.migrations", "polisyos.common.numeric_reductions"]
+supported_entrypoints = ["polisyos.common", "polisyos.common.atomic_files", "polisyos.common.serialization", "polisyos.common.text", "polisyos.common.config", "polisyos.common.canonical", "polisyos.common.canonical_profile", "polisyos.common.producer_request", "polisyos.common.hashing", "polisyos.common.migrations", "polisyos.common.numeric_reductions"]
 major_subsystem = false
 notes = "Shared helper boundary for config, logging, serialization, and migrations."
 

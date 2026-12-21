@@ -9,8 +9,12 @@ from typing import TYPE_CHECKING, Literal, cast
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from polisyos.core.artifacts import FileSystemCAS, validate_core_model_json_artifact
-from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
+from polisyos.core.artifacts import (
+    ArtifactStoreConfig,
+    FileSystemCAS,
+    build_artifact_store,
+    validate_core_model_json_artifact,
+)
 from polisyos.core.contracts import DataSnapshot, SelectedArtifactRef
 from polisyos.core.security import PolicyOSRole, UserIdentityClaims
 from polisyos.fabric import SourceUseRequest

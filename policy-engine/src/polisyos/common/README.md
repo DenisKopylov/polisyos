@@ -55,7 +55,8 @@ follow the [measurement register decision](../../../docs/superpowers/specs/2026-
 ## Public API
 
 - Supported package entrypoints: `polisyos.common`,
-  `polisyos.common.serialization`, `polisyos.common.text`,
+  `polisyos.common.atomic_files`, `polisyos.common.serialization`,
+  `polisyos.common.text`,
   `polisyos.common.config`, `polisyos.common.canonical`,
   `polisyos.common.canonical_profile`, `polisyos.common.producer_request`,
   `polisyos.common.hashing`, `polisyos.common.migrations`,

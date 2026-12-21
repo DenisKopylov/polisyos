@@ -6,7 +6,7 @@ from typing import Any, Protocol, cast
 
 import pandas as pd
 
-__all__ = ["payload_to_dataframe", "require_dataframe"]
+__all__ = ["decode_arrow_ipc_stream", "payload_to_dataframe", "require_dataframe"]
 
 
 class _PandasConvertible(Protocol):
@@ -15,7 +15,7 @@ class _PandasConvertible(Protocol):
     def to_pandas(self) -> pd.DataFrame: ...
 
 
-def _decode_arrow_ipc_stream(payload: bytes) -> dict[str, list[Any]]:
+def decode_arrow_ipc_stream(payload: bytes) -> dict[str, list[Any]]:
     """Decode one Arrow IPC stream to the column mapping consumed by Foundry."""
     import pyarrow as pa
 

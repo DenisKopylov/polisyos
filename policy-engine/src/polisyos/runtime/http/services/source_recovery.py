@@ -16,10 +16,11 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    ArtifactStoreConfig,
     FileSystemCAS,
     artifact_manifest_profile_sha256,
+    build_artifact_store,
 )
-from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 
 from .source_retirement import SourceDeliveryRefusedError, SourceRetirementService
 

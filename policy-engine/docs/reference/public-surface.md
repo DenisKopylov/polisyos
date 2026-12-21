@@ -110,7 +110,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 ## `polisyos.common`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.common`, `polisyos.common.serialization`, `polisyos.common.text`, `polisyos.common.config`, `polisyos.common.canonical`, `polisyos.common.canonical_profile`, `polisyos.common.producer_request`, `polisyos.common.hashing`, `polisyos.common.migrations`, `polisyos.common.numeric_reductions`
+- Supported entrypoints: `polisyos.common`, `polisyos.common.atomic_files`, `polisyos.common.serialization`, `polisyos.common.text`, `polisyos.common.config`, `polisyos.common.canonical`, `polisyos.common.canonical_profile`, `polisyos.common.producer_request`, `polisyos.common.hashing`, `polisyos.common.migrations`, `polisyos.common.numeric_reductions`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/common/README.md`
@@ -123,6 +123,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.common` | `src/polisyos/common/__init__.py` | `lazy_facade` | 10 |
+| `polisyos.common.atomic_files` | `src/polisyos/common/atomic_files/__init__.py` | `eager_exports` | 2 |
 | `polisyos.common.serialization` | `src/polisyos/common/serialization/__init__.py` | `eager_exports` | 15 |
 | `polisyos.common.text` | `src/polisyos/common/text/__init__.py` | `eager_exports` | 1 |
 | `polisyos.common.config` | `src/polisyos/common/config/__init__.py` | `eager_exports` | 8 |
@@ -152,6 +153,21 @@ producer_request
 serialization
 text
 timestamps
+```
+
+</details>
+
+#### `polisyos.common.atomic_files`
+
+- Source: `src/polisyos/common/atomic_files/__init__.py`
+- Facade: `eager_exports`
+- Summary: Publish a local byte payload through a private, same-directory staging file.
+
+<details><summary>Entrypoint exports (2)</summary>
+
+```text
+atomic_write_bytes
+sync_published_directory
 ```
 
 </details>
@@ -5247,7 +5263,7 @@ write_participation_requirement_bundle
 | `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 72 |
 | `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 72 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
-| `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 63 |
+| `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 64 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (42/66) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 28 |
 | `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 17 |
@@ -5589,7 +5605,7 @@ with_retry
 - Facade: `lazy_facade`
 - Summary: Data Plane facade for orchestration, quarantine, snapshots, shape, and time.
 
-<details><summary>Entrypoint exports (63)</summary>
+<details><summary>Entrypoint exports (64)</summary>
 
 ```text
 AppendOnlyEvidenceJournal
@@ -5623,6 +5639,7 @@ build_quarantine_report
 canonical_json_bytes
 compare_historical_rows
 content_sha256
+decode_arrow_ipc_stream
 derive_harness_authorization_evidence
 derive_live_http_budget
 ingestion_is_complete

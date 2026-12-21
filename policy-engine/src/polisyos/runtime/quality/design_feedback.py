@@ -881,7 +881,7 @@ def main(argv: list[str] | None = None) -> int:
     import sys
     from pathlib import Path
 
-    from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
+    from polisyos.core.artifacts import ArtifactStoreConfig, build_artifact_store
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--cas-root", type=Path, required=True)

@@ -36,6 +36,7 @@ __all__ = [
     "canonical_json_bytes",
     "compare_historical_rows",
     "content_sha256",
+    "decode_arrow_ipc_stream",
     "derive_harness_authorization_evidence",
     "derive_live_http_budget",
     "ingestion_is_complete",
@@ -268,6 +269,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "persist_cdc_schema_change_event",
     ),
     "process_stream_dataset": ("polisyos.fabric.data_plane.streaming", "process_stream_dataset"),
+    "decode_arrow_ipc_stream": ("polisyos.fabric.data_plane.tabular", "decode_arrow_ipc_stream"),
     "payload_to_dataframe": ("polisyos.fabric.data_plane.tabular", "payload_to_dataframe"),
     "require_dataframe": ("polisyos.fabric.data_plane.tabular", "require_dataframe"),
     "run_orchestrated_ingestion": (

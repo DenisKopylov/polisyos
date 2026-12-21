@@ -3,8 +3,8 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from polisyos.fabric.data_plane.tabular import (
-    _decode_arrow_ipc_stream,
+from polisyos.fabric.data_plane import (
+    decode_arrow_ipc_stream,
     payload_to_dataframe,
 )
 
@@ -42,6 +42,6 @@ def test_decode_arrow_ipc_stream_returns_columns_and_rejects_invalid_bytes() -> 
     with pa.ipc.new_stream(sink, table.schema) as writer:
         writer.write_table(table)
 
-    assert _decode_arrow_ipc_stream(sink.getvalue().to_pybytes()) == {"value": [1, None]}
+    assert decode_arrow_ipc_stream(sink.getvalue().to_pybytes()) == {"value": [1, None]}
     with pytest.raises(ValueError, match="invalid Arrow IPC payload"):
-        _decode_arrow_ipc_stream(b"not-arrow")
+        decode_arrow_ipc_stream(b"not-arrow")

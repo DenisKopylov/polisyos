@@ -30,6 +30,11 @@ facts/events and fact-log segments; world-store materialization and query are
 separate consumers. A connector `EvidenceBundleRef` or `DataSnapshotRef` does
 not by itself represent a world fact.
 
+The public `polisyos.fabric.data_plane.decode_arrow_ipc_stream` function decodes
+Arrow IPC stream bytes into a mapping of column names to values. Foundry verifies
+the snapshot profile and artifact reference before passing the stored bytes to
+the decoder. An invalid stream stops binding before any output is written.
+
 The connector path's `DataSnapshot` is a CAS wrapper around its evidence bundle
 and first source artifact. A retained world snapshot is created separately from
 materialized world state and supplies context for world-query time travel; the

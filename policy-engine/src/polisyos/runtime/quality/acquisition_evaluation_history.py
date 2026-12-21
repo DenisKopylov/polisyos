@@ -3742,6 +3742,327 @@ def verify_first_acquired_evaluation_history(
     )
 
 
+def verify_deferred_acquisition_history(
+    *,
+    artifact_store: CoreJSONArtifactStore,
+    event_log: RuntimeDiagnosticEventLog,
+    control_store: ControlPlaneStore,
+    head: AcquisitionActionHeadRecord,
+    terminal: AcquisitionRouteLoopReceiptV2,
+    source_cycle: GenerationCycleRecord,
+    reentry: AcquisitionOverlayReentryReceipt,
+    design_problem_ref: str,
+) -> None:
+    """Verify the recorded V2 comparison and its deferred, unavailable frontier selection.
+
+    This reader reopens existing records only. It does not rerun N5 or grant
+    present permission to reuse the selected historical evidence.
+
+    Args:
+        artifact_store: Selected-profile artifact reader for historical evidence.
+        event_log: Durable producer-event reader for selected evidence.
+        control_store: Reader for immutable frontier versions.
+        head: Already verified action head selected by the route fold.
+        terminal: The selected V2 route terminal.
+        source_cycle: The pre-reentry generation cycle with the prior N5.
+        reentry: The persisted V3 reentry receipt selected by the terminal.
+        design_problem_ref: Exact route problem identity.
+
+    Raises:
+        ValueError: If the recorded decision, selected basis, reentry, or
+            historical frontier disagrees with its owner evidence.
+    """
+    from polisyos.runtime.http.services.control.run_lifecycle import (
+        AcquisitionRouteLoopAuthoritySink,
+    )
+    from polisyos.runtime.http.services.control_plane_store import (
+        AcquisitionActionHeadRecord,
+        AcquisitionEvaluationFrontierKey,
+    )
+    from polisyos.runtime.quality.acquisition_evaluation import (
+        replay_acquisition_basis_for_history,
+    )
+    from polisyos.runtime.quality.generation_cycle import (
+        AcquisitionOverlayReentryReceipt,
+        GenerationCycleRun,
+        _cycle_basis_ref,
+    )
+
+    if (
+        type(head) is not AcquisitionActionHeadRecord
+        or type(terminal) is not AcquisitionRouteLoopReceiptV2
+        or type(source_cycle) is not GenerationCycleRecord
+        or type(reentry) is not AcquisitionOverlayReentryReceipt
+        or terminal.terminal_outcome != "reentry_completed"
+        or terminal.selected_evaluation is not None
+        or terminal.current_continuation_ref is not None
+        or terminal.evaluation_decision_ref is None
+        or terminal.selected_basis_ref is None
+        or terminal.selected_evaluation_witness_ref is None
+        or terminal.reentry_receipt_ref is None
+    ):
+        raise ValueError("acquisition_deferred_history_terminal_untyped")
+
+    snapshot = AcquisitionRouteLoopAuthoritySink(
+        artifact_store=artifact_store,
+        event_log=event_log,
+        control_store=control_store,
+    ).verify_action_head(head)
+    if (
+        snapshot.head != head
+        or type(snapshot.latest_receipt) is not AcquisitionRouteLoopReceiptV2
+        or exact_n5_content_bytes(snapshot.latest_receipt) != exact_n5_content_bytes(terminal)
+    ):
+        raise ValueError("acquisition_deferred_history_snapshot_mismatch")
+
+    decision = read_acquisition_basis_or_decision_artifact(
+        store=artifact_store,
+        event_log=event_log,
+        ref=terminal.evaluation_decision_ref,
+        kind="decision",
+    )
+    if (
+        type(decision) is not AcquisitionEvaluationDecisionV2
+        or decision.comparison_result != "different"
+        or decision.predicate_provenance != "recomputed"
+        or decision.reason_codes
+        or decision.prior_basis_ref is None
+        or decision.prior_evaluation is None
+        or decision.expected_frontier_ref is None
+        or decision.expected_frontier_revision < 1
+        or str(decision.growth_receipt_ref.artifact_id) not in terminal.owner_receipt_refs
+        or str(terminal.evaluation_decision_ref.artifact_id) not in terminal.owner_receipt_refs
+        or (
+            decision.tenant_id,
+            decision.cell_id,
+            decision.run_id,
+            decision.source_job_id,
+            decision.action_job_id,
+            decision.action_generation,
+            decision.route_id,
+            decision.compiled_ref,
+            decision.design_problem_ref,
+            decision.design_problem_basis_ref,
+            decision.candidate_id,
+        )
+        != (
+            head.tenant_id,
+            head.cell_id,
+            head.run_id,
+            head.source_job_id,
+            head.job_id,
+            head.action_generation,
+            head.route_id,
+            terminal.compiled_ref,
+            design_problem_ref,
+            _cycle_basis_ref(source_cycle),
+            source_cycle.selected_candidate_ref,
+        )
+        or decision.design_problem_ref != source_cycle.design_problem_ref
+    ):
+        raise ValueError("acquisition_deferred_history_decision_scope_mismatch")
+
+    prior_basis = read_acquisition_basis_or_decision_artifact(
+        store=artifact_store,
+        event_log=event_log,
+        ref=decision.prior_basis_ref,
+        kind="basis",
+    )
+    current_basis = read_acquisition_basis_or_decision_artifact(
+        store=artifact_store,
+        event_log=event_log,
+        ref=decision.current_basis_ref,
+        kind="basis",
+    )
+    selected_basis = read_acquisition_basis_or_decision_artifact(
+        store=artifact_store,
+        event_log=event_log,
+        ref=terminal.selected_basis_ref,
+        kind="basis",
+    )
+    identity = (head.tenant_id, head.cell_id, head.run_id, head.source_job_id)
+    if (
+        type(prior_basis) is not AcquisitionEvaluationBasisV2
+        or type(current_basis) is not AcquisitionEvaluationBasisV2
+        or type(selected_basis) is not AcquisitionEvaluationBasis
+        or (prior_basis.schema_version, current_basis.schema_version, selected_basis.schema_version)
+        != (
+            "AcquisitionEvaluationBasis@2.0",
+            "AcquisitionEvaluationBasis@2.0",
+            "AcquisitionEvaluationBasis@1.0",
+        )
+        or any(
+            (basis.tenant_id, basis.cell_id, basis.run_id, basis.source_job_id) != identity
+            or basis.design_problem_ref != decision.design_problem_basis_ref
+            or basis.candidate_id != decision.candidate_id
+            or not _same_ref(basis.preparation_inputs.source_ref, basis.admitted_source_ref)
+            for basis in (prior_basis, current_basis, selected_basis)
+        )
+        or prior_basis.evaluation is None
+        or current_basis.evaluation is not None
+        or selected_basis.evaluation is not None
+        or prior_basis.predicate_provenance != "recomputed"
+        or current_basis.predicate_provenance != "recomputed"
+        or prior_basis.reason_codes
+        or current_basis.reason_codes
+        or selected_basis.predicate_provenance != "not_established"
+        or selected_basis.reason_codes != ("acquisition_prior_execution_not_observed",)
+        or not _same_ref(current_basis.growth_receipt_ref, decision.growth_receipt_ref)
+        or not _same_ref(current_basis.admitted_source_ref, decision.admitted_source_ref)
+        or not _same_ref(selected_basis.growth_receipt_ref, decision.growth_receipt_ref)
+        or not _same_ref(selected_basis.admitted_source_ref, decision.admitted_source_ref)
+        or selected_basis.preparation_inputs.preparation_job_id != head.job_id
+        or exact_n5_content_bytes(
+            selected_basis.preparation_inputs.model_dump(exclude={"transaction_time"})
+        )
+        != exact_n5_content_bytes(
+            current_basis.preparation_inputs.model_dump(exclude={"transaction_time"})
+        )
+    ):
+        raise ValueError("acquisition_deferred_history_basis_mismatch")
+
+    continued_run = reentry.continued_generation_run
+    if (
+        type(continued_run) is not GenerationCycleRun
+        or not continued_run.cycles
+        or continued_run.run_id != reentry.source_run_id
+        or continued_run.design_problem_ref != design_problem_ref
+        or source_cycle.cycle_index >= len(continued_run.cycles)
+        or continued_run.cycles[source_cycle.cycle_index] != source_cycle
+        or continued_run.cycles[-1] != reentry.new_cycle
+        or reentry.design_problem_ref != design_problem_ref
+        or reentry.source_cycle_index != source_cycle.cycle_index
+        or reentry.source_candidate_ref != source_cycle.selected_candidate_ref
+        or reentry.new_cycle.cycle_index != source_cycle.cycle_index + 1
+        or reentry.new_cycle.design_problem_ref != design_problem_ref
+        or reentry.new_cycle.design_problem_basis_ref != _cycle_basis_ref(source_cycle)
+        or reentry.new_cycle.selected_candidate_ref != decision.candidate_id
+        or reentry.new_cycle.terminal_kind != "acquisition_required"
+        or reentry.new_cycle.simulation.status != "simulation_blocked"
+        or reentry.new_cycle.simulation.candidate_simulation_n5_input_ref is not None
+        or reentry.new_cycle.simulation.generic_n5_input_ref is not None
+        or reentry.new_cycle.simulation.generic_n5_execution_ref is not None
+        or reentry.new_cycle.simulation.simulation_result_ref is not None
+        or terminal.reentry_receipt_ref != str(terminal.selected_evaluation_witness_ref.artifact_id)
+        or terminal.selected_evaluation_witness_ref.kind
+        != "runtime_quality.acquisition_overlay_reentry_receipt"
+    ):
+        raise ValueError("acquisition_deferred_history_reentry_scope_mismatch")
+
+    previous = resolve_selected_acquisition_evaluation_parts(
+        artifact_store=artifact_store,
+        control_store=control_store,
+        tenant_id=head.tenant_id,
+        cell_id=head.cell_id,
+        run_id=head.run_id,
+        generation_run=continued_run,
+        source_cycle=source_cycle,
+        design_problem_ref=design_problem_ref,
+    )
+    if (
+        previous.selected.cycle_index != source_cycle.cycle_index
+        or exact_n5_content_bytes(prior_basis.evaluation)
+        != exact_n5_content_bytes(previous.selected)
+        or exact_n5_content_bytes(decision.prior_evaluation)
+        != exact_n5_content_bytes(
+            previous.selected.model_copy(update={"basis_ref": decision.prior_basis_ref})
+        )
+    ):
+        raise ValueError("acquisition_deferred_history_prior_evaluation_mismatch")
+
+    # Recompute the two numerical bases from their selected historical
+    # inputs. The unavailable post-deferral basis has no numerical claim.
+    for basis in (prior_basis, current_basis):
+        replayed = replay_acquisition_basis_for_history(
+            artifact_store=artifact_store,
+            event_log=event_log,
+            control_store=control_store,
+            basis=basis,
+            prior_evaluation=previous,
+        )
+        if exact_n5_content_bytes(replayed) != exact_n5_content_bytes(basis):
+            raise ValueError("acquisition_deferred_history_basis_replay_mismatch")
+    if basis_exact_values_equal(prior_basis, current_basis):
+        raise ValueError("acquisition_deferred_history_comparison_mismatch")
+
+    growth = _verified_growth(
+        artifact_store=artifact_store,
+        event_log=event_log,
+        snapshot=snapshot,
+        terminal=terminal,
+        decision=decision,
+        current_basis=current_basis,
+        design_problem_ref=design_problem_ref,
+    )
+    if (
+        not _same_ref(
+            current_basis.preparation_inputs.receipt_ref,
+            growth.activation.overlay_admission_receipt_ref,
+        )
+        or not _same_ref(
+            current_basis.preparation_inputs.passport_ref, growth.activation.passport_ref
+        )
+        or not _same_ref(
+            selected_basis.preparation_inputs.receipt_ref,
+            growth.activation.overlay_admission_receipt_ref,
+        )
+        or not _same_ref(
+            selected_basis.preparation_inputs.passport_ref, growth.activation.passport_ref
+        )
+        or reentry.epoch_id != growth.selection.epoch_id
+        or reentry.passport_id != growth.passport_id
+        or reentry.overlay_receipt_ref
+        != str(growth.activation.overlay_admission_receipt_ref.artifact_id)
+        or reentry.admitted_observation_count
+        != growth.previously_active_observations + growth.admitted_observation_delta
+        or reentry.semantic_epoch_ref != growth.activation.semantic_epoch_stamp.epoch_ref
+        or reentry.semantic_epoch_production_receipt_ref
+        != str(growth.activation.semantic_epoch_production_receipt_ref.artifact_id)
+    ):
+        raise ValueError("acquisition_deferred_history_growth_mismatch")
+
+    key = AcquisitionEvaluationFrontierKey(
+        tenant_id=head.tenant_id,
+        cell_id=head.cell_id,
+        source_job_id=head.source_job_id,
+        design_problem_ref=design_problem_ref,
+        candidate_id=decision.candidate_id,
+    )
+    before_ref = decision.expected_frontier_ref
+    after_ref = head.evaluation_frontier_ref
+    frontier_before = control_store.get_acquisition_evaluation_frontier_by_ref(before_ref)
+    frontier_after = (
+        control_store.get_acquisition_evaluation_frontier_by_ref(after_ref)
+        if after_ref is not None
+        else None
+    )
+    if (
+        head.evaluation_frontier_before_ref != before_ref
+        or after_ref is None
+        or after_ref == before_ref
+        or frontier_before is None
+        or frontier_before.frontier_ref != before_ref
+        or frontier_before.key != key
+        or frontier_before.revision != decision.expected_frontier_revision
+        or frontier_before.basis_ref != str(decision.prior_basis_ref.artifact_id)
+        or frontier_before.basis_content_hash != prior_basis.content_hash
+        or frontier_before.selected_evaluation_witness_ref
+        != str(previous.selected.n5_execution_ref.artifact_id)
+        or frontier_before.selected_evaluation_content_hash != previous.execution.content_hash
+        or frontier_after is None
+        or frontier_after.frontier_ref != after_ref
+        or frontier_after.key != key
+        or frontier_after.revision != decision.expected_frontier_revision + 1
+        or frontier_after.basis_ref != str(terminal.selected_basis_ref.artifact_id)
+        or frontier_after.basis_content_hash != selected_basis.content_hash
+        or frontier_after.decision_ref != str(terminal.evaluation_decision_ref.artifact_id)
+        or frontier_after.selected_evaluation_witness_ref
+        != str(terminal.selected_evaluation_witness_ref.artifact_id)
+        or frontier_after.selected_evaluation_content_hash != reentry.content_hash
+    ):
+        raise ValueError("acquisition_deferred_history_frontier_mismatch")
+
+
 def verify_acquisition_retention_history(
     *,
     artifact_store: CoreJSONArtifactStore,

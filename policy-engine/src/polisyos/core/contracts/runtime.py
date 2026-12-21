@@ -4522,6 +4522,7 @@ class RunCandidateSimulationProjection(BaseModel):
         | RunCandidateSimulationAcquisitionHistoryEntryV3
         | RunCandidateSimulationAcquisitionHistoryEntryV4
         | RunCandidateSimulationAcquisitionHistoryEntryV5
+        | RunCandidateBlockedAcquisitionHistoryEntryV1
         | RunNativeGenericAcquisitionHistoryEntryV1
         | RunNativeGenericBlockedAcquisitionHistoryEntryV1,
         ...,
@@ -5243,6 +5244,134 @@ class RunNativeGenericAcquisitionHistoryEntryV1(BaseModel):
             self.limitations
         ):
             raise ValueError("native_generic_history_limitations_incomplete")
+        return self
+
+
+_CANDIDATE_BLOCKED_HISTORY_REF_KINDS = {
+    "route_receipt_ref": "runtime_quality.acquisition_route_loop_receipt",
+    "reentry_receipt_ref": "runtime_quality.acquisition_overlay_reentry_receipt",
+    "evaluation_decision_ref": "runtime_quality.acquisition_evaluation_decision",
+    "selected_basis_ref": "runtime_quality.acquisition_evaluation_basis",
+    "previous_n4_source_ref": "runtime.quality.n4_candidate_scenario_source",
+    "new_candidate_source_ref": "runtime.quality.n4_candidate_scenario_source",
+    "origin_source_ref": "runtime.quality.n4_candidate_scenario_source",
+    "expected_origin_source_ref": "runtime.quality.n4_candidate_scenario_source",
+}
+
+
+def _candidate_blocked_history_ref_json_schema(field_name: str) -> dict[str, Any]:
+    """Describe one full selected JSON reference on candidate blocked history."""
+    return {
+        "required": ["artifact_id", "kind", "media_type", "manifest_profile_sha256"],
+        "properties": {
+            "kind": {"const": _CANDIDATE_BLOCKED_HISTORY_REF_KINDS[field_name]},
+            "media_type": {"const": "application/json"},
+            "manifest_profile_sha256": {
+                "type": "string",
+                "pattern": r"^sha256:[0-9a-f]{64}$",
+            },
+        },
+    }
+
+
+_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS = {
+    field_name: _candidate_blocked_history_ref_json_schema(field_name)
+    for field_name in _CANDIDATE_BLOCKED_HISTORY_REF_KINDS
+}
+
+
+class RunCandidateBlockedAcquisitionHistoryEntryV1(BaseModel):
+    """Candidate-only N6 blocked re-entry evidence with no numerical result."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.runtime.run_candidate_blocked_acquisition_history.v1"] = (
+        "policyos.runtime.run_candidate_blocked_acquisition_history.v1"
+    )
+    source_job_id: str = Field(min_length=1, strict=True)
+    action_job_id: str = Field(min_length=1, strict=True)
+    candidate_id: str = Field(min_length=1, strict=True)
+    route_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", strict=True)
+    action_generation: int = Field(ge=1, strict=True)
+    route_receipt_ref: Annotated[
+        ArtifactRef,
+        Field(json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS["route_receipt_ref"]),
+    ]
+    reentry_receipt_ref: Annotated[
+        ArtifactRef,
+        Field(
+            json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS["reentry_receipt_ref"]
+        ),
+    ]
+    evaluation_decision_ref: Annotated[
+        ArtifactRef,
+        Field(
+            json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS[
+                "evaluation_decision_ref"
+            ]
+        ),
+    ]
+    selected_basis_ref: Annotated[
+        ArtifactRef,
+        Field(json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS["selected_basis_ref"]),
+    ]
+    previous_n4_source_ref: Annotated[
+        ArtifactRef,
+        Field(
+            json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS["previous_n4_source_ref"]
+        ),
+    ]
+    new_candidate_source_ref: Annotated[
+        ArtifactRef,
+        Field(
+            json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS[
+                "new_candidate_source_ref"
+            ]
+        ),
+    ]
+    origin_source_ref: Annotated[
+        ArtifactRef,
+        Field(json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS["origin_source_ref"]),
+    ]
+    expected_origin_source_ref: Annotated[
+        ArtifactRef,
+        Field(
+            json_schema_extra=_CANDIDATE_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS[
+                "expected_origin_source_ref"
+            ]
+        ),
+    ]
+    source_cycle_index: int = Field(ge=0, strict=True)
+    continued_cycle_index: int = Field(ge=1, strict=True)
+    terminal_outcome: Literal["reentry_completed"] = "reentry_completed"
+    simulation_status: Literal["simulation_blocked"] = "simulation_blocked"
+    scheduler_action: Literal["defer"] = "defer"
+    blocker_code: Literal["budget_exhausted_for_next_level"] = "budget_exhausted_for_next_level"
+    numerical_result_status: Literal["not_established"] = "not_established"
+    currentness_status: Literal["not_established"] = "not_established"
+    authority_purpose: Literal["candidate_observation_only"] = "candidate_observation_only"
+    publication_authority: Literal[False] = False
+
+    @model_validator(mode="after")
+    def _bind_blocked_candidate_history(self) -> RunCandidateBlockedAcquisitionHistoryEntryV1:
+        for field_name, expected_kind in _CANDIDATE_BLOCKED_HISTORY_REF_KINDS.items():
+            ref = getattr(self, field_name)
+            if (
+                ref.kind != expected_kind
+                or ref.media_type != "application/json"
+                or ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("candidate_blocked_history_selected_ref_invalid")
+        if self.continued_cycle_index != self.source_cycle_index + 1:
+            raise ValueError("candidate_blocked_history_cycle_order_invalid")
+        if artifact_ref_identity_key(self.new_candidate_source_ref) == artifact_ref_identity_key(
+            self.previous_n4_source_ref
+        ):
+            raise ValueError("candidate_blocked_history_source_not_advanced")
+        if artifact_ref_identity_key(self.origin_source_ref) != artifact_ref_identity_key(
+            self.expected_origin_source_ref
+        ):
+            raise ValueError("candidate_blocked_history_origin_mismatch")
         return self
 
 

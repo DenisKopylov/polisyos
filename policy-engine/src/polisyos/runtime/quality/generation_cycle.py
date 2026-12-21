@@ -15001,6 +15001,7 @@ class GenerationCycleController:
         *,
         cycle: GenerationCycleRecord,
         allow_candidate_selected_snapshot_read: bool = False,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> _N7PlannedRoute | None:
         """Persist the compiler basis and plan before any N7 owner dispatch."""
 
@@ -15088,6 +15089,11 @@ class GenerationCycleController:
             },
             cycle=cycle,
             candidate_only_retained_read=candidate_only_retained_read,
+            retained_port_capture_ref=(
+                retained_port_capture_ref
+                if candidate_l1_join and not candidate_only_retained_read
+                else None
+            ),
         )
         if candidate_only_retained_read and basis.routing_limitation_code is None:
             if len(basis.routed_compiler_gaps) == 1:
@@ -15682,6 +15688,7 @@ class GenerationCycleController:
         acquisition_request: Mapping[str, Any],
         cycle: GenerationCycleRecord | None = None,
         candidate_only_retained_read: bool = False,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> _N7DataRequirementBasis:
         """Retain the exact compiler output alongside the selected candidate inputs."""
 
@@ -15788,6 +15795,7 @@ class GenerationCycleController:
                         cycle=cycle,
                         request_binding_refused=request_binding_refused,
                         selected_need_id=selected_need_id,
+                        retained_port_capture_ref=retained_port_capture_ref,
                     )
                 )
         if candidate_only_retained_read and candidate_scope_profile is not None:
@@ -16141,23 +16149,19 @@ class GenerationCycleController:
         cycle: GenerationCycleRecord | None,
         request_binding_refused: bool,
         selected_need_id: str | None = None,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> tuple[Mapping[str, Any] | None, str | None]:
-        """Select one compiler-owned need under the active verified NL job."""
-
-        from polisyos.runtime.quality.cycle_substrate import (
-            VerifiedNLJobScope,
-        )
+        """Select one compiler-owned need for a verified job or local retention plan."""
 
         owner_limitation = self._n7_candidate_acquisition_intent_owner_limitation(
             problem,
             intents,
             acquisition_request=acquisition_request,
+            retained_cycle=cycle,
+            retained_port_capture_ref=retained_port_capture_ref,
         )
         if owner_limitation is not None:
             return None, owner_limitation
-        verified_scope = self._candidate_cycle_verified_nl_job_scope
-        if type(verified_scope) is not VerifiedNLJobScope:
-            return None, "candidate_acquisition_intent_owner_not_established"
 
         if "candidate_acquisition_need_id" in acquisition_request:
             requested_need_id = acquisition_request["candidate_acquisition_need_id"]
@@ -16200,14 +16204,100 @@ class GenerationCycleController:
             return None, "candidate_acquisition_intent_scope_incomplete"
         return profile, None
 
+    def _n7_retained_intent_identity(
+        self,
+        problem: DesignProblem,
+        *,
+        cycle: GenerationCycleRecord,
+        capture_ref: CASArtifactRef,
+    ) -> tuple[str, str, str, str] | None:
+        """Recover compiler provenance solely for the current local retention plan."""
+        from polisyos.runtime.quality.acquisition_evaluation import (
+            _candidate_ref_same,
+            read_acquisition_evaluation_artifact,
+        )
+        from polisyos.runtime.quality.acquisition_evaluation_dispatch import (
+            CandidateAcquisitionEvaluationCurrentOwner,
+            CandidateExperimentEvaluationCurrentOwner,
+            _CandidateExperimentReuseRetainedOwner,
+        )
+        from polisyos.runtime.quality.acquisition_retained_continuation import (
+            CandidateRetainedPortCapture,
+        )
+        from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+        from polisyos.runtime.quality.n5_execution_basis import exact_n5_content_bytes
+
+        owner = getattr(self, "_acquisition_retention_current_owner", None)
+        resolver = self._candidate_simulation_currentness_resolver
+        if (
+            type(owner)
+            not in {
+                CandidateAcquisitionEvaluationCurrentOwner,
+                CandidateExperimentEvaluationCurrentOwner,
+                _CandidateExperimentReuseRetainedOwner,
+            }
+            or type(resolver) is not MethodType
+            or resolver.__self__ is not owner
+            or resolver.__func__ is not type(owner).currentness_resolver
+            or self._artifact_store is not owner.bridge.artifact_store
+            or self._candidate_cycle_verified_nl_job_scope is not None
+            or cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value
+        ):
+            return None
+        prior = owner.prior
+        port = self._n7_configured_candidate_port_refs.get(cycle.cycle_index)
+        if (
+            prior is None
+            or port is None
+            or self._candidate_simulation_handoff is None
+            or exact_n5_content_bytes(self._candidate_simulation_handoff)
+            != exact_n5_content_bytes(prior.handoff)
+        ):
+            return None
+        # The live action replays the effective cycle and the original NL job.
+        # Neither the action job nor the selected N5 job is that compiler job.
+        current = owner.revalidate()
+        capture = read_acquisition_evaluation_artifact(
+            store=owner.bridge.artifact_store,
+            event_log=owner.bridge.event_log,
+            ref=capture_ref,
+            record_type=CandidateRetainedPortCapture,
+        )
+        if (
+            type(capture) is not CandidateRetainedPortCapture
+            or not _candidate_ref_same(capture.configured_port_source_ref, port)
+            or not _candidate_ref_same(capture.current_basis_ref, owner.current_basis_ref)
+            or not _candidate_ref_same(capture.evaluation_decision_ref, owner.decision_ref)
+            or not _candidate_ref_same(capture.candidate_action_ref, owner.candidate_action_ref)
+            or current.basis_role != "prospective"
+            or current.predicate_provenance != "recomputed"
+            or current.design_problem_basis_ref != cycle_job_design_problem_ref(problem)
+            or current.design_problem_basis_ref != capture.design_problem_basis_ref
+            or current.design_problem_ref != capture.design_problem_ref
+            or current.action_job_id != capture.action_job_id
+            or current.action_generation != capture.action_generation
+            or current.source_job_id != capture.source_job_id
+            or current.run_id != capture.run_id
+            or current.tenant_id != capture.tenant_id
+            or current.cell_id != capture.cell_id
+            or self._source_run_id != prior.selected.generation_run_id
+            or cycle.cycle_index != prior.selected.cycle_index
+            or cycle.selected_candidate_ref != prior.selected.candidate_id
+            or cycle.selected_candidate_content_hash != prior.selected.candidate_content_hash
+        ):
+            return None
+        return current.source_job_id, current.run_id, current.tenant_id, current.cell_id
+
     def _n7_candidate_acquisition_intent_owner_limitation(
         self,
         problem: DesignProblem,
         intents: Sequence[CandidateAcquisitionIntentV1],
         *,
         acquisition_request: Mapping[str, Any],
+        retained_cycle: GenerationCycleRecord | None = None,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> str | None:
-        """Validate the compiler and issued-job owner before inspecting a snapshot."""
+        """Bind the compiler intent without extending any worker grant."""
 
         from polisyos.runtime.quality.cycle_substrate import (
             VerifiedNLJobScope,
@@ -16220,16 +16310,34 @@ class GenerationCycleController:
         verified_scope = self._candidate_cycle_verified_nl_job_scope
         substrate_context = self._cycle_substrate_context
         if (
-            type(verified_scope) is not VerifiedNLJobScope
-            or not verified_scope._was_issued_by_verified_nl_execution_owner
-            or substrate_context is None
+            substrate_context is None
             or substrate_context.design_problem_ref != cycle_job_design_problem_ref(problem)
         ):
             return "candidate_acquisition_intent_owner_not_established"
+        if retained_port_capture_ref is not None and type(retained_cycle) is GenerationCycleRecord:
+            identity = self._n7_retained_intent_identity(
+                problem, cycle=retained_cycle, capture_ref=retained_port_capture_ref
+            )
+            if identity is None:
+                return "candidate_acquisition_intent_owner_not_established"
+        elif (
+            type(verified_scope) is VerifiedNLJobScope
+            and verified_scope._was_issued_by_verified_nl_execution_owner
+        ):
+            identity = (
+                verified_scope.job_id,
+                verified_scope.run_id,
+                verified_scope.tenant_id,
+                verified_scope.cell_id,
+            )
+        else:
+            return "candidate_acquisition_intent_owner_not_established"
         provenance = problem.nl_provenance.source_context
-        for field_name in ("job_id", "run_id", "tenant_id", "cell_id"):
-            if provenance.get(field_name) != getattr(verified_scope, field_name):
-                return "candidate_acquisition_intent_scope_mismatch"
+        if (
+            tuple(provenance.get(key) for key in ("job_id", "run_id", "tenant_id", "cell_id"))
+            != identity
+        ):
+            return "candidate_acquisition_intent_scope_mismatch"
 
         profile_aliases = ("scenario_profile", "pilot_profile", "scope_profile", "profile")
         raw_context = acquisition_request.get("context")
@@ -20310,8 +20418,13 @@ class GenerationCycleController:
                     growth_ref=growth_ref,
                 )
             else:
-                _candidate_owner.revalidate()
-                route = self._plan_n7_requirement_gap_if_requested(problem, cycle=computed)
+                if problem.candidate_acquisition_intents is None:
+                    _candidate_owner.revalidate()
+                elif capture_ref is None:
+                    return unknown("candidate_retained_port_capture_not_established")
+                route = self._plan_n7_requirement_gap_if_requested(
+                    problem, cycle=computed, retained_port_capture_ref=capture_ref
+                )
                 if (
                     route is None
                     or route.report.candidate_lineage is None

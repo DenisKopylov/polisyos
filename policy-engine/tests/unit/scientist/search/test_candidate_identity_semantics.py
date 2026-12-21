@@ -133,7 +133,7 @@ def _rich_candidate() -> PolicyCandidateSchema:
     from polisyos.ir.governance.problem_frame import ConstraintSpec, ConstraintType
     from polisyos.ir.kernel.values import MoneyValue
 
-    candidate = _candidate().model_copy(deep=True)
+    candidate = _candidate(bounded_rate=True).model_copy(deep=True)
     candidate.trinity_bundle.problem_frame.hard_constraints.append(
         ConstraintSpec(
             constraint_id="budget_cap",
@@ -302,13 +302,9 @@ def test_registry_refuses_unbound_or_wrong_evaluation_before_any_write(
 def test_policy_strategy_semantic_metadata_refuses_before_evaluation() -> None:
     from polisyos.scientist.methods.search.strategies.types import PolicyCandidate
 
-    candidate = _candidate()
+    candidate = _candidate(bounded_rate=True)
     coordinator = HierarchicalSearchCoordinator(
-        config=HierarchicalSearchConfig(
-            enable_hybrid_seeds=False,
-            require_explicit_parameter_bounds=False,
-            allow_legacy_shadow_inferred_bounds=True,
-        )
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
     )
     spec = coordinator.build_parameter_search_spec(candidate)
     adapter = StrategyAdapter(
@@ -425,11 +421,7 @@ def test_strategy_policy_identity_survives_registry_restart(tmp_path) -> None:
     ]["hard_constraints"][0]["value"]
     assert "nominal_year" not in constraint_value
     coordinator = HierarchicalSearchCoordinator(
-        config=HierarchicalSearchConfig(
-            enable_hybrid_seeds=False,
-            require_explicit_parameter_bounds=False,
-            allow_legacy_shadow_inferred_bounds=True,
-        )
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
     )
     spec = coordinator.build_parameter_search_spec(candidate)
     adapter = StrategyAdapter(
@@ -702,13 +694,9 @@ def test_real_strategy_lifecycle_persists_and_reloads_two_replicas(tmp_path) -> 
 
 
 def test_typed_policy_missing_vector_cannot_become_best_in_run_or_warm_start() -> None:
-    candidate = _candidate()
+    candidate = _candidate(bounded_rate=True)
     coordinator = HierarchicalSearchCoordinator(
-        config=HierarchicalSearchConfig(
-            enable_hybrid_seeds=False,
-            require_explicit_parameter_bounds=False,
-            allow_legacy_shadow_inferred_bounds=True,
-        )
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
     )
     spec = coordinator.build_parameter_search_spec(candidate)
 

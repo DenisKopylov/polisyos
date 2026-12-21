@@ -234,13 +234,9 @@ def test_stock_method_job_result_remains_a_selected_scalar_operand(
 def test_malformed_vector_stays_invalid_for_a_typed_policy_subject(
     route: str, measured_source: dict[str, Any]
 ) -> None:
-    candidate = _candidate()
+    candidate = _candidate(bounded_rate=True)
     coordinator = HierarchicalSearchCoordinator(
-        config=HierarchicalSearchConfig(
-            enable_hybrid_seeds=False,
-            require_explicit_parameter_bounds=False,
-            allow_legacy_shadow_inferred_bounds=True,
-        )
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
     )
     spec = coordinator.build_parameter_search_spec(candidate)
     adapter = StrategyAdapter(

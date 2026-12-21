@@ -48,7 +48,7 @@ from polisyos.scientist.policy_design.objectives import (
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema, TargetPopulationSpec
 
 
-def _candidate() -> PolicyCandidateSchema:
+def _candidate(*, bounded_rate: bool = False) -> PolicyCandidateSchema:
     return PolicyCandidateSchema(
         candidate_id="candidate_policy",
         trinity_bundle=TrinityBundle(
@@ -85,6 +85,8 @@ def _candidate() -> PolicyCandidateSchema:
                         intervention_id="tax_cut",
                         param_path="rate",
                         default_value=Decimal("0.1"),
+                        min_value=Decimal("0.08") if bounded_rate else None,
+                        max_value=Decimal("0.12") if bounded_rate else None,
                     )
                 ],
             ),

@@ -108,3 +108,20 @@ def test_history_bridge_propagates_owner_and_storage_access_refusals(
         )
     assert denied.value.status_code == expected_status
     assert denied.value.code == expected_code
+
+
+def test_result_conflict_survives_unavailable_sibling_history() -> None:
+    """Keep the strongest independently established reason across child outcomes."""
+    reasons: set[str] = set()
+    assert runs._generic_n5_limitation(reasons) is None
+    for reason in (
+        "generic_n5_sibling_checkpoint_not_established",
+        "generation_cycle_context_history_not_established",
+        "generic_n5_persisted_lineage_not_established",
+        "generic_n5_persisted_lineage_invalid",
+        "n5_execution_request_provenance_conflict",
+    ):
+        reasons.add(reason)
+        assert runs._generic_n5_limitation(reasons) == reason
+    reasons.remove("n5_execution_request_provenance_conflict")
+    assert runs._generic_n5_limitation(reasons) == "generic_n5_persisted_lineage_invalid"

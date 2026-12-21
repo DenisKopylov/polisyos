@@ -47,6 +47,7 @@ from polisyos.core.contracts.runtime import (
     MethodExecutionProducerDiagnostic,
     MethodMetricCandidateScore,
     MethodMetricProjectionResponse,
+    RunCandidateBlockedAcquisitionHistoryEntryV1,
     RunCandidateEvaluationAttemptProjection,
     RunCandidateSimulationAcquiredOutcomeRevision,
     RunCandidateSimulationAcquisitionHistoryEntry,
@@ -1620,6 +1621,7 @@ def _candidate_acquisition_history_projection(
 ) -> tuple[
     tuple[
         RunCandidateSimulationAcquisitionHistoryEntry
+        | RunCandidateBlockedAcquisitionHistoryEntryV1
         | RunCandidateSimulationAcquisitionHistoryEntryV3
         | RunCandidateSimulationAcquisitionHistoryEntryV4
         | RunCandidateSimulationAcquisitionHistoryEntryV5
@@ -1734,7 +1736,10 @@ def _candidate_acquisition_history_projection(
     from polisyos.runtime.quality.generation_cycle import (
         AcquisitionOverlayReentryReceipt,
         GenerationCycleError,
+        _candidate_simulation_selected_n4_source_ref,
         _current_candidate_summaries,
+        _cycle_basis_ref,
+        candidate_source_first_n5_deferred,
         validate_acquisition_overlay_continuation,
     )
     from polisyos.runtime.quality.generation_source import (
@@ -1869,8 +1874,47 @@ def _candidate_acquisition_history_projection(
             raise ValueError("acquisition_reentry_n4_source_schema_mismatch")
         return input_record, source
 
+    def _verified_same_candidate_origin(
+        old_source: N4CandidateScenarioSourceRecordV3,
+        old_source_ref: ArtifactRef,
+        new_source: N4CandidateScenarioSourceRecordV3,
+    ) -> ArtifactRef:
+        """Check both occurrence identities and the original root across reentries."""
+        old_semantic_identity = candidate_scenario_semantic_identity_hash(
+            stable_subject_ref=old_source.stable_subject_ref,
+            proposal=old_source.proposal,
+            candidate=old_source.candidate,
+            profile=old_source.profile,
+        )
+        new_semantic_identity = candidate_scenario_semantic_identity_hash(
+            stable_subject_ref=new_source.stable_subject_ref,
+            proposal=new_source.proposal,
+            candidate=new_source.candidate,
+            profile=new_source.profile,
+        )
+        expected_origin_ref = old_source.origin_source_ref or old_source_ref
+        expected_origin_source_ref = ArtifactRef.model_validate(
+            expected_origin_ref.model_dump(mode="json")
+        )
+        if (
+            old_semantic_identity != old_source.semantic_identity_hash
+            or new_semantic_identity != new_source.semantic_identity_hash
+            or old_source.stable_subject_ref != new_source.stable_subject_ref
+            or old_source.semantic_identity_hash != new_source.semantic_identity_hash
+            or old_source.profile_selection_ref != new_source.profile_selection_ref
+            or old_source.candidate.candidate_id != new_source.candidate.candidate_id
+            or old_source.candidate_occurrence_hash == new_source.candidate_occurrence_hash
+            or old_source.world_model_record_hash == new_source.world_model_record_hash
+            or new_source.origin_source_ref is None
+            or artifact_ref_identity_key(new_source.origin_source_ref)
+            != artifact_ref_identity_key(expected_origin_ref)
+        ):
+            raise ValueError("acquisition_reentry_same_candidate_lineage_mismatch")
+        return expected_origin_source_ref
+
     history_entries: list[
         RunCandidateSimulationAcquisitionHistoryEntry
+        | RunCandidateBlockedAcquisitionHistoryEntryV1
         | RunCandidateSimulationAcquisitionHistoryEntryV3
         | RunCandidateSimulationAcquisitionHistoryEntryV4
         | RunCandidateSimulationAcquisitionHistoryEntryV5
@@ -2582,9 +2626,21 @@ def _candidate_acquisition_history_projection(
                 continue
             if route_receipt.reentry_receipt_ref is None:
                 raise ValueError("acquisition_reentry_ref_missing")
+            witness = (
+                verified_source.terminal.selected_evaluation_witness_ref
+                if verified_source is not None and verified_source.terminal is not None
+                else None
+            )
             reentry_receipt_ref = _selected_ref(
                 route_receipt.reentry_receipt_ref,
                 kind="runtime_quality.acquisition_overlay_reentry_receipt",
+                profile=(
+                    witness.manifest_profile_sha256
+                    if witness is not None
+                    and witness.kind == "runtime_quality.acquisition_overlay_reentry_receipt"
+                    and str(witness.artifact_id) == route_receipt.reentry_receipt_ref
+                    else None
+                ),
             )
             reentry_payload, _reentry_bytes, reentry_report, reentry_receipt_ref = (
                 _read_authority_payload(
@@ -2662,7 +2718,13 @@ def _candidate_acquisition_history_projection(
                     )
                 )
                 continue
-            if (
+            deferred = (
+                verified_source is not None
+                and verified_source.terminal is not None
+                and reentry_receipt.schema_version.endswith(".v3")
+                and candidate_source_first_n5_deferred(reentry_receipt.new_cycle)
+            )
+            if not deferred and (
                 _acquisition_reentry_source_family(reentry_receipt.new_cycle.simulation)
                 == "generic"
             ):
@@ -2714,6 +2776,80 @@ def _candidate_acquisition_history_projection(
                     raise ValueError("acquisition_reentry_old_candidate_source_mismatch")
 
             new_simulation = reentry_receipt.new_cycle.simulation
+            if deferred:
+                # This occurrence has an owned N4 source but no N5 input. Reopen
+                # its exact selection and the prior execution independently.
+                from polisyos.runtime.quality.acquisition_evaluation_history import (
+                    verify_deferred_acquisition_history,
+                )
+
+                terminal = verified_source.terminal
+                selected_ref = _candidate_simulation_selected_n4_source_ref(new_simulation)
+                if (
+                    selected_ref is None
+                    or old_source is None
+                    or old_source_ref is None
+                    or terminal.evaluation_decision_ref is None
+                    or terminal.selected_basis_ref is None
+                    or witness is None
+                    or artifact_ref_identity_key(reentry_receipt_ref)
+                    != artifact_ref_identity_key(witness)
+                ):
+                    raise ValueError("acquisition_deferred_source_missing")
+                verify_deferred_acquisition_history(
+                    artifact_store=store,
+                    event_log=event_log,
+                    control_store=control_store,
+                    head=_head,
+                    terminal=terminal,
+                    source_cycle=source_cycle,
+                    reentry=reentry_receipt,
+                    design_problem_ref=compiled.design_problem_ref,
+                )
+                repository = GenerationSourceRepository(store)
+                deferred_source = repository.load_candidate_scenario_source_v3(
+                    selected_ref,
+                    expected_run_id=terminal.run_id,
+                    expected_job_id=terminal.job_id,
+                    expected_tenant_id=terminal.tenant_id,
+                    expected_cell_id=terminal.cell_id,
+                )
+                if (
+                    old_source.candidate_occurrence_hash
+                    != source_cycle.selected_candidate_content_hash
+                    or deferred_source.candidate_occurrence_hash
+                    != reentry_receipt.new_cycle.selected_candidate_content_hash
+                    or deferred_source.cycle_problem_ref
+                    != _cycle_basis_ref(reentry_receipt.new_cycle)
+                    or deferred_source.candidate.candidate_id != new_simulation.candidate_id
+                    or deferred_source.origin_source_ref is None
+                ):
+                    raise ValueError("acquisition_deferred_occurrence_mismatch")
+                expected_root = _verified_same_candidate_origin(
+                    old_source, old_source_ref, deferred_source
+                )
+                history_entries.append(
+                    RunCandidateBlockedAcquisitionHistoryEntryV1(
+                        schema_version="policyos.runtime.run_candidate_blocked_acquisition_history.v1",
+                        source_job_id=terminal.source_job_id,
+                        action_job_id=terminal.job_id,
+                        candidate_id=new_simulation.candidate_id,
+                        route_id=terminal.route_id,
+                        action_generation=terminal.action_generation,
+                        route_receipt_ref=route_receipt_ref,
+                        reentry_receipt_ref=reentry_receipt_ref,
+                        evaluation_decision_ref=terminal.evaluation_decision_ref,
+                        selected_basis_ref=terminal.selected_basis_ref,
+                        previous_n4_source_ref=old_source_ref,
+                        new_candidate_source_ref=selected_ref,
+                        origin_source_ref=deferred_source.origin_source_ref,
+                        expected_origin_source_ref=expected_root,
+                        source_cycle_index=source_cycle.cycle_index,
+                        continued_cycle_index=reentry_receipt.new_cycle.cycle_index,
+                        blocker_code="budget_exhausted_for_next_level",
+                    )
+                )
+                continue
             if (
                 new_simulation.candidate_simulation_n4_source_ref is None
                 or new_simulation.candidate_simulation_n5_input_ref is None
@@ -2755,36 +2891,9 @@ def _candidate_acquisition_history_projection(
             if same_candidate:
                 if old_source is None or old_source_ref is None:
                     raise ValueError("acquisition_reentry_same_candidate_source_missing")
-                old_semantic_identity = candidate_scenario_semantic_identity_hash(
-                    stable_subject_ref=old_source.stable_subject_ref,
-                    proposal=old_source.proposal,
-                    candidate=old_source.candidate,
-                    profile=old_source.profile,
+                expected_origin_source_ref = _verified_same_candidate_origin(
+                    old_source, old_source_ref, new_source
                 )
-                new_semantic_identity = candidate_scenario_semantic_identity_hash(
-                    stable_subject_ref=new_source.stable_subject_ref,
-                    proposal=new_source.proposal,
-                    candidate=new_source.candidate,
-                    profile=new_source.profile,
-                )
-                expected_origin_ref = old_source.origin_source_ref or old_source_ref
-                expected_origin_source_ref = ArtifactRef.model_validate(
-                    expected_origin_ref.model_dump(mode="json")
-                )
-                if (
-                    old_semantic_identity != old_source.semantic_identity_hash
-                    or new_semantic_identity != new_source.semantic_identity_hash
-                    or old_source.stable_subject_ref != new_source.stable_subject_ref
-                    or old_source.semantic_identity_hash != new_source.semantic_identity_hash
-                    or old_source.profile_selection_ref != new_source.profile_selection_ref
-                    or old_source.candidate.candidate_id != new_source.candidate.candidate_id
-                    or old_source.candidate_occurrence_hash == new_source.candidate_occurrence_hash
-                    or old_source.world_model_record_hash == new_source.world_model_record_hash
-                    or new_source.origin_source_ref is None
-                    or artifact_ref_identity_key(new_source.origin_source_ref)
-                    != artifact_ref_identity_key(expected_origin_ref)
-                ):
-                    raise ValueError("acquisition_reentry_same_candidate_lineage_mismatch")
                 selected_target_hashes = _selected_target_baseline_hashes(old_input, new_input)
                 if (
                     old_input is None
@@ -5685,6 +5794,23 @@ def _candidate_evaluation_attempt_projection(
     return tuple(rows), None
 
 
+def _generic_n5_limitation(limitations: set[str]) -> str | None:
+    """Prefer a concrete result conflict over missing evidence on another branch."""
+    # Checkpoint and per-cycle rows retain the independent sibling details.
+    # The summary must not change when a node identifier sorts differently.
+    precedence = (
+        "n5_execution_request_provenance_conflict",
+        "generic_n5_persisted_lineage_invalid",
+        "generic_n5_persisted_lineage_not_established",
+        "n5_execution_request_provenance_not_established",
+        "generic_n5_interaction_scope_not_established",
+        "generation_cycle_context_history_not_established",
+        "generic_n5_observation_not_emitted",
+        "generic_n5_sibling_checkpoint_not_established",
+    )
+    return min(limitations, key=precedence.index, default=None)
+
+
 def _generic_cycle_simulation_projection(
     *,
     run_id: str,
@@ -6328,7 +6454,7 @@ def _generic_cycle_simulation_projection(
         _n4_source_replays[artifact_ref_identity_key(source_ref)] = source
 
     observations: list[RunGenericCycleSimulationN5Observation] = []
-    n5_limitation: str | None = None
+    n5_limitations: set[str] = set()
     nodes_by_ref = {node.node_ref: node for node in nodes}
     attempt_rows: list[RunCandidateEvaluationAttemptProjection] = []
     attempt_limitation: str | None = None
@@ -6375,7 +6501,7 @@ def _generic_cycle_simulation_projection(
             if not isinstance(node, RecursiveCycleNode) or node.cycle_run is None:
                 # Keep a typed limitation for failed, pending, or missing
                 # siblings while preserving observations already replayed.
-                n5_limitation = "generic_n5_sibling_checkpoint_not_established"
+                n5_limitations.add("generic_n5_sibling_checkpoint_not_established")
                 continue
             binding = child_rows.get(node_ref)
             binding_problem = compiled.design_problem if root_only else binding.problem
@@ -6396,7 +6522,7 @@ def _generic_cycle_simulation_projection(
                     expected_cell_id=parent_handoff.cell_id,
                 )
             if history_projection.status != "resolved":
-                n5_limitation = "generation_cycle_context_history_not_established"
+                n5_limitations.add("generation_cycle_context_history_not_established")
                 continue
             history_by_index = {row.cycle_index: row for row in history_projection.bindings}
             for cycle in node.cycle_run.cycles:
@@ -6412,7 +6538,7 @@ def _generic_cycle_simulation_projection(
                     simulation.generic_profile_selection_ref,
                 )
                 if not any(value is not None for value in generic_refs):
-                    n5_limitation = "generic_n5_observation_not_emitted"
+                    n5_limitations.add("generic_n5_observation_not_emitted")
                     continue
                 optional_ref_indices = {6, 3, 4} if root_only else {6}
                 if any(
@@ -6722,7 +6848,7 @@ def _generic_cycle_simulation_projection(
                             **n8_fields,
                         )
                     )
-                    n5_limitation = limitation
+                    n5_limitations.add(limitation)
                     continue
                 execution = join.execution
                 input_record = join.input_record
@@ -6962,7 +7088,7 @@ def _generic_cycle_simulation_projection(
                 )
         except CanonicalProfileRefusalError as exc:
             _raise_generic_read_access_refusal(exc)
-            n5_limitation = (
+            n5_limitations.add(
                 "generic_n5_persisted_lineage_not_established"
                 if exc.code
                 in {
@@ -6976,7 +7102,7 @@ def _generic_cycle_simulation_projection(
         except ValidationError as exc:
             # Keep a source-resolved but structurally incoherent current scope
             # distinct from an absent/unreadable N5 lineage.
-            n5_limitation = (
+            n5_limitations.add(
                 "generic_n5_interaction_scope_not_established"
                 if _is_n5_interaction_scope_validation_error(exc)
                 else "generic_n5_persisted_lineage_not_established"
@@ -6986,9 +7112,10 @@ def _generic_cycle_simulation_projection(
             _raise_generic_read_access_refusal(exc)
             # Preserve each sibling that independently replayed. The recursive
             # checkpoint carries the failed sibling's exact terminal state.
-            n5_limitation = "generic_n5_persisted_lineage_not_established"
+            n5_limitations.add("generic_n5_persisted_lineage_not_established")
             continue
 
+    n5_limitation = _generic_n5_limitation(n5_limitations)
     parent_fields: dict[str, Any] = {}
     parent_node = nodes_by_ref.get(root_node_ref)
     if isinstance(parent_node, RecursiveCycleNode) and parent_node.joint_simulation is not None:

@@ -7511,6 +7511,48 @@ async def test_controller_runs_counterexample_driven_revision_over_two_real_cycl
 
 
 @pytest.mark.asyncio
+async def test_blocked_scheduler_budget_stop_preserves_recursive_frontier_reason() -> None:
+    """Only an observed scheduler deferral may stop traversal for lack of budget."""
+
+    class CandidateController(GenerationCycleController):
+        def decide_next_action(self, **kwargs: Any) -> Any:
+            decision = super().decide_next_action(**kwargs)
+            # Match the candidate handoff's block before promotion. Keep the
+            # actual scheduler decision, simulation, and value observations.
+            return decision.model_copy(
+                update={"next_action": "blocked", "reason": decision.scheduler_reason}
+            )
+
+    controller = CandidateController(
+        generation_port=_CounterexampleAwareGenerator(),
+        grounding_port=_StableShadowGrounding(),
+        value_port=PendingN8ValuePort(),
+    )
+    run = await controller.run(_problem(), budget_state=_budget("0"), max_cycles=1)
+    cycle = run.cycles[-1]
+    assert run.terminal_status == "blocked"
+    assert run.blocked_reason == "budget_exhausted_for_next_level"
+    assert run.promotion_port.status == "not_promoted"
+    assert cycle.terminal_kind == "budget_exhausted"
+    assert cycle.voi_decision.next_action == "blocked"
+    assert cycle.voi_decision.scheduler_action == "defer"
+    terminal = generation_cycle_terminal_state(run)
+    assert terminal.kind.value == "budget_exhausted"
+    assert terminal.blocking_obligations == [run.blocked_reason]
+    assert terminal.budget_kind == "scheduler"
+    assert generation_cycle_module.eligible_n9_source_for_run(run) is None
+
+    for changes in (
+        {"terminal_kind": "recursive_blocked"},
+        {"voi_decision": cycle.voi_decision.model_copy(update={"scheduler_action": "advance"})},
+        {"simulation": cycle.simulation.model_copy(update={"diagnostics": {}})},
+        {"value_port": cycle.value_port.model_copy(update={"authority_blockers": ()})},
+    ):
+        altered = run.model_copy(update={"cycles": (cycle.model_copy(update=changes),)})
+        assert generation_cycle_terminal_state(altered).kind.value == "recursive_blocked"
+
+
+@pytest.mark.asyncio
 async def test_blocked_voi_action_blocks_run_and_recursive_terminal(tmp_path: Path) -> None:
     class _BlockedActionController(GenerationCycleController):
         def __init__(self, **kwargs: Any) -> None:

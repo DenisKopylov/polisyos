@@ -841,6 +841,31 @@ def _continue_genuine_candidate_experiment_generations(
         assert standard_units == 4
         source_entries: list[str] = []
 
+        from polisyos.runtime.quality.generation_cycle import GenerationCycleController
+
+        checked_ports: list[int] = []
+        read_identity = GenerationCycleController._n7_retained_intent_identity
+
+        def check_retained_identity(controller, problem, *, cycle, capture_ref):
+            # A real prior N5 and its handoff alone cannot supply a fresh
+            # compiler binding. Withdraw only this cycle's selected port.
+            assert controller._candidate_cycle_verified_nl_job_scope is None
+            with monkeypatch.context() as missing:
+                missing.delitem(controller._n7_configured_candidate_port_refs, cycle.cycle_index)
+                assert (
+                    read_identity(controller, problem, cycle=cycle, capture_ref=capture_ref) is None
+                )
+            identity = read_identity(controller, problem, cycle=cycle, capture_ref=capture_ref)
+            assert identity == (
+                origin.source_job_id,
+                origin.run_id,
+                origin.tenant_id,
+                origin.cell_id,
+            )
+            assert controller._candidate_simulation_handoff.job_id != origin.source_job_id
+            checked_ports.append(cycle.cycle_index)
+            return identity
+
         def forbid_source(*_args: object, **_kwargs: object) -> object:
             source_entries.append("candidate_source_producer")
             raise AssertionError("same-basis reuse entered the real source producer")
@@ -861,6 +886,11 @@ def _continue_genuine_candidate_experiment_generations(
                 WorldBankWDIAcquisitionExecutionPort,
                 "execute_candidate_experiment",
                 forbid_source,
+            )
+            no_source.setattr(
+                GenerationCycleController,
+                "_n7_retained_intent_identity",
+                check_retained_identity,
             )
             refused, resource_digest = trust.post(
                 client,
@@ -1003,6 +1033,9 @@ def _continue_genuine_candidate_experiment_generations(
             )
             job = control._control_store.get_job(job_id)
             assert job is not None and job.state == "completed", job
+            assert set(checked_ports) == {
+                predecessor.terminal_history.terminal.selected_evaluation.cycle_index
+            }
             assert job.attempt == 1
             head = control._control_store.get_acquisition_action_head(
                 **action_heads_scope, route_id=origin.route_id, action_generation=generation

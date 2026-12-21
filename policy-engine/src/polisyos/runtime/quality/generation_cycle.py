@@ -12701,6 +12701,7 @@ class GenerationCycleController:
                 stable_design_problem_ref=stable_design_problem_ref,
                 candidate_n5_pause_callback=candidate_n5_pause_callback,
                 candidate_n5_replay=candidate_n5_replay,
+                revision_slot_available=cycle_index + 1 < max_cycles,
             )
             if previous is not None:
                 fake_reason = _fake_cycle_reason(previous, cycle)
@@ -12878,6 +12879,16 @@ class GenerationCycleController:
             except GenerationCycleError as exc:
                 terminal_status = "blocked"
                 blocked_reason = exc.code
+                if cycle.simulation.generic_n4_child_profile_set_ref is not None:
+                    # The scheduler vote is preserved, but the owner refused
+                    # dispatch. Persist that effective action for run replay.
+                    cycle = cycle.model_copy(
+                        update={
+                            "voi_decision": cycle.voi_decision.model_copy(
+                                update={"next_action": "blocked", "reason": blocked_reason}
+                            )
+                        }
+                    )
                 cycles[-1] = _blocked_cycle(cycle, reason=blocked_reason)
                 break
             current_problem = revised_problem
@@ -14432,6 +14443,7 @@ class GenerationCycleController:
         | None = None,
         candidate_n5_pause_callback: _CandidateN5PauseCallback | None = None,
         candidate_n5_replay: _ConfiguredCandidateN5Replay | None = None,
+        revision_slot_available: bool = False,
     ) -> tuple[GenerationCycleRecord, tuple[CandidateSummary, ...]]:
         native_reentry_coordinator, native_progress = native_reentry or (None, None)
         partial_slot = _GenerationCycleN5PartialSlot()
@@ -14451,6 +14463,7 @@ class GenerationCycleController:
             "native_reentry_progress": native_progress,
             "candidate_n5_pause_callback": candidate_n5_pause_callback,
             "candidate_n5_replay": candidate_n5_replay,
+            "revision_slot_available": revision_slot_available,
         }
         try:
             if candidate_n5_replay is None:
@@ -14988,6 +15001,7 @@ class GenerationCycleController:
         *,
         cycle: GenerationCycleRecord,
         allow_candidate_selected_snapshot_read: bool = False,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> _N7PlannedRoute | None:
         """Persist the compiler basis and plan before any N7 owner dispatch."""
 
@@ -15075,6 +15089,11 @@ class GenerationCycleController:
             },
             cycle=cycle,
             candidate_only_retained_read=candidate_only_retained_read,
+            retained_port_capture_ref=(
+                retained_port_capture_ref
+                if candidate_l1_join and not candidate_only_retained_read
+                else None
+            ),
         )
         if candidate_only_retained_read and basis.routing_limitation_code is None:
             if len(basis.routed_compiler_gaps) == 1:
@@ -15669,6 +15688,7 @@ class GenerationCycleController:
         acquisition_request: Mapping[str, Any],
         cycle: GenerationCycleRecord | None = None,
         candidate_only_retained_read: bool = False,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> _N7DataRequirementBasis:
         """Retain the exact compiler output alongside the selected candidate inputs."""
 
@@ -15775,6 +15795,7 @@ class GenerationCycleController:
                         cycle=cycle,
                         request_binding_refused=request_binding_refused,
                         selected_need_id=selected_need_id,
+                        retained_port_capture_ref=retained_port_capture_ref,
                     )
                 )
         if candidate_only_retained_read and candidate_scope_profile is not None:
@@ -16128,23 +16149,19 @@ class GenerationCycleController:
         cycle: GenerationCycleRecord | None,
         request_binding_refused: bool,
         selected_need_id: str | None = None,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> tuple[Mapping[str, Any] | None, str | None]:
-        """Select one compiler-owned need under the active verified NL job."""
-
-        from polisyos.runtime.quality.cycle_substrate import (
-            VerifiedNLJobScope,
-        )
+        """Select one compiler-owned need for a verified job or local retention plan."""
 
         owner_limitation = self._n7_candidate_acquisition_intent_owner_limitation(
             problem,
             intents,
             acquisition_request=acquisition_request,
+            retained_cycle=cycle,
+            retained_port_capture_ref=retained_port_capture_ref,
         )
         if owner_limitation is not None:
             return None, owner_limitation
-        verified_scope = self._candidate_cycle_verified_nl_job_scope
-        if type(verified_scope) is not VerifiedNLJobScope:
-            return None, "candidate_acquisition_intent_owner_not_established"
 
         if "candidate_acquisition_need_id" in acquisition_request:
             requested_need_id = acquisition_request["candidate_acquisition_need_id"]
@@ -16187,14 +16204,100 @@ class GenerationCycleController:
             return None, "candidate_acquisition_intent_scope_incomplete"
         return profile, None
 
+    def _n7_retained_intent_identity(
+        self,
+        problem: DesignProblem,
+        *,
+        cycle: GenerationCycleRecord,
+        capture_ref: CASArtifactRef,
+    ) -> tuple[str, str, str, str] | None:
+        """Recover compiler provenance solely for the current local retention plan."""
+        from polisyos.runtime.quality.acquisition_evaluation import (
+            _candidate_ref_same,
+            read_acquisition_evaluation_artifact,
+        )
+        from polisyos.runtime.quality.acquisition_evaluation_dispatch import (
+            CandidateAcquisitionEvaluationCurrentOwner,
+            CandidateExperimentEvaluationCurrentOwner,
+            _CandidateExperimentReuseRetainedOwner,
+        )
+        from polisyos.runtime.quality.acquisition_retained_continuation import (
+            CandidateRetainedPortCapture,
+        )
+        from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+        from polisyos.runtime.quality.n5_execution_basis import exact_n5_content_bytes
+
+        owner = getattr(self, "_acquisition_retention_current_owner", None)
+        resolver = self._candidate_simulation_currentness_resolver
+        if (
+            type(owner)
+            not in {
+                CandidateAcquisitionEvaluationCurrentOwner,
+                CandidateExperimentEvaluationCurrentOwner,
+                _CandidateExperimentReuseRetainedOwner,
+            }
+            or type(resolver) is not MethodType
+            or resolver.__self__ is not owner
+            or resolver.__func__ is not type(owner).currentness_resolver
+            or self._artifact_store is not owner.bridge.artifact_store
+            or self._candidate_cycle_verified_nl_job_scope is not None
+            or cycle.terminal_kind != SearchTerminalKind.ACQUISITION_REQUIRED.value
+        ):
+            return None
+        prior = owner.prior
+        port = self._n7_configured_candidate_port_refs.get(cycle.cycle_index)
+        if (
+            prior is None
+            or port is None
+            or self._candidate_simulation_handoff is None
+            or exact_n5_content_bytes(self._candidate_simulation_handoff)
+            != exact_n5_content_bytes(prior.handoff)
+        ):
+            return None
+        # The live action replays the effective cycle and the original NL job.
+        # Neither the action job nor the selected N5 job is that compiler job.
+        current = owner.revalidate()
+        capture = read_acquisition_evaluation_artifact(
+            store=owner.bridge.artifact_store,
+            event_log=owner.bridge.event_log,
+            ref=capture_ref,
+            record_type=CandidateRetainedPortCapture,
+        )
+        if (
+            type(capture) is not CandidateRetainedPortCapture
+            or not _candidate_ref_same(capture.configured_port_source_ref, port)
+            or not _candidate_ref_same(capture.current_basis_ref, owner.current_basis_ref)
+            or not _candidate_ref_same(capture.evaluation_decision_ref, owner.decision_ref)
+            or not _candidate_ref_same(capture.candidate_action_ref, owner.candidate_action_ref)
+            or current.basis_role != "prospective"
+            or current.predicate_provenance != "recomputed"
+            or current.design_problem_basis_ref != cycle_job_design_problem_ref(problem)
+            or current.design_problem_basis_ref != capture.design_problem_basis_ref
+            or current.design_problem_ref != capture.design_problem_ref
+            or current.action_job_id != capture.action_job_id
+            or current.action_generation != capture.action_generation
+            or current.source_job_id != capture.source_job_id
+            or current.run_id != capture.run_id
+            or current.tenant_id != capture.tenant_id
+            or current.cell_id != capture.cell_id
+            or self._source_run_id != prior.selected.generation_run_id
+            or cycle.cycle_index != prior.selected.cycle_index
+            or cycle.selected_candidate_ref != prior.selected.candidate_id
+            or cycle.selected_candidate_content_hash != prior.selected.candidate_content_hash
+        ):
+            return None
+        return current.source_job_id, current.run_id, current.tenant_id, current.cell_id
+
     def _n7_candidate_acquisition_intent_owner_limitation(
         self,
         problem: DesignProblem,
         intents: Sequence[CandidateAcquisitionIntentV1],
         *,
         acquisition_request: Mapping[str, Any],
+        retained_cycle: GenerationCycleRecord | None = None,
+        retained_port_capture_ref: CASArtifactRef | None = None,
     ) -> str | None:
-        """Validate the compiler and issued-job owner before inspecting a snapshot."""
+        """Bind the compiler intent without extending any worker grant."""
 
         from polisyos.runtime.quality.cycle_substrate import (
             VerifiedNLJobScope,
@@ -16207,16 +16310,34 @@ class GenerationCycleController:
         verified_scope = self._candidate_cycle_verified_nl_job_scope
         substrate_context = self._cycle_substrate_context
         if (
-            type(verified_scope) is not VerifiedNLJobScope
-            or not verified_scope._was_issued_by_verified_nl_execution_owner
-            or substrate_context is None
+            substrate_context is None
             or substrate_context.design_problem_ref != cycle_job_design_problem_ref(problem)
         ):
             return "candidate_acquisition_intent_owner_not_established"
+        if retained_port_capture_ref is not None and type(retained_cycle) is GenerationCycleRecord:
+            identity = self._n7_retained_intent_identity(
+                problem, cycle=retained_cycle, capture_ref=retained_port_capture_ref
+            )
+            if identity is None:
+                return "candidate_acquisition_intent_owner_not_established"
+        elif (
+            type(verified_scope) is VerifiedNLJobScope
+            and verified_scope._was_issued_by_verified_nl_execution_owner
+        ):
+            identity = (
+                verified_scope.job_id,
+                verified_scope.run_id,
+                verified_scope.tenant_id,
+                verified_scope.cell_id,
+            )
+        else:
+            return "candidate_acquisition_intent_owner_not_established"
         provenance = problem.nl_provenance.source_context
-        for field_name in ("job_id", "run_id", "tenant_id", "cell_id"):
-            if provenance.get(field_name) != getattr(verified_scope, field_name):
-                return "candidate_acquisition_intent_scope_mismatch"
+        if (
+            tuple(provenance.get(key) for key in ("job_id", "run_id", "tenant_id", "cell_id"))
+            != identity
+        ):
+            return "candidate_acquisition_intent_scope_mismatch"
 
         profile_aliases = ("scenario_profile", "pilot_profile", "scope_profile", "profile")
         raw_context = acquisition_request.get("context")
@@ -20297,8 +20418,13 @@ class GenerationCycleController:
                     growth_ref=growth_ref,
                 )
             else:
-                _candidate_owner.revalidate()
-                route = self._plan_n7_requirement_gap_if_requested(problem, cycle=computed)
+                if problem.candidate_acquisition_intents is None:
+                    _candidate_owner.revalidate()
+                elif capture_ref is None:
+                    return unknown("candidate_retained_port_capture_not_established")
+                route = self._plan_n7_requirement_gap_if_requested(
+                    problem, cycle=computed, retained_port_capture_ref=capture_ref
+                )
                 if (
                     route is None
                     or route.report.candidate_lineage is None
@@ -22568,6 +22694,41 @@ class GenerationCycleController:
             observation._candidate_local_failure_issuer = _N5_CANDIDATE_LOCAL_FAILURE_ISSUER
         return observation
 
+    def _generic_child_revision_requested(
+        self,
+        problem: DesignProblem,
+        cycle: GenerationCycleRecord,
+        action: LoopVOIDecision,
+    ) -> bool:
+        """Keep a scheduler vote for one more candidate-only N4 child iteration.
+
+        The run loop still checks new grammar and reissues the context through
+        its owner before dispatch. A final slot grants no promotion authority.
+        """
+        handoff = self._generic_cycle_simulation_handoff
+        selection = self._generic_cycle_simulation_child_selection
+        simulation = cycle.simulation
+        return (
+            action.next_action == action.scheduler_action == "advance"
+            and type(handoff) is GenericCycleSimulationContextHandoffV1
+            and type(selection) is GenericCycleSimulationChildSelectionV1
+            and handoff.profile.profile_selection_kind == "n4_candidate_child"
+            and selection.problem == problem
+            and selection.full_child_problem_ref == _cycle_basis_ref(cycle)
+            and problem.candidate_acquisition_intents is None
+            and _shadow_simulation_only(cycle)
+            and action.candidate_id == simulation.candidate_id == cycle.selected_candidate_ref
+            and simulation.status == "joint_simulated"
+            and simulation.generic_n5_input_ref is not None
+            and simulation.generic_n5_execution_ref is not None
+            and simulation.simulation_result_ref is not None
+            and simulation.generic_context_job_ref == handoff.context_job_ref
+            and simulation.generic_profile_ref == handoff.profile_ref
+            and simulation.generic_n4_child_profile_set_ref is not None
+            and simulation.generic_n4_child_profile_set_ref
+            == self._generic_n4_child_profile_set_ref
+        )
+
     def _revise_node(self, state: dict[str, Any]) -> dict[str, Any]:
         slot = state.get("_generation_cycle_n5_partial_slot")
         if type(slot) is _GenerationCycleN5PartialSlot and slot.completion is not None:
@@ -22734,6 +22895,11 @@ class GenerationCycleController:
         elif (
             self._generic_cycle_simulation_handoff is not None
             and not preserve_requirement_escalation
+            and not (
+                state.get("revision_slot_available") is True
+                and state.get("candidate_n5_replay") is None
+                and self._generic_child_revision_requested(problem, placeholder_cycle, next_action)
+            )
             and not (
                 terminal_kind == SearchTerminalKind.GROUNDED_PARTIAL_ADMISSIBLE.value
                 and next_action.next_action == "stop"
@@ -23903,6 +24069,32 @@ def _validate_generation_cycle_run(
     return tuple(issues)
 
 
+def _scheduler_budget_stop(cycle: GenerationCycleRecord, reason: str) -> bool:
+    """Reconcile the final VOI deferral with both blocked ports before stopping siblings."""
+    decision = cycle.voi_decision
+    simulation = cycle.simulation
+    value = cycle.value_port
+    return (
+        reason == "budget_exhausted_for_next_level"
+        and cycle.terminal_kind
+        == decision.terminal_kind
+        == SearchTerminalKind.BUDGET_EXHAUSTED.value
+        and decision.next_action == "blocked"
+        and decision.scheduler_action == "defer"
+        and decision.scheduler_reason == decision.reason == reason
+        and cycle.selected_candidate_ref
+        == decision.candidate_id
+        == simulation.candidate_id
+        == value.candidate_id
+        and simulation.status == "simulation_blocked"
+        and simulation.diagnostics.get("port") == "N6"
+        and simulation.diagnostics.get("scheduler_action") == "defer"
+        and simulation.diagnostics.get("reason") == reason
+        and value.status == "value_blocked"
+        and simulation.authority_blockers == value.authority_blockers == (reason,)
+    )
+
+
 def generation_cycle_terminal_state(run: GenerationCycleRun) -> SearchTerminalState:
     """Project one N6 run into the existing typed search-terminal contract."""
 
@@ -23925,6 +24117,15 @@ def generation_cycle_terminal_state(run: GenerationCycleRun) -> SearchTerminalSt
         )
     if n9_terminal_disposition(run.terminal_status) is (N9TerminalDisposition.TERMINAL_BLOCKED):
         reason = run.blocked_reason or "generation_cycle_blocked"
+        # Candidate execution remains blocked for promotion. Recursive routing
+        # still needs the precise stop cause to preserve the pending frontier.
+        if _scheduler_budget_stop(run.cycles[-1], reason):
+            return SearchTerminalState(
+                kind=SearchTerminalKind.BUDGET_EXHAUSTED,
+                reason="The N6 scheduler deferred the next level for lack of budget.",
+                blocking_obligations=[reason],
+                budget_kind="scheduler",
+            )
         if reason == "voi_safety_cap_reached_without_scheduler_stop":
             return SearchTerminalState(
                 kind=SearchTerminalKind.BUDGET_EXHAUSTED,
@@ -28619,13 +28820,19 @@ def _n7_candidate_blocked_retained_read_selected(
 ) -> bool:
     """Select only the exact benign shadow-bound simulation-only blocked leaf."""
 
+    return (
+        blocked_reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        and cycle.voi_decision.next_action == "blocked"
+        and cycle.voi_decision.reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        and _shadow_simulation_only(cycle)
+    )
+
+
+def _shadow_simulation_only(cycle: GenerationCycleRecord) -> bool:
     grounding = cycle.grounding
     value_port = cycle.value_port
     return (
-        blocked_reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
-        and cycle.terminal_kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED.value
-        and cycle.voi_decision.next_action == "blocked"
-        and cycle.voi_decision.reason == _N7_GENERIC_CANDIDATE_SIMULATION_BLOCKED_REASON
+        cycle.terminal_kind == SearchTerminalKind.SEARCH_CEILING_REPAIR_REQUIRED.value
         and grounding.status == "grounded_shadow"
         and grounding.grounding_source == "cgf_firewall"
         and grounding.grounding_disposition == "shadow_bound"

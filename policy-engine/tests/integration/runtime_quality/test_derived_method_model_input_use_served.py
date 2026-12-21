@@ -500,7 +500,7 @@ def _run_current_job_real_method_world(
                         run_id=str(job.run_id),
                         core_run_id=source.run_id,
                         client=client,
-                        authorization=trust.authorization_header("acquisition-operator"),
+                        trust=trust,
                     )
     finally:
         if case is not None:
@@ -626,7 +626,7 @@ def _assert_initial_observation_fresh_reader(
     run_id: str,
     core_run_id: str,
     client: Any,
-    authorization: str,
+    trust: served._ExternalTrust,
 ) -> None:
     """Reopen real completed output and test removal without another N5 call."""
     from fractions import Fraction
@@ -841,13 +841,15 @@ def _assert_initial_observation_fresh_reader(
             "government.balance": None
         }
 
-    headers = {
-        "Authorization": authorization,
-        "X-Tenant-ID": served.TENANT,
-    }
-
     def read_run_details() -> dict[str, Any]:
-        response = client.get(f"/api/v1/runs/{core_run_id}", headers=headers)
+        # Independent cold reads can outlive one fixture identity.
+        response = client.get(
+            f"/api/v1/runs/{core_run_id}",
+            headers={
+                "Authorization": trust.authorization_header("acquisition-operator"),
+                "X-Tenant-ID": served.TENANT,
+            },
+        )
         assert response.status_code == 200, response.text
         return response.json()["run"]
 

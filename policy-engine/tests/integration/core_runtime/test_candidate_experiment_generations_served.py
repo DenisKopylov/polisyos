@@ -589,7 +589,9 @@ def _continue_genuine_candidate_experiment_generations(
         JointSimulationHorizonController,
     )
     from tests._helpers.candidate_experiment_served_execution import (
+        _candidate_experiment_reopened_execution_owner,
         _candidate_experiment_reopened_runtime,
+        _experiment_outcomes,
         _standard_invocation_units,
         candidate_experiment_served_execution_owner,
         run_candidate_experiment_served_execution,
@@ -794,9 +796,16 @@ def _continue_genuine_candidate_experiment_generations(
         )
 
     def assert_fresh_reuse_get(*, history: object) -> None:
-        with _candidate_experiment_reopened_runtime(
-            control=control, trust=trust, monkeypatch=monkeypatch
-        ) as (reader, _fresh_control, _sqlite_path, _cas_root):
+        # The writer's test port only recognizes its own Control instance.
+        # Reopen the same issuer on the reader, as for a new evaluation.
+        with (
+            _candidate_experiment_reopened_runtime(
+                control=control, trust=trust, monkeypatch=monkeypatch
+            ) as (reader, fresh_control, _sqlite_path, _cas_root),
+            _candidate_experiment_reopened_execution_owner(
+                reader=reader, origin=origin, policy_owner=policy_owner, monkeypatch=monkeypatch
+            ) as reader_origin,
+        ):
             response = reader.get(
                 get_path,
                 headers={
@@ -804,6 +813,14 @@ def _continue_genuine_candidate_experiment_generations(
                     "X-Tenant-ID": origin.tenant_id,
                 },
             )
+            # Exercise a cold GET before a separate lifecycle read on the new owner.
+            outcomes = _experiment_outcomes(control=fresh_control, origin=reader_origin)
+            assert len(outcomes) == history.head.action_generation
+            reopened = outcomes[-1].candidate_experiment_terminal_history
+            assert reopened is not None
+            assert reopened.head == history.head
+            assert reopened.terminal_ref == history.terminal_ref
+            assert reopened.reuse_occurrence_ref == history.reuse_occurrence_ref
             assert response.status_code == 200, response.text
             projection = CandidateExperimentRouteProjection.model_validate(response.json())
             assert projection.action_authority == "not_established"

@@ -1048,6 +1048,51 @@ def _require_distinct_new_candidate_result(
         raise AssertionError("candidate experiment removal would touch a retained result")
 
 
+@contextmanager
+def _candidate_experiment_reopened_execution_owner(
+    *,
+    reader: object,
+    origin: VerifiedCandidateExperimentOrigin,
+    policy_owner: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[VerifiedCandidateExperimentOrigin]:
+    """Bind the fixture issuer and route to the reader's own storage and Control."""
+    from dataclasses import replace
+
+    from polisyos.runtime.quality.acquisition_evaluation import _candidate_model_values_same
+
+    reader_control = reader.app.state._control_service
+    reader_action_service = reader.app.state._acquisition_action_service
+    reader_policy_owner = _candidate_experiment_reopened_policy_owner(
+        control=reader_control, policy_owner=policy_owner
+    )
+    reader_origin = reader_action_service._candidate_experiment_loop(
+        tenant_id=origin.tenant_id, cell_id=origin.cell_id, run_id=origin.run_id
+    )._resolve_candidate_experiment_source(
+        run_id=origin.run_id, historical_policy_ref=origin.policy_ref
+    )
+    if not _candidate_model_values_same(
+        reader_origin,
+        replace(
+            origin,
+            current_action_head=None,
+            current_terminal_history=None,
+            candidate_terminal_history_chain=(),
+        ),
+    ):
+        raise AssertionError("candidate experiment fresh reader source changed")
+
+    with candidate_experiment_served_execution_owner(
+        action_service=reader_action_service,
+        origin=reader_origin,
+        policy_owner=reader_policy_owner,
+        monkeypatch=monkeypatch,
+    ) as owner:
+        yield reader_origin
+        if owner.transport_calls:
+            raise AssertionError("candidate experiment fresh GET attempted source transport")
+
+
 def _read_candidate_experiment_with_reopened_owner(
     *,
     control: ControlPlaneService,
@@ -1063,7 +1108,6 @@ def _read_candidate_experiment_with_reopened_owner(
 ) -> CandidateExperimentCurrentActionProjection:
     """Replay terminal action state through an independent app and storage owner."""
     import sqlite3
-    from dataclasses import replace
 
     from polisyos.core import artifacts
     from polisyos.runtime.http.services.acquisition_action_service import (
@@ -1071,7 +1115,6 @@ def _read_candidate_experiment_with_reopened_owner(
     )
     from polisyos.runtime.quality.acquisition_evaluation import (
         CandidateExperimentTerminalHistory,
-        _candidate_model_values_same,
     )
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
     from tests._helpers import acquisition_served_history as served
@@ -1083,36 +1126,14 @@ def _read_candidate_experiment_with_reopened_owner(
         reopened_settlement_store=reopened_settlement_store,
     ) as (reader, reader_control, sqlite_path, _cas_root):
         reader_store = reader_control._artifact_store
-        reader_action_service = reader.app.state._acquisition_action_service
-        reader_policy_owner = _candidate_experiment_reopened_policy_owner(
-            control=reader_control, policy_owner=policy_owner
-        )
-        reader_origin = reader_action_service._candidate_experiment_loop(
-            tenant_id=origin.tenant_id, cell_id=origin.cell_id, run_id=origin.run_id
-        )._resolve_candidate_experiment_source(
-            run_id=origin.run_id, historical_policy_ref=origin.policy_ref
-        )
-        if not _candidate_model_values_same(
-            reader_origin,
-            replace(
-                origin,
-                current_action_head=None,
-                current_terminal_history=None,
-                candidate_terminal_history_chain=(),
-            ),
-        ):
-            raise AssertionError("candidate experiment fresh reader source changed")
 
         def forbid_n5(*_args: object, **_kwargs: object) -> object:
             raise AssertionError("candidate experiment fresh GET attempted to run N5")
 
         with (
-            candidate_experiment_served_execution_owner(
-                action_service=reader_action_service,
-                origin=reader_origin,
-                policy_owner=reader_policy_owner,
-                monkeypatch=monkeypatch,
-            ) as reader_execution_owner,
+            _candidate_experiment_reopened_execution_owner(
+                reader=reader, origin=origin, policy_owner=policy_owner, monkeypatch=monkeypatch
+            ) as reader_origin,
             monkeypatch.context() as read_only_guard,
         ):
             read_only_guard.setattr(JointSimulationHorizonController, "run", forbid_n5)
@@ -1460,8 +1481,6 @@ def _read_candidate_experiment_with_reopened_owner(
                     or restored_prior.n5_result.result_body.artifact_ref != result_ref
                 ):
                     raise AssertionError("candidate experiment restored GET lost prior result")
-            if reader_execution_owner.transport_calls:
-                raise AssertionError("candidate experiment fresh GET attempted source transport")
             return restored_action
 
 

@@ -26,13 +26,13 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
     monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         yield gateway
 
 

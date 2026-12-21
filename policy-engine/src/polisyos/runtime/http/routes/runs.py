@@ -5834,10 +5834,12 @@ def _generic_cycle_simulation_projection(
         derive_n4_candidate_child_problems,
     )
     from polisyos.runtime.quality.generation_cycle import (
+        GenerationCycleError,
         PolicyGroundingPort,
         _consume_parent_joint_candidate_n8,
         _generation_source_run_id,
         _joint_simulation_port_outcome,
+        _load_candidate_interrupted_joint_simulation_result,
         _value_outcome_variable,
         load_joint_simulation_result,
         resolve_generation_cycle_run_context_history,
@@ -6917,16 +6919,34 @@ def _generic_cycle_simulation_projection(
                         if execution.status == "joint_simulated":
                             raise ValueError("generic_n5_result_replay_not_established")
                         result_request = execution.request_binding.request
-                        resolved_result = load_joint_simulation_result(
-                            artifact_ref_for_manifest(result_manifest),
-                            store=store,
-                            expected_world_model_record_content_hash=(
-                                input_record.profile.context_inputs.world_model_record.content_hash
-                            ),
-                            expected_atom_ids=expected_atom_ids,
-                            expected_selected_outcomes=(input_record.outcome_variable,),
-                            expected_request=result_request,
-                        )
+                        try:
+                            resolved_result = load_joint_simulation_result(
+                                artifact_ref_for_manifest(result_manifest),
+                                store=store,
+                                expected_world_model_record_content_hash=(
+                                    input_record.profile.context_inputs.world_model_record.content_hash
+                                ),
+                                expected_atom_ids=expected_atom_ids,
+                                expected_selected_outcomes=(input_record.outcome_variable,),
+                                expected_request=result_request,
+                                expected_receipt_payload_hash=simulation.simulation_ref or "",
+                            )
+                        except GenerationCycleError as exc:
+                            if (
+                                exc.code != "joint_simulation_result_trajectory_missing"
+                                or execution.status != "simulation_blocked"
+                                or simulation.status != "simulation_blocked"
+                                or request_binding_status != "resolved"
+                                or request_content_hash is None
+                            ):
+                                raise
+                            resolved_result = _load_candidate_interrupted_joint_simulation_result(
+                                artifact_ref_for_manifest(result_manifest),
+                                store=store,
+                                expected_request=result_request,
+                                expected_receipt_payload_hash=simulation.simulation_ref or "",
+                                interruption="n5_physical_work_failed",
+                            )
                     if execution.status != "joint_simulated":
                         result_body_limitation_code = (
                             "generic_n5_result_body_execution_not_successful"
@@ -6970,6 +6990,12 @@ def _generic_cycle_simulation_projection(
                 elif simulation.status == "joint_simulated":
                     raise ValueError("generic_n5_result_reference_not_established")
                 value_port = cycle.value_port
+                numerical_result = resolved_result
+                if resolved_result is not None and not resolved_result.trajectories:
+                    if value_port.status != "value_blocked":
+                        raise ValueError("generic_n8_value_without_numerical_result")
+                    # Requested axes of a failed first call are not executed work.
+                    numerical_result = None
                 n8_resolved = False
                 n8_value_ref = None
                 n8_limitation = "generic_n8_conditional_projection_not_established"
@@ -7076,13 +7102,13 @@ def _generic_cycle_simulation_projection(
                         ),
                         n8_limitation_code=n8_limitation,
                         n5_interaction_evidence=(
-                            _n5_interaction_evidence_projection(resolved_result)
+                            _n5_interaction_evidence_projection(numerical_result)
                         ),
-                        **_n5_interaction_scope_fields(resolved_result),
+                        **_n5_interaction_scope_fields(numerical_result),
                         **_n8_interaction_qualification_fields(
                             value_port,
                             include_status=False,
-                            n5_result=resolved_result,
+                            n5_result=numerical_result,
                         ),
                     )
                 )

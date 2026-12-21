@@ -5467,9 +5467,19 @@ class JointSimulationHorizonController:
         )
 
         def call_selected(data: dict[str, Any], parameters: dict[str, Any]) -> dict[str, Any]:
-            if content_run is not None:
-                return content_run.invoke(selected_step, data, parameters)
-            return selected_step(data, parameters)
+            from polisyos.foundry.methods.causal import NCMEngineMethod
+
+            try:
+                if content_run is not None:
+                    return content_run.invoke(selected_step, data, parameters)
+                return selected_step(data, parameters)
+            except NCMEngineMethod.NonFiniteScalarDrawError as error:
+                outcome = error.outcome_variable
+                raise JointSimulationControllerError(
+                    "ncm_outcome_non_finite",
+                    outcome,
+                    context={"outcome": outcome},
+                ) from error
 
         comparator_query = (
             _ncm_comparator_input(request, plan) if request.comparator_profile is not None else None

@@ -1822,6 +1822,18 @@ def _joint_simulation_port_outcome(
             unsupported = True
     blockers = list(result.promotion_ready_value_packet.get("authority_blockers", ()))
     if unsupported:
+        if result.diagnostics.get("physical_work_interruption") == "n5_physical_work_failed":
+            work = result.physical_work_observations
+            if (
+                len(work) == 1
+                and work[0].status == "failed"
+                and work[0].error_type == "JointSimulationControllerError"
+                and work[0].error_code == "ncm_outcome_non_finite"
+                and result.receipt.engine_kind == "ncm_parallel_worlds"
+                and result.receipt.calibration_status == "no_run"
+                and not result.trajectories
+            ):
+                blockers.insert(0, work[0].error_code)
         if binding_missing:
             blockers.append("selected_plan_execution_binding_missing")
         blockers.extend(result.feedback_classification.support_blockers)
@@ -2012,7 +2024,10 @@ def _validate_loaded_joint_simulation_result(
     expected_world_model_record_content_hash: str | None,
     expected_atom_ids: Sequence[str] | None,
     expected_selected_outcomes: Sequence[str] | None,
-    expected_candidate_quota_interruption: bool = False,
+    expected_candidate_interruption: Literal[
+        "n5_invocation_quota_exhausted", "n5_physical_work_failed"
+    ]
+    | None = None,
 ) -> None:
     """Check semantic bindings that CAS byte integrity cannot establish."""
 
@@ -2047,16 +2062,20 @@ def _validate_loaded_joint_simulation_result(
         _joint_simulation_result_integrity_error("selected_outcomes_binding_mismatch")
     if not result.selected_outcomes:
         _joint_simulation_result_integrity_error("selected_outcomes_missing")
-    if expected_candidate_quota_interruption:
+    if expected_candidate_interruption is not None:
         if (
             result.trajectories
             or result.receipt.calibration_status != "no_run"
             or result.receipt.authoritative_for
             or result.diagnostics.get("physical_work_interruption")
-            != "n5_invocation_quota_exhausted"
+            != expected_candidate_interruption
             or result.world_credal_state_before != result.world_credal_state_after
         ):
-            _joint_simulation_result_integrity_error("candidate_quota_interruption_invalid")
+            _joint_simulation_result_integrity_error(
+                "candidate_quota_interruption_invalid"
+                if expected_candidate_interruption == "n5_invocation_quota_exhausted"
+                else "candidate_physical_failure_invalid"
+            )
     elif not result.trajectories:
         raise GenerationCycleError(
             "joint_simulation_result_trajectory_missing",
@@ -2192,6 +2211,24 @@ def _load_candidate_quota_interrupted_joint_simulation_result(
     expected_receipt_payload_hash: str,
 ) -> JointSimulationResult:
     """Decode the signed, trajectory-free NCM report for the partial-work owner."""
+    return _load_candidate_interrupted_joint_simulation_result(
+        ref,
+        store=store,
+        expected_request=expected_request,
+        expected_receipt_payload_hash=expected_receipt_payload_hash,
+        interruption="n5_invocation_quota_exhausted",
+    )
+
+
+def _load_candidate_interrupted_joint_simulation_result(
+    ref: CASArtifactRef,
+    *,
+    store: ArtifactReader,
+    expected_request: JointSimulationRequest,
+    expected_receipt_payload_hash: str,
+    interruption: Literal["n5_invocation_quota_exhausted", "n5_physical_work_failed"],
+) -> JointSimulationResult:
+    """Reopen only a bound no-run diagnostic, never a numerical result."""
     from polisyos.runtime.quality.joint_simulation_horizon import _replication_seeds
 
     with _decode_joint_simulation_result(
@@ -2204,7 +2241,7 @@ def _load_candidate_quota_interrupted_joint_simulation_result(
         expected_selected_outcomes=expected_request.selected_outcomes,
         expected_receipt_payload_hash=expected_receipt_payload_hash,
         expected_request=expected_request,
-        expected_candidate_quota_interruption=True,
+        expected_candidate_interruption=interruption,
     ) as (result, has_semantic_inputs):
         if (
             has_semantic_inputs
@@ -2220,8 +2257,66 @@ def _load_candidate_quota_interrupted_joint_simulation_result(
             or result.higher_order_residuals
             or result.higher_order_residual_sampling
         ):
-            _joint_simulation_result_integrity_error("candidate_quota_interruption_binding_invalid")
+            _joint_simulation_result_integrity_error(
+                "candidate_quota_interruption_binding_invalid"
+                if interruption == "n5_invocation_quota_exhausted"
+                else "candidate_physical_failure_binding_invalid"
+            )
+        if interruption == "n5_physical_work_failed":
+            _verify_failed_ncm_work(result, expected_request)
         return result
+
+
+def _verify_failed_ncm_work(result: JointSimulationResult, request: JointSimulationRequest) -> None:
+    """Bind a first-call NCM failure to the exact generic request and physical unit."""
+    from polisyos.runtime.quality.generic_simulation_admission import _n5_typed_request_content_hash
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        _atom_subsets,
+        _engine_variable,
+        _physical_run_ref,
+        _physical_spec_digest,
+        _replication_seeds,
+        _safe_work_cause,
+    )
+
+    selected = JointSimulationHorizonController()._select_engine(request)
+    work = result.physical_work_observations
+    if (
+        result.diagnostics.get("generic_n5_request_content_hash")
+        != _n5_typed_request_content_hash(request)
+        or selected.decisions != result.engine_decisions
+        or selected.decision.decision != "selected"
+        or request.program_graph_comparator_profile is not None
+        or len(work) != 1
+        or work[0].status != "failed"
+        or (
+            work[0].error_code == "ncm_outcome_non_finite"
+            and (
+                work[0].error_type != "JointSimulationControllerError"
+                or not any(
+                    work[0].error_context
+                    == _safe_work_cause(
+                        JointSimulationControllerError(
+                            "ncm_outcome_non_finite",
+                            context={"outcome": _engine_variable(outcome, selected.plan)},
+                        )
+                    )[1]
+                    for outcome in request.selected_outcomes
+                )
+            )
+        )
+        or work[0].effective_seed != _replication_seeds(request)[0]
+        or work[0].physical_spec_ref
+        != _physical_spec_digest(
+            _physical_run_ref(
+                request,
+                selected.plan,
+                selected.decision,
+                _atom_subsets(request.intervention_atoms)[0][1],
+            )
+        )
+    ):
+        _joint_simulation_result_integrity_error("candidate_physical_failure_binding_invalid")
 
 
 @contextmanager
@@ -2234,7 +2329,10 @@ def _decode_joint_simulation_result(
     expected_selected_outcomes: Sequence[str] | None = None,
     expected_receipt_payload_hash: str | None = None,
     expected_request: JointSimulationRequest | None = None,
-    expected_candidate_quota_interruption: bool = False,
+    expected_candidate_interruption: Literal[
+        "n5_invocation_quota_exhausted", "n5_physical_work_failed"
+    ]
+    | None = None,
 ) -> Iterator[tuple[JointSimulationResult, bool]]:
     """Decode one fresh selected view; callers must complete its semantic proof."""
     from polisyos.common.canonical_profile import CanonicalProfileRefusalError
@@ -2360,7 +2458,7 @@ def _decode_joint_simulation_result(
             expected_world_model_record_content_hash=expected_world_model_record_content_hash,
             expected_atom_ids=expected_atom_ids,
             expected_selected_outcomes=expected_selected_outcomes,
-            expected_candidate_quota_interruption=expected_candidate_quota_interruption,
+            expected_candidate_interruption=expected_candidate_interruption,
         )
         try:
             semantic_edges = [

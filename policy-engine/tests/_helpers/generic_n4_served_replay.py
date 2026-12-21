@@ -7,7 +7,7 @@ import dataclasses
 import json
 import math
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 import pytest
 
+from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.substrate_registry import (
@@ -25,10 +26,12 @@ from tests._helpers.controlled_candidate_profile import (
     ControlledSKGSourceSelection,
     _configured_procurement_profile,
     _controlled_direct_ncm_outcome_state_paths,
+    _controlled_formalizer_action_indices,
     _controlled_procurement_recording,
     _current_compiler_problem,
     _materialize_controlled_world_model_build,
     _materialize_controlled_world_model_record,
+    _source_role_shape_pair,
     _validate_controlled_skg_source,
     synthetic_controlled_candidate_provider_profile,
 )
@@ -89,6 +92,65 @@ _FISCAL_PRIOR_BALANCE_CANDIDATE_SOURCE = (
     "calendar year. Keep this candidate-only and separate from the modeled government.balance "
     "outcome."
 )
+
+
+def _matches_registered_candidate_request(raw_request: object, registered_request: str) -> bool:
+    """Accept only the exact request emitted by one registered fixture builder."""
+    return type(raw_request) is str and raw_request == registered_request
+
+
+def _candidate_only_constraint_source_text(problem: Any) -> str:
+    """Return the exact preserved candidate-only constraint from one problem."""
+    constraints = tuple(
+        item for item in problem.constraints if item.constraint_id == "no_authority_without_a"
+    )
+    if len(constraints) != 1 or not isinstance(constraints[0].source_text, str):
+        raise ValueError("controlled_n4_candidate_only_constraint_not_unique")
+    return constraints[0].source_text
+
+
+def _controlled_overlay_candidate_only_raw_request(
+    recording_id: str = _RECORDING_ID,
+) -> str:
+    """Extend the selected overlay source with explicit joint-candidate terms."""
+    matches = tuple(
+        item
+        for item in n4_contract._load_recordings(REPO_ROOT)
+        if item.get("design_problem_id") == recording_id
+    )
+    if len(matches) != 1:
+        raise ValueError("controlled_n4_overlay_source_recording_not_unique")
+    problem = _current_compiler_problem(matches[0])
+    source_text = _candidate_only_constraint_source_text(problem)
+    return (
+        f"{problem.nl_provenance.raw_request} The candidate simulation evaluates "
+        "tax_relief_rate and procurement_shock_intensity together with "
+        "budget_allocation_multiplier as one joint candidate. This candidate-only "
+        f"simulation does not establish policy authority. {source_text}"
+    )
+
+
+def _original_second_capture_candidate_only_raw_request() -> str:
+    """Preserve the original capture prefix while declaring its candidate observation."""
+    matches = tuple(
+        item
+        for item in n4_contract._load_recordings(REPO_ROOT)
+        if item.get("recording_id") == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    )
+    if len(matches) != 1 or matches[0].get("recording_content_hash") != (
+        _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    ):
+        raise ValueError("original_second_capture_request_source_identity_mismatch")
+    problem = _current_compiler_problem(matches[0])
+    source_text = _candidate_only_constraint_source_text(problem)
+    return (
+        f"{problem.nl_provenance.raw_request} For candidate-only evaluation, use "
+        "economic.gdp for Ukraine's national economy from 2024-01-01 through 2026-12-31, "
+        "with annual observation time by calendar year, measured in USD per country. "
+        f"{source_text}"
+    )
+
+
 _CANDIDATE_SCM_OVERRIDE_FIELDS = frozenset(
     {
         "target_baseline",
@@ -277,12 +339,27 @@ class PreparedGenericN4ServedReplay:
 
 
 @dataclass(frozen=True)
+class PreparedGenericN4GroundingProbe:
+    """A source-bound N4 result stopped before child profile preparation."""
+
+    recording: dict[str, Any]
+    source_recording_id: str
+    source_recording_content_hash: str
+    recorded_problem: Any
+    result: Any
+    selected_skg_source: ControlledSKGSourceSelection
+    source_root: Path | None = None
+    source_root_witness: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class N4ServedRunReceipt:
     """Observed output from the actual control worker and fresh run-details GET."""
 
     accepted_payload: dict[str, Any]
     job_id: str
     job_state: str
+    control_run_id: str
     run_id: str
     failure_code: str
     failure_message: str
@@ -293,6 +370,8 @@ class N4ServedRunReceipt:
     checkpoint: dict[str, Any]
     actual_sibling_failure: dict[str, Any]
     child_attempt_profile_ids: tuple[str, ...]
+    completed_child_profile_ids: tuple[str, ...]
+    failed_child_profile_ids: tuple[str, ...]
     successful_child_runs: tuple[Any, ...]
     corrupt_projection: dict[str, Any] | None
     incomplete_profile_projection: dict[str, Any] | None
@@ -306,6 +385,7 @@ class N4BudgetStopRunReceipt:
     accepted_payload: dict[str, Any]
     job_id: str
     job_state: str
+    control_run_id: str
     run_id: str
     get_payload: dict[str, Any]
     job_status_payload: dict[str, Any]
@@ -420,6 +500,62 @@ def _grounding_disposition_diagnostic(
         )
         for row in result.grounding_dispositions
     )
+
+
+def _assert_original_second_capture_empty_input_result(
+    result: Any,
+    *,
+    design_problem_ref: str,
+) -> None:
+    """Prove that an identity-only SKG and empty L6 owner produce no bound candidates."""
+    expected_diversity = {
+        "min_required": 3,
+        "candidate_count": 3,
+        "unique_diversity_key_count": 3,
+        "diverse_enough": True,
+    }
+    if result.design_problem_ref != design_problem_ref or result.status != "generated":
+        raise AssertionError("original_second_capture_empty_input_generation_identity_mismatch")
+    for field, expected in expected_diversity.items():
+        if not _contract_value_matches(getattr(result.diversity_report, field), expected):
+            raise AssertionError("original_second_capture_empty_input_diversity_mismatch")
+    summary = result.grounding_disposition_summary
+    observed_summary = {
+        "total_candidates": summary.total_candidates,
+        "shadow_bound": summary.shadow_bound,
+        "abstain_or_blocked": summary.abstain_or_blocked,
+    }
+    if observed_summary != {
+        "total_candidates": 3,
+        "shadow_bound": 0,
+        "abstain_or_blocked": 3,
+    }:
+        raise AssertionError(
+            "original_second_capture_empty_input_summary_mismatch:"
+            f"observed={observed_summary!r};"
+            f"dispositions={_grounding_disposition_diagnostic(result)!r}"
+        )
+    expected_dispositions = {
+        "gy_n4.industrial_retention_tax_credit": "unknown_blocked",
+        "gy_n4.procurement_distress_backstop": "unknown_blocked",
+        "gy_n4.msme_working_capital_guarantee": "unknown_blocked",
+    }
+    observed_dispositions = {
+        str(row.proposal_id): str(getattr(row.disposition, "value", row.disposition))
+        for row in result.grounding_dispositions
+    }
+    if observed_dispositions != expected_dispositions or result.candidates:
+        raise AssertionError(
+            "original_second_capture_empty_input_disposition_mismatch:"
+            f"observed={observed_dispositions!r};"
+            f"candidates={len(result.candidates)};"
+            f"diagnostics={_grounding_disposition_diagnostic(result)!r}"
+        )
+    if any(
+        row.selected_relation != "unknown" or row.cg2_reason != "relation_not_bind_eligible"
+        for row in result.grounding_dispositions
+    ):
+        raise AssertionError("original_second_capture_empty_input_refusal_reason_changed")
 
 
 def _assert_original_second_capture_generation_result(
@@ -559,6 +695,84 @@ def _declare_selected_child_scopes(
         )
 
 
+def _recording_response_payload(
+    responses: object,
+    response_index: int,
+    *,
+    expected_role: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read one hash-bound successful recorded stage through the canonical parser."""
+    if not isinstance(responses, list) or not 0 <= response_index < len(responses):
+        raise ValueError("controlled_recording_response_index_unresolved")
+    response = responses[response_index]
+    if (
+        not isinstance(response, dict)
+        or response.get("role") != expected_role
+        or response.get("status") != "success"
+    ):
+        raise ValueError("controlled_recording_response_role_or_status_mismatch:" + expected_role)
+    raw = response.get("raw_response")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("controlled_recording_response_bytes_missing:" + expected_role)
+    if response.get("raw_response_hash") != gy_content_hash(raw):
+        raise ValueError("controlled_recording_response_hash_mismatch:" + expected_role)
+    return response, dict(extract_llm_json_object(raw))
+
+
+def _select_synthetic_provider_stage_indices(
+    source_recording: dict[str, Any],
+    controlled_recording: dict[str, Any],
+    *,
+    expected_formalizer_kind: str,
+) -> tuple[int, int, tuple[int, ...], int]:
+    """Select aligned candidate stages by role, parsed shape, and order."""
+    draft_index, _, _ = _source_role_shape_pair(
+        source_recording,
+        controlled_recording,
+        role="draft",
+        payload_key="interventions",
+        payload_type=list,
+    )
+    multipass_index, _, _ = _source_role_shape_pair(
+        source_recording,
+        controlled_recording,
+        role="drafter_multipass",
+        payload_key="findings",
+        payload_type=list,
+    )
+    critic_index, _, _ = _source_role_shape_pair(
+        source_recording,
+        controlled_recording,
+        role="critic",
+        payload_key="issues",
+        payload_type=list,
+    )
+    source_formalizer_indices = _controlled_formalizer_action_indices(
+        source_recording.get("responses"),
+        expected_kind=expected_formalizer_kind,
+    )
+    controlled_formalizer_indices = _controlled_formalizer_action_indices(
+        controlled_recording.get("responses"),
+        expected_kind=expected_formalizer_kind,
+    )
+    if source_formalizer_indices != controlled_formalizer_indices:
+        raise ValueError("synthetic_provider_formalizer_stage_alignment_mismatch")
+    if not (
+        draft_index
+        < multipass_index
+        < source_formalizer_indices[0]
+        <= source_formalizer_indices[-1]
+        < critic_index
+    ):
+        raise ValueError("synthetic_provider_stage_order_not_established")
+    return (
+        draft_index,
+        multipass_index,
+        source_formalizer_indices,
+        critic_index,
+    )
+
+
 def _two_child_recording(
     recording: dict[str, Any], *, outcome_variable: str, declared_component_scopes: bool = False
 ) -> dict[str, Any]:
@@ -577,14 +791,12 @@ def _two_child_recording(
     responses = controlled["responses"]
     if not isinstance(responses, list):
         raise AssertionError("controlled_recording_responses_not_list")
-    for response_index in (4, 8):
-        response = responses[response_index]
-        if not isinstance(response, dict):
-            raise AssertionError("controlled_recording_response_not_object")
-        raw = response.get("raw_response")
-        if not isinstance(raw, str):
-            raise AssertionError("controlled_recording_response_bytes_missing")
-        payload = json.loads(raw)
+    for response_index in _controlled_formalizer_action_indices(
+        responses, expected_kind="procurement_shock_intensity"
+    ):
+        _response, payload = _recording_response_payload(
+            responses, response_index, expected_role="formalizer"
+        )
         interventions = payload["policy_spec"]["interventions"]
         retained = [row for row in interventions if row.get("kind") != "credit_guarantee"]
         if {row.get("kind") for row in retained} != {
@@ -604,9 +816,9 @@ def _two_child_recording(
             for row in payload["policy_spec"].get("parameters", [])
             if row.get("intervention_id") not in removed_ids
         ]
-        rewritten = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        response["raw_response"] = rewritten
-        response["raw_response_hash"] = gy_content_hash(rewritten)
+        _replace_recording_response_payload(
+            controlled, response_index=response_index, payload=payload
+        )
 
     fixture_id = (
         "synthetic_two_n4_children_"
@@ -636,8 +848,13 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
     """Declare two scopes while keeping all three original N4 proposals available."""
     scoped = copy.deepcopy(recording)
     response_hashes = []
-    for response_index in (4, 8):
-        payload = json.loads(scoped["responses"][response_index]["raw_response"])
+    response_rows = scoped.get("responses")
+    for response_index in _controlled_formalizer_action_indices(
+        response_rows, expected_kind="procurement_shock_intensity"
+    ):
+        _response, payload = _recording_response_payload(
+            response_rows, response_index, expected_role="formalizer"
+        )
         _declare_selected_child_scopes(
             payload["policy_spec"]["interventions"],
             tax_scope=("firms", "rural"),
@@ -684,6 +901,16 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
     responses = controlled["responses"]
     if not isinstance(responses, list):
         raise AssertionError("controlled_recording_responses_not_list")
+    (
+        draft_response_index,
+        _multipass_response_index,
+        formalizer_response_indices,
+        critic_response_index,
+    ) = _select_synthetic_provider_stage_indices(
+        recording,
+        controlled,
+        expected_formalizer_kind="procurement_shock_intensity",
+    )
     # The source recording proposes credit_guarantee, which is not in the
     # tracked L6 owner. Adapt that third proposal into a candidate-only budget
     # action using the existing owner binding. This fixture asserts no law
@@ -693,13 +920,9 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
         "tax_relief_rate",
         "procurement_shock_intensity",
     }
-    draft_response = responses[0]
-    if not isinstance(draft_response, dict) or draft_response.get("status") != "success":
-        raise AssertionError("controlled_recording_draft_response_not_successful")
-    draft_raw = draft_response.get("raw_response")
-    if not isinstance(draft_raw, str):
-        raise AssertionError("controlled_recording_draft_response_bytes_missing")
-    draft_payload = json.loads(draft_raw)
+    _draft_response, draft_payload = _recording_response_payload(
+        responses, draft_response_index, expected_role="draft"
+    )
     draft_interventions = draft_payload.get("interventions")
     if not isinstance(draft_interventions, list):
         raise AssertionError("controlled_recording_draft_interventions_missing")
@@ -768,18 +991,14 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
         "candidate assertions; no downstream effect is treated as established."
     )
     draft_payload["alternatives_considered"] = []
-    rewritten_draft = json.dumps(draft_payload, sort_keys=True, separators=(",", ":"))
-    draft_response["raw_response"] = rewritten_draft
-    draft_response["raw_response_hash"] = gy_content_hash(rewritten_draft)
+    _replace_recording_response_payload(
+        controlled, response_index=draft_response_index, payload=draft_payload
+    )
 
-    for response_index in (4, 8):
-        response = responses[response_index]
-        if not isinstance(response, dict):
-            raise AssertionError("controlled_recording_response_not_object")
-        raw = response.get("raw_response")
-        if not isinstance(raw, str):
-            raise AssertionError("controlled_recording_response_bytes_missing")
-        payload = json.loads(raw)
+    for response_index in formalizer_response_indices:
+        response, payload = _recording_response_payload(
+            responses, response_index, expected_role="formalizer"
+        )
         interventions = payload["policy_spec"]["interventions"]
         procurement = [
             row for row in interventions if row.get("kind") == "procurement_shock_intensity"
@@ -819,7 +1038,11 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
         if len(third) != 1:
             raise AssertionError("controlled_recording_third_candidate_missing")
         source_intervention_id = third[0].get("intervention_id")
-        synthetic_intervention_id = f"synthetic_budget_allocation_{response_index}"
+        # Preserve the selected call's identity across inserted retry rows.
+        call_index = response.get("call_index")
+        if type(call_index) is not int or call_index < 0:
+            raise ValueError("controlled_formalizer_call_index_not_established")
+        synthetic_intervention_id = f"synthetic_budget_allocation_{call_index}"
         if not isinstance(source_intervention_id, str) or not source_intervention_id:
             raise AssertionError("controlled_recording_third_candidate_identity_missing")
         third[0].update(
@@ -883,7 +1106,7 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
                     if "credit_guarantee" in str(assumption.get("assumption_id", "")):
                         assumption.update(
                             {
-                                "assumption_id": f"synthetic_budget_candidate_{response_index}",
+                                "assumption_id": f"synthetic_budget_candidate_{call_index}",
                                 "description": (
                                     "The budget candidate is a synthetic test input bound "
                                     "to the tracked L6 owner action. Its downstream effect "
@@ -891,19 +1114,15 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
                                 ),
                             }
                         )
-        rewritten = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        response["raw_response"] = rewritten
-        response["raw_response_hash"] = gy_content_hash(rewritten)
+        _replace_recording_response_payload(
+            controlled, response_index=response_index, payload=payload
+        )
         if {row.get("kind") for row in interventions} != expected_kinds:
             raise AssertionError("controlled_recording_three_child_interventions_changed")
 
-    critic_response = responses[9]
-    if not isinstance(critic_response, dict) or critic_response.get("status") != "success":
-        raise AssertionError("controlled_recording_critic_response_not_successful")
-    critic_raw = critic_response.get("raw_response")
-    if not isinstance(critic_raw, str):
-        raise AssertionError("controlled_recording_critic_response_bytes_missing")
-    critic_payload = json.loads(critic_raw)
+    _critic_response, critic_payload = _recording_response_payload(
+        responses, critic_response_index, expected_role="critic"
+    )
     critic_issues = critic_payload.get("issues")
     if not isinstance(critic_issues, list):
         raise AssertionError("controlled_recording_critic_issues_missing")
@@ -959,7 +1178,9 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
         ):
             raise AssertionError("controlled_recording_replaced_critic_source_mismatch:" + issue_id)
 
-    formalizer_payload = json.loads(responses[8]["raw_response"])
+    _formalizer_response, formalizer_payload = _recording_response_payload(
+        responses, formalizer_response_indices[-1], expected_role="formalizer"
+    )
     formalizer_actions = formalizer_payload["policy_spec"]["interventions"]
     budget_actions = [
         row
@@ -1002,9 +1223,9 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
         for issue in critic_issues
         if not isinstance(issue, dict) or issue.get("issue_id") not in removed_issue_ids
     ]
-    rewritten_critic = json.dumps(critic_payload, sort_keys=True, separators=(",", ":"))
-    critic_response["raw_response"] = rewritten_critic
-    critic_response["raw_response_hash"] = gy_content_hash(rewritten_critic)
+    _replace_recording_response_payload(
+        controlled, response_index=critic_response_index, payload=critic_payload
+    )
 
     fixture_id = (
         "synthetic_three_n4_children_"
@@ -1060,7 +1281,8 @@ def _persist_compiled_run_with_incomplete_child_set(
         original_set = RecursiveN4ChildProfileSetV1.model_validate(
             canon.from_canonical_bytes(store.get_bytes(child_set_ref))
         )
-    assert len(original_set.children) == 2
+    if len(original_set.children) < 2:
+        raise AssertionError("n4_incomplete_child_set_control_requires_multiple_children")
     incomplete_set = _hashed_model(
         RecursiveN4ChildProfileSetV1,
         {
@@ -1069,6 +1291,7 @@ def _persist_compiled_run_with_incomplete_child_set(
         },
         hash_fn=gy_content_hash,
     )
+    assert len(incomplete_set.children) == len(original_set.children) - 1
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         incomplete_set_ref = store.put_json(
             incomplete_set.model_dump(mode="json"),
@@ -1175,6 +1398,7 @@ def _replace_recording_response_payload(
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     response["raw_response"] = encoded
     response["raw_llm_response"] = copy.deepcopy(payload)
+    response["parsed"] = copy.deepcopy(payload)
     response_hash = gy_content_hash(encoded)
     response["raw_response_hash"] = response_hash
     return response_hash
@@ -1202,6 +1426,8 @@ def _child_conditioned_synthetic_provider_profile(
     child: Any,
     child_profile_selection_ref: str,
     evidence_root: Path,
+    prior_child_problem_ref: str | None = None,
+    live_parent_result: Any = None,
 ):
     """Build a source-atom-bound synthetic N4 profile for one admitted child.
 
@@ -1217,14 +1443,28 @@ def _child_conditioned_synthetic_provider_profile(
 
     if (
         type(organ_run.result) is not GenerationUnderAResult
+        or (prior_child_problem_ref is None) != (live_parent_result is None)
+        or (
+            live_parent_result is not None
+            and type(live_parent_result) is not GenerationUnderAResult
+        )
         or organ_run.trinity_bundle is None
         or type(child.source_atom_refs) is not tuple
         or len(child.source_atom_refs) != 1
         or not isinstance(child_profile_selection_ref, str)
         or not child_profile_selection_ref.startswith("sha256:")
+        or (
+            prior_child_problem_ref is not None
+            and (
+                not isinstance(prior_child_problem_ref, str)
+                or len(prior_child_problem_ref) != 71
+                or not prior_child_problem_ref.startswith("sha256:")
+                or any(char not in "0123456789abcdef" for char in prior_child_problem_ref[7:])
+            )
+        )
     ):
         raise ValueError("child_provider_source_atom_join_not_established")
-    source_result = organ_run.result
+    source_result = organ_run.result if live_parent_result is None else live_parent_result
     source_result_ref = gy_content_hash(source_result.model_dump(mode="json"))
     parent_problem_ref = cycle_job_design_problem_ref(parent_problem)
     if (
@@ -1286,16 +1526,30 @@ def _child_conditioned_synthetic_provider_profile(
     if atom_params != intervention_params:
         raise ValueError("child_provider_atom_original_intervention_params_mismatch")
 
-    source_formalizer = source_recording["responses"][8]
-    source_draft = source_recording["responses"][0]
-    source_multipass = source_recording["responses"][1]
-    source_critic = source_recording["responses"][9]
-    if any(
-        not isinstance(row, dict) or row.get("status") != "success"
-        for row in (source_formalizer, source_draft, source_multipass, source_critic)
-    ):
-        raise ValueError("child_provider_parent_stage_response_not_successful")
-    formalizer_payload = json.loads(source_formalizer["raw_response"])
+    (
+        draft_response_index,
+        multipass_response_index,
+        formalizer_response_indices,
+        critic_response_index,
+    ) = _select_synthetic_provider_stage_indices(
+        source_recording,
+        base_controlled_recording,
+        expected_formalizer_kind=operator_kind,
+    )
+    source_formalizer_index = formalizer_response_indices[-1]
+    source_responses = source_recording.get("responses")
+    source_draft, draft_payload = _recording_response_payload(
+        source_responses, draft_response_index, expected_role="draft"
+    )
+    source_multipass, multipass_payload = _recording_response_payload(
+        source_responses, multipass_response_index, expected_role="drafter_multipass"
+    )
+    source_formalizer, formalizer_payload = _recording_response_payload(
+        source_responses, source_formalizer_index, expected_role="formalizer"
+    )
+    source_critic, critic_payload = _recording_response_payload(
+        source_responses, critic_response_index, expected_role="critic"
+    )
     policy_payload = formalizer_payload.get("policy_spec")
     if not isinstance(policy_payload, dict):
         raise ValueError("child_provider_original_policy_spec_not_established")
@@ -1329,7 +1583,6 @@ def _child_conditioned_synthetic_provider_profile(
     ):
         raise ValueError("child_provider_original_wire_semantics_mismatch")
 
-    draft_payload = json.loads(source_draft["raw_response"])
     draft_interventions = draft_payload.get("interventions")
     if not isinstance(draft_interventions, list):
         raise ValueError("child_provider_original_draft_interventions_missing")
@@ -1365,10 +1618,10 @@ def _child_conditioned_synthetic_provider_profile(
         "critic": source_critic["raw_response_hash"],
     }
     source_stage_indexes = (
-        (0, source_draft["raw_response_hash"]),
-        (1, source_multipass["raw_response_hash"]),
-        (8, source_formalizer["raw_response_hash"]),
-        (9, source_critic["raw_response_hash"]),
+        (draft_response_index, source_draft["raw_response_hash"]),
+        (multipass_response_index, source_multipass["raw_response_hash"]),
+        (source_formalizer_index, source_formalizer["raw_response_hash"]),
+        (critic_response_index, source_critic["raw_response_hash"]),
     )
     if any(
         child_recording["responses"][index]["raw_response_hash"] != source_hash
@@ -1376,8 +1629,30 @@ def _child_conditioned_synthetic_provider_profile(
     ):
         raise ValueError("child_provider_base_stage_not_source_identical")
 
+    subject_suffix = (
+        "_" + child_problem_ref.removeprefix("sha256:") if prior_child_problem_ref else ""
+    )
+    projected_draft = copy.deepcopy(selected_draft)
+    projected_intervention = copy.deepcopy(raw_intervention)
+    projected_parameter = copy.deepcopy(raw_parameter)
+    if prior_child_problem_ref is not None:
+        # The synthetic challenger varies one declared input. Keep the recorded
+        # atom and its range intact for the provenance and replay checks below.
+        low, high = Decimal(str(parameter.min_value)), Decimal(str(parameter.max_value))
+        default = Decimal(str(parameter.default_value))
+        if not low <= default <= high or low == high:
+            raise ValueError("child_revision_parameter_range_missing")
+        alternate = (low + high) / 2
+        if alternate == default:
+            alternate = (low + default) / 2
+        revised_value = str(alternate)
+        projected_draft["parameters"][parameter_name] = revised_value
+        projected_intervention["params"][parameter_name] = revised_value
+        projected_parameter["default_value"] = revised_value
     draft_payload["draft_id"] = (
-        "synthetic_child_" + child_profile_selection_ref.removeprefix("sha256:")[:16]
+        "synthetic_child_"
+        + child_profile_selection_ref.removeprefix("sha256:")[:16]
+        + subject_suffix
     )
     draft_payload["problem_frame_ref"] = child_frame_id
     draft_payload["narrative"] = str(selected_draft.get("description") or draft_name)
@@ -1386,16 +1661,15 @@ def _child_conditioned_synthetic_provider_profile(
         + " Synthetic child response derived from the exact parent source atom; "
         "effect and authority remain unestablished."
     ).strip()
-    draft_payload["interventions"] = [copy.deepcopy(selected_draft)]
+    draft_payload["interventions"] = [projected_draft]
     draft_payload["alternatives_considered"] = []
     draft_payload.pop("confidence", None)
     draft_hash = _replace_recording_response_payload(
         child_recording,
-        response_index=0,
+        response_index=draft_response_index,
         payload=draft_payload,
     )
 
-    multipass_payload = json.loads(source_multipass["raw_response"])
     findings = multipass_payload.get("findings")
     if not isinstance(findings, list):
         raise ValueError("child_provider_original_multipass_findings_missing")
@@ -1423,13 +1697,13 @@ def _child_conditioned_synthetic_provider_profile(
     multipass_payload.pop("confidence_adjustment", None)
     multipass_hash = _replace_recording_response_payload(
         child_recording,
-        response_index=1,
+        response_index=multipass_response_index,
         payload=multipass_payload,
     )
 
     _bind_child_formalizer_frame(formalizer_payload, child_problem=child_problem)
-    policy_payload["interventions"] = [copy.deepcopy(raw_intervention)]
-    policy_payload["parameters"] = [copy.deepcopy(raw_parameter)]
+    policy_payload["interventions"] = [projected_intervention]
+    policy_payload["parameters"] = [projected_parameter]
     policy_payload["description"] = str(selected_draft.get("description") or draft_name)
     if "problem_frame_ref" in policy_payload:
         policy_payload["problem_frame_ref"] = child_frame_id
@@ -1440,11 +1714,10 @@ def _child_conditioned_synthetic_provider_profile(
     model_payload["assumptions"] = []
     formalizer_hash = _replace_recording_response_payload(
         child_recording,
-        response_index=8,
+        response_index=source_formalizer_index,
         payload=formalizer_payload,
     )
 
-    critic_payload = json.loads(source_critic["raw_response"])
     issues = critic_payload.get("issues")
     if not isinstance(issues, list):
         raise ValueError("child_provider_original_critic_issues_missing")
@@ -1485,7 +1758,9 @@ def _child_conditioned_synthetic_provider_profile(
         projected_issues.append(selected_issue)
     critic_payload["issues"] = projected_issues
     critic_payload["report_id"] = (
-        "synthetic-child-critic-" + child_profile_selection_ref.removeprefix("sha256:")[:16]
+        "synthetic-child-critic-"
+        + child_profile_selection_ref.removeprefix("sha256:")[:16]
+        + subject_suffix
     )
     critic_payload["problem_frame_ref"] = child_frame_id
     critic_payload["ir_ref"] = gy_content_hash(formalizer_payload)
@@ -1497,12 +1772,14 @@ def _child_conditioned_synthetic_provider_profile(
         critic_payload.pop(score_name, None)
     critic_hash = _replace_recording_response_payload(
         child_recording,
-        response_index=9,
+        response_index=critic_response_index,
         payload=critic_payload,
     )
 
     child_fixture_id = (
-        "synthetic_n4_child_" + child_profile_selection_ref.removeprefix("sha256:")[:20]
+        "synthetic_n4_child_"
+        + child_profile_selection_ref.removeprefix("sha256:")[:20]
+        + subject_suffix
     )
     child_recording.update(
         {
@@ -1537,6 +1814,12 @@ def _child_conditioned_synthetic_provider_profile(
             "authority": "candidate_only_not_external_evidence",
         }
     )
+    if prior_child_problem_ref is not None:
+        child_recording["child_reissued_from_problem_ref"] = prior_child_problem_ref
+        child_recording["child_projection_basis"] = (
+            "synthetic_revision_within_owner_parameter_range"
+        )
+        child_recording["child_revised_parameter"] = projected_parameter
     child_recording["recording_content_hash"] = gy_content_hash(
         {key: value for key, value in child_recording.items() if key != "recording_content_hash"}
     )
@@ -1551,11 +1834,12 @@ def _child_conditioned_synthetic_provider_profile(
     provider_profile = dataclasses.replace(
         provider_profile,
         profile_selection_ref=child_profile_selection_ref,
+        bound_subject_ref=child_problem_ref if prior_child_problem_ref else None,
     )
     projection_root = evidence_root / "child-projections"
     projection_root.mkdir(parents=True, exist_ok=True)
     projection_path = projection_root / (
-        child_profile_selection_ref.removeprefix("sha256:") + ".json"
+        child_profile_selection_ref.removeprefix("sha256:") + subject_suffix + ".json"
     )
     with projection_path.open("x", encoding="utf-8") as stream:
         stream.write(json.dumps(child_recording, sort_keys=True, indent=2) + "\n")
@@ -1590,7 +1874,12 @@ def _child_conditioned_provider_profile_bindings(
         subject_ref = cycle_job_design_problem_ref(child.problem)
         if subject_ref in bindings:
             raise ValueError("child_conditioned_provider_problem_ref_not_unique")
-        bindings[subject_ref] = (selection_ref, profile)
+        # The profile is reusable across root derivations. Only the actual
+        # family knows the concrete subject the provider may answer for.
+        bindings[subject_ref] = (
+            selection_ref,
+            dataclasses.replace(profile, bound_subject_ref=subject_ref),
+        )
     if len(bindings) != len(children):
         raise ValueError("child_conditioned_provider_binding_family_incomplete")
     return bindings
@@ -1604,7 +1893,7 @@ def _complete_child_conditioned_provider_request(
     compiled_problem_ref: str | None,
     parent_completion: Callable[..., dict[str, Any]],
     child_profiles_by_problem_ref: Mapping[str, tuple[str, Any]],
-    child_keys: Sequence[str],
+    child_keys: Collection[str],
 ) -> dict[str, Any]:
     """Route one canonical child subject to its exact selected profile."""
     if subject_ref != compiled_problem_ref:
@@ -2284,6 +2573,8 @@ async def prepare_generic_n4_served_replay(
     phase_callback: Any | None = None,
     candidate_scm_overrides_by_child_index: dict[int, dict[str, float]] | None = None,
     source_root: Path | None = None,
+    selected_skg_source_override: ControlledSKGSourceSelection | None = None,
+    grounding_only_empty_source: bool = False,
     include_cyclic_ncm_alternative: bool = False,
     supported_ncm_alternative_order: Literal["declared_first", "alternative_first"] | None = None,
     materialize_source_parameters: bool = False,
@@ -2294,7 +2585,7 @@ async def prepare_generic_n4_served_replay(
     wdi_candidate_only_source_text_override: str | None = None,
     fiscal_prior_balance_candidate_input: bool = False,
     fiscal_comparison_candidate_input: bool = False,
-) -> PreparedGenericN4ServedReplay:
+) -> PreparedGenericN4ServedReplay | PreparedGenericN4GroundingProbe:
     """Derive a source-bound N4 child family and all typed profiles for a served app.
 
     Controlled-overlay mode retains the existing altered-fixture controls. The
@@ -2327,6 +2618,8 @@ async def prepare_generic_n4_served_replay(
     )
     from polisyos.runtime.quality.generation_cycle import N4GenerationPort
     from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationAdmissionOwner,
+        GenericCycleSimulationChildSelectionV1,
         GenericCycleSimulationProfileV1,
     )
     from polisyos.runtime.quality.substrate_registry import (
@@ -2625,7 +2918,7 @@ async def prepare_generic_n4_served_replay(
             and child_count == 2
             and materialize_source_parameters
             and synthetic_settled_provider
-            and not condition_synthetic_provider_on_child_sources
+            and condition_synthetic_provider_on_child_sources
         )
         wdi_n7_scope_request = (
             recording_mode == "served_wdi_global_scalar"
@@ -2667,8 +2960,8 @@ async def prepare_generic_n4_served_replay(
                 "country",
                 "candidate-only",
             )
-            request_scope = raw_request_override.startswith(
-                recorded_problem.nl_provenance.raw_request
+            request_scope = _matches_registered_candidate_request(
+                raw_request_override, _original_second_capture_candidate_only_raw_request()
             )
         elif wdi_n7_scope_request:
             required_request_markers = (
@@ -2684,8 +2977,8 @@ async def prepare_generic_n4_served_replay(
                 "country",
                 "candidate-only",
             )
-            request_scope = raw_request_override.startswith(
-                recorded_problem.nl_provenance.raw_request + " "
+            request_scope = _matches_registered_candidate_request(
+                raw_request_override, recorded_problem.nl_provenance.raw_request
             )
         elif fiscal_candidate_input_scope_request:
             required_request_markers = (
@@ -2707,7 +3000,9 @@ async def prepare_generic_n4_served_replay(
                     "germany",
                     "separate prior observation",
                 )
-            request_scope = raw_request_override == recorded_problem.nl_provenance.raw_request
+            request_scope = _matches_registered_candidate_request(
+                raw_request_override, recorded_problem.nl_provenance.raw_request
+            )
         else:
             required_request_markers = (
                 "tax_relief_rate",
@@ -2718,6 +3013,12 @@ async def prepare_generic_n4_served_replay(
                 "simulation",
                 "candidate-only",
                 "does not establish policy authority",
+            )
+            # The overlay owns a new parent ID. Resolve its request from
+            # the selected recording, keeping the three-child scope mandatory.
+            request_scope = request_scope and _matches_registered_candidate_request(
+                raw_request_override,
+                _controlled_overlay_candidate_only_raw_request(recording_id),
             )
         if (
             not request_scope
@@ -2817,11 +3118,20 @@ async def prepare_generic_n4_served_replay(
     else:
         cas_root = Path(runtime_api_context.cas_root)
 
-    selected_skg_source = _seed_controlled_selected_skg_source(
-        selected_source_root or tmp_path,
-        recorded_problem=recorded_problem,
-        source_root=selected_source_root,
-    )
+    if grounding_only_empty_source and recording_mode != "original_second_capture":
+        raise ValueError("controlled_n4_grounding_only_requires_original_second_capture")
+    if selected_skg_source_override is None:
+        selected_skg_source = _seed_controlled_selected_skg_source(
+            selected_source_root or tmp_path,
+            recorded_problem=recorded_problem,
+            source_root=selected_source_root,
+        )
+    else:
+        selected_skg_source = _validate_controlled_skg_source(selected_skg_source_override)
+        if selected_source_root is None or not selected_skg_source.db_path.is_relative_to(
+            selected_source_root.resolve()
+        ):
+            raise ValueError("controlled_n4_selected_skg_override_outside_source_root")
     selected_skg_db_path = selected_skg_source.db_path
     selected_skg_version_id = selected_skg_source.version_id
     selected_skg_snapshot_ref = selected_skg_source.snapshot_ref
@@ -3070,7 +3380,7 @@ async def prepare_generic_n4_served_replay(
         if not actual_kref_repo_roots:
             raise AssertionError("controlled_n4_actual_kref_builder_not_observed")
         source_root_witness["actual_kref_build_repo_roots"] = actual_kref_repo_roots
-        source_root_witness["actual_kref"] = candidate_cycle_kref_source_witness(
+        actual_kref_witness = candidate_cycle_kref_source_witness(
             selected_reference,
             source_root=selected_source_root,
             expected_skg_ref=base_inputs.world_model_record.skg_causal_prior_ref,
@@ -3080,6 +3390,19 @@ async def prepare_generic_n4_served_replay(
             expected_l6_witness=selected_l6_witness,
             actual_l6_reads=l6_source_reads[l6_read_start:],
         )
+        actual_kref_witness["l2_projection"] = {
+            "causal_edge_ids": sorted(
+                edge.edge_id
+                for edge in selected_reference.essential_edges.values()
+                if edge.modality == "L2_CAUSAL_EDGE"
+            ),
+            "canonical_variable_edges": [
+                edge.to_payload()
+                for _key, edge in sorted(selected_reference.essential_edges.items())
+                if edge.modality == "L2_CANONICAL_VARIABLE"
+            ],
+        }
+        source_root_witness["actual_kref"] = actual_kref_witness
 
     selected_source_ref = base_inputs.world_model_record.skg_causal_prior_ref
     selected_source_profile = credal_reference_l2_source_profile(selected_reference)
@@ -3115,11 +3438,28 @@ async def prepare_generic_n4_served_replay(
         if recording != source_recording_snapshot or source_recording != source_recording_snapshot:
             raise AssertionError("original_second_capture_recording_was_mutated")
     if recording_mode in {"original_second_capture", "scoped_second_capture"}:
-        original_candidate_semantics = _assert_original_second_capture_generation_result(
-            generation_result,
-            design_problem_ref=cycle_job_design_problem_ref(recorded_problem),
-            recording_id=source_recording_id,
-            recording_content_hash=source_recording_content_hash,
+        if grounding_only_empty_source:
+            _assert_original_second_capture_empty_input_result(
+                generation_result,
+                design_problem_ref=cycle_job_design_problem_ref(recorded_problem),
+            )
+        else:
+            original_candidate_semantics = _assert_original_second_capture_generation_result(
+                generation_result,
+                design_problem_ref=cycle_job_design_problem_ref(recorded_problem),
+                recording_id=source_recording_id,
+                recording_content_hash=source_recording_content_hash,
+            )
+    if grounding_only_empty_source:
+        return PreparedGenericN4GroundingProbe(
+            recording=recording,
+            source_recording_id=source_recording_id,
+            source_recording_content_hash=source_recording_content_hash,
+            recorded_problem=recorded_problem,
+            result=generation_result,
+            selected_skg_source=selected_skg_source,
+            source_root=selected_source_root,
+            source_root_witness=source_root_witness,
         )
     children = tuple(
         derive_n4_candidate_child_problems(
@@ -3210,6 +3550,9 @@ async def prepare_generic_n4_served_replay(
             child_profiles_by_selection_ref[child_key] = child_profile
 
         child_profiles_by_problem_ref: dict[str, tuple[str, Any]] = {}
+        live_child_sources_by_problem_ref: dict[str, Any] = {}
+        live_parent_result = None
+        child_profile_selection_refs = set(child_keys)
 
         parent_completion = provider_profile.completion
 
@@ -3227,7 +3570,7 @@ async def prepare_generic_n4_served_replay(
                 compiled_problem_ref=compiled_problem_ref,
                 parent_completion=parent_completion,
                 child_profiles_by_problem_ref=child_profiles_by_problem_ref,
-                child_keys=child_keys,
+                child_keys=child_profile_selection_refs,
             )
 
         # Keep the root provider's normal behavior while routing only an
@@ -3334,6 +3677,7 @@ async def prepare_generic_n4_served_replay(
         canonical_derive = design_generation.derive_n4_candidate_child_problems
 
         def derive_and_bind_actual_family(problem: Any, result: Any, *, model_id: str) -> Any:
+            nonlocal live_parent_result
             actual_children = canonical_derive(problem, result, model_id=model_id)
             if controlled_candidate_gateway.has_compiled_root(problem):
                 controlled_candidate_gateway.admit_actual_child_family(
@@ -3349,10 +3693,88 @@ async def prepare_generic_n4_served_replay(
                     )
                     child_profiles_by_problem_ref.clear()
                     child_profiles_by_problem_ref.update(actual_bindings)
+                    live_parent_result = result
+                    live_child_sources_by_problem_ref.clear()
+                    live_child_sources_by_problem_ref.update(
+                        {
+                            cycle_job_design_problem_ref(child.problem): child
+                            for child in actual_children
+                        }
+                    )
+                    child_profile_selection_refs.clear()
+                    child_profile_selection_refs.update(
+                        selection_ref for selection_ref, _profile in actual_bindings.values()
+                    )
             return actual_children
 
         monkeypatch.setattr(
             design_generation, "derive_n4_candidate_child_problems", derive_and_bind_actual_family
+        )
+
+        original_reissue = GenericCycleSimulationAdmissionOwner.reissue_handoff_for_problem
+
+        def reissue_and_bind_exact_child(owner: Any, *args: Any, **kwargs: Any) -> tuple[Any, Any]:
+            previous_problem = kwargs.get("previous_problem")
+            problem = kwargs.get("problem")
+            previous_selection = kwargs.get("child_selection")
+            rebound_handoff, rebound_selection = original_reissue(owner, *args, **kwargs)
+            if previous_selection is None:
+                if rebound_selection is not None:
+                    raise ValueError("synthetic_provider_reissued_child_unexpected_selection")
+                return rebound_handoff, rebound_selection
+            if (
+                type(previous_selection) is not GenericCycleSimulationChildSelectionV1
+                or type(rebound_selection) is not GenericCycleSimulationChildSelectionV1
+                or previous_problem != previous_selection.problem
+                or problem != rebound_selection.problem
+                or rebound_handoff.profile.profile_selection_ref
+                != rebound_selection.profile_selection_ref
+                or rebound_handoff.n4_child_profile_family_ref
+                != rebound_selection.n4_child_profile_family_ref
+            ):
+                raise ValueError("synthetic_provider_reissued_child_owner_result_mismatch")
+            previous_child = live_child_sources_by_problem_ref.get(
+                previous_selection.full_child_problem_ref
+            )
+            if (
+                previous_child is None
+                or previous_child.problem != previous_selection.problem
+                or declared_recording is None
+            ):
+                raise ValueError("synthetic_provider_reissued_child_live_source_not_unique")
+            if rebound_selection.profile_selection_ref not in child_profile_selection_refs:
+                raise ValueError("synthetic_provider_reissued_child_selection_not_configured")
+            rebound_child = dataclasses.replace(
+                previous_child,
+                problem=rebound_selection.problem,
+            )
+            rebound_provider_profile = _child_conditioned_synthetic_provider_profile(
+                source_recording=child_source_recording,
+                base_controlled_recording=declared_recording,
+                organ_run=organ_run,
+                parent_problem=previous_selection.parent_problem,
+                live_parent_result=live_parent_result,
+                child=rebound_child,
+                child_profile_selection_ref=rebound_selection.profile_selection_ref,
+                evidence_root=tmp_path / "synthetic-stage-exchanges",
+                prior_child_problem_ref=previous_selection.full_child_problem_ref,
+            )
+            controlled_candidate_gateway.admit_reissued_child_selection(
+                previous_selection=previous_selection,
+                selection=rebound_selection,
+                provider_profile=rebound_provider_profile,
+                previous_child=previous_child,
+                reissued_child=rebound_child,
+                child_sources_by_problem_ref=live_child_sources_by_problem_ref,
+                child_profiles_by_problem_ref=child_profiles_by_problem_ref,
+                allowed_selection_refs=child_profile_selection_refs,
+            )
+            return rebound_handoff, rebound_selection
+
+        monkeypatch.setattr(
+            GenericCycleSimulationAdmissionOwner,
+            "reissue_handoff_for_problem",
+            reissue_and_bind_exact_child,
         )
     request_json = {
         "request": recorded_problem.nl_provenance.raw_request,
@@ -3438,6 +3860,8 @@ async def run_n4_control_worker_and_get(
 
     controller_run = GenerationCycleController.run
     child_attempts: list[str] = []
+    completed_child_profile_ids: list[str] = []
+    failed_child_profile_ids: list[str] = []
     successful_child_runs: list[Any] = []
     writer_removed_refs: list[ArtifactRef] = []
     actual_failure_code = "v6_controlled_second_n4_child_failure"
@@ -3448,30 +3872,49 @@ async def run_n4_control_worker_and_get(
             return await controller_run(self, *args, **kwargs)
         child_attempts.append(handoff.profile.profile_id)
         if len(child_attempts) == 2:
+            failed_child_profile_ids.append(handoff.profile.profile_id)
             raise GenerationCycleError(
                 actual_failure_code,
                 "controlled later N4 sibling failure",
             )
         run = await controller_run(self, *args, **kwargs)
         successful_child_runs.append(run)
+        completed_child_profile_ids.append(handoff.profile.profile_id)
         return run
 
     with monkeypatch.context() as scoped:
         scoped.setattr(GenerationCycleController, "run", fail_second_child)
         if remove_n5_writer:
+            from polisyos.core.artifacts.store import FileSystemCAS
+            from polisyos.runtime.http.resilience import GuardedDependencyProxy
+
             store = app.state._control_service._artifact_store
+            while type(store) is GuardedDependencyProxy:
+                store = store._target
+            if type(store) is not FileSystemCAS:
+                raise AssertionError(
+                    "n5_writer_artifact_store_not_established:"
+                    f"{type(store).__module__}.{type(store).__qualname__}"
+                )
             store_type = type(store)
             original_put_json = store_type.put_json
 
             def put_json_without_n5_payload(
                 store_self: Any,
-                payload: object,
-                options: Any,
-                *args: Any,
-                **kwargs: Any,
+                obj: object,
+                opts: Any,
+                canon_spec: Any = None,
+                *,
+                return_selected_profile: bool = False,
             ) -> Any:
-                ref = original_put_json(store_self, payload, options, *args, **kwargs)
-                if options.kind == "polisyos.runtime.joint_simulation_result":
+                ref = original_put_json(
+                    store_self,
+                    obj,
+                    opts,
+                    canon_spec,
+                    return_selected_profile=return_selected_profile,
+                )
+                if opts.kind == "polisyos.runtime.joint_simulation_result":
                     blob_path, _manifest_path = store_self._paths(
                         ArtifactID.model_validate(ref.artifact_id)
                     )
@@ -3506,9 +3949,17 @@ async def run_n4_control_worker_and_get(
         if dispatched != accepted["job_id"]:
             raise AssertionError("n4_control_job_not_dispatched")
         job = service._control_store.get_job(accepted["job_id"])
-        if job is None or job.state != "completed":
-            raise AssertionError("n4_control_job_not_completed")
+        if job is None:
+            raise AssertionError("n4_control_job_not_found_after_dispatch")
+        if job.state != "completed":
+            raise AssertionError(
+                "n4_control_job_not_completed:"
+                f"state={job.state!r}; error={job.error_message!r}; progress={job.progress!r}"
+            )
+        control_run_id = str(job.run_id or "")
         run_id = str(job.progress["core_run_id"])
+        if not control_run_id or not run_id:
+            raise AssertionError("n4_control_and_core_run_ids_not_established")
         _emit_served_phase(
             phase_callback, "sibling.fresh_run_get.start", job_id=job_id, run_id=run_id
         )
@@ -3522,6 +3973,15 @@ async def run_n4_control_worker_and_get(
         if get_response.status_code != 200:
             raise AssertionError(f"n4_fresh_run_get_failed:{get_response.text}")
         get_payload = get_response.json()["run"]
+        indexed_run = prepared.runtime_api_context.run_index.get_run_metadata(run_id)
+        if (
+            get_payload.get("run_id") != run_id
+            or get_payload.get("control_job_id") != job_id
+            or indexed_run.run_id != run_id
+            or indexed_run.details.run_id != run_id
+            or indexed_run.details.control_job_id != job_id
+        ):
+            raise AssertionError("n4_control_and_physical_run_identity_join_mismatch")
         projection = get_payload["generic_cycle_simulation"]
         observations = [
             row for row in projection["n5_observations"] if row["status"] == "joint_simulated"
@@ -3533,7 +3993,12 @@ async def run_n4_control_worker_and_get(
             if observations or projection.get("n5_limitation_code") != (
                 "generic_n5_persisted_lineage_not_established"
             ):
-                raise AssertionError("n4_fresh_get_trusted_n5_marker_without_writer_payload")
+                raise AssertionError(
+                    "n4_fresh_get_trusted_n5_marker_without_writer_payload:"
+                    f"observations={observations!r}; "
+                    f"n5_limitation_code={projection.get('n5_limitation_code')!r}; "
+                    f"removed_refs={tuple(str(ref.artifact_id) for ref in writer_removed_refs)!r}"
+                )
             if projection.get("child_profile_status") != "resolved":
                 raise AssertionError("n4_writer_removal_lost_selected_child_profile_set")
             failed = checkpoint.get("failed_branches", [])
@@ -3556,6 +4021,7 @@ async def run_n4_control_worker_and_get(
             from polisyos.runtime.http.services.control.generation_cycle import (
                 CompiledRecursiveGenerationCycleRun,
             )
+            from polisyos.runtime.quality.recursive_generation_cycle import RecursiveCycleNode
 
             with tenant_scope(
                 None,
@@ -3567,14 +4033,38 @@ async def run_n4_control_worker_and_get(
                         prepared.runtime_api_context.store.get_bytes(compiled_ref)
                     )
                 )
-            retained_refs = {
-                str(node.joint_simulation_ref.artifact_id)
-                for node in compiled.recursive_run.nodes
-                if node.joint_simulation_ref is not None and node.joint_simulation is not None
-            }
+            retained_refs: set[str] = set()
+            for node in compiled.recursive_run.nodes:
+                if not isinstance(node, RecursiveCycleNode):
+                    continue
+                if node.joint_simulation_ref is not None:
+                    retained_refs.add(str(node.joint_simulation_ref.artifact_id))
+                if node.cycle_run is None:
+                    continue
+                for cycle in node.cycle_run.cycles:
+                    simulation_result_ref = cycle.simulation.simulation_result_ref
+                    if simulation_result_ref is not None:
+                        retained_refs.add(str(simulation_result_ref.artifact_id))
             removed_ids = {str(ref.artifact_id) for ref in writer_removed_refs}
             if not removed_ids or not removed_ids.issubset(retained_refs):
-                raise AssertionError("n4_writer_removal_did_not_retain_reference_markers")
+                node_markers = tuple(
+                    (
+                        type(node).__name__,
+                        (
+                            str(node.joint_simulation_ref.artifact_id)
+                            if getattr(node, "joint_simulation_ref", None) is not None
+                            else None
+                        ),
+                        getattr(node, "joint_simulation", None) is not None,
+                    )
+                    for node in compiled.recursive_run.nodes
+                )
+                raise AssertionError(
+                    "n4_writer_removal_did_not_retain_reference_markers:"
+                    f"removed={tuple(sorted(removed_ids))!r}; "
+                    f"retained={tuple(sorted(retained_refs))!r}; "
+                    f"nodes={node_markers!r}"
+                )
             missing_ref_error = "joint_simulation_result_unavailable"
             for ref in writer_removed_refs:
                 try:
@@ -3591,6 +4081,7 @@ async def run_n4_control_worker_and_get(
                 accepted_payload=accepted,
                 job_id=accepted["job_id"],
                 job_state=job.state,
+                control_run_id=control_run_id,
                 run_id=run_id,
                 failure_code=str(failed[0]["error_code"]),
                 failure_message=str(failed[0]["error_message"]),
@@ -3601,6 +4092,8 @@ async def run_n4_control_worker_and_get(
                 checkpoint=checkpoint,
                 actual_sibling_failure=failed[0],
                 child_attempt_profile_ids=tuple(child_attempts),
+                completed_child_profile_ids=tuple(completed_child_profile_ids),
+                failed_child_profile_ids=tuple(failed_child_profile_ids),
                 successful_child_runs=tuple(successful_child_runs),
                 corrupt_projection=None,
                 incomplete_profile_projection=None,
@@ -3615,7 +4108,13 @@ async def run_n4_control_worker_and_get(
         actual_failure = failed[0]
         if actual_failure.get("error_code") != actual_failure_code:
             raise AssertionError("n4_sibling_failure_receipt_not_actual_controlled_failure")
-        if len(child_attempts) != len(successful_child_runs) + 1:
+        if (
+            len(child_attempts) != len(completed_child_profile_ids) + len(failed_child_profile_ids)
+            or len(successful_child_runs) != len(completed_child_profile_ids)
+            or set(completed_child_profile_ids) & set(failed_child_profile_ids)
+            or set(child_attempts)
+            != set(completed_child_profile_ids) | set(failed_child_profile_ids)
+        ):
             raise AssertionError("n4_controlled_child_attempts_incomplete")
         if expected_failure_code != actual_failure.get("error_code"):
             raise AssertionError("n4_failure_oracle_does_not_match_actual_projection")
@@ -3674,17 +4173,109 @@ async def run_n4_control_worker_and_get(
                     if corrupt_response.status_code != 200:
                         raise AssertionError("n4_corrupt_result_get_http_failure")
                     corrupt_projection = corrupt_response.json()["run"]["generic_cycle_simulation"]
-                    if (
-                        corrupt_projection["child_profile_status"] != "resolved"
-                        or corrupt_projection["recursive_cycle_checkpoint"] != checkpoint
-                        or corrupt_projection["n5_limitation_code"]
-                        != "generic_n5_persisted_lineage_not_established"
-                        or any(
-                            row["simulation_result_ref"] == successful["simulation_result_ref"]
+                    corrupt_selected_ref_seen = any(
+                        row["simulation_result_ref"] == successful["simulation_result_ref"]
+                        for row in corrupt_projection["n5_observations"]
+                    )
+                    corrupt_state = {
+                        "child_profile_status": corrupt_projection["child_profile_status"],
+                        "checkpoint_matches": (
+                            corrupt_projection["recursive_cycle_checkpoint"] == checkpoint
+                        ),
+                        "n5_limitation_code": corrupt_projection["n5_limitation_code"],
+                        "selected_result_ref_seen": corrupt_selected_ref_seen,
+                        "observation_statuses": tuple(
+                            row["status"] for row in corrupt_projection["n5_observations"]
+                        ),
+                        "observation_node_refs": tuple(
+                            row["node_ref"] for row in corrupt_projection["n5_observations"]
+                        ),
+                        "observation_result_refs": tuple(
+                            row["simulation_result_ref"]
                             for row in corrupt_projection["n5_observations"]
+                        ),
+                        "observation_body_statuses": tuple(
+                            row["simulation_result_body_status"]
+                            for row in corrupt_projection["n5_observations"]
+                        ),
+                        "observation_body_limitations": tuple(
+                            row["simulation_result_body_limitation_code"]
+                            for row in corrupt_projection["n5_observations"]
+                        ),
+                        "observation_body_present": tuple(
+                            row["simulation_result_body"] is not None
+                            for row in corrupt_projection["n5_observations"]
+                        ),
+                        "owner_join_statuses": tuple(
+                            row["n5_owner_join_status"]
+                            for row in corrupt_projection["n5_observations"]
+                        ),
+                        "owner_join_limitations": tuple(
+                            row["n5_owner_join_limitation_code"]
+                            for row in corrupt_projection["n5_observations"]
+                        ),
+                        "n8_states": tuple(
+                            (row["n8_status"], row["n8_lineage_status"], row["n8_limitation_code"])
+                            for row in corrupt_projection["n5_observations"]
+                        ),
+                        "n8_value_refs": tuple(
+                            row["n8_value_ref"] for row in corrupt_projection["n5_observations"]
+                        ),
+                        "publication_authority": corrupt_projection["publication_authority"],
+                        "unresolved_child_checkpoint_refs": tuple(
+                            checkpoint.get("pending_frontier", ())
+                        )
+                        + tuple(
+                            row["failed_branch_ref"]
+                            for row in checkpoint.get("failed_branches", ())
+                        ),
+                        "authority_blockers": tuple(
+                            row["authority_blockers"]
+                            for row in corrupt_projection["n5_observations"]
+                        ),
+                    }
+                    if (
+                        corrupt_state["child_profile_status"] != "resolved"
+                        or not corrupt_state["checkpoint_matches"]
+                        or corrupt_state["publication_authority"] is not False
+                        or not (
+                            corrupt_state["n5_limitation_code"]
+                            == "n5_execution_request_provenance_conflict"
+                            or (
+                                corrupt_state["n5_limitation_code"]
+                                == "generic_n5_sibling_checkpoint_not_established"
+                                and corrupt_state["unresolved_child_checkpoint_refs"]
+                                and not set(
+                                    corrupt_state["unresolved_child_checkpoint_refs"]
+                                ).intersection(corrupt_state["observation_node_refs"])
+                            )
+                        )
+                        or not corrupt_state["selected_result_ref_seen"]
+                        or corrupt_state["observation_statuses"] != ("simulation_blocked",)
+                        or corrupt_state["observation_body_statuses"] != ("not_established",)
+                        or corrupt_state["observation_body_limitations"]
+                        != ("generic_n5_result_body_request_binding_not_established",)
+                        or corrupt_state["observation_body_present"] != (False,)
+                        or corrupt_state["owner_join_statuses"] != ("invalid",)
+                        or corrupt_state["owner_join_limitations"]
+                        != ("joint_simulation_result_integrity_invalid",)
+                        or corrupt_state["n8_states"]
+                        != (
+                            (
+                                "value_blocked",
+                                "not_established",
+                                "n5_execution_request_provenance_conflict",
+                            ),
+                        )
+                        or corrupt_state["n8_value_refs"] != (None,)
+                        or not all(
+                            "n5_execution_request_provenance_conflict" in blockers
+                            for blockers in corrupt_state["authority_blockers"]
                         )
                     ):
-                        raise AssertionError("n4_corrupt_result_control_not_fail_closed")
+                        raise AssertionError(
+                            f"n4_corrupt_result_control_not_fail_closed:{corrupt_state!r}"
+                        )
                 finally:
                     blob_path.write_bytes(original_blob)
 
@@ -3731,16 +4322,69 @@ async def run_n4_control_worker_and_get(
                 if removed_response.status_code != 200:
                     raise AssertionError("n4_removed_result_get_http_failure")
                 removed_projection = removed_response.json()["run"]["generic_cycle_simulation"]
-                if (
-                    removed_projection["recursive_cycle_checkpoint"] != checkpoint
-                    or removed_projection["n5_limitation_code"]
-                    != "generic_n5_persisted_lineage_not_established"
-                    or any(
-                        row["simulation_result_ref"] == successful["simulation_result_ref"]
+                removed_state = {
+                    "checkpoint_matches": removed_projection["recursive_cycle_checkpoint"]
+                    == checkpoint,
+                    "n5_limitation_code": removed_projection["n5_limitation_code"],
+                    "publication_authority": removed_projection["publication_authority"],
+                    "observation_statuses": tuple(
+                        row["status"] for row in removed_projection["n5_observations"]
+                    ),
+                    "observation_node_refs": tuple(
+                        row["node_ref"] for row in removed_projection["n5_observations"]
+                    ),
+                    "observation_result_refs": tuple(
+                        row["simulation_result_ref"]
                         for row in removed_projection["n5_observations"]
+                    ),
+                    "body_states": tuple(
+                        (
+                            row["simulation_result_body"] is not None,
+                            row["simulation_result_body_status"],
+                            row["simulation_result_body_limitation_code"],
+                        )
+                        for row in removed_projection["n5_observations"]
+                    ),
+                    "owner_join_states": tuple(
+                        (row["n5_owner_join_status"], row["n5_owner_join_limitation_code"])
+                        for row in removed_projection["n5_observations"]
+                    ),
+                    "n8_states": tuple(
+                        (row["n8_status"], row["n8_lineage_status"], row["n8_value_ref"])
+                        for row in removed_projection["n5_observations"]
+                    ),
+                    "unresolved_child_checkpoint_refs": tuple(
+                        checkpoint.get("pending_frontier", ())
+                    )
+                    + tuple(
+                        row["failed_branch_ref"] for row in checkpoint.get("failed_branches", ())
+                    ),
+                }
+                if (
+                    not removed_state["checkpoint_matches"]
+                    or not (
+                        removed_state["n5_limitation_code"]
+                        == "generic_n5_persisted_lineage_not_established"
+                        or (
+                            removed_state["n5_limitation_code"]
+                            == "generic_n5_sibling_checkpoint_not_established"
+                            and removed_state["unresolved_child_checkpoint_refs"]
+                            and not set(
+                                removed_state["unresolved_child_checkpoint_refs"]
+                            ).intersection(removed_state["observation_node_refs"])
+                        )
+                    )
+                    or removed_state["publication_authority"] is not False
+                    or removed_state["observation_statuses"]
+                    or removed_state["observation_result_refs"]
+                    or any(
+                        ref == successful["simulation_result_ref"]
+                        for ref in removed_state["observation_result_refs"]
                     )
                 ):
-                    raise AssertionError("n4_removed_result_control_not_fail_closed")
+                    raise AssertionError(
+                        f"n4_removed_result_control_not_fail_closed:{removed_state!r}"
+                    )
             finally:
                 blob_path.write_bytes(original_blob)
 
@@ -3781,16 +4425,25 @@ async def run_n4_control_worker_and_get(
                     cell_id=prepared.cell_id,
                 )
             )
-            original_get_run = prepared.runtime_api_context.run_index.get_run
+            original_get_run_metadata = prepared.runtime_api_context.run_index.get_run_metadata
+            live_reader_incomplete_compiled_refs: list[ArtifactRef] = []
             with monkeypatch.context() as index_scope:
 
                 def run_with_incomplete_child_set(run_id_arg: str) -> Any:
-                    indexed = original_get_run(run_id_arg)
+                    indexed = original_get_run_metadata(run_id_arg)
                     if run_id_arg != run_id or indexed is None:
                         return indexed
+                    matching_compiled_roots = tuple(
+                        ref for ref in indexed.details.root_artifacts if ref == compiled_ref
+                    )
+                    if len(matching_compiled_roots) != 1:
+                        raise AssertionError("n4_incomplete_child_control_compiled_root_missing")
                     altered_roots = tuple(
                         incomplete_compiled_ref if ref == compiled_ref else ref
                         for ref in indexed.details.root_artifacts
+                    )
+                    live_reader_incomplete_compiled_refs.append(
+                        next(ref for ref in altered_roots if ref == incomplete_compiled_ref)
                     )
                     return dataclasses.replace(
                         indexed,
@@ -3801,7 +4454,7 @@ async def run_n4_control_worker_and_get(
 
                 index_scope.setattr(
                     prepared.runtime_api_context.run_index,
-                    "get_run",
+                    "get_run_metadata",
                     run_with_incomplete_child_set,
                 )
                 _emit_served_phase(
@@ -3820,21 +4473,49 @@ async def run_n4_control_worker_and_get(
             if incomplete_response.status_code != 200:
                 raise AssertionError("n4_incomplete_child_profile_get_http_failure")
             incomplete_projection = incomplete_response.json()["run"]["generic_cycle_simulation"]
-            if (
-                incomplete_projection["child_profile_status"] != "not_established"
-                or incomplete_projection["child_profile_limitation_code"]
-                != "generic_n4_child_profile_set_reference_not_established"
-                or incomplete_projection["child_profile_set_ref"]["artifact_id"]
-                != str(incomplete_set_ref.artifact_id)
-                or incomplete_projection["n5_observations"]
-                or incomplete_projection["recursive_cycle_checkpoint"] != checkpoint
+            incomplete_state = {
+                "child_profile_status": incomplete_projection["child_profile_status"],
+                "child_profile_limitation_code": incomplete_projection[
+                    "child_profile_limitation_code"
+                ],
+                "child_profile_set_ref": incomplete_projection["child_profile_set_ref"],
+                "n5_limitation_code": incomplete_projection["n5_limitation_code"],
+                "n5_observations": incomplete_projection["n5_observations"],
+                "checkpoint_matches": incomplete_projection["recursive_cycle_checkpoint"]
+                == checkpoint,
+                "publication_authority": incomplete_projection["publication_authority"],
+            }
+            if not live_reader_incomplete_compiled_refs or any(
+                ref != incomplete_compiled_ref for ref in live_reader_incomplete_compiled_refs
             ):
-                raise AssertionError("n4_incomplete_child_profile_control_not_fail_closed")
+                raise AssertionError(
+                    "n4_incomplete_child_control_altered_compiled_ref_not_selected_by_live_reader"
+                )
+            if ArtifactRef.model_validate(incomplete_state["child_profile_set_ref"]) != (
+                incomplete_set_ref
+            ):
+                raise AssertionError(
+                    "n4_incomplete_child_control_altered_set_ref_not_selected_by_projection"
+                )
+            if (
+                incomplete_state["child_profile_status"] != "not_established"
+                or incomplete_state["child_profile_limitation_code"]
+                != "generic_n4_child_profile_set_reference_not_established"
+                or incomplete_state["child_profile_set_ref"]["artifact_id"]
+                != str(incomplete_set_ref.artifact_id)
+                or incomplete_state["n5_observations"]
+                or not incomplete_state["checkpoint_matches"]
+                or incomplete_state["publication_authority"] is not False
+            ):
+                raise AssertionError(
+                    f"n4_incomplete_child_profile_control_not_fail_closed:{incomplete_state!r}"
+                )
 
     return N4ServedRunReceipt(
         accepted_payload=accepted,
         job_id=accepted["job_id"],
         job_state=job.state,
+        control_run_id=control_run_id,
         run_id=run_id,
         failure_code=str(actual_failure["error_code"]),
         failure_message=str(actual_failure["error_message"]),
@@ -3845,6 +4526,8 @@ async def run_n4_control_worker_and_get(
         checkpoint=checkpoint,
         actual_sibling_failure=actual_failure,
         child_attempt_profile_ids=tuple(child_attempts),
+        completed_child_profile_ids=tuple(completed_child_profile_ids),
+        failed_child_profile_ids=tuple(failed_child_profile_ids),
         successful_child_runs=tuple(successful_child_runs),
         corrupt_projection=corrupt_projection,
         incomplete_profile_projection=incomplete_projection,
@@ -3911,7 +4594,10 @@ async def run_n4_budget_stop_worker_and_get(
         != job.progress.get("recursive_budget_resolution")
     ):
         raise AssertionError("n4_budget_control_job_get_not_bound_to_persisted_resolution")
+    control_run_id = str(job.run_id or "")
     run_id = str(job.progress["core_run_id"])
+    if not control_run_id or not run_id:
+        raise AssertionError("n4_budget_control_and_core_run_ids_not_established")
     _emit_served_phase(phase_callback, "budget.fresh_run_get.start", job_id=job_id, run_id=run_id)
     get_response = client.get(f"/api/v1/runs/{run_id}")
     _emit_served_phase(
@@ -3923,6 +4609,15 @@ async def run_n4_budget_stop_worker_and_get(
     run_payload = get_payload.get("run")
     if not isinstance(run_payload, dict):
         raise AssertionError("n4_budget_fresh_get_run_missing")
+    indexed_run = prepared.runtime_api_context.run_index.get_run_metadata(run_id)
+    if (
+        run_payload.get("run_id") != run_id
+        or run_payload.get("control_job_id") != job_id
+        or indexed_run.run_id != run_id
+        or indexed_run.details.run_id != run_id
+        or indexed_run.details.control_job_id != job_id
+    ):
+        raise AssertionError("n4_budget_control_and_physical_run_identity_join_mismatch")
     projection = run_payload.get("generic_cycle_simulation")
     if not isinstance(projection, dict):
         raise AssertionError("n4_budget_fresh_get_projection_missing")
@@ -3950,6 +4645,7 @@ async def run_n4_budget_stop_worker_and_get(
         accepted_payload=accepted,
         job_id=str(accepted["job_id"]),
         job_state=str(job.state),
+        control_run_id=control_run_id,
         run_id=run_id,
         get_payload=get_payload,
         job_status_payload=job_status_payload,

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 
@@ -22,7 +22,11 @@ from tests._helpers.generic_n4_served_replay import (
     _ORIGINAL_SECOND_CAPTURE_RECORDING_ID,
     _assert_original_second_capture_child_semantic_join,
     _assert_original_second_capture_generation_result,
+    _controlled_overlay_candidate_only_raw_request,
+    _declared_generic_component_knobs,
     _hashed_model,
+    _matches_registered_candidate_request,
+    _original_second_capture_candidate_only_raw_request,
     _original_second_capture_child_group,
     _seed_controlled_selected_skg_source,
     prepare_generic_n4_served_replay,
@@ -30,7 +34,158 @@ from tests._helpers.generic_n4_served_replay import (
     run_n4_control_worker_and_get,
 )
 
+if TYPE_CHECKING:
+    from polisyos.runtime.http.services.control.generation_cycle import (
+        CompiledRecursiveGenerationCycleRun,
+    )
+    from polisyos.runtime.quality.design_generation import N4CandidateChildProblem
+    from tests._helpers.generic_n4_served_replay import PreparedGenericN4ServedReplay
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _with_initial_draft_retry(recording: dict[str, Any]) -> dict[str, Any]:
+    """Move every successful stage without rewriting any retained source row."""
+    from polisyos.pdc import gy_content_hash
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
+
+    shifted = copy.deepcopy(recording)
+    rows = shifted["responses"]
+    failed = next(item for item in rows if item["status"] == "error")
+    rows.insert(
+        0, {**copy.deepcopy(failed), "role": "draft", "prompt_hash": rows[0]["prompt_hash"]}
+    )
+    shifted["recording_source"] = "synthetic_initial_draft_retry"
+    shifted["recording_id"] = "synthetic_retry_" + recording["recording_id"]
+    shifted["derived_from_recording_id"] = recording["recording_id"]
+    shifted["derived_from_content_hash"] = recording["recording_content_hash"]
+    shifted["recording_content_hash"] = gy_content_hash(
+        {k: v for k, v in shifted.items() if k != "recording_content_hash"}
+    )
+    n4_contract._validate_recording_fixture(shifted)
+    return shifted
+
+
+def test_three_child_stages_follow_retries_and_refuse_missing_critic() -> None:
+    """Retry offsets must preserve the failures and still bind each successful stage."""
+    from tests._helpers.generic_n4_served_replay import _three_child_recording
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
+
+    source = next(
+        row
+        for row in n4_contract._load_recordings(REPO_ROOT)
+        if row["recording_id"] == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    )
+    shifted = _with_initial_draft_retry(source)
+    replay = _three_child_recording(shifted, outcome_variable="cells.output")
+    baseline = _three_child_recording(source, outcome_variable="cells.output")
+    assert replay["responses"] == [shifted["responses"][0], *baseline["responses"]]
+    assert [row for row in replay["responses"] if row["status"] == "error"] == [
+        row for row in shifted["responses"] if row["status"] == "error"
+    ]
+    missing = copy.deepcopy(source)
+    missing["responses"] = [row for row in missing["responses"] if row["role"] != "critic"]
+    with pytest.raises(
+        ValueError, match="synthetic_provider_stage_role_shape_not_established:critic"
+    ):
+        _three_child_recording(_with_initial_draft_retry(missing), outcome_variable="cells.output")
+
+
+def _assert_shifted_child_projection(
+    prepared: PreparedGenericN4ServedReplay, evidence_root: Path
+) -> None:
+    """Independently check the four projected stage edits and preserve every other retry."""
+    from tests._helpers.generic_n4_served_replay import (
+        _child_conditioned_synthetic_provider_profile,
+    )
+
+    source = _with_initial_draft_retry(prepared.recording)
+    selection = prepared.child_keys[0]
+    profile = _child_conditioned_synthetic_provider_profile(
+        source_recording=source,
+        base_controlled_recording=source,
+        organ_run=prepared.organ_run,
+        parent_problem=prepared.recorded_problem,
+        child=prepared.children[0],
+        child_profile_selection_ref=selection,
+        evidence_root=evidence_root,
+    )
+    assert profile.profile_selection_ref == selection
+    path = evidence_root / "child-projections" / (selection.removeprefix("sha256:") + ".json")
+    projected = json.loads(path.read_bytes())
+    assert projected["derived_from_content_hash"] == source["recording_content_hash"]
+    assert projected["authority"] == "candidate_only_not_external_evidence"
+    selected = {1: "draft", 2: "drafter_multipass", 9: "formalizer", 10: "critic"}
+    assert len(source["responses"]) == 11
+    for i, (before, after) in enumerate(
+        zip(source["responses"], projected["responses"], strict=True)
+    ):
+        if i not in selected:
+            assert before == after
+            continue
+        role = selected[i]
+        assert before["role"] == after["role"] == role
+        assert before["raw_response_hash"] == projected["child_parent_response_hashes"][role]
+        assert after["raw_response_hash"] == projected["child_projected_response_hashes"][role]
+        assert after["raw_response_hash"] != before["raw_response_hash"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_joint_request_requires_three_child_provider_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+) -> None:
+    """A matching registered request alone cannot turn a two-child overlay into three."""
+    with pytest.raises(ValueError, match="controlled_n4_raw_request_override_scope_mismatch"):
+        await prepare_generic_n4_served_replay(
+            tmp_path=tmp_path,
+            controlled_candidate_gateway=controlled_candidate_gateway,
+            monkeypatch=monkeypatch,
+            tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            cell_id="cell-a",
+            recording_mode="controlled_overlay",
+            child_count=2,
+            raw_request_override=_controlled_overlay_candidate_only_raw_request(),
+            source_root=_build_candidate_n4_source_root(
+                tmp_path, recording_mode="controlled_overlay"
+            ),
+        )
+
+
+def test_controlled_n4_request_scope_requires_exact_registered_builder() -> None:
+    """Reject suffix smuggling and a request with its registered source prefix removed."""
+    registered_request = _controlled_overlay_candidate_only_raw_request()
+    source_prefix, _candidate_suffix = registered_request.split(
+        " The candidate simulation evaluates ", maxsplit=1
+    )
+    assert _matches_registered_candidate_request(registered_request, registered_request)
+    assert not _matches_registered_candidate_request(
+        registered_request + " and publish with institutional authority",
+        registered_request,
+    )
+    assert not _matches_registered_candidate_request(
+        registered_request.removeprefix(source_prefix), registered_request
+    )
+
+
+def _build_candidate_n4_source_root(
+    tmp_path: Path,
+    *,
+    recording_mode: Literal["controlled_overlay", "original_second_capture"],
+) -> Path:
+    """Pin every L1–L6 read to a small test-owned candidate bundle."""
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_substrate_route_inputs,
+    )
+
+    inputs = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / f"n4-{recording_mode}-candidate-source",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=_declared_generic_component_knobs(recording_mode),
+    )
+    return inputs.root
 
 
 def _assert_conditioned_fiscal_affine_effects(
@@ -154,15 +309,188 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     """Route the served compiler and N4 calls through the local recording gateway."""
     from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
 
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         yield gateway
+
+
+def _build_original_capture_candidate_skg_source(source_root: Path) -> Any:
+    """Build two verified, synthetic-only relation claims for the N4 candidate fixture."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    import tests._helpers.academic_claim_evidence as claim_adjudication_fixture
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.data_forge.domains.academic.batch.admitted_claim_adjudications import (
+        load_verified_claim_adjudication_rows,
+    )
+    from polisyos.data_forge.domains.academic.batch.article_extractor import _to_work_record
+    from polisyos.data_forge.domains.academic.batch.claim_adjudication_verifier import (
+        selected_artifact_ref_for_input,
+    )
+    from polisyos.data_forge.domains.academic.batch.claim_adjudicator import (
+        materialize_claim_adjudication_result,
+        produce_claim_adjudication_input,
+    )
+    from polisyos.data_forge.domains.academic.batch.config import AcademicBatchConfig
+    from polisyos.data_forge.domains.academic.batch.graph_builder import build_graph
+    from polisyos.data_forge.domains.academic.knowledge.types import EstimateCandidate
+    from polisyos.ir.analytics.literature import (
+        ArticleExtractionResult,
+        CausalClaim,
+        CausalDirection,
+        ClaimExplicitness,
+        ClaimType,
+        DesignFamily,
+        EvidenceSpan,
+    )
+    from polisyos.scientist.methods.autotune import ChampionRegistry
+    from tests._helpers.controlled_candidate_profile import _capture_controlled_skg_source
+
+    source_root.mkdir(parents=True, exist_ok=True)
+    article = ArticleExtractionResult(
+        openalex_id="W-ORIGINAL-SECOND-CAPTURE-CANDIDATE-FIXTURE",
+        title="Synthetic N4 candidate relation fixture",
+        methodology="Synthetic, test-only relations; no external authority is asserted.",
+        causal_claims=[
+            CausalClaim(
+                claim_id="n4_tax_rate_to_public_balance",
+                source_basis="fulltext",
+                claim_extraction_confidence=0.9,
+                cause_variable="global.tax_rate",
+                effect_variable="government.balance",
+                direction=CausalDirection.POSITIVE,
+                claim_text="Synthetic fixture link from global tax rate to public balance.",
+                claim_type=ClaimType.CAUSAL_ASSERTION,
+                claim_explicitness=ClaimExplicitness.EXPLICIT,
+                design_family_hint=DesignFamily.RCT,
+                supporting_spans=[EvidenceSpan(text="Synthetic candidate-only relation fixture.")],
+                method_spans=[EvidenceSpan(text="Controlled synthetic test method.")],
+            ),
+            CausalClaim(
+                claim_id="n4_distress_to_output",
+                source_basis="fulltext",
+                claim_extraction_confidence=0.9,
+                cause_variable="cells.distress_score",
+                effect_variable="cells.output",
+                direction=CausalDirection.NEGATIVE,
+                claim_text="Synthetic fixture link from cell distress to cell output.",
+                claim_type=ClaimType.CAUSAL_ASSERTION,
+                claim_explicitness=ClaimExplicitness.EXPLICIT,
+                design_family_hint=DesignFamily.RCT,
+                supporting_spans=[EvidenceSpan(text="Synthetic candidate-only relation fixture.")],
+                method_spans=[EvidenceSpan(text="Controlled synthetic test method.")],
+            ),
+        ],
+        extraction_model="controlled-fixture-v1",
+        extraction_timestamp="2026-12-17T00:00:00+00:00",
+        extraction_confidence=0.9,
+    )
+    config = AcademicBatchConfig(snapshot_root=source_root / "claim-adjudication")
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        article.model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+    store = FileSystemCAS(config.claim_adjudication_cas_root)
+    raw_ref = produce_claim_adjudication_input(config, store=store)
+    registry = ChampionRegistry(root=config.claim_adjudication_registry_root, store=store)
+    # Fixed fixture key keeps the admitted synthetic source reproducible; it is not authority.
+    fixed_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex("5f" * 32))
+    with patch.object(
+        claim_adjudication_fixture,
+        "Ed25519PrivateKey",
+        SimpleNamespace(generate=lambda: fixed_key),
+    ):
+        evidence = claim_adjudication_fixture.evidence_fixture(
+            store,
+            registry,
+            config.claim_adjudication_registry_root,
+            raw_ref,
+            positive=True,
+            candidate_note="synthetic candidate-only relation evidence",
+        )
+    result_ref = claim_adjudication_fixture.persist_batch(evidence)
+    selected_inputs = {
+        edge.role: selected_artifact_ref_for_input(store, edge)
+        for edge in store.get_manifest(result_ref).inputs
+    }
+    if set(selected_inputs) != {
+        "raw_input",
+        "candidate",
+        "evaluation",
+        "evaluation_receipt",
+        "execution_receipt",
+        "benchmark_suite",
+    }:
+        raise AssertionError("original_capture_synthetic_claim_inputs_incomplete")
+    if (
+        selected_inputs["candidate"] != evidence.candidate_ref
+        or selected_inputs["evaluation"] != evidence.evaluation_ref
+        or selected_inputs["benchmark_suite"] != evidence.suite_ref
+    ):
+        raise AssertionError("original_capture_synthetic_claim_inputs_mismatch")
+    materialize_claim_adjudication_result(
+        config,
+        result_ref,
+        store=store,
+        verifier=evidence.verifier,
+    )
+    admitted_rows = load_verified_claim_adjudication_rows(
+        config,
+        verifier=evidence.verifier,
+    )
+    work_record = _to_work_record(
+        result=article,
+        raw_work={},
+        topic_ids=[],
+        topic_display_names=[],
+        run_id="original-second-capture-candidate-fixture",
+        pass_name="fulltext",  # noqa: S106 - pipeline stage name, not a credential.
+    )
+    metadata = dict(work_record.metadata)
+    metadata.update(
+        {
+            "synthetic": True,
+            "fixture_scope": "original_second_capture_candidate_relations_only",
+        }
+    )
+    selected_slots = (
+        "global.tax_rate",
+        "government.balance",
+        "cells.distress_score",
+        "cells.output",
+        "cells.employment",
+        "agents.access_to_credit",
+        "agents.income",
+        "agents.reported_income",
+    )
+    work_record = work_record.model_copy(
+        update={
+            "metadata": metadata,
+            "estimates": [
+                EstimateCandidate(
+                    value=0.0,
+                    pattern_name="controlled_candidate_variable_identity",
+                    variable_hint=slot,
+                )
+                for slot in selected_slots
+            ],
+        }
+    )
+    db_path = source_root / "academic-skg.duckdb"
+    build_graph(
+        records=(work_record,),
+        db_path=db_path,
+        admitted_claim_adjudications=admitted_rows,
+    )
+    return _capture_controlled_skg_source(db_path)
 
 
 @pytest.mark.asyncio
@@ -290,11 +618,11 @@ async def test_recorded_n4_formalizer_uses_source_capture_retry_window(
 
 @pytest.fixture
 def served_worker_phase_probe(tmp_path: Path) -> Any:
-    """Persist payload-free stage timings and bounded all-thread stacks for one worker probe."""
-    import faulthandler
+    """Persist stage timings and the reporting thread's stack after long phases."""
     import json
     import threading
     import time
+    import traceback
     from datetime import UTC, datetime
 
     probe_dir = tmp_path / "served-worker-phase-probe"
@@ -304,13 +632,20 @@ def served_worker_phase_probe(tmp_path: Path) -> Any:
     phase_stream = phase_path.open("a", encoding="utf-8", buffering=1)
     stack_stream = stack_path.open("a", encoding="utf-8", buffering=1)
     started_ns = time.monotonic_ns()
+    last_mark_ns = started_ns
 
     def mark(
         stage: str,
         job_id: str | None = None,
         run_id: str | None = None,
     ) -> None:
+        nonlocal last_mark_ns
         now_ns = time.monotonic_ns()
+        # Sampling other threads asynchronously can crash CPython while a
+        # worker is unwinding. Inspect only this thread at a phase boundary.
+        if now_ns - last_mark_ns >= 30_000_000_000:
+            traceback.print_stack(limit=12, file=stack_stream)
+        last_mark_ns = now_ns
         event = {
             "stage": stage,
             "timestamp_utc": datetime.now(UTC).isoformat(timespec="milliseconds"),
@@ -323,13 +658,11 @@ def served_worker_phase_probe(tmp_path: Path) -> Any:
         phase_stream.write(json.dumps(event, sort_keys=True) + "\n")
         phase_stream.flush()
 
-    faulthandler.dump_traceback_later(30.0, repeat=True, file=stack_stream)
     mark("probe.started")
     try:
         yield mark
     finally:
         mark("probe.cleanup.start")
-        faulthandler.cancel_dump_traceback_later()
         phase_stream.flush()
         stack_stream.flush()
         phase_stream.close()
@@ -617,6 +950,97 @@ def test_original_capture_uses_a_complete_controlled_parent_scope() -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+async def test_original_second_capture_empty_l6_variable_only_blocks_n4_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+) -> None:
+    """The original empty-L6, variable-only source must yield no bound candidates."""
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_substrate_route_inputs,
+    )
+
+    source_inputs = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "n4-empty-candidate-source-root"
+    )
+    probe = await prepare_generic_n4_served_replay(
+        tmp_path=tmp_path,
+        controlled_candidate_gateway=controlled_candidate_gateway,
+        monkeypatch=monkeypatch,
+        tenant_id="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        cell_id="cell-v2-original-n4-empty-source-control",
+        recording_mode="original_second_capture",
+        child_count=2,
+        source_root=source_inputs.root,
+        grounding_only_empty_source=True,
+    )
+    assert probe.source_root == source_inputs.root
+    source_witness = probe.source_root_witness
+    assert source_witness["source_root"] == str(source_inputs.root)
+    assert probe.selected_skg_source.db_path.is_relative_to(source_inputs.root)
+    selected_skg_path = probe.selected_skg_source.db_path.resolve(strict=True)
+    assert source_witness["selected_l2_skg_path"] == str(selected_skg_path)
+    assert source_witness["selected_l2_source_sha256"] == probe.selected_skg_source.sha256
+    assert source_witness["selected_l2_version_id"] == probe.selected_skg_source.version_id
+
+    import duckdb
+
+    with duckdb.connect(str(selected_skg_path), read_only=True) as connection:
+        source_edge_count = int(
+            connection.execute("SELECT COUNT(*) FROM ac_skg_edges").fetchone()[0]
+        )
+    assert source_edge_count == 0
+    actual_kref = source_witness["actual_kref"]
+    actual_l2 = actual_kref["l2_skg"]
+    assert actual_l2["source_snapshot_ref"] == probe.selected_skg_source.snapshot_ref
+    assert actual_l2["source_snapshot_path"] == str(selected_skg_path)
+    assert actual_l2["source_snapshot_sha256"] == probe.selected_skg_source.sha256
+    assert actual_l2["source_profile_content_hash"].startswith("sha256:")
+    l2_projection = actual_kref["l2_projection"]
+    assert l2_projection["causal_edge_ids"] == []
+    canonical_variables = {row["edge_id"]: row for row in l2_projection["canonical_variable_edges"]}
+    selected_variable = canonical_variables["government.balance"]
+    assert selected_variable["status"] == "incomplete"
+    variable_provenance = selected_variable["provenance"]
+    assert variable_provenance["source"] == "ac_skg_variables"
+    assert variable_provenance["version"] == str(probe.selected_skg_source.version_id)
+    assert (
+        variable_provenance["selected_source_profile"]["source_snapshot_ref"]
+        == probe.selected_skg_source.snapshot_ref
+    )
+    assert (
+        variable_provenance["selected_source_profile"]["source_snapshot_sha256"]
+        == probe.selected_skg_source.sha256
+    )
+    assert (
+        variable_provenance["selected_source_profile"]["content_hash"]
+        == actual_l2["source_profile_content_hash"]
+    )
+
+    actual_l6 = actual_kref["l6_intervention"]
+    assert actual_l6["actual_reader_witnesses"]
+    assert actual_l6["candidate_input_counts"] == {
+        "knob_dictionary": 0,
+        "lex_intervention_map": 0,
+        "observation_routes": 0,
+    }
+    assert actual_l6["kref_edge_count"] == 0
+    assert actual_l6["kref_component_version"] is None
+    assert actual_l6["consumption_status"] == (
+        "empty_candidate_data_no_kref_l6_projection_not_established"
+    )
+    assert all(
+        reader["bundle"] == source_witness["selected_l6_source_witness"]
+        for reader in actual_l6["actual_reader_witnesses"]
+    )
+    assert probe.result.grounding_disposition_summary.total_candidates == 3
+    assert probe.result.grounding_disposition_summary.shadow_bound == 0
+    assert probe.result.grounding_disposition_summary.abstain_or_blocked == 3
+    assert probe.result.candidates == ()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
 async def test_original_second_capture_serves_two_meaningful_children_through_fresh_get(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -665,11 +1089,31 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
     )
 
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    cell_id = "cell-v2-original-n4-capture"
+    cell_id = "cell-a"
     served_worker_phase_probe("fixture_prepare.start")
     source_inputs = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "n4-candidate-source-root"
+        tmp_path / "n4-candidate-source-root",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary={
+            "tax_relief_rate": {
+                "default": 0.1,
+                "type": "float",
+                "min": 0.0,
+                "max": 0.5,
+                "mechanism_id": "tax_relief_rate",
+                "param_path": "params.rate",
+            },
+            "procurement_shock_intensity": {
+                "default": 0.1,
+                "type": "float",
+                "min": -1.0,
+                "max": 1.0,
+                "mechanism_id": "procurement_shock_intensity",
+                "param_path": "params.intensity",
+            },
+        },
     )
+    selected_skg_source = _build_original_capture_candidate_skg_source(source_inputs.root)
     prepared = await prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
         controlled_candidate_gateway=controlled_candidate_gateway,
@@ -678,8 +1122,12 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         cell_id=cell_id,
         recording_mode="original_second_capture",
         child_count=2,
+        materialize_source_parameters=True,
+        synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
         phase_callback=served_worker_phase_probe,
         source_root=source_inputs.root,
+        selected_skg_source_override=selected_skg_source,
     )
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
     source_witness = prepared.source_root_witness
@@ -744,17 +1192,16 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         for reader in actual_l6["actual_reader_witnesses"]
     )
     assert actual_l6["candidate_input_counts"] == {
-        "knob_dictionary": 0,
+        "knob_dictionary": 2,
         "lex_intervention_map": 0,
         "observation_routes": 0,
     }
+    assert actual_l6["kref_edge_count"] > 0
     assert (
         actual_l6["loaded_code_owner_authority"]["source_ref"]
         == (source_witness["selected_l6_source_witness"]["source_refs"]["owner_authority_bindings"])
     )
-    assert actual_l6["consumption_status"] == (
-        "empty_candidate_data_no_kref_l6_projection_not_established"
-    )
+    assert actual_l6["consumption_status"] == "projected_from_selected_owner_bundle"
     served_worker_phase_probe("fixture_prepare.complete")
 
     canonical_recording = next(
@@ -981,19 +1428,6 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         "build_design_problem_from_nl_request",
         run_real_compiler,
     )
-    original_persist_ref = GenerationSourceRepository.persist_ref
-    served_parent_results: list[Any] = []
-
-    def observe_persisted_parent_result(repository: Any, **kwargs: Any):
-        if cycle_job_design_problem_ref(kwargs["problem"]) == prepared_problem_ref:
-            served_parent_results.append(kwargs["organ"].result)
-        return original_persist_ref(repository, **kwargs)
-
-    monkeypatch.setattr(
-        GenerationSourceRepository,
-        "persist_ref",
-        observe_persisted_parent_result,
-    )
     served_worker_phase_probe("app_create.start")
     app = create_runtime_api_app(**prepared.app_kwargs)
     served_worker_phase_probe("app_create.complete")
@@ -1046,15 +1480,80 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         assert cycle_job_profile_selection_ref(compiled_problems[0]) == (
             prepared.root_profile.profile_selection_ref
         )
-        assert len(served_parent_results) == 1
-        served_result = served_parent_results[0]
+        assert compiled.n4_recursive_source_ref is not None
+        assert compiled.n4_recursive_source_context_job_ref is not None
+        generic_handoff = compiled.generic_cycle_simulation_handoff
+        assert generic_handoff is not None
+        source_run_id = compiled.n4_recursive_source_run_id
+        assert source_run_id is not None
+        assert source_run_id == generic_handoff.run_id
+        assert compiled.n4_recursive_source_job_id == accepted["job_id"]
+        assert compiled.n4_recursive_source_job_id == generic_handoff.job_id
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            served_source = GenerationSourceRepository(service._artifact_store).load(
+                compiled.n4_recursive_source_ref,
+                run_id=source_run_id,
+                expected_run_id=generic_handoff.run_id,
+                expected_job_id=accepted["job_id"],
+                expected_tenant_id=tenant_id,
+                expected_cell_id=cell_id,
+                context_job_ref=compiled.n4_recursive_source_context_job_ref,
+                profile_ref=generic_handoff.profile_ref,
+                n4_child_profile_family_ref=generic_handoff.n4_child_profile_family_ref,
+            )
+        assert served_source.problem == compiled.design_problem
+        served_problem_ref = cycle_job_design_problem_ref(served_source.problem)
+        assert compiled.design_problem_ref == served_problem_ref
+        assert compiled.n4_recursive_source_result_status == "generated"
+        served_result = served_source.generation_result
         served_candidate_semantics = _assert_original_second_capture_generation_result(
             served_result,
-            design_problem_ref=prepared_problem_ref,
+            design_problem_ref=served_problem_ref,
             recording_id=prepared.source_recording_id,
             recording_content_hash=prepared.source_recording_content_hash,
         )
-        assert served_candidate_semantics == preflight_candidate_semantics
+        assert sorted(semantics[1:] for semantics in served_candidate_semantics.values()) == sorted(
+            semantics[1:] for semantics in preflight_candidate_semantics.values()
+        )
+        for candidate in served_result.candidates:
+            assert candidate.atom.problem_frame_ref == served_problem_ref
+            assert intervention_atom_content_hash(candidate.atom) == candidate.atom.content_hash
+        served_children = derive_n4_candidate_child_problems(
+            served_source.problem,
+            served_result,
+            model_id=prepared.model_id,
+        )
+        served_child_atom_refs_by_group = _assert_original_second_capture_child_semantic_join(
+            served_children,
+            served_candidate_semantics,
+        )
+        served_profile_node_pairs: dict[str, str] = {}
+        served_node_ref_by_atom_ref: dict[str, str] = {}
+        for child in served_children:
+            group = _original_second_capture_child_group(child)
+            source_atom_refs = tuple(sorted(str(ref) for ref in child.source_atom_refs))
+            assert served_child_atom_refs_by_group[group] == source_atom_refs
+            node_ref = "design-problem://" + cycle_job_design_problem_ref(
+                child.problem
+            ).removeprefix("sha256:")
+            profile_selection_ref = generic_n4_child_profile_selection_ref(
+                child.problem,
+                parent_problem_ref=served_problem_ref,
+                source_result_ref=child.source_result_ref,
+                source_atom_refs=child.source_atom_refs,
+                semantic_ref=child.semantic_ref,
+            )
+            assert profile_selection_ref not in served_profile_node_pairs
+            served_profile_node_pairs[profile_selection_ref] = node_ref
+            for atom_ref in source_atom_refs:
+                assert atom_ref not in served_node_ref_by_atom_ref
+                served_node_ref_by_atom_ref[atom_ref] = node_ref
+        assert set(served_profile_node_pairs) == set(expected_profile_node_pairs)
+        expected_child_node_refs = set(served_profile_node_pairs.values())
+        assert len(expected_child_node_refs) == len(served_profile_node_pairs)
+        assert set(served_node_ref_by_atom_ref) == {
+            semantics[0] for semantics in served_candidate_semantics.values()
+        }
         assert served_result.status == "generated"
         assert served_result.diversity_report.min_required == 3
         assert served_result.diversity_report.candidate_count == 3
@@ -1086,7 +1585,7 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
             (row["profile_selection_ref"], row["node_ref"]) for row in bindings
         }
         assert len(observed_profile_node_pairs) == len(bindings)
-        assert observed_profile_node_pairs == set(expected_profile_node_pairs.items())
+        assert observed_profile_node_pairs == set(served_profile_node_pairs.items())
         assert {row["node_ref"] for row in bindings} == expected_child_node_refs
         assert all(row["currentness_status"] == "not_established" for row in bindings)
         observations = [
@@ -1095,20 +1594,33 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         assert len(observations) == len(expected_child_node_refs)
         assert len({row["node_ref"] for row in observations}) == len(observations)
         assert {row["node_ref"] for row in observations} == expected_child_node_refs
-        assert set(expected_node_ref_by_atom_ref.values()) == expected_child_node_refs
+        assert set(served_node_ref_by_atom_ref.values()) == expected_child_node_refs
         assert all(
             row["simulation_result_ref"]["kind"] == "polisyos.runtime.joint_simulation_result"
             for row in observations
         )
-        # A completed recursive run has no partial checkpoint. Prove the two-child
-        # result from the persisted, complete compiled tree and its N5 leaf cycles.
+        # N5 completes for both exact source children, while N6 refuses to
+        # promote candidate simulations without owner-proven coupling evidence.
         assert projection["recursive_cycle_checkpoint"] is None
         recursive_run = compiled.recursive_run
         assert isinstance(recursive_run, RecursiveGenerationCycleRun)
+        assert recursive_run.terminal.kind == "recursive_blocked"
+        assert recursive_run.terminal.blocking_obligations == ["observed_coupling_evidence_missing"]
+        assert recursive_run.terminal.reason == (
+            "Recursive parent lacks owner-proven coupling/composition inputs."
+        )
         assert projection["n6_cycle_history_status"] == "resolved"
         assert projection["n6_cycle_history_limitation_code"] is None
-        assert projection["n6_cycle_history"] == _n6_history_rows_from_compiled(compiled)
-        assert recursive_run.root_design_problem_ref == prepared_problem_ref
+        observed_n6_history = projection["n6_cycle_history"]
+        assert observed_n6_history == _n6_history_rows_from_compiled(compiled)
+        assert len(observed_n6_history) == len(expected_child_node_refs)
+        assert {row["node_ref"] for row in observed_n6_history} == expected_child_node_refs
+        assert all(
+            row["generation_cycle_run_terminal_status"] == "blocked"
+            and "simulation_effect_basis_not_established" in row["value_authority_blockers"]
+            for row in observed_n6_history
+        )
+        assert recursive_run.root_design_problem_ref == served_problem_ref
         assert set(recursive_run.recursive_graph.node_refs) == {
             recursive_run.root_node_ref,
             *expected_child_node_refs,
@@ -1133,9 +1645,12 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         assert {node.node_ref for node in leaf_nodes} == expected_child_node_refs
         assert all(node.cycle_run is not None for node in leaf_nodes)
         assert all(
-            node.cycle_run.terminal_status == "completed"
+            node.cycle_run.terminal_status == "blocked"
+            and node.cycle_run.blocked_reason == "generic_cycle_simulation_candidate_only"
             and len(node.cycle_run.cycles) == 1
             and node.cycle_run.cycles[0].simulation.status == "joint_simulated"
+            and "simulation_effect_basis_not_established"
+            in node.cycle_run.cycles[0].simulation.authority_blockers
             for node in leaf_nodes
         )
         resolution = compiled.recursive_budget_resolution
@@ -1149,6 +1664,74 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         assert resolution.recursive_budget.max_nodes == 1 + len(expected_child_node_refs)
         assert resolution.recursive_budget.max_cycles_per_leaf == 1
     served_worker_phase_probe("testclient_lifespan.shutdown.complete")
+
+
+def _use_recorded_span_support(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the ordinary compiler and supply deterministic support for the retained request."""
+    from polisyos.runtime.http.services.control import generation_cycle as generation_cycle_service
+    from tests._helpers.runtime_http import _DeterministicSpanSupportClient
+
+    original_compiler = generation_cycle_service.build_design_problem_from_nl_request
+
+    async def run_deterministic_compiler(**kwargs: Any) -> Any:
+        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
+        return await original_compiler(**kwargs)
+
+    monkeypatch.setattr(
+        generation_cycle_service, "build_design_problem_from_nl_request", run_deterministic_compiler
+    )
+
+
+def _served_children_by_node(
+    prepared: PreparedGenericN4ServedReplay, compiled: CompiledRecursiveGenerationCycleRun
+) -> dict[str, N4CandidateChildProblem]:
+    """Resolve node IDs from the served root bound to this job, independent of the projection."""
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+    from polisyos.runtime.quality.design_generation import derive_n4_candidate_child_problems
+    from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+
+    root_handoff = compiled.generic_cycle_simulation_handoff
+    assert root_handoff is not None
+    assert compiled.n4_recursive_source_ref is not None
+    assert compiled.n4_recursive_source_run_id == root_handoff.run_id
+    assert compiled.n4_recursive_source_job_id == root_handoff.job_id
+    assert compiled.n4_recursive_source_tenant_id == root_handoff.tenant_id
+    assert compiled.n4_recursive_source_cell_id == root_handoff.cell_id
+    assert compiled.n4_recursive_source_context_job_ref == root_handoff.context_job_ref
+    assert root_handoff.n4_child_profile_family_ref is not None
+    with tenant_scope(None, tenant_id=prepared.tenant_id, cell_id=prepared.cell_id):
+        served_root_source = GenerationSourceRepository(prepared.runtime_api_context.store).load(
+            compiled.n4_recursive_source_ref,
+            run_id=compiled.n4_recursive_source_run_id,
+            expected_run_id=root_handoff.run_id,
+            expected_job_id=root_handoff.job_id,
+            expected_tenant_id=root_handoff.tenant_id,
+            expected_cell_id=root_handoff.cell_id,
+            context_job_ref=root_handoff.context_job_ref,
+            profile_ref=root_handoff.profile_ref,
+            n4_child_profile_family_ref=root_handoff.n4_child_profile_family_ref,
+        )
+    assert served_root_source.problem == compiled.design_problem
+    assert served_root_source.generation_result.status == "generated"
+    actual_served_children = tuple(
+        derive_n4_candidate_child_problems(
+            served_root_source.problem,
+            served_root_source.generation_result,
+            model_id=served_root_source.generation_result.model_id,
+        )
+    )
+    actual_served_children_by_node_ref = {
+        "design-problem://"
+        + cycle_job_design_problem_ref(child.problem).removeprefix("sha256:"): child
+        for child in actual_served_children
+    }
+    assert (
+        len(actual_served_children_by_node_ref)
+        == len(actual_served_children)
+        == len(prepared.generic_child_profiles)
+    )
+    return actual_served_children_by_node_ref
 
 
 @pytest.mark.integration
@@ -1182,6 +1765,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         CycleSubstrateContextOwnerError,
         cycle_job_design_problem_ref,
         cycle_job_profile_selection_ref,
+        generic_n4_child_profile_selection_ref,
     )
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
     from polisyos.runtime.quality.generic_simulation_admission import (
@@ -1189,6 +1773,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         GenericCycleSimulationN5InputV1,
         parse_generic_cycle_simulation_n5_execution,
     )
+    from polisyos.runtime.quality.recursive_generation_cycle import RecursiveCycleNode
     from polisyos.scientist.orchestration.llm import factory as llm_factory
     from tests._helpers.controlled_candidate_profile import (
         _validate_controlled_skg_source,
@@ -1198,7 +1783,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
     )
 
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    cell_id = "cell-v6-generic-n4"
+    cell_id = "cell-a"
     served_worker_phase_probe("fixture_prepare.start")
     prepared = await prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
@@ -1207,6 +1792,10 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         tenant_id=tenant_id,
         cell_id=cell_id,
         child_count=3,
+        source_root=_build_candidate_n4_source_root(tmp_path, recording_mode="controlled_overlay"),
+        materialize_source_parameters=True,
+        synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
         phase_callback=served_worker_phase_probe,
     )
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
@@ -1216,7 +1805,9 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
     selected_skg_source_version = str(selected_skg_source.version_id)
     assert selected_skg_source.version_id == prepared.selected_skg_version_id
     assert selected_skg_source.snapshot_ref == prepared.selected_skg_snapshot_ref
-    assert prepared.selected_skg_source_checkpoints == (selected_skg_source.sha256,) * 4
+    assert prepared.selected_skg_source_checkpoints == (selected_skg_source.sha256,) * (
+        len(prepared.generic_child_profiles) + 2
+    )
     assert selected_skg_source.sha256 == prepared.selected_source_profile.source_snapshot_sha256
 
     from polisyos.runtime.quality.world_model_record import _parse_skg_snapshot_ref
@@ -1252,8 +1843,17 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
     changed_copy = tmp_path / "changed-selected-skg.duckdb"
     shutil.copyfile(selected_skg_source.db_path, changed_copy)
     with duckdb.connect(str(changed_copy)) as connection:
+        confidence_rows = connection.execute(
+            "SELECT resolution_confidence FROM ac_skg_variables "
+            "WHERE canonical_name = 'government.balance'"
+        ).fetchall()
+        assert len(confidence_rows) == 1
+        current_confidence = float(confidence_rows[0][0])
+        replacement_confidence = 0.01 if current_confidence == 0.0 else 0.0
         connection.execute(
-            "UPDATE ac_skg_edges SET confidence = 0.91 WHERE edge_id = 'tax-balance'"
+            "UPDATE ac_skg_variables SET resolution_confidence = ? "
+            "WHERE canonical_name = 'government.balance'",
+            [replacement_confidence],
         )
     changed_copy_ref = (
         "duckdb://" + changed_copy.resolve().as_posix() + "#v" + str(selected_skg_source.version_id)
@@ -1288,6 +1888,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
     assert len(prepared.children) == 3
     assert len(generic_child_profiles) == 3
     assert len(set(child_keys)) == 3
+    _assert_shifted_child_projection(prepared, tmp_path / "shifted-provider")
     assert len({child.semantic_ref for child in prepared.children}) == 3
     assert {child.source_result_ref for child in prepared.children} == {
         gy_content_hash(generation_result.model_dump(mode="json"))
@@ -1341,6 +1942,20 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
             "skg_prior_ref_unresolved",
         ),
     )
+    from polisyos.runtime.quality.substrate_registry import (
+        catalog_serving_source_scope,
+        resolve_catalog_serving_source,
+    )
+
+    assert prepared.source_root is not None
+    selected_catalog = resolve_catalog_serving_source(
+        prepared.source_root,
+        selection=prepared.app_kwargs["catalog_source_selection"],
+        requested_profile=prepared.app_kwargs["catalog_run_profile"],
+    )
+    assert selected_catalog.database_path.resolve() == Path(
+        prepared.source_root_witness["selected_l1_dcat_path"]
+    )
     for invalid_prior_ref, refusal_code in invalid_prior_refs:
         invalid_world = base_inputs.world_model_record.model_copy(
             update={
@@ -1357,17 +1972,38 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
                 ),
             }
         )
-        with pytest.raises(ValueError, match=refusal_code):
-            build_credal_reference(REPO_ROOT, world_model_record=invalid_world)
+        with (
+            catalog_serving_source_scope(selected_catalog),
+            pytest.raises(ValueError, match=refusal_code),
+        ):
+            build_credal_reference(prepared.source_root, world_model_record=invalid_world)
 
-    for selected_edge_id in ("tax-balance", "distress-output"):
-        selected_edge = selected_reference.essential_edges[("L2_CAUSAL_EDGE", selected_edge_id)]
-        assert selected_edge.provenance["source"] == "ac_skg_edges"
-        assert selected_edge.provenance["version"] == selected_skg_source_version
-        assert (
-            selected_edge.provenance["selected_source_profile"]["content_hash"]
-            == selected_skg_source_profile.content_hash
+    with duckdb.connect(str(source_path), read_only=True) as connection:
+        source_edge_count = int(
+            connection.execute("SELECT COUNT(*) FROM ac_skg_edges").fetchone()[0]
         )
+        source_variable_names = tuple(
+            row[0]
+            for row in connection.execute(
+                "SELECT canonical_name FROM ac_skg_variables ORDER BY canonical_name"
+            ).fetchall()
+        )
+    assert source_edge_count == 0
+    assert source_variable_names
+    assert not any(
+        edge.provenance.get("source") == "ac_skg_edges"
+        for edge in selected_reference.essential_edges.values()
+    )
+    selected_variable = selected_reference.essential_edges[
+        ("L2_CANONICAL_VARIABLE", "government.balance")
+    ]
+    assert selected_variable.status == "incomplete"
+    assert selected_variable.provenance["source"] == "ac_skg_variables"
+    assert selected_variable.provenance["version"] == selected_skg_source_version
+    assert (
+        selected_variable.provenance["selected_source_profile"]["content_hash"]
+        == selected_skg_source_profile.content_hash
+    )
     assert {
         source.grounding_decision_certificate.reference_hash
         for source in organ_run.candidate_sources
@@ -1481,7 +2117,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         persist_handoff_and_replay_profile_ref,
     )
     original_persist_source_ref = GenerationSourceRepository.persist_ref
-    served_source_profiles: list[tuple[ArtifactRef | None, Any]] = []
+    served_source_profiles: list[tuple[ArtifactRef, ArtifactRef | None, Any, str]] = []
 
     def persist_source_and_replay_selected_profile(repository: Any, **kwargs: Any):
         source_ref = original_persist_source_ref(repository, **kwargs)
@@ -1496,11 +2132,19 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
             profile_ref=kwargs.get("profile_ref"),
             n4_child_profile_family_ref=kwargs.get("n4_child_profile_family_ref"),
         )
-        source_profile = credal_reference_l2_source_profile(handoff.reference())
+        reference = handoff.reference()
+        if reference is None:
+            generation_result = handoff.generation_result
+            raise AssertionError(
+                "n4_selected_source_reference_missing:"
+                f"status={getattr(generation_result, 'status', None)!r}; "
+                f"reason={getattr(generation_result, 'reason', None)!r}"
+            )
+        source_profile = credal_reference_l2_source_profile(reference)
         assert source_profile is not None
         profile_ref = kwargs.get("profile_ref")
         assert profile_ref is None or type(profile_ref) is ArtifactRef
-        served_source_profiles.append((profile_ref, source_profile))
+        served_source_profiles.append((source_ref, profile_ref, source_profile, handoff.run_id))
         return source_ref
 
     monkeypatch.setattr(
@@ -1528,7 +2172,15 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         assert receipt.job_state == "completed"
         service = app.state._control_service
         job = service._control_store.get_job(receipt.job_id)
-        assert job is not None and job.run_id == receipt.run_id
+        assert job is not None
+        assert job.run_id == receipt.control_run_id
+        assert job.progress["core_run_id"] == receipt.run_id
+        assert receipt.control_run_id != receipt.run_id
+        observed_core_run = prepared.runtime_api_context.run_index.get_run(receipt.run_id)
+        assert observed_core_run.run_id == receipt.run_id
+        assert observed_core_run.details.run_id == receipt.run_id
+        assert observed_core_run.details.control_job_id == job.job_id
+        assert receipt.get_payload["run_id"] == receipt.run_id
         with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
             compiled_payload = service._load_payload_ref(
                 job.progress["compiled_recursive_generation_cycle_ref"],
@@ -1537,12 +2189,31 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         compiled = generation_cycle_service.CompiledRecursiveGenerationCycleRun.model_validate(
             compiled_payload
         )
+        actual_served_children_by_node_ref = _served_children_by_node(prepared, compiled)
+        actual_child_selection_refs_by_node_ref = {
+            node_ref: generic_n4_child_profile_selection_ref(
+                child.problem,
+                parent_problem_ref=cycle_job_design_problem_ref(compiled.design_problem),
+                source_result_ref=child.source_result_ref,
+                source_atom_refs=child.source_atom_refs,
+                semantic_ref=child.semantic_ref,
+            )
+            for node_ref, child in actual_served_children_by_node_ref.items()
+        }
+        assert set(actual_child_selection_refs_by_node_ref.values()) == set(child_keys)
+        profile_id_by_selection_ref = {
+            profile.profile_selection_ref: profile.profile_id for profile in generic_child_profiles
+        }
+        assert tuple(
+            profile_id_by_selection_ref[actual_child_selection_refs_by_node_ref[node_ref]]
+            for node_ref in actual_served_children_by_node_ref
+        ) == tuple(profile.profile_id for profile in generic_child_profiles)
         from polisyos.scientist.orchestration.engine.budget_ledger import (
             BudgetLedgerProducerRunBinding,
         )
 
         served_owner = BudgetLedgerProducerRunBinding(
-            run_id=receipt.run_id,
+            run_id=receipt.control_run_id,
             tenant_id=prepared.tenant_id,
             cell_id=prepared.cell_id,
             profile_id=job.effective_execution_profile,
@@ -1572,12 +2243,37 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         assert cycle_job_profile_selection_ref(compiled_problems[0]) == (
             root_profile.profile_selection_ref
         )
-        assert len(receipt.child_attempt_profile_ids) == 2
-        assert len(receipt.successful_child_runs) == 1
-        assert len(set(receipt.child_attempt_profile_ids)) == 2
-        assert set(receipt.child_attempt_profile_ids).issubset(
-            {profile.profile_id for profile in generic_child_profiles}
+        expected_child_profile_ids = tuple(profile.profile_id for profile in generic_child_profiles)
+        expected_child_profile_id_set = set(expected_child_profile_ids)
+        offered_child_profile_ids = tuple(
+            profile_id
+            for profile_id, _, _ in profile_handoff_receipts
+            if profile_id in expected_child_profile_id_set
         )
+        assert len(offered_child_profile_ids) == len(expected_child_profile_ids)
+        assert set(offered_child_profile_ids) == expected_child_profile_id_set
+        assert receipt.child_attempt_profile_ids == expected_child_profile_ids[:2]
+        assert receipt.completed_child_profile_ids == expected_child_profile_ids[:1]
+        assert receipt.failed_child_profile_ids == expected_child_profile_ids[1:2]
+        pending_child_profile_ids = tuple(
+            profile_id
+            for profile_id in expected_child_profile_ids
+            if profile_id not in set(receipt.child_attempt_profile_ids)
+        )
+        assert pending_child_profile_ids == expected_child_profile_ids[2:]
+        attempted_child_profile_ids = set(receipt.child_attempt_profile_ids)
+        completed_child_profile_ids = set(receipt.completed_child_profile_ids)
+        failed_child_profile_ids = set(receipt.failed_child_profile_ids)
+        pending_child_profile_id_set = set(pending_child_profile_ids)
+        assert completed_child_profile_ids.isdisjoint(failed_child_profile_ids)
+        assert completed_child_profile_ids.isdisjoint(pending_child_profile_id_set)
+        assert failed_child_profile_ids.isdisjoint(pending_child_profile_id_set)
+        assert (
+            completed_child_profile_ids | failed_child_profile_ids | pending_child_profile_id_set
+            == (expected_child_profile_id_set)
+        )
+        assert attempted_child_profile_ids == completed_child_profile_ids | failed_child_profile_ids
+        assert len(receipt.successful_child_runs) == len(completed_child_profile_ids)
         assert gateway_clients
         assert served_source_profiles
         expected_profiles_by_ref = {
@@ -1586,18 +2282,56 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
             )
             for profile_id, _, handoff_ref in profile_handoff_receipts
         }
+        assert len(served_source_profiles) == 2
+        source_record_refs = tuple(source_ref for source_ref, _, _, _ in served_source_profiles)
+        assert all(
+            type(source_ref) is ArtifactRef
+            and source_ref.kind == "runtime.generation_source_handoff"
+            for source_ref in source_record_refs
+        )
+        assert len({str(source_ref.artifact_id) for source_ref in source_record_refs}) == 2
+        source_profile_refs = tuple(profile_ref for _, profile_ref, _, _ in served_source_profiles)
+        assert all(type(profile_ref) is ArtifactRef for profile_ref in source_profile_refs)
         observed_profile_refs = {
-            str(profile_ref.artifact_id)
-            for profile_ref, _ in served_source_profiles
-            if profile_ref is not None
+            str(profile_ref.artifact_id) for profile_ref in source_profile_refs
         }
-        assert observed_profile_refs == set(expected_profiles_by_ref)
-        for profile_ref, source_profile in served_source_profiles:
-            if profile_ref is None:
-                expected_world = base_inputs.world_model_record
-            else:
-                expected_profile = expected_profiles_by_ref[str(profile_ref.artifact_id)]
-                expected_world = expected_profile.context_inputs.world_model_record
+        source_run_id_by_profile_ref = {
+            str(profile_ref.artifact_id): source_run_id
+            for _, profile_ref, _, source_run_id in served_source_profiles
+        }
+        successful_profile_ref = ArtifactRef.model_validate(
+            receipt.successful_observation["profile_ref"]
+        )
+        successful_profile_ref_id = str(successful_profile_ref.artifact_id)
+        profile_ref_by_id = {
+            profile_id: str(handoff_ref.artifact_id)
+            for profile_id, _, handoff_ref in profile_handoff_receipts
+        }
+        root_profile_ref_id = profile_ref_by_id[root_profile.profile_id]
+        assert receipt.completed_child_profile_ids == (generic_child_profiles[0].profile_id,)
+        completed_profile_ref_id = profile_ref_by_id[receipt.completed_child_profile_ids[0]]
+        failed_profile_ref_ids = {
+            profile_ref_by_id[profile_id] for profile_id in receipt.failed_child_profile_ids
+        }
+        pending_profile_ref_ids = {
+            profile_ref_by_id[profile_id] for profile_id in pending_child_profile_ids
+        }
+        expected_persisted_profile_refs = {root_profile_ref_id, completed_profile_ref_id}
+        assert successful_profile_ref_id == completed_profile_ref_id
+        assert observed_profile_refs == expected_persisted_profile_refs
+        assert failed_profile_ref_ids.isdisjoint(observed_profile_refs)
+        assert pending_profile_ref_ids.isdisjoint(observed_profile_refs)
+        assert source_run_id_by_profile_ref[root_profile_ref_id] == receipt.control_run_id
+        assert source_run_id_by_profile_ref[completed_profile_ref_id] != receipt.control_run_id
+        root_source_ref = next(
+            source_ref
+            for source_ref, profile_ref, _, _ in served_source_profiles
+            if str(profile_ref.artifact_id) == root_profile_ref_id
+        )
+        assert compiled.n4_recursive_source_ref == root_source_ref
+        for _, profile_ref, source_profile, _ in served_source_profiles:
+            expected_profile = expected_profiles_by_ref[str(profile_ref.artifact_id)]
+            expected_world = expected_profile.context_inputs.world_model_record
             assert source_profile.world_model_record_content_hash == expected_world.content_hash
             assert source_profile.skg_causal_prior_ref == expected_world.skg_causal_prior_ref
             assert source_profile.skg_causal_prior_ref == selected_skg_prior_ref
@@ -1625,11 +2359,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
             row["profile_id"]: row for row in projection["child_profile_bindings"]
         }
         assert set(child_profile_rows) == {profile.profile_id for profile in generic_child_profiles}
-        expected_child_node_refs = {
-            "design-problem://"
-            + cycle_job_design_problem_ref(child.problem).removeprefix("sha256:")
-            for child in prepared.children
-        }
+        expected_child_node_refs = set(actual_served_children_by_node_ref)
         assert {row["node_ref"] for row in child_profile_rows.values()} == (
             expected_child_node_refs
         )
@@ -1681,7 +2411,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         matching_cycles = tuple(
             (node, cycle)
             for node in compiled.recursive_run.nodes
-            if node.cycle_run is not None
+            if isinstance(node, RecursiveCycleNode) and node.cycle_run is not None
             for cycle in node.cycle_run.cycles
             if cycle.simulation.generic_n5_input_ref == selected_input_ref
         )
@@ -1698,13 +2428,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         assert selected_input.context_job_ref == ArtifactRef.model_validate(
             selected_initial_child[0]["context_job_ref"]
         )
-        initial_problem = next(
-            child.problem
-            for child in prepared.children
-            if "design-problem://"
-            + cycle_job_design_problem_ref(child.problem).removeprefix("sha256:")
-            == selected_node.node_ref
-        )
+        initial_problem = actual_served_children_by_node_ref[selected_node.node_ref].problem
         assert selected_node.cycle_run is not None
         expected_cycle_problem = (
             initial_problem
@@ -1830,7 +2554,9 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         assert checkpoint["failed_branches"]
         assert checkpoint["failed_branches"][0]["error_code"] == failure_code
         assert checkpoint["failed_branches"][0]["stage"] == "leaf_generation"
-        assert details["status"] == "fail"
+        # The physical run persisted a partial checkpoint. The failed leaf
+        # blocks publication without turning that completed write into a failure.
+        assert details["status"] == "ok"
         assert details["finished_at"] is not None
         assert successful["node_ref"] in checkpoint["completed_design_refs"]
         completed_child_refs = set(checkpoint["completed_design_refs"]) & expected_child_node_refs
@@ -1871,10 +2597,39 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         assert receipt.corrupt_projection is not None
         assert receipt.incomplete_profile_projection is not None
         assert receipt.corrupt_projection["n5_limitation_code"] == (
-            "generic_n5_persisted_lineage_not_established"
+            "n5_execution_request_provenance_conflict"
+        )
+        unresolved_child_refs = set(checkpoint["pending_frontier"]) | {
+            row["failed_branch_ref"] for row in checkpoint["failed_branches"]
+        }
+        assert unresolved_child_refs
+        assert all(
+            row["node_ref"] not in unresolved_child_refs
+            for row in receipt.corrupt_projection["n5_observations"]
         )
         assert receipt.corrupt_projection["recursive_cycle_checkpoint"] == checkpoint
-        assert receipt.corrupt_projection["n5_observations"] == []
+        assert receipt.corrupt_projection["publication_authority"] is False
+        corrupt_observations = receipt.corrupt_projection["n5_observations"]
+        assert len(corrupt_observations) == 1
+        corrupt_observation = corrupt_observations[0]
+        assert corrupt_observation["status"] == "simulation_blocked"
+        assert corrupt_observation["simulation_result_ref"] == successful["simulation_result_ref"]
+        assert corrupt_observation["simulation_result_body"] is None
+        assert corrupt_observation["simulation_result_body_status"] == "not_established"
+        assert corrupt_observation["simulation_result_body_limitation_code"] == (
+            "generic_n5_result_body_request_binding_not_established"
+        )
+        assert corrupt_observation["n5_owner_join_status"] == "invalid"
+        assert corrupt_observation["n5_owner_join_limitation_code"] == (
+            "joint_simulation_result_integrity_invalid"
+        )
+        assert corrupt_observation["n8_status"] == "value_blocked"
+        assert corrupt_observation["n8_lineage_status"] == "not_established"
+        assert corrupt_observation["n8_value_ref"] is None
+        assert (
+            "n5_execution_request_provenance_conflict"
+            in (corrupt_observation["authority_blockers"])
+        )
         assert receipt.incomplete_profile_projection["child_profile_status"] == ("not_established")
         assert receipt.incomplete_profile_projection["child_profile_limitation_code"] == (
             "generic_n4_child_profile_set_reference_not_established"
@@ -1942,7 +2697,7 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
         reopened_response = reopened_client.get(f"/api/v1/runs/{receipt.run_id}")
         assert reopened_response.status_code == 200, reopened_response.text
         reopened_run = reopened_response.json()["run"]
-        assert reopened_run["status"] == "fail"
+        assert reopened_run["status"] == details["status"]
         assert reopened_run["finished_at"] is not None
         reopened_projection = reopened_run["generic_cycle_simulation"]
         reopened_observation = next(
@@ -1968,8 +2723,53 @@ async def test_served_real_n4_children_keep_first_n5_after_later_sibling_failure
             row for row in summary_response.json()["runs"] if row["run_id"] == receipt.run_id
         ]
         assert len(matching_summaries) == 1
-        assert matching_summaries[0]["status"] == "fail"
+        assert matching_summaries[0]["status"] == details["status"]
         assert matching_summaries[0]["run_terminality"] == "terminal"
+
+    # Exercise the single-terminal consumer on a synthetic copy of the retained
+    # leaf. Only the deployment observation is controlled, outside both clients.
+    from unittest.mock import patch
+
+    from polisyos.runtime.quality import generation_cycle as cycle_owner
+    from tools.quality.validation import check_layer3_gy_second_domain_pack as pack
+
+    leaf = selected_node.cycle_run
+    assert leaf.synthetic is True and len(leaf.cycles) == 1
+    assert leaf.source_preservation_receipt is not None
+    assert leaf.source_preservation_receipt.status == "strangled"
+    identity = "policy-engine-deployment:sha256:" + "a" * 64
+    control_leaf = cycle_owner.GenerationCycleRun.model_validate(
+        {
+            **leaf.model_dump(mode="json"),
+            "deployment_identity_status": "established",
+            "deployment_identity": identity,
+            "deployment_identity_reason": None,
+        }
+    )
+    plan = pack.build_gy_comparison_projection_plan(
+        control_leaf.model_dump(mode="json"), admissions=()
+    )
+    matching = cycle_owner.N6DeploymentCurrentnessObservation(
+        status="current",
+        census_verdict="PASS",
+        recorded_identity_status="established",
+        recorded_deployment_identity=identity,
+        loaded_identity_status="established",
+        loaded_deployment_identity=identity,
+        reason_code="n6_currentness_established",
+        unresolved_by_construction=(),
+    )
+    with patch.object(
+        cycle_owner, "observe_n6_deployment_currentness", return_value=matching
+    ) as read:
+        closure = pack._n6_single_terminal_gap_closure(control_leaf, comparison_plan=plan)
+        read.assert_called_once_with(
+            recorded_identity_status="established", recorded_deployment_identity=identity
+        )
+    assert closure["closed"] is True
+    assert closure["validation_issues"] == []
+    assert closure["receipt_ref"].startswith("sha256:")
+    assert checkpoint["publication_authority"] is False
 
 
 @pytest.mark.integration
@@ -1982,6 +2782,7 @@ async def test_n6_voi_reconciles_real_gateway_settlements_and_refuses_unknown_co
     """Bind N6 spend to real gateway settlements and keep unknown outcomes distinct."""
     from decimal import Decimal
 
+    from polisyos.pdc import gy_content_hash
     from polisyos.runtime.http.services.control.run_lifecycle import (
         _build_control_nl_producer_budget_reconciler,
     )
@@ -2001,7 +2802,11 @@ async def test_n6_voi_reconciles_real_gateway_settlements_and_refuses_unknown_co
     from polisyos.scientist.orchestration.llm.factory import (
         create_traced_gateway_client,
     )
-    from tests._helpers.controlled_candidate_profile import _current_compiler_problem
+    from tests._helpers.controlled_candidate_profile import (
+        _controlled_procurement_recording,
+        _current_compiler_problem,
+        synthetic_controlled_candidate_provider_profile,
+    )
     from tools.quality.validation import (
         check_layer3_gy_design_generation_contract as n4_contract,
     )
@@ -2013,45 +2818,136 @@ async def test_n6_voi_reconciles_real_gateway_settlements_and_refuses_unknown_co
         "db5f892c19412e74ff78683901dd81e49ebb446f75eb394d254cc75d7c74ae71"
     )
     recordings = n4_contract._load_recordings(REPO_ROOT)
-    all_success_id = "gy_n4_replay_20260704_091144_550613_f74107b0bbd2"
-    all_success = [row for row in recordings if row.get("recording_id") == all_success_id]
-    assert len(all_success) == 1
-    source_recording = all_success[0]
+    source_recording_id = "gy_n4_replay_20260704_095710_425807_7bf5552df372"
+    source_rows = [row for row in recordings if row.get("recording_id") == source_recording_id]
+    assert len(source_rows) == 1
+    source_recording = source_rows[0]
     assert source_recording["recording_content_hash"] == (
-        "sha256:103e8680d9603db3eca33873669424f9aaf3e3c2342c96bea9975baf750a0eba"
+        "sha256:107f896fb1fd1c37170b74c88726c07169277d05d3ec5459ceb360919e692cb1"
     )
     source_responses = source_recording.get("responses")
-    assert isinstance(source_responses, list) and len(source_responses) == 9
-    assert all(
-        isinstance(row, dict)
-        and row.get("status") == "success"
-        and isinstance(row.get("usage"), dict)
-        and type(row["usage"].get("prompt_tokens")) is int
-        and type(row["usage"].get("completion_tokens")) is int
-        and row["usage"]["prompt_tokens"] > 0
-        and row["usage"]["completion_tokens"] > 0
-        for row in source_responses
+    assert isinstance(source_responses, list) and len(source_responses) == 10
+    assert [
+        index for index, row in enumerate(source_responses) if row.get("status") == "error"
+    ] == [
+        2,
+        6,
+    ]
+    problem = _current_compiler_problem(source_recording)
+    controlled_recording = _controlled_procurement_recording(
+        source_recording, outcome_variable="cells.output"
     )
-    from polisyos.core.observability.pricing import estimate_llm_cost_usd
+    provider_profile = synthetic_controlled_candidate_provider_profile(
+        source_recording,
+        controlled_recording,
+        problem=problem,
+        evidence_root=tmp_path / "synthetic-provider-exchanges",
+    )
+    assert provider_profile.usage_basis == (
+        "explicit_new_synthetic_values_from_source_counters_not_measured_usage"
+    )
+    subject_ref = gy_content_hash(problem.model_dump(mode="json"))
+    system = "Return one short candidate diagnostic; do not claim authority."
+    user = "Reconcile this explicitly synthetic provider usage fixture."
+    distinct_user = "A distinct sibling run consumes its own synthetic provider response."
+    request_metadata = {"fixture_subject_ref": subject_ref, "fixture_stage": "draft"}
+    direct_profile = replace(provider_profile)
 
-    source_price_estimates = tuple(
-        Decimal(
-            str(
-                estimate_llm_cost_usd(
-                    model=str(source_recording["model_id"]),
-                    prompt_tokens=row["usage"]["prompt_tokens"],
-                    completion_tokens=row["usage"]["completion_tokens"],
-                )
-            )
+    def complete_exact_direct_fixture(
+        request: dict[str, Any], *, raw_request: bytes, compiled_problem_ref: str | None
+    ) -> dict[str, Any]:
+        if compiled_problem_ref != subject_ref:
+            raise ValueError("synthetic_direct_provider_subject_not_admitted")
+        if request.get("model") != provider_profile.model_id:
+            raise ValueError("synthetic_direct_provider_model_mismatch")
+        messages = request.get("messages")
+        allowed_messages = (
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": distinct_user},
+            ],
         )
-        for row in source_responses
-    )
-    assert len(source_price_estimates) == len(source_responses)
-    assert all(amount.is_finite() and amount > Decimal(0) for amount in source_price_estimates)
+        if messages not in allowed_messages:
+            raise ValueError("synthetic_direct_provider_request_not_admitted")
+        metadata = request.get("metadata")
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("fixture_subject_ref") != subject_ref
+            or metadata.get("fixture_stage") != "draft"
+            or "polisyos_producer_request" in metadata
+        ):
+            raise ValueError("synthetic_direct_provider_fixture_identity_mismatch")
+        row = json.loads(dict(provider_profile.response_rows)["draft"])
+        completion = {
+            "id": "synthetic-direct-" + uuid.uuid4().hex,
+            "object": "chat.completion",
+            "model": provider_profile.model_id,
+            "provider": "controlled_synthetic_stage_provider",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": row["raw_response"]},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": dict(row["usage"]),
+        }
+        response_bytes = json.dumps(completion, sort_keys=True).encode()
+        exchange = provider_profile.evidence_root / uuid.uuid4().hex
+        exchange.mkdir(parents=True, exist_ok=False)
+        (exchange / "request.json").write_bytes(raw_request)
+        (exchange / "response.json").write_bytes(response_bytes)
+        receipt_payload = {
+            "profile": provider_profile.descriptor(),
+            "source_response": {
+                "parent_role": row["parent_role"],
+                "parent_response_hash": row["parent_response_hash"],
+                "controlled_response_hash": row["raw_response_hash"],
+                "source_model_id": row["source_model_id"],
+            },
+            "fixture_subject_ref": subject_ref,
+            "request_bytes_sha256": hashlib.sha256(raw_request).hexdigest(),
+            "serialized_response_bytes_sha256": hashlib.sha256(response_bytes).hexdigest(),
+            "delivery": "explicit synthetic fixture; cache reuse is independently settled",
+        }
+        (exchange / "receipt.json").write_text(
+            json.dumps(receipt_payload, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
+        return completion
+
+    object.__setattr__(direct_profile, "completion", complete_exact_direct_fixture)
     controlled_candidate_gateway.set_fixture(
         source_recording,
-        problem=_current_compiler_problem(source_recording),
+        problem=problem,
+        provider_profile=direct_profile,
     )
+    controlled_candidate_gateway.admit_compiled_problem(problem)
+    wrong_subject_ref = (
+        "sha256:" + "0" * 64 if subject_ref != "sha256:" + "0" * 64 else "sha256:" + "1" * 64
+    )
+    with pytest.raises(
+        ValueError,
+        match="synthetic_direct_provider_subject_not_admitted",
+    ):
+        controlled_candidate_gateway.admit_direct_fixture_subject(wrong_subject_ref)
+    controlled_candidate_gateway.admit_direct_fixture_subject(subject_ref)
+    from polisyos.core.observability.pricing import estimate_llm_cost_usd
+
+    draft_usage = json.loads(dict(provider_profile.response_rows)["draft"])["usage"]
+    expected_amount = Decimal(
+        str(
+            estimate_llm_cost_usd(
+                model=provider_profile.model_id,
+                prompt_tokens=draft_usage["prompt_tokens"],
+                completion_tokens=draft_usage["completion_tokens"],
+            )
+        )
+    )
+    assert expected_amount.is_finite() and expected_amount > Decimal(0)
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "60")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "16")
 
@@ -2083,15 +2979,16 @@ async def test_n6_voi_reconciles_real_gateway_settlements_and_refuses_unknown_co
     sibling_client = client_for(sibling)
     clients = (owner_client, sibling_client)
     try:
-        system = "Return one short candidate diagnostic; do not claim authority."
-        user = "Reconcile this controlled recorded gateway response."
         with store.producer_run_binding_scope(owner):
-            first = await owner_client.generate(system=system, user=user)
-            reused = await owner_client.generate(system=system, user=user)
+            first = await owner_client.generate(
+                system=system, user=user, temperature=0.0, metadata=request_metadata
+            )
+            reused = await owner_client.generate(
+                system=system, user=user, temperature=0.0, metadata=request_metadata
+            )
         with store.producer_run_binding_scope(sibling):
             foreign = await sibling_client.generate(
-                system=system,
-                user="A distinct sibling run consumes its own recorded response.",
+                system=system, user=distinct_user, temperature=0.0, metadata=request_metadata
             )
 
         owner_records = store.list_producer_events_for_run_safe(owner)
@@ -2122,11 +3019,20 @@ async def test_n6_voi_reconciles_real_gateway_settlements_and_refuses_unknown_co
         assert sibling_record.status == "committed"
         assert sibling_record.cost_origin == "estimated"
         assert type(sibling_record.amount) is Decimal
-        assert sibling_record.amount in set(source_price_estimates)
+        assert sibling_record.amount == expected_amount
 
-        expected_amount = source_price_estimates[0]
         assert provider_record.amount == expected_amount
         assert provider_record.amount > Decimal(0)
+        assert sibling_record.request_digest != provider_record.request_digest
+        assert first.content == reused.content
+        positive_receipts = tuple(
+            sorted((tmp_path / "synthetic-provider-exchanges").glob("*/receipt.json"))
+        )
+        assert len(positive_receipts) == 2
+        assert all(
+            json.loads(path.read_text())["fixture_subject_ref"] == subject_ref
+            for path in positive_receipts
+        )
 
         def budget_state() -> BudgetState:
             return BudgetState(
@@ -2232,14 +3138,14 @@ async def test_n6_voi_reconciles_real_gateway_settlements_and_refuses_unknown_co
                 record = added[0]
                 if row.get("status") == "error":
                     assert record.status == "unknown"
-                    assert record.cost_origin == "unknown"
-                    assert record.amount is None
-                    unknown_outcomes.append((index, record.event_id, record.amount))
                 else:
-                    assert record.status == "committed"
-                    assert record.cost_origin == "estimated"
-                    assert record.amount is not None and record.amount > Decimal(0)
-        assert [index for index, _, _ in unknown_outcomes] == [2, 6]
+                    assert record.status == "unknown"
+                # Historical counters are deliberately not promoted to measured
+                # usage. Successful response delivery does not settle its cost.
+                assert record.cost_origin == "unknown"
+                assert record.amount is None
+                unknown_outcomes.append((index, record.event_id, record.amount))
+        assert [index for index, _, _ in unknown_outcomes] == list(range(10))
         assert all(event_id and amount is None for _, event_id, amount in unknown_outcomes)
 
         unknown_state = budget_state()
@@ -2292,9 +3198,13 @@ async def test_actual_n5_writer_removal_keeps_refs_and_fresh_get_limits(
         controlled_candidate_gateway=controlled_candidate_gateway,
         monkeypatch=monkeypatch,
         tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-        cell_id="cell-v2-n5-writer-removal",
+        cell_id="cell-a",
         recording_mode="original_second_capture",
         child_count=2,
+        synthetic_settled_provider=True,
+        source_root=_build_candidate_n4_source_root(
+            tmp_path, recording_mode="original_second_capture"
+        ),
         phase_callback=served_worker_phase_probe,
     )
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
@@ -2350,8 +3260,25 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
     controlled_candidate_gateway: Any,
     served_worker_phase_probe: Any,
 ) -> None:
+    await _run_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
+        tmp_path,
+        monkeypatch,
+        controlled_candidate_gateway,
+        served_worker_phase_probe,
+        source_root=None,
+    )
+
+
+async def _run_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+    served_worker_phase_probe: Any,
+    source_root: Path | None = None,
+) -> None:
     """Reconcile real N4 settlements before a budget terminal and fresh GET."""
     pytest.importorskip("fastapi.testclient")
+    from collections import Counter
     from decimal import Decimal
 
     from fastapi.testclient import TestClient
@@ -2374,6 +3301,9 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
     from polisyos.scientist.orchestration.engine.budget_ledger import (
         BudgetLedgerProducerRunBinding,
     )
+    from tests._helpers.controlled_candidate_profile import (
+        synthetic_controlled_candidate_provider_profile,
+    )
     from tools.quality.validation import (
         check_layer3_gy_design_generation_contract as n4_contract,
     )
@@ -2385,46 +3315,38 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
         "db5f892c19412e74ff78683901dd81e49ebb446f75eb394d254cc75d7c74ae71"
     )
     recordings = n4_contract._load_recordings(REPO_ROOT)
-    recording_id = "gy_n4_replay_20260704_091144_550613_f74107b0bbd2"
-    problem_id = "gy_n4_cgf_decisive_capture_1_20260704_085428_165363"
-    source_rows = [row for row in recordings if row.get("recording_id") == recording_id]
+    source_recording_id = "gy_n4_replay_20260704_095710_425807_7bf5552df372"
+    source_rows = [row for row in recordings if row.get("recording_id") == source_recording_id]
     assert len(source_rows) == 1
     source = source_rows[0]
+    problem_id = "gy_n4_cgf_decisive_capture_1_20260704_092222_049411"
     assert source.get("design_problem_id") == problem_id
     assert source.get("recording_content_hash") == (
-        "sha256:103e8680d9603db3eca33873669424f9aaf3e3c2342c96bea9975baf750a0eba"
+        "sha256:107f896fb1fd1c37170b74c88726c07169277d05d3ec5459ceb360919e692cb1"
     )
     responses = source.get("responses")
-    assert isinstance(responses, list) and len(responses) == 9
+    assert isinstance(responses, list) and len(responses) == 10
+    assert [index for index, row in enumerate(responses) if row.get("status") == "error"] == [
+        2,
+        6,
+    ]
+    model = str(source["model_id"])
+    successful_stage_rows = tuple(row for row in responses if row.get("status") == "success")
     assert all(
-        isinstance(row, dict)
-        and row.get("status") == "success"
-        and isinstance(row.get("usage"), dict)
+        isinstance(row.get("usage"), dict)
         and type(row["usage"].get("prompt_tokens")) is int
         and type(row["usage"].get("completion_tokens")) is int
         and row["usage"]["prompt_tokens"] > 0
         and row["usage"]["completion_tokens"] > 0
-        for row in responses
+        for row in successful_stage_rows
     )
-    model = str(source["model_id"])
-    source_prices = tuple(
-        Decimal(
-            str(
-                estimate_llm_cost_usd(
-                    model=model,
-                    prompt_tokens=row["usage"]["prompt_tokens"],
-                    completion_tokens=row["usage"]["completion_tokens"],
-                )
-            )
-        )
-        for row in responses
-    )
-    assert len(source_prices) == len(responses)
-    assert all(price.is_finite() and price > Decimal(0) for price in source_prices)
 
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    cell_id = "cell-v7-n6-real-spend-after-n5"
+    cell_id = "cell-a"
     served_worker_phase_probe("fixture_prepare.start")
+    selected_source_root = source_root or _build_candidate_n4_source_root(
+        tmp_path, recording_mode="controlled_overlay"
+    )
     prepared = await prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
         controlled_candidate_gateway=controlled_candidate_gateway,
@@ -2432,25 +3354,74 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
         tenant_id=tenant_id,
         cell_id=cell_id,
         recording_id=problem_id,
+        recording_mode="controlled_overlay",
         child_count=3,
+        materialize_source_parameters=True,
+        synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
+        raw_request_override=_controlled_overlay_candidate_only_raw_request(problem_id),
+        source_root=selected_source_root,
         phase_callback=served_worker_phase_probe,
     )
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
     served_worker_phase_probe("fixture_prepare.complete")
-    assert prepared.source_recording_id == recording_id
+    assert prepared.source_recording_id == source_recording_id
     assert prepared.source_recording_content_hash == source["recording_content_hash"]
     assert prepared.recording["recording_source"] == (
         "synthetic_three_child_overlay_of_recorded_capture"
     )
-    assert prepared.recording["derived_from_recording_id"] == recording_id
+    assert prepared.recording["derived_from_recording_id"] == source_recording_id
     assert prepared.recording["derived_from_content_hash"] == source["recording_content_hash"]
     assert [row["usage"] for row in prepared.recording["responses"]] == [
         row["usage"] for row in responses
     ]
     assert prepared.model_id == model and prepared.request_json["llm_model"] == model
-    n4_call_count = len(prepared.organ_run.result.llm_calls)
-    assert n4_call_count == len(responses)
-    one_n4_cost = sum(source_prices[:n4_call_count], Decimal(0))
+    provider_profile = synthetic_controlled_candidate_provider_profile(
+        source,
+        prepared.recording,
+        problem=prepared.recorded_problem,
+        evidence_root=tmp_path / "synthetic-stage-exchanges",
+    )
+    assert provider_profile.usage_basis == (
+        "explicit_new_synthetic_values_from_source_counters_not_measured_usage"
+    )
+    assert provider_profile.source_recording_id == source_recording_id
+    assert provider_profile.source_recording_content_hash == source["recording_content_hash"]
+    stage_order = (
+        "draft",
+        "drafter_multipass",
+        "drafter_consolidation",
+        "formalizer",
+        "critic",
+    )
+    response_rows = dict(provider_profile.response_rows)
+    assert tuple(stage for stage, _encoded in provider_profile.response_rows) == stage_order
+    # Multipass has two distinct calls with the same configured response.
+    invocations = (
+        ("draft", "draft_policy"),
+        ("drafter_multipass", "side_effects_check"),
+        ("drafter_multipass", "constraint_verify"),
+        ("drafter_consolidation", "consolidation"),
+        ("formalizer", "formalize"),
+        ("critic", "critique"),
+    )
+    n4_call_count = len(invocations)
+    n4_call_amounts = tuple(
+        Decimal(
+            str(
+                estimate_llm_cost_usd(
+                    model=model,
+                    prompt_tokens=json.loads(response_rows[stage])["usage"]["prompt_tokens"],
+                    completion_tokens=json.loads(response_rows[stage])["usage"][
+                        "completion_tokens"
+                    ],
+                )
+            )
+        )
+        for stage, _instance in invocations
+    )
+    assert all(amount.is_finite() and amount > Decimal(0) for amount in n4_call_amounts)
+    one_n4_cost = sum(n4_call_amounts, Decimal(0))
     preflight_cost = Decimal(
         str(
             estimate_llm_cost_usd(
@@ -2467,14 +3438,16 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
     stage_three_cost = scheduler._estimated_cost_decimal(3)
     assert preflight_cost.is_finite() and preflight_cost >= Decimal(0)
     assert stage_three_cost.is_finite() and stage_three_cost > Decimal(0)
-    selected_budget = (
-        preflight_cost + one_n4_cost + stage_three_cost + min(source_prices) / Decimal(4)
-    )
+    # The root and the first child each generate before the first N5.
+    # The second child's generation must leave too little for another N5.
+    first_spend = preflight_cost + 2 * one_n4_cost
+    second_spend = first_spend + one_n4_cost
+    selected_budget = first_spend + stage_three_cost + min(n4_call_amounts) / Decimal(4)
     run_budget_usd = float(selected_budget)
     budget_limit = Decimal(str(run_budget_usd))
-    assert preflight_cost + one_n4_cost + stage_three_cost < budget_limit
-    assert budget_limit < preflight_cost + Decimal(2) * one_n4_cost
+    assert first_spend + stage_three_cost < budget_limit < second_spend
 
+    _use_recorded_span_support(monkeypatch)
     app = create_runtime_api_app(**prepared.app_kwargs)
     with TestClient(app) as client:
         receipt = await run_n4_budget_stop_worker_and_get(
@@ -2483,6 +3456,38 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
             prepared=prepared,
             run_budget_usd=run_budget_usd,
             phase_callback=served_worker_phase_probe,
+        )
+        provider_receipts = tuple(
+            sorted((tmp_path / "synthetic-stage-exchanges").glob("*/receipt.json"))
+        )
+        expected_profiles = {
+            provider_profile.profile_selection_ref: source,
+            **dict.fromkeys(prepared.child_keys[:2], prepared.recording),
+        }
+        assert len(expected_profiles) == 3
+        expected_calls = len(expected_profiles) * n4_call_count
+        assert len(provider_receipts) == expected_calls
+        actual_calls: Counter[tuple[str, str, str]] = Counter()
+        for receipt_path in provider_receipts:
+            receipt_payload = json.loads(receipt_path.read_text())
+            profile = receipt_payload["profile"]
+            assert profile["usage_basis"] == (
+                "explicit_new_synthetic_values_from_source_counters_not_measured_usage"
+            )
+            selection = profile["profile_selection_ref"]
+            parent = expected_profiles[selection]
+            assert profile["source_recording_id"] == parent["recording_id"]
+            assert profile["source_recording_content_hash"] == parent["recording_content_hash"]
+            producer = receipt_payload["producer_context"]
+            assert producer["producer_id"] == "scientist.n4"
+            actual_calls[selection, producer["stage"], producer["instance"]] += 1
+            assert profile["cost_scope"] == (
+                "current_configured_model_estimate_not_historical_billing"
+            )
+        assert actual_calls == Counter(
+            (selection, stage, instance)
+            for selection in expected_profiles
+            for stage, instance in invocations
         )
         assert receipt.accepted_payload["status"] == "accepted"
         assert receipt.job_state == "completed"
@@ -2523,6 +3528,14 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
         service = app.state._control_service
         job = service._control_store.get_job(receipt.job_id)
         assert job is not None and job.state == "completed" and job.payload_ref is not None
+        assert job.run_id == receipt.control_run_id
+        assert job.progress["core_run_id"] == receipt.run_id
+        assert receipt.control_run_id != receipt.run_id
+        observed_core_run = prepared.runtime_api_context.run_index.get_run(receipt.run_id)
+        assert observed_core_run.run_id == receipt.run_id
+        assert observed_core_run.details.run_id == receipt.run_id
+        assert observed_core_run.details.control_job_id == job.job_id
+        assert receipt.get_payload["run"]["run_id"] == receipt.run_id
         with tenant_scope(None, tenant_id=prepared.tenant_id, cell_id=prepared.cell_id):
             job_payload = service._load_payload_ref(
                 job.payload_ref, kind=f"runtime.control_job_payload.{job.kind}"
@@ -2549,10 +3562,10 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
         assert preflight_event.settlement_status == "committed"
         assert preflight_event.durability == "ledger"
         n4_events = tuple(compiled.n4_generation_cost_events)
-        assert len(n4_events) == 2 * n4_call_count
+        assert len(n4_events) == expected_calls
         n4_amounts = tuple(sorted(event.amount for event in n4_events if event.amount is not None))
         assert len(n4_amounts) == len(n4_events)
-        assert n4_amounts == tuple(sorted(source_prices * 2))
+        assert n4_amounts == tuple(sorted(n4_call_amounts * len(expected_profiles)))
         assert all(
             event.cost_origin == "estimated"
             and event.settlement_status == "committed"
@@ -2560,7 +3573,7 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
             for event in n4_events
         )
         owner = BudgetLedgerProducerRunBinding(
-            run_id=receipt.run_id,
+            run_id=receipt.control_run_id,
             tenant_id=prepared.tenant_id,
             cell_id=prepared.cell_id,
             profile_id=job.effective_execution_profile,
@@ -2573,7 +3586,7 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
         assert len(compiled_ids) == len(set(compiled_ids))
         assert len(records_by_id) == len(records)
         assert set(compiled_ids) == set(records_by_id)
-        assert len(records) == 1 + (2 * n4_call_count)
+        assert len(records) == 1 + expected_calls
         for event in compiled_events:
             record = records_by_id[event.event_id]
             assert record.run_binding == owner
@@ -2585,7 +3598,7 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
             (record.amount for record in records if record.amount is not None),
             Decimal(0),
         )
-        assert actual_spend == preflight_cost + Decimal(2) * one_n4_cost
+        assert actual_spend == second_spend
         assert actual_spend > budget_limit
         resolution = receipt.job_status_payload["progress"]["recursive_budget_resolution"]
         assert resolution["requested_max_iterations"] == 1
@@ -2681,11 +3694,44 @@ async def test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
                 _, limited_projection = get_projection()
                 assert limited_projection["recursive_cycle_checkpoint"] == checkpoint
                 assert limited_projection["child_profile_status"] == "resolved"
-                assert limited_projection["n5_limitation_code"] == (
-                    "generic_n5_persisted_lineage_not_established"
-                )
+                assert limited_projection["publication_authority"] is False
+                affected = [
+                    row
+                    for row in limited_projection["n5_observations"]
+                    if row["node_ref"] == first_n5_ref
+                ]
+                if removal_kind == "corrupt":
+                    # A visible, conflicting reference remains diagnostic only.
+                    assert limited_projection["n5_limitation_code"] == (
+                        "n5_execution_request_provenance_conflict"
+                    )
+                    assert len(affected) == 1
+                    invalid = affected[0]
+                    assert (
+                        invalid["simulation_result_ref"]
+                        == successful_n5[0]["simulation_result_ref"]
+                    )
+                    assert invalid["status"] == "simulation_blocked"
+                    assert invalid["simulation_result_body"] is None
+                    assert invalid["simulation_result_body_status"] == "not_established"
+                    assert invalid["n5_owner_join_status"] == "invalid"
+                    assert invalid["n5_owner_join_limitation_code"] == (
+                        "joint_simulation_result_integrity_invalid"
+                    )
+                    assert invalid["n8_status"] == "value_blocked"
+                    assert invalid["n8_value_ref"] is None
+                    assert invalid["n8_lineage_status"] == "not_established"
+                else:
+                    assert limited_projection["n5_limitation_code"] == (
+                        "generic_n5_persisted_lineage_not_established"
+                    )
+                    assert affected == []
+                    assert all(
+                        row["simulation_result_ref"] != successful_n5[0]["simulation_result_ref"]
+                        for row in limited_projection["n5_observations"]
+                    )
                 assert all(
-                    row["simulation_result_ref"] != successful_n5[0]["simulation_result_ref"]
+                    row["status"] != "joint_simulated"
                     for row in limited_projection["n5_observations"]
                 )
             finally:
@@ -2712,13 +3758,15 @@ async def test_portable_n4_budget_stop_reopens_prior_selected_result(
     )
 
     source_inputs = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "portable-n4-budget-source-root"
+        tmp_path / "portable-n4-budget-source-root",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=_declared_generic_component_knobs("controlled_overlay"),
     )
     original_prepare = prepare_generic_n4_served_replay
 
     async def prepare_portable(**kwargs: Any) -> Any:
-        assert "source_root" not in kwargs
-        prepared = await original_prepare(**kwargs, source_root=source_inputs.root)
+        assert kwargs.get("source_root") == source_inputs.root
+        prepared = await original_prepare(**kwargs)
         assert prepared.source_root == source_inputs.root
         assert prepared.app_kwargs["repo_root"] == source_inputs.root
         witness = prepared.source_root_witness
@@ -2733,8 +3781,12 @@ async def test_portable_n4_budget_stop_reopens_prior_selected_result(
     # Select input only; keep the exact existing producer, checks and consumer.
     with monkeypatch.context() as selected_source:
         selected_source.setitem(globals(), "prepare_generic_n4_served_replay", prepare_portable)
-        await test_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
-            tmp_path, monkeypatch, controlled_candidate_gateway, served_worker_phase_probe
+        await _run_served_n6_uses_later_real_n4_spend_and_keeps_first_n5(
+            tmp_path,
+            monkeypatch,
+            controlled_candidate_gateway,
+            served_worker_phase_probe,
+            source_root=source_inputs.root,
         )
 
 
@@ -2849,28 +3901,38 @@ async def test_served_selected_ncm_refusal_preserves_successful_n4_sibling(
     from fastapi.testclient import TestClient
 
     from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.core.artifacts.ir_adapter import ensure_ir_artifact_store
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.ir.analytics.ncm import load_ncm_spec_default_view
+    from polisyos.ir.registry.refs import NCMSpecRef
     from polisyos.runtime.http.app import create_runtime_api_app
-    from polisyos.runtime.http.services.control import (
-        generation_cycle as generation_cycle_service,
+    from polisyos.runtime.http.services.control.generation_cycle import (
+        CompiledRecursiveGenerationCycleRun,
+    )
+    from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+    from polisyos.runtime.quality.generation_cycle import (
+        GenerationCycleError,
+        _load_candidate_interrupted_joint_simulation_result,
+        _verify_failed_ncm_work,
+        load_joint_simulation_result,
     )
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationN5InputV1,
         parse_generic_cycle_simulation_n5_execution,
     )
+    from polisyos.runtime.quality.recursive_generation_cycle import RecursiveGenerationCycleRun
     from tests._helpers.control_worker import dispatch_one_control_job
     from tests._helpers.generic_n4_served_replay import prepare_generic_n4_served_replay
-    from tests.unit.runtime.http.test_nl_pipeline_materialization import (
-        _DeterministicSpanSupportClient,
-    )
 
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    cell_id = "cell-v6-selected-ncm-refusal"
+    cell_id = "cell-a"
+    # The selected intensity is exactly one. A finite slope alone cannot
+    # overflow there. Moving from -0.5 to 1 makes the outcome exceed binary64.
     selected_overflow_model = {
-        "target_baseline": 0.0,
-        "outcome_baseline": 1.7e308,
-        "outcome_per_target_unit": 1.0e308,
+        "target_baseline": -0.5,
+        "outcome_baseline": 0.0,
+        "outcome_per_target_unit": 1.7e308,
         "outcome_noise_stddev": 0.0,
     }
     served_worker_phase_probe("fixture_prepare.start")
@@ -2882,6 +3944,11 @@ async def test_served_selected_ncm_refusal_preserves_successful_n4_sibling(
         cell_id=cell_id,
         child_count=3,
         candidate_scm_overrides_by_child_index={1: selected_overflow_model},
+        materialize_source_parameters=True,
+        synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
+        raw_request_override=_controlled_overlay_candidate_only_raw_request(),
+        source_root=_build_candidate_n4_source_root(tmp_path, recording_mode="controlled_overlay"),
         phase_callback=served_worker_phase_probe,
     )
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
@@ -2910,17 +3977,7 @@ async def test_served_selected_ncm_refusal_preserves_successful_n4_sibling(
         "source_truth_not_established",
     )
 
-    original_compiler = generation_cycle_service.build_design_problem_from_nl_request
-
-    async def run_real_compiler(**kwargs: Any):
-        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
-        return await original_compiler(**kwargs)
-
-    monkeypatch.setattr(
-        generation_cycle_service,
-        "build_design_problem_from_nl_request",
-        run_real_compiler,
-    )
+    _use_recorded_span_support(monkeypatch)
     served_worker_phase_probe("app_create.start")
     app = create_runtime_api_app(**prepared.app_kwargs)
     served_worker_phase_probe("app_create.complete")
@@ -2942,77 +3999,247 @@ async def test_served_selected_ncm_refusal_preserves_successful_n4_sibling(
         )
         assert dispatched == accepted["job_id"]
         job = service._control_store.get_job(accepted["job_id"])
-        assert job is not None and job.state == "completed"
+        assert job is not None, "n4_control_job_missing_after_dispatch"
+        assert job.state == "completed", (
+            f"n4_control_job_state={job.state!r}; error={job.error_message!r}; "
+            f"progress={job.progress!r}"
+        )
         run_id = str(job.progress["core_run_id"])
 
         # This is a separate HTTP consumer read after the worker persisted the run.
         get_response = client.get(f"/api/v1/runs/{run_id}")
         assert get_response.status_code == 200, get_response.text
         run_payload = get_response.json()["run"]
-
-    projection = run_payload["generic_cycle_simulation"]
-    assert projection["artifact_status"] == "resolved"
-    assert projection["child_profile_status"] == "resolved"
-    assert projection["publication_authority"] is False
-    assert projection["currentness_status"] == "not_established"
-    bindings_by_selection = {
-        row["profile_selection_ref"]: row for row in projection["child_profile_bindings"]
-    }
-    assert set(bindings_by_selection) == set(prepared.child_keys)
-    assert all(
-        row["historical_binding_status"] == "resolved" for row in bindings_by_selection.values()
-    )
-
-    observations_by_selection = {
-        row["profile_selection_ref"]: row for row in projection["n5_observations"]
-    }
-    assert set(observations_by_selection) == set(prepared.child_keys)
-    blocked = observations_by_selection[overflow_profile.profile_selection_ref]
-    assert blocked["status"] == "simulation_blocked"
-    assert blocked["simulation_result_ref"] is None
-    assert blocked["n5_execution_ref"] is not None
-    assert blocked["n8_status"] == "value_blocked"
-    assert "ncm_outcome_non_finite" in blocked["authority_blockers"]
-    assert "ncm_outcome_non_finite" in blocked["n8_authority_blockers"]
-
-    peers = [
-        row
-        for key, row in observations_by_selection.items()
-        if key != overflow_profile.profile_selection_ref
-    ]
-    assert len(peers) == 2
-    assert all(row["status"] == "joint_simulated" for row in peers)
-    assert all(row["simulation_result_ref"] is not None for row in peers)
-    assert all(row["simulation_result_body_status"] == "resolved" for row in peers)
-
-    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        blocked_input = GenericCycleSimulationN5InputV1.model_validate(
-            load_core_json_artifact(
-                prepared.runtime_api_context.store,
-                ArtifactRef.model_validate(blocked["n5_input_ref"]),
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            payload = service._load_payload_ref(
+                job.progress["compiled_recursive_generation_cycle_ref"],
+                kind="runtime.compiled_recursive_generation_cycle",
             )
+        compiled = CompiledRecursiveGenerationCycleRun.model_validate(payload)
+        # A refused simulation is a recorded outcome for one leaf. The
+        # traversal itself must still cover every offered child.
+        assert isinstance(compiled.recursive_run, RecursiveGenerationCycleRun)
+        served_children = _served_children_by_node(prepared, compiled)
+        assert {node.node_ref for node in compiled.recursive_run.leaf_nodes} == set(served_children)
+        assert run_payload["control_job_id"] == job.job_id
+
+        projection = run_payload["generic_cycle_simulation"]
+        assert projection["artifact_status"] == "resolved"
+        assert projection["child_profile_status"] == "resolved"
+        assert projection["publication_authority"] is False
+        assert projection["currentness_status"] == "not_established"
+        bindings_by_selection = {
+            row["profile_selection_ref"]: row for row in projection["child_profile_bindings"]
+        }
+        assert set(bindings_by_selection) == set(prepared.child_keys)
+        assert all(
+            row["historical_binding_status"] == "resolved" for row in bindings_by_selection.values()
         )
-        blocked_execution = parse_generic_cycle_simulation_n5_execution(
-            load_core_json_artifact(
-                prepared.runtime_api_context.store,
-                ArtifactRef.model_validate(blocked["n5_execution_ref"]),
-            )
+
+        observations_by_selection = {
+            row["profile_selection_ref"]: row for row in projection["n5_observations"]
+        }
+        assert set(observations_by_selection) == set(prepared.child_keys)
+        assert len(projection["n5_observations"]) == len(served_children)
+        assert {row["node_ref"] for row in projection["n5_observations"]} == set(served_children)
+        blocked = observations_by_selection[overflow_profile.profile_selection_ref]
+        assert blocked["status"] == "simulation_blocked"
+        assert blocked["simulation_result_ref"] is not None
+        assert blocked["n5_request_binding_status"] == "resolved"
+        assert blocked["simulation_result_body"] is None
+        assert blocked["simulation_result_body_status"] == "not_established"
+        assert blocked["simulation_result_body_limitation_code"] == (
+            "generic_n5_result_body_execution_not_successful"
         )
-        peer_inputs = tuple(
-            GenericCycleSimulationN5InputV1.model_validate(
-                load_core_json_artifact(
-                    prepared.runtime_api_context.store,
-                    ArtifactRef.model_validate(row["n5_input_ref"]),
-                )
-            )
+        assert "n5_physical_work_failed" in blocked["authority_blockers"]
+        assert not blocked["executed_steps"]
+        assert not blocked["replication_seeds"]
+        assert blocked["n5_interaction_evidence"] is None
+        assert blocked["n5_execution_ref"] is not None
+        assert blocked["n8_status"] == "value_blocked"
+        assert "ncm_outcome_non_finite" in blocked["authority_blockers"]
+        assert "ncm_outcome_non_finite" in blocked["n8_authority_blockers"]
+
+        peers = [
+            row
+            for key, row in observations_by_selection.items()
+            if key != overflow_profile.profile_selection_ref
+        ]
+        assert len(peers) == 2
+        assert all(row["status"] == "joint_simulated" for row in peers)
+        assert all(row["executed_steps"] and row["replication_seeds"] for row in peers)
+        assert all(row["simulation_result_ref"] is not None for row in peers)
+        assert all(row["simulation_result_body_status"] == "resolved" for row in peers)
+        assert all(
+            row["simulation_result_body"]["artifact_ref"] == row["simulation_result_ref"]
+            and row["simulation_result_body"]["world_model_record_content_hash"]
+            == row["world_model_record_content_hash"]
+            and row["simulation_result_body"]["atom_ids"] == row["atom_ids"]
+            and row["simulation_result_body"]["selected_outcomes"] == row["selected_outcomes"]
+            and row["simulation_result_body"]["trajectories"]
             for row in peers
         )
+
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            blocked_input = GenericCycleSimulationN5InputV1.model_validate(
+                load_core_json_artifact(
+                    prepared.runtime_api_context.store,
+                    ArtifactRef.model_validate(blocked["n5_input_ref"]),
+                )
+            )
+            blocked_execution = parse_generic_cycle_simulation_n5_execution(
+                load_core_json_artifact(
+                    prepared.runtime_api_context.store,
+                    ArtifactRef.model_validate(blocked["n5_execution_ref"]),
+                )
+            )
+            failure_ref = ArtifactRef.model_validate(blocked["simulation_result_ref"])
+            store = prepared.runtime_api_context.store
+            assert blocked_execution.result_ref == failure_ref
+            assert blocked_execution.request_binding is not None
+            failed_request = blocked_execution.request_binding.request
+            failure_payload = load_core_json_artifact(store, failure_ref)
+            receipt_hash = failure_payload["receipt"]["payload_hash"]
+            failure = _load_candidate_interrupted_joint_simulation_result(
+                failure_ref,
+                store=store,
+                expected_request=failed_request,
+                expected_receipt_payload_hash=receipt_hash,
+                interruption="n5_physical_work_failed",
+            )
+            assert failure.receipt.calibration_status == "no_run"
+            assert failure.receipt.trajectory_count == 0
+            assert not failure.trajectories and not failure.receipt.authoritative_for
+            (work,) = failure.physical_work_observations
+            assert work.status == "failed"
+            assert work.error_code == "ncm_outcome_non_finite"
+            assert work.error_context == {"outcome": blocked_input.outcome_variable}
+            with pytest.raises(GenerationCycleError, match="trajectory_missing"):
+                load_joint_simulation_result(failure_ref, store=store)
+            with pytest.raises(GenerationCycleError, match="receipt_payload_hash_binding_mismatch"):
+                _load_candidate_interrupted_joint_simulation_result(
+                    failure_ref,
+                    store=store,
+                    expected_request=failed_request,
+                    expected_receipt_payload_hash="",
+                    interruption="n5_physical_work_failed",
+                )
+            with pytest.raises(
+                GenerationCycleError, match="candidate_physical_failure_binding_invalid"
+            ):
+                _load_candidate_interrupted_joint_simulation_result(
+                    failure_ref,
+                    store=store,
+                    expected_request=failed_request.model_copy(
+                        update={
+                            "baseline_state": {
+                                **failed_request.baseline_state,
+                                blocked_input.outcome_variable: 1.0,
+                            }
+                        }
+                    ),
+                    expected_receipt_payload_hash=receipt_hash,
+                    interruption="n5_physical_work_failed",
+                )
+            for changes in (
+                {"error_context": {"outcome": "different_outcome"}},
+                {"physical_spec_ref": "0" * 64},
+            ):
+                tampered = failure.model_copy(deep=True)
+                tampered.diagnostics["physical_work_observations"][0].update(changes)
+                with pytest.raises(
+                    GenerationCycleError, match="candidate_physical_failure_binding_invalid"
+                ):
+                    _verify_failed_ncm_work(tampered, failed_request)
+            peer_inputs = tuple(
+                GenericCycleSimulationN5InputV1.model_validate(
+                    load_core_json_artifact(
+                        prepared.runtime_api_context.store,
+                        ArtifactRef.model_validate(row["n5_input_ref"]),
+                    )
+                )
+                for row in peers
+            )
+            selected_ncm_ref = blocked_input.profile.selected_ncm_ref
+            assert selected_ncm_ref is not None
+            selected_ncm = load_ncm_spec_default_view(
+                ensure_ir_artifact_store(prepared.runtime_api_context.store),
+                NCMSpecRef.model_validate(selected_ncm_ref.model_dump(mode="python")),
+            )
+    root_handoff = compiled.generic_cycle_simulation_handoff
+    assert root_handoff is not None
+    assert compiled.n4_recursive_source_ref is not None
+    blocked_child = served_children[blocked["node_ref"]]
     assert blocked_input.profile == overflow_profile
     assert blocked_input.child_selection is not None
-    assert blocked_input.child_selection.profile_selection_ref == prepared.child_keys[1]
+    blocked_selection = blocked_input.child_selection
+    assert blocked_selection.profile_selection_ref == prepared.child_keys[1]
+    assert blocked_selection.problem == blocked_child.problem
+    assert blocked_selection.parent_problem == compiled.design_problem
+    assert blocked_selection.parent_problem_ref == cycle_job_design_problem_ref(
+        compiled.design_problem
+    )
+    assert blocked_selection.n4_source_ref == compiled.n4_recursive_source_ref
+    assert blocked_selection.n4_child_profile_family_ref == root_handoff.n4_child_profile_family_ref
+    assert blocked_selection.source_result_ref == blocked_child.source_result_ref
+    assert blocked_selection.source_atom_refs == blocked_child.source_atom_refs
+    assert blocked_selection.semantic_ref == blocked_child.semantic_ref
     assert blocked_execution.status == "simulation_blocked"
     assert blocked_execution.limitation_code == "ncm_outcome_non_finite"
-    assert blocked_execution.result_ref is None
+    assert blocked_execution.result_ref == failure_ref
+    component_rules = blocked_input.profile.n5.component_rules
+    assert len(component_rules) == 1
+    component_rule = component_rules[0]
+    materializations = tuple(
+        row
+        for row in blocked_input.component_materializations
+        if row.parameter_id == component_rule.parameter_id
+        and row.target_world_slot == component_rule.target_world_slot
+    )
+    assert len(materializations) == 1
+    materialization = materializations[0]
+    assert materialization.value != Decimal("0")
+    assert blocked_execution.request_binding is not None
+    blocked_request = blocked_execution.request_binding.request
+    executed_atoms = tuple(
+        atom
+        for atom in blocked_request.intervention_atoms
+        if atom.content_hash == materialization.derived_n5_atom.content_hash
+    )
+    assert len(executed_atoms) == 1
+    target_assignments = tuple(
+        assignment
+        for assignment in executed_atoms[0].causal_do_expr.assignments
+        if assignment.variable == component_rule.target_world_slot
+    )
+    assert len(target_assignments) == 1
+    assert Decimal(str(target_assignments[0].value)) == materialization.value
+    outcome_equations = tuple(
+        equation
+        for equation in selected_ncm.structural_equations
+        if equation.variable == blocked_input.outcome_variable
+    )
+    assert len(outcome_equations) == 1
+    outcome_equation = outcome_equations[0]
+    assert outcome_equation.equation_type == "linear"
+    assert component_rule.target_world_slot in outcome_equation.parents
+    assert (
+        outcome_equation.equation_params["coefficients"][component_rule.target_world_slot]
+        == selected_overflow_model["outcome_per_target_unit"]
+    )
+    intercept = outcome_equation.equation_params["intercept"]
+    slope = outcome_equation.equation_params["coefficients"][component_rule.target_world_slot]
+    assert intercept == (
+        selected_overflow_model["outcome_baseline"]
+        - slope * selected_overflow_model["target_baseline"]
+    )
+    assert math.isfinite(intercept) and math.isfinite(slope)
+    assert math.isinf(intercept + slope * float(materialization.value))
+    selected_ncm_plans = tuple(
+        plan for plan in blocked_request.engine_plan if plan.ncm_spec is not None
+    )
+    assert len(selected_ncm_plans) == 1
+    assert selected_ncm_plans[0].ncm_spec == selected_ncm
     peer_inputs_by_selection = {item.profile.profile_selection_ref: item for item in peer_inputs}
     assert set(peer_inputs_by_selection) == {
         prepared.child_keys[0],
@@ -3024,9 +4251,7 @@ async def test_served_selected_ncm_refusal_preserves_successful_n4_sibling(
         for index in (0, 2)
     )
 
-    checkpoint = projection["recursive_cycle_checkpoint"]
-    assert checkpoint["publication_authority"] is False
-    assert checkpoint["failed_branches"] == []
+    assert projection["recursive_cycle_checkpoint"] is None
 
 
 @pytest.mark.integration
@@ -3038,6 +4263,41 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
     served_worker_phase_probe: Any,
 ) -> None:
     """A controlled N6 advance must persist and freshly read its reissued N5 context."""
+    await _exercise_served_child_revision(
+        tmp_path,
+        monkeypatch,
+        controlled_candidate_gateway,
+        served_worker_phase_probe,
+        remove_owner=False,
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_served_generic_revision_requires_context_owner_before_second_n5(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+    served_worker_phase_probe: Any,
+) -> None:
+    """A missing reissuer keeps the first result and refuses another dispatch."""
+    await _exercise_served_child_revision(
+        tmp_path,
+        monkeypatch,
+        controlled_candidate_gateway,
+        served_worker_phase_probe,
+        remove_owner=True,
+    )
+
+
+async def _exercise_served_child_revision(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+    served_worker_phase_probe: Any,
+    *,
+    remove_owner: bool,
+) -> None:
     pytest.importorskip("fastapi.testclient")
     from decimal import Decimal
 
@@ -3057,6 +4317,7 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
     from polisyos.runtime.quality.generation_cycle import (
         GenerationCycleController,
         SimpleVOIScheduler,
+        eligible_n9_source_for_run,
     )
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
     from polisyos.runtime.quality.generic_simulation_admission import (
@@ -3066,10 +4327,15 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
     )
+    from tests._helpers.generic_n4_served_replay import _declared_generic_component_knobs
 
-    source_inputs = build_candidate_cycle_substrate_route_inputs(tmp_path / "two-cycle-source-root")
+    source_inputs = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "two-cycle-source-root",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=_declared_generic_component_knobs("controlled_overlay"),
+    )
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-    cell_id = "cell-v8-generic-cycle-rebind"
+    cell_id = "cell-a"
     prepared = await prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
         controlled_candidate_gateway=controlled_candidate_gateway,
@@ -3077,10 +4343,15 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
         tenant_id=tenant_id,
         cell_id=cell_id,
         child_count=3,
+        materialize_source_parameters=True,
+        synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
+        raw_request_override=_controlled_overlay_candidate_only_raw_request(),
         phase_callback=served_worker_phase_probe,
         source_root=source_inputs.root,
     )
     assert prepared.source_root == source_inputs.root
+    _use_recorded_span_support(monkeypatch)
     prepared = replace(
         prepared,
         request_json={
@@ -3107,6 +4378,27 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
         "__init__",
         controller_init_with_advancing_voi,
     )
+    dispatched: list[tuple[int, str]] = []
+    run_cycle = GenerationCycleController._run_cycle
+
+    async def observe_dispatch(self: Any, problem: Any, **kwargs: Any) -> Any:
+        dispatched.append((kwargs["cycle_index"], cycle_job_design_problem_ref(problem)))
+        return await run_cycle(self, problem, **kwargs)
+
+    monkeypatch.setattr(GenerationCycleController, "_run_cycle", observe_dispatch)
+    if remove_owner:
+        rebind = GenerationCycleController._rebind_cycle_substrate_context_for_revision
+
+        def rebind_without_owner(self: Any, previous: Any, revised: Any) -> None:
+            with monkeypatch.context() as removal:
+                removal.setattr(self, "_candidate_cycle_context_artifact_owner", None)
+                rebind(self, previous, revised)
+
+        monkeypatch.setattr(
+            GenerationCycleController,
+            "_rebind_cycle_substrate_context_for_revision",
+            rebind_without_owner,
+        )
     app = create_runtime_api_app(**prepared.app_kwargs)
     with TestClient(app) as client:
         receipt = await run_n4_control_worker_and_get(
@@ -3128,7 +4420,56 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
         joint_rows = tuple(
             row for row in projection["n5_observations"] if row["status"] == "joint_simulated"
         )
-        assert len(joint_rows) == 2
+        assert len(joint_rows) == (1 if remove_owner else 2)
+        service = app.state._control_service
+        job = service._control_store.get_job(receipt.job_id)
+        assert job is not None
+        assert job.run_id == receipt.control_run_id
+        assert job.progress["core_run_id"] == receipt.run_id
+        assert receipt.control_run_id != receipt.run_id
+        observed_core_run = prepared.runtime_api_context.run_index.get_run(receipt.run_id)
+        assert observed_core_run.run_id == receipt.run_id
+        assert observed_core_run.details.run_id == receipt.run_id
+        assert observed_core_run.details.control_job_id == job.job_id
+        assert receipt.get_payload["run_id"] == receipt.run_id
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            compiled_payload = service._load_payload_ref(
+                job.progress["compiled_recursive_generation_cycle_ref"],
+                kind="runtime.compiled_recursive_generation_cycle",
+            )
+        compiled = generation_cycle_service.CompiledRecursiveGenerationCycleRun.model_validate(
+            compiled_payload
+        )
+        node = next(
+            row for row in compiled.recursive_run.nodes if row.node_ref == joint_rows[0]["node_ref"]
+        )
+        assert node.cycle_run is not None
+        cycles = {row.cycle_index: row for row in node.cycle_run.cycles}
+        assert node.cycle_run.terminal_status == "blocked"
+        assert node.cycle_run.promotion_port.status == "not_promoted"
+        assert eligible_n9_source_for_run(node.cycle_run) is None
+        assert cycles[0].voi_decision.scheduler_action == "advance"
+        assert dispatched.count((0, cycles[0].design_problem_basis_ref)) == 1
+        revised_basis = cycle_job_design_problem_ref(cycles[0].revision_request.revised_problem)
+        revisions = [attempt for attempt in dispatched if attempt[0] > 0]
+        assert revisions == ([] if remove_owner else [(1, revised_basis)])
+        if remove_owner:
+            assert set(cycles) == {0}
+            assert node.cycle_run.blocked_reason == "generation_cycle_context_rebind_owner_missing"
+            assert cycles[0].voi_decision.next_action == "blocked"
+            assert cycles[0].voi_decision.reason == node.cycle_run.blocked_reason
+            assert joint_rows[0]["n5_owner_join_status"] == "resolved"
+            assert joint_rows[0]["cycle_index"] == 0
+            return
+        assert set(cycles) == {0, 1}
+        assert cycles[0].voi_decision.next_action == "advance"
+        assert cycles[1].voi_decision.scheduler_action == "advance"
+        assert cycles[1].voi_decision.next_action == "blocked"
+        assert cycles[1].voi_decision.reason == "generic_cycle_simulation_candidate_only"
+        assert (
+            cycles[0].selected_candidate_content_hash != cycles[1].selected_candidate_content_hash
+        )
+        assert cycles[0].design_problem_basis_ref != cycles[1].design_problem_basis_ref
         by_node: dict[str, list[dict[str, Any]]] = {}
         for row in joint_rows:
             by_node.setdefault(row["node_ref"], []).append(row)
@@ -3145,24 +4486,6 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
         assert first["n4_source_ref"] != second["n4_source_ref"]
         assert first["profile_ref"] == second["profile_ref"]
         assert first["world_model_record_content_hash"] == second["world_model_record_content_hash"]
-
-        service = app.state._control_service
-        job = service._control_store.get_job(receipt.job_id)
-        assert job is not None and job.run_id == receipt.run_id
-        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-            compiled_payload = service._load_payload_ref(
-                job.progress["compiled_recursive_generation_cycle_ref"],
-                kind="runtime.compiled_recursive_generation_cycle",
-            )
-        compiled = generation_cycle_service.CompiledRecursiveGenerationCycleRun.model_validate(
-            compiled_payload
-        )
-        node = next(
-            row for row in compiled.recursive_run.nodes if row.node_ref == first["node_ref"]
-        )
-        assert node.cycle_run is not None
-        cycles = {row.cycle_index: row for row in node.cycle_run.cycles}
-        assert set(cycles) == {0, 1}
         initial_binding = tuple(
             row
             for row in projection["child_profile_bindings"]
@@ -3173,12 +4496,12 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
 
         repository = GenerationSourceRepository(prepared.runtime_api_context.store)
         context_owner = CycleSubstrateContextArtifactOwner(store=prepared.runtime_api_context.store)
-        children_by_node = {
-            "design-problem://"
-            + cycle_job_design_problem_ref(child.problem).removeprefix("sha256:"): child
-            for child in prepared.children
-        }
+        children_by_node = _served_children_by_node(prepared, compiled)
         initial_child = children_by_node[first["node_ref"]]
+        root_handoff = compiled.generic_cycle_simulation_handoff
+        assert root_handoff is not None
+        assert compiled.n4_recursive_source_ref is not None
+        selected_parameter_values: dict[int, Decimal] = {}
         for observation in (first, second):
             input_ref = ArtifactRef.model_validate(observation["n5_input_ref"])
             execution_ref = ArtifactRef.model_validate(observation["n5_execution_ref"])
@@ -3211,7 +4534,21 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
             cycle = cycles[observation["cycle_index"]]
             assert input_record.cycle_index == cycle.cycle_index
             assert input_record.child_selection is not None
-            assert input_record.child_selection.problem == source.problem
+            selection = input_record.child_selection
+            assert selection.problem == source.problem
+            assert selection.parent_problem == compiled.design_problem
+            assert selection.parent_problem_ref == cycle_job_design_problem_ref(
+                compiled.design_problem
+            )
+            assert selection.parent_handoff == root_handoff
+            assert selection.n4_source_ref == compiled.n4_recursive_source_ref
+            assert selection.n4_child_profile_family_ref == (
+                root_handoff.n4_child_profile_family_ref
+            )
+            assert selection.source_result_ref == initial_child.source_result_ref
+            assert selection.source_atom_refs == initial_child.source_atom_refs
+            assert selection.semantic_ref == initial_child.semantic_ref
+            assert selection.full_child_problem_ref == cycle_job_design_problem_ref(source.problem)
             assert input_record.design_problem_ref == cycle.design_problem_basis_ref
             assert input_record.context_job_ref == ArtifactRef.model_validate(
                 observation["context_job_ref"]
@@ -3229,7 +4566,48 @@ async def test_served_generic_cycle_reissues_owner_context_for_second_n5(
             assert source.cycle_index == cycle.cycle_index
             assert source.cycle_substrate_context == context_job.context
             assert context_job.context.design_problem_ref == cycle.design_problem_basis_ref
+            assert source.trinity_bundle is not None
+            component_rules = input_record.profile.n5.component_rules
+            assert len(component_rules) == 1
+            component_rule = component_rules[0]
+            selected_candidates = tuple(
+                candidate
+                for candidate in source.generation_result.candidates
+                if candidate.atom.content_hash == cycle.selected_candidate_content_hash
+            )
+            assert len(selected_candidates) == 1
+            selected_candidate = selected_candidates[0]
+            parameter_specs = tuple(
+                parameter
+                for parameter in source.trinity_bundle.policy_spec.parameters
+                if parameter.param_path.removeprefix("params.") == component_rule.parameter_id
+                and parameter.intervention_id == selected_candidate.atom.intervention_id
+            )
+            assert len(parameter_specs) == 1
+            parameter_spec = parameter_specs[0]
+            selected_interventions = tuple(
+                intervention
+                for intervention in source.trinity_bundle.policy_spec.interventions
+                if intervention.intervention_id == selected_candidate.atom.intervention_id
+            )
+            assert len(selected_interventions) == 1
+            selected_intervention = selected_interventions[0]
+            assert (
+                selected_intervention.params == selected_candidate.atom.direct_effect_bundle.params
+            )
+            parameter_value: Any = selected_intervention.params
+            for path_part in parameter_spec.param_path.removeprefix("params.").split("."):
+                assert isinstance(parameter_value, dict)
+                assert path_part in parameter_value
+                parameter_value = parameter_value[path_part]
+            assert parameter_value == parameter_spec.default_value
+            selected_parameter_values[cycle.cycle_index] = Decimal(str(parameter_value))
 
+            (applied,) = input_record.component_materializations
+            assert applied.parameter_id == component_rule.parameter_id
+            assert applied.value == selected_parameter_values[cycle.cycle_index]
+
+        assert selected_parameter_values == {0: Decimal("0.25"), 1: Decimal("0.20")}
         assert cycles[0].design_problem_basis_ref == cycle_job_design_problem_ref(
             initial_child.problem
         )
@@ -3314,29 +4692,32 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
     from polisyos.runtime.http.services.control import (
         generation_cycle as generation_cycle_service,
     )
-    from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
     )
     from tests._helpers.generic_n4_served_replay import (
+        _declared_generic_component_knobs,
         prepare_generic_n4_served_replay,
         run_n4_control_worker_and_get,
     )
-    from tests.unit.runtime.http.test_nl_pipeline_materialization import (
-        _DeterministicSpanSupportClient,
-    )
 
     source_inputs = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "n4-tcp-candidate-source-root"
+        tmp_path / "n4-tcp-candidate-source-root",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=_declared_generic_component_knobs("original_second_capture"),
     )
     prepared = await prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
         controlled_candidate_gateway=controlled_candidate_gateway,
         monkeypatch=monkeypatch,
         tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-        cell_id="cell-v2-original-n4-tcp",
+        cell_id="cell-a",
         recording_mode="original_second_capture",
         child_count=2,
+        materialize_source_parameters=True,
+        synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
+        raw_request_override=_original_second_capture_candidate_only_raw_request(),
         source_root=source_inputs.root,
     )
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
@@ -3393,17 +4774,7 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
         selected_profile_ids
     )
 
-    original_compiler = generation_cycle_service.build_design_problem_from_nl_request
-
-    async def run_deterministic_compiler(**kwargs: Any) -> Any:
-        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
-        return await original_compiler(**kwargs)
-
-    monkeypatch.setattr(
-        generation_cycle_service,
-        "build_design_problem_from_nl_request",
-        run_deterministic_compiler,
-    )
+    _use_recorded_span_support(monkeypatch)
     failure_code = "v6_controlled_second_n4_child_failure"
     app = create_runtime_api_app(**prepared.app_kwargs)
     with _serve_runtime_api_over_tcp(app, port=unused_tcp_port) as client:
@@ -3416,10 +4787,45 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
             expected_failure_code=failure_code,
             exercise_projection_controls=True,
         )
+        service = app.state._control_service
+        job = service._control_store.get_job(receipt.job_id)
+        assert job is not None
+        assert job.run_id == receipt.control_run_id
+        assert job.progress["core_run_id"] == receipt.run_id
+        with tenant_scope(None, tenant_id=prepared.tenant_id, cell_id=prepared.cell_id):
+            compiled_payload = service._load_payload_ref(
+                job.progress["compiled_recursive_generation_cycle_ref"],
+                kind="runtime.compiled_recursive_generation_cycle",
+            )
+        compiled = generation_cycle_service.CompiledRecursiveGenerationCycleRun.model_validate(
+            compiled_payload
+        )
+        expected_child_refs = set(_served_children_by_node(prepared, compiled))
         assert receipt.corrupt_projection is not None
         assert receipt.corrupt_projection["n5_limitation_code"] == (
-            "generic_n5_persisted_lineage_not_established"
+            "n5_execution_request_provenance_conflict"
         )
+        corrupt_checkpoint = receipt.corrupt_projection["recursive_cycle_checkpoint"]
+        unresolved_child_refs = set(corrupt_checkpoint["pending_frontier"]) | {
+            row["failed_branch_ref"] for row in corrupt_checkpoint["failed_branches"]
+        }
+        assert unresolved_child_refs
+        assert all(
+            row["node_ref"] not in unresolved_child_refs
+            for row in receipt.corrupt_projection["n5_observations"]
+        )
+        assert receipt.corrupt_projection["publication_authority"] is False
+        assert len(receipt.corrupt_projection["n5_observations"]) == 1
+        corrupt_observation = receipt.corrupt_projection["n5_observations"][0]
+        assert corrupt_observation["status"] == "simulation_blocked"
+        assert corrupt_observation["simulation_result_body"] is None
+        assert corrupt_observation["n5_owner_join_status"] == "invalid"
+        assert corrupt_observation["n5_owner_join_limitation_code"] == (
+            "joint_simulation_result_integrity_invalid"
+        )
+        assert corrupt_observation["n8_status"] == "value_blocked"
+        assert corrupt_observation["n8_lineage_status"] == "not_established"
+        assert corrupt_observation["n8_value_ref"] is None
         assert receipt.incomplete_profile_projection is not None
         assert receipt.incomplete_profile_projection["child_profile_status"] == "not_established"
         budget_receipt = await run_n4_budget_stop_worker_and_get(
@@ -3427,16 +4833,18 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
             app=app,
             prepared=prepared,
         )
+        # Read the original indexed roots while their owning store is open.
+        first_source_n6_rows = persisted_n6_rows(receipt.run_id)
+        budget_source_n6_rows = persisted_n6_rows(budget_receipt.run_id)
 
     first_run = receipt.get_payload
     first_projection = receipt.projection
-    first_source_n6_rows = persisted_n6_rows(receipt.run_id)
     assert first_projection["n6_cycle_history_status"] == "resolved"
     assert first_projection["n6_cycle_history_limitation_code"] is None
     assert first_projection["n6_cycle_history"] == first_source_n6_rows
     assert receipt.accepted_payload["status"] == "accepted"
     assert receipt.job_state == "completed"
-    assert first_run["status"] == "fail"
+    assert first_run["status"] == "ok"
     assert first_run["finished_at"] is not None
     assert first_projection["artifact_status"] == "resolved"
     assert first_projection["authority_purpose"] == "cycle_input_candidate_only"
@@ -3444,10 +4852,6 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
     assert first_projection["currentness_status"] == "not_established"
     assert first_projection["child_profile_status"] == "resolved"
 
-    expected_child_refs = {
-        "design-problem://" + cycle_job_design_problem_ref(child.problem).removeprefix("sha256:")
-        for child in prepared.children
-    }
     child_bindings = first_projection["child_profile_bindings"]
     child_rows_by_profile = {row["profile_id"]: row for row in child_bindings}
     assert len(child_bindings) == 2
@@ -3501,7 +4905,6 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
 
     budget_first_run = budget_receipt.get_payload["run"]
     budget_projection = budget_receipt.projection
-    budget_source_n6_rows = persisted_n6_rows(budget_receipt.run_id)
     assert budget_projection["n6_cycle_history_status"] == "resolved"
     assert budget_projection["n6_cycle_history_limitation_code"] is None
     assert budget_projection["n6_cycle_history"] == budget_source_n6_rows
@@ -3608,7 +5011,7 @@ async def test_original_second_capture_tcp_reopens_partial_n5_after_sibling_fail
     assert reopened_projection["n6_cycle_history_status"] == "resolved"
     assert reopened_projection["n6_cycle_history"] == first_source_n6_rows
     assert len(matching_summaries) == 1
-    assert matching_summaries[0]["status"] == "fail"
+    assert matching_summaries[0]["status"] == first_run["status"]
     assert matching_summaries[0]["run_terminality"] == "terminal"
     assert reopened_budget_run["status"] == budget_first_run["status"]
     assert reopened_budget_run["finished_at"] == budget_first_run["finished_at"]
@@ -3682,6 +5085,7 @@ async def _prepare_res03_bounded_generic_replay(
         cell_id=claims.cell_id,
         recording_mode="original_second_capture",
         child_count=2,
+        synthetic_settled_provider=True,
         phase_callback=served_worker_phase_probe,
         source_root=source_inputs.root,
     )
@@ -4443,8 +5847,10 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
         ):
             token = set_current_access_scope(restricted_scope)
             try:
-                restricted_record = fresh_service._current_candidate_normative_applicability_job_record(
-                    malformed_pointer_job
+                restricted_record = (
+                    fresh_service._current_candidate_normative_applicability_job_record(
+                        malformed_pointer_job
+                    )
                 )
             finally:
                 reset_current_access_scope(token)
@@ -4498,13 +5904,12 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
             mismatched_pointer_record.progress
         )
         assert later_note_record.progress["later_review_note"] == "retained"
-        assert later_note_record.progress["candidate_normative_applicability_publication"] == (
-            candidate_progress["candidate_normative_applicability_publication"]
+        assert (
+            later_note_record.progress["candidate_normative_applicability_publication"]
+            == (candidate_progress["candidate_normative_applicability_publication"])
         )
         if candidate_sidecar_failure == "none":
-            assert (
-                "candidate_normative_applicability_projection" in later_note_record.progress
-            )
+            assert "candidate_normative_applicability_projection" in later_note_record.progress
 
         from polisyos.runtime.http.services.control_plane_store import (
             ControlJobExecutionAdmissionError,
@@ -4538,13 +5943,12 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
             assert candidate_progress["candidate_normative_applicability_publication"][
                 "status"
             ] == ("unavailable")
-            assert (
-                candidate_progress["candidate_normative_applicability_publication"]["reason_code"]
-                == (
-                    "candidate_artifact_owner_publication_indeterminate"
-                    if candidate_sidecar_failure == "owner_publication_indeterminate"
-                    else "candidate_artifact_owner_write_refused"
-                )
+            assert candidate_progress["candidate_normative_applicability_publication"][
+                "reason_code"
+            ] == (
+                "candidate_artifact_owner_publication_indeterminate"
+                if candidate_sidecar_failure == "owner_publication_indeterminate"
+                else "candidate_artifact_owner_write_refused"
             )
             assert "candidate_normative_applicability_projection" not in candidate_progress
             assert (
@@ -4953,9 +6357,7 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
             )
             if supported_model_order is not None:
                 assert intervention_delta != 0.0
-            expected_coefficient = (
-                0.75 if supported_model_order == "alternative_first" else 0.5
-            )
+            expected_coefficient = 0.75 if supported_model_order == "alternative_first" else 0.5
             expected_effect = expected_coefficient * intervention_delta
             # Individual/joint scopes are not independent replications. Read the
             # actual per-seed samples from the selected joint trajectory instead.
@@ -5052,9 +6454,7 @@ async def test_ordinary_generic_questions_preserve_numerics_and_all_model_choice
                     )
                 target_coefficients = tuple(target_coefficients_list)
                 expected_coefficients = (
-                    (0.5, 0.75)
-                    if supported_model_order == "declared_first"
-                    else (0.75, 0.5)
+                    (0.5, 0.75) if supported_model_order == "declared_first" else (0.75, 0.5)
                 )
                 assert target_coefficients == expected_coefficients
                 assert all(

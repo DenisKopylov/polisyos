@@ -43,15 +43,13 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     """Route the normal traced gateway factory through a local protocol fixture."""
     from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
 
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         yield gateway
 
 
@@ -215,6 +213,7 @@ def test_served_unknown_candidate_profile_keeps_persisted_n4_candidate(
     from polisyos.core.llm.traced_client import TracedLLMClient
     from polisyos.runtime.http.services.control import nl_pipeline as nl_pipeline_service
     from polisyos.scientist.orchestration.llm import factory as llm_factory
+    from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
     from tests._helpers.control_worker import dispatch_one_control_job
     from tests.unit.runtime.http.test_control_job_execution_intent import (
         _valid_intake_for_mode,
@@ -291,7 +290,10 @@ def test_served_unknown_candidate_profile_keeps_persisted_n4_candidate(
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"candidate_simulation_profiles": ()},
+        app_kwargs={
+            "candidate_simulation_profiles": (),
+            "catalog_source_selection": build_isolated_candidate_catalog(tmp_path),
+        },
     )
     try:
         client = env["client"]
@@ -547,19 +549,69 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
         cas_root=cas_root,
         core_runs_root=cas_root / "runs",
     )
+    from polisyos.runtime.quality import credal_reference, design_generation
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+    from tests._helpers.candidate_cycle_source_profile import (
+        bind_candidate_cycle_kref_builder_root,
+        build_candidate_cycle_catalog_serving_source,
+        build_candidate_cycle_substrate_route_inputs,
+        install_candidate_cycle_l6_source_root_reader,
+    )
+    from tests._helpers.generic_n4_served_replay import _declared_generic_component_knobs
+
+    source_inputs = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "unrefreshable-profile-source",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=_declared_generic_component_knobs("controlled_overlay"),
+    )
+    source_root = source_inputs.root
+    assert source_root.is_relative_to(tmp_path.resolve())
+    assert source_root != REPO_ROOT.resolve()
+    _catalog_selection, catalog_source = build_candidate_cycle_catalog_serving_source(source_root)
+    l6_reads, bind_l6_source, assert_l6_reader = install_candidate_cycle_l6_source_root_reader(
+        monkeypatch,
+        code_root=REPO_ROOT,
+        source_owner_root=source_root,
+    )
+    actual_kref_roots: list[str] = []
+    source_bound_builder = bind_candidate_cycle_kref_builder_root(
+        credal_reference.build_credal_reference,
+        expected_repo_root=source_root,
+        observed_repo_roots=actual_kref_roots,
+        mismatch_code="unrefreshable_profile_kref_source_root_mismatch",
+    )
+    monkeypatch.setattr(credal_reference, "build_credal_reference", source_bound_builder)
+    monkeypatch.setattr(design_generation, "build_credal_reference", source_bound_builder)
     selected_skg_source = _seed_controlled_selected_skg_source(
         tmp_path,
         recorded_problem=recorded_problem,
+        source_root=source_root,
     )
-    profile, declaration, world_build = _build_configured_procurement_profile(
-        recorded_problem=recorded_problem,
-        tmp_path=tmp_path,
-        artifact_store=runtime_api_context.store,
-        tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
-        cell_id="cell-a",
-        selected_skg_source=selected_skg_source,
-    )
+    with catalog_serving_source_scope(catalog_source):
+        profile, declaration, world_build = _build_configured_procurement_profile(
+            recorded_problem=recorded_problem,
+            tmp_path=tmp_path,
+            artifact_store=runtime_api_context.store,
+            tenant_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            cell_id="cell-a",
+            selected_skg_source=selected_skg_source,
+            source_root=source_root,
+            repo_root=REPO_ROOT,
+            basis_repo_root=source_root,
+            l6_source_owner_root=source_root,
+        )
+    l6_witness = bind_l6_source(profile.context_inputs.intervention_substrate)
+    assert_l6_reader()
+    assert l6_reads
+    assert l6_witness["source_owner_root"] == str(source_root.resolve())
+    assert all(read["bundle"] == l6_witness for read in l6_reads)
+    assert selected_skg_source.db_path.resolve(strict=True) == (
+        source_root / "academic-skg.duckdb"
+    ).resolve(strict=True)
     assert _validate_controlled_skg_source(selected_skg_source) == selected_skg_source
+    # This route reuses the selected SKG snapshot; the compact-source route below
+    # separately proves the resolved catalog can build a fresh K_ref from its root.
+    assert actual_kref_roots == []
     from polisyos.core.registry import load_registry_bundle_content
     from polisyos.runtime.quality.cycle_substrate import (
         ConfiguredCandidateSimulationContextAdmissionOwner,

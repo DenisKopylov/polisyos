@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
+from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.llm.response import _recorded_usage_payload, _usage_quantity
 from polisyos.ir.artifacts import ArtifactStore
@@ -84,10 +85,18 @@ class SyntheticCandidateProviderProfile:
     response_rows: tuple[tuple[str, str], ...]
     evidence_root: Path
     usage_basis: ProviderUsageBasis = SOURCE_COUNTER_USAGE_BASIS
+    bound_subject_ref: str | None = None
 
     def __post_init__(self) -> None:
         if self.usage_basis not in (SOURCE_COUNTER_USAGE_BASIS, FIXED_FIXTURE_USAGE_BASIS):
             raise ValueError("synthetic_provider_usage_basis_unknown")
+        if self.bound_subject_ref is not None and (
+            not isinstance(self.bound_subject_ref, str)
+            or len(self.bound_subject_ref) != 71
+            or not self.bound_subject_ref.startswith("sha256:")
+            or any(char not in "0123456789abcdef" for char in self.bound_subject_ref[7:])
+        ):
+            raise ValueError("synthetic_provider_bound_subject_invalid")
         from polisyos.scientist.orchestration.llm._n4_request import _STAGES
 
         if {stage for stage, _ in self.response_rows} != _STAGES or len(self.response_rows) != len(
@@ -119,7 +128,7 @@ class SyntheticCandidateProviderProfile:
             {"stage": stage, "response_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
             for stage, encoded in self.response_rows
         ]
-        return {
+        descriptor = {
             "schema_version": "test.synthetic_candidate_provider.v1",
             "source_recording_id": self.source_recording_id,
             "source_recording_content_hash": self.source_recording_content_hash,
@@ -131,6 +140,9 @@ class SyntheticCandidateProviderProfile:
             "authority": "candidate_only_not_external_evidence",
             "stages": rows,
         }
+        if self.bound_subject_ref is not None:
+            descriptor["bound_subject_ref"] = self.bound_subject_ref
+        return descriptor
 
     def completion(
         self,
@@ -145,6 +157,8 @@ class SyntheticCandidateProviderProfile:
         context = _read_payload(request)
         if compiled_problem_ref is None or context["subject_ref"] != compiled_problem_ref:
             raise ValueError("synthetic_provider_compiled_problem_not_bound")
+        if self.bound_subject_ref is not None and context["subject_ref"] != self.bound_subject_ref:
+            raise ValueError("synthetic_provider_bound_subject_mismatch")
         if request.get("model") != self.model_id:
             raise ValueError("synthetic_provider_model_mismatch")
         encoded = dict(self.response_rows).get(context["stage"])
@@ -211,6 +225,7 @@ class ControlledCandidateGateway:
         self._configured_child_selections: frozenset[str] = frozenset()
         self._derived_subjects: dict[str, tuple[str, str, str]] = {}
         self._active_root_result_ref: str | None = None
+        self._direct_fixture_subjects: frozenset[str] = frozenset()
         self._canonical_child_derivation = derive_n4_candidate_child_problems
 
         class Handler(BaseHTTPRequestHandler):
@@ -300,23 +315,58 @@ class ControlledCandidateGateway:
                     compiled_problem_ref = self.owner._compiled_problem_ref
                 if profile is not None:
                     try:
-                        from polisyos.scientist.orchestration.llm._n4_request import _read_payload
-
-                        subject = _read_payload(request)["subject_ref"]
-                        with self.owner._lock:
-                            child = self.owner._derived_subjects.get(subject)
-                            if (
-                                child is not None
-                                and child[0] == compiled_problem_ref
-                                and child[1] == self.owner._active_root_result_ref
-                                and child[2] in self.owner._configured_child_selections
-                            ):
-                                compiled_problem_ref = subject
-                        completion = profile.completion(
-                            request,
-                            raw_request=raw_request,
-                            compiled_problem_ref=compiled_problem_ref,
+                        metadata = request.get("metadata")
+                        direct_metadata_requested = isinstance(metadata, dict) and (
+                            "fixture_subject_ref" in metadata or "fixture_stage" in metadata
                         )
+                        if direct_metadata_requested:
+                            if set(metadata) != {"fixture_subject_ref", "fixture_stage"}:
+                                raise ValueError(
+                                    "synthetic_direct_provider_fixture_metadata_invalid"
+                                )
+                            direct_subject = metadata.get("fixture_subject_ref")
+                            if (
+                                not isinstance(direct_subject, str)
+                                or len(direct_subject) != 71
+                                or not direct_subject.startswith("sha256:")
+                                or any(
+                                    char not in "0123456789abcdef" for char in direct_subject[7:]
+                                )
+                                or metadata.get("fixture_stage") != "draft"
+                            ):
+                                raise ValueError(
+                                    "synthetic_direct_provider_fixture_metadata_invalid"
+                                )
+                            with self.owner._lock:
+                                admitted = direct_subject in self.owner._direct_fixture_subjects
+                                admitted_compiled_subject = self.owner._compiled_problem_ref
+                            if not admitted or direct_subject != admitted_compiled_subject:
+                                raise ValueError("synthetic_direct_provider_subject_not_admitted")
+                            completion = profile.completion(
+                                request,
+                                raw_request=raw_request,
+                                compiled_problem_ref=direct_subject,
+                            )
+                        else:
+                            from polisyos.scientist.orchestration.llm._n4_request import (
+                                _read_payload,
+                            )
+
+                            subject = _read_payload(request)["subject_ref"]
+                            with self.owner._lock:
+                                child = self.owner._derived_subjects.get(subject)
+                                if (
+                                    child is not None
+                                    and child[0] == compiled_problem_ref
+                                    and child[1] == self.owner._active_root_result_ref
+                                    and child[2] in self.owner._configured_child_selections
+                                ):
+                                    compiled_problem_ref = subject
+                            completion = profile.completion(
+                                request,
+                                raw_request=raw_request,
+                                compiled_problem_ref=compiled_problem_ref,
+                            )
                     except (TypeError, ValueError) as exc:
                         self._send_json(
                             409, {"error": {"type": type(exc).__name__, "message": str(exc)}}
@@ -470,6 +520,7 @@ class ControlledCandidateGateway:
             self._configured_child_selections = frozenset()
             self._derived_subjects = {}
             self._active_root_result_ref = None
+            self._direct_fixture_subjects = frozenset()
 
     def configure_compiler_reply(
         self,
@@ -506,6 +557,20 @@ class ControlledCandidateGateway:
             self._derived_subjects = {}
             self._active_root_result_ref = None
             self._compiled_problem_ref = selected_ref
+
+    def admit_direct_fixture_subject(self, subject_ref: str) -> None:
+        """Admit one exact direct-fixture subject already bound as the compiled problem."""
+        if (
+            not isinstance(subject_ref, str)
+            or len(subject_ref) != 71
+            or not subject_ref.startswith("sha256:")
+            or any(char not in "0123456789abcdef" for char in subject_ref[7:])
+        ):
+            raise ValueError("synthetic_direct_provider_subject_not_admitted")
+        with self._lock:
+            if self._compiled_problem_ref != subject_ref:
+                raise ValueError("synthetic_direct_provider_subject_not_admitted")
+            self._direct_fixture_subjects = self._direct_fixture_subjects | {subject_ref}
 
     def configure_child_profile_selections(self, selection_refs: Sequence[str]) -> None:
         """Opt into the exact prepared child profile family, retaining root-only defaults."""
@@ -594,9 +659,212 @@ class ControlledCandidateGateway:
             self._active_root_result_ref = result_ref
             self._derived_subjects = entries
 
+    def admit_reissued_child_selection(
+        self,
+        *,
+        previous_selection: object,
+        selection: object,
+        provider_profile: SyntheticCandidateProviderProfile,
+        previous_child: object,
+        reissued_child: object,
+        child_sources_by_problem_ref: dict[str, object],
+        child_profiles_by_problem_ref: dict[str, tuple[str, SyntheticCandidateProviderProfile]],
+        allowed_selection_refs: set[str],
+    ) -> None:
+        """Replace one admitted child only after the canonical owner reissues it."""
+        from polisyos.runtime.quality.cycle_substrate import (
+            cycle_job_design_problem_ref,
+            generic_n4_child_profile_selection_ref,
+        )
+        from polisyos.runtime.quality.design_generation import N4CandidateChildProblem
+        from polisyos.runtime.quality.generic_simulation_admission import (
+            GenericCycleSimulationChildSelectionV1,
+        )
+
+        if (
+            type(previous_selection) is not GenericCycleSimulationChildSelectionV1
+            or type(selection) is not GenericCycleSimulationChildSelectionV1
+            or type(previous_child) is not N4CandidateChildProblem
+            or type(reissued_child) is not N4CandidateChildProblem
+            or type(provider_profile) is not SyntheticCandidateProviderProfile
+            or not isinstance(child_sources_by_problem_ref, dict)
+            or not isinstance(child_profiles_by_problem_ref, dict)
+            or not isinstance(allowed_selection_refs, set)
+        ):
+            raise TypeError("synthetic_provider_reissued_child_binding_untyped")
+        previous_subject_ref = cycle_job_design_problem_ref(previous_selection.problem)
+        subject_ref = cycle_job_design_problem_ref(selection.problem)
+        previous_selection_ref = generic_n4_child_profile_selection_ref(
+            previous_selection.problem,
+            parent_problem_ref=previous_selection.parent_problem_ref,
+            source_result_ref=previous_selection.source_result_ref,
+            source_atom_refs=previous_selection.source_atom_refs,
+            semantic_ref=previous_selection.semantic_ref,
+        )
+        selection_ref = generic_n4_child_profile_selection_ref(
+            selection.problem,
+            parent_problem_ref=selection.parent_problem_ref,
+            source_result_ref=selection.source_result_ref,
+            source_atom_refs=selection.source_atom_refs,
+            semantic_ref=selection.semantic_ref,
+        )
+        if (
+            subject_ref == previous_subject_ref
+            or previous_selection.problem == selection.problem
+            or selection.full_child_problem_ref != subject_ref
+            or selection.profile_selection_ref != selection_ref
+            or previous_selection.full_child_problem_ref != previous_subject_ref
+            or previous_selection.profile_selection_ref != previous_selection_ref
+            or previous_selection.parent_problem_ref != selection.parent_problem_ref
+            or previous_selection.parent_problem != selection.parent_problem
+            or previous_selection.parent_handoff != selection.parent_handoff
+            or previous_selection.parent_ref != selection.parent_ref
+            or previous_selection.node_ref != selection.node_ref
+            or previous_selection.source_result_ref != selection.source_result_ref
+            or previous_selection.source_atom_refs != selection.source_atom_refs
+            or previous_selection.semantic_ref != selection.semantic_ref
+            or previous_selection.n4_source_ref != selection.n4_source_ref
+            or previous_selection.n4_child_profile_family_ref
+            != selection.n4_child_profile_family_ref
+            or previous_child.problem != previous_selection.problem
+            or previous_child.source_result_ref != previous_selection.source_result_ref
+            or previous_child.source_atom_refs != previous_selection.source_atom_refs
+            or previous_child.semantic_ref != previous_selection.semantic_ref
+            or reissued_child.problem != selection.problem
+            or reissued_child.source_result_ref != selection.source_result_ref
+            or reissued_child.source_atom_refs != selection.source_atom_refs
+            or reissued_child.semantic_ref != selection.semantic_ref
+            or provider_profile.profile_selection_ref != selection_ref
+            or provider_profile.bound_subject_ref != subject_ref
+        ):
+            raise ValueError("synthetic_provider_reissued_child_lineage_mismatch")
+
+        def source_receipts(
+            profile: SyntheticCandidateProviderProfile,
+        ) -> tuple[tuple[str, str | None, str | None, str | None], ...]:
+            rows = []
+            for stage, encoded in profile.response_rows:
+                row = json.loads(encoded)
+                rows.append(
+                    (
+                        stage,
+                        row.get("parent_role"),
+                        row.get("parent_response_hash"),
+                        row.get("source_model_id"),
+                    )
+                )
+            return tuple(rows)
+
+        with self._lock:
+            registered = self._derived_subjects.get(previous_subject_ref)
+            old_binding = child_profiles_by_problem_ref.get(previous_subject_ref)
+            registered_child = child_sources_by_problem_ref.get(previous_subject_ref)
+            if (
+                registered is None
+                or old_binding is None
+                or registered_child is not previous_child
+                or subject_ref in child_sources_by_problem_ref
+            ):
+                raise ValueError("synthetic_provider_reissued_child_previous_binding_missing")
+            parent_ref, result_ref, registered_selection_ref = registered
+            old_selection_ref, old_profile = old_binding
+            if (
+                parent_ref != self._compiled_problem_ref
+                or result_ref != self._active_root_result_ref
+                or parent_ref != previous_selection.parent_problem_ref
+                or result_ref != previous_selection.source_result_ref
+                or registered_selection_ref != previous_selection_ref
+                or old_selection_ref != previous_selection_ref
+                or old_profile.profile_selection_ref != previous_selection_ref
+                or old_profile.bound_subject_ref != previous_subject_ref
+                or selection_ref not in self._configured_child_selections
+                or selection_ref not in allowed_selection_refs
+                or subject_ref in self._derived_subjects
+                or subject_ref in child_profiles_by_problem_ref
+                or provider_profile.model_id != old_profile.model_id
+                or provider_profile.source_recording_id != old_profile.source_recording_id
+                or provider_profile.source_recording_content_hash
+                != old_profile.source_recording_content_hash
+                or provider_profile.usage_basis != old_profile.usage_basis
+                or source_receipts(provider_profile) != source_receipts(old_profile)
+            ):
+                raise ValueError("synthetic_provider_reissued_child_currentness_mismatch")
+
+            replacement_subjects = dict(self._derived_subjects)
+            del replacement_subjects[previous_subject_ref]
+            replacement_subjects[subject_ref] = (parent_ref, result_ref, selection_ref)
+            replacement_bindings = dict(child_profiles_by_problem_ref)
+            del replacement_bindings[previous_subject_ref]
+            replacement_bindings[subject_ref] = (selection_ref, provider_profile)
+            replacement_sources = dict(child_sources_by_problem_ref)
+            del replacement_sources[previous_subject_ref]
+            replacement_sources[subject_ref] = reissued_child
+            self._derived_subjects = replacement_subjects
+            child_profiles_by_problem_ref.clear()
+            child_profiles_by_problem_ref.update(replacement_bindings)
+            child_sources_by_problem_ref.clear()
+            child_sources_by_problem_ref.update(replacement_sources)
+            allowed_selection_refs.add(selection_ref)
+
     @staticmethod
     def _validate_recording(recording: dict[str, object]) -> None:
         n4_contract._validate_recording_fixture(recording)  # type: ignore[arg-type]
+
+
+def _source_role_shape_pair(
+    recording: dict[str, Any],
+    controlled: dict[str, Any],
+    *,
+    role: str,
+    payload_key: str,
+    payload_type: type,
+) -> tuple[int, dict[str, Any], dict[str, Any]]:
+    """Select a matching source/overlay row by role and parsed payload shape."""
+    source_rows = recording.get("responses")
+    controlled_rows = controlled.get("responses")
+    if (
+        not isinstance(source_rows, list)
+        or not isinstance(controlled_rows, list)
+        or len(source_rows) != len(controlled_rows)
+    ):
+        raise ValueError("synthetic_provider_stage_response_set_mismatch")
+    model_id = recording.get("model_id")
+    candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for index, (source, selected) in enumerate(zip(source_rows, controlled_rows, strict=True)):
+        if not isinstance(source, dict) or not isinstance(selected, dict):
+            continue
+        if (
+            source.get("role") != role
+            or selected.get("role") != role
+            or source.get("status") != "success"
+            or selected.get("status") != "success"
+        ):
+            continue
+        if source.get("model_id") != model_id or selected.get("model_id") != model_id:
+            raise ValueError("synthetic_provider_stage_model_identity_mismatch:" + role)
+        payloads: list[dict[str, Any]] = []
+        for row in (source, selected):
+            raw = row.get("raw_response")
+            if not isinstance(raw, str) or not raw.strip():
+                raise ValueError("synthetic_provider_stage_response_bytes_missing:" + role)
+            if row.get("raw_response_hash") != gy_content_hash(raw):
+                raise ValueError("synthetic_provider_stage_response_hash_mismatch:" + role)
+            try:
+                payload = extract_llm_json_object(raw)
+            except (TypeError, ValueError):
+                break
+            if not isinstance(payload.get(payload_key), payload_type):
+                break
+            payloads.append(payload)
+        if len(payloads) == 2:
+            candidates.append((index, source, selected))
+    if not candidates:
+        raise ValueError("synthetic_provider_stage_role_shape_not_established:" + role)
+    if role == "formalizer":
+        # The final successful formalizer occurrence is the producer output
+        # consumed by the candidate path; earlier rows can be intermediate.
+        return candidates[-1]
+    return candidates[0]
 
 
 def synthetic_controlled_candidate_provider_profile(
@@ -620,36 +888,64 @@ def synthetic_controlled_candidate_provider_profile(
         or len(controlled["responses"]) != len(recording["responses"])
     ):
         raise ValueError("synthetic_provider_controlled_parent_mismatch")
-    # Exact row occurrences in the retained decisive capture, including the
-    # successful final formalizer. Consolidation deliberately reuses draft as a
-    # declared stage function; this is not a historical call-order replay.
+    # Provider stage bindings follow recorded role and typed payload shape;
+    # capture positions differ across retained provider histories.
     stage_rows = (
-        ("draft", 0, "draft"),
-        ("drafter_multipass", 1, "drafter_multipass"),
-        ("drafter_consolidation", 0, "draft"),
-        ("formalizer", 8, "formalizer"),
-        ("critic", 9, "critic"),
+        (
+            "draft",
+            _source_role_shape_pair(
+                recording, controlled, role="draft", payload_key="interventions", payload_type=list
+            ),
+            "draft",
+        ),
+        (
+            "drafter_multipass",
+            _source_role_shape_pair(
+                recording,
+                controlled,
+                role="drafter_multipass",
+                payload_key="findings",
+                payload_type=list,
+            ),
+            "drafter_multipass",
+        ),
+        (
+            "drafter_consolidation",
+            _source_role_shape_pair(
+                recording, controlled, role="draft", payload_key="interventions", payload_type=list
+            ),
+            "draft",
+        ),
+        (
+            "formalizer",
+            _source_role_shape_pair(
+                recording,
+                controlled,
+                role="formalizer",
+                payload_key="policy_spec",
+                payload_type=dict,
+            ),
+            "formalizer",
+        ),
+        (
+            "critic",
+            _source_role_shape_pair(
+                recording, controlled, role="critic", payload_key="issues", payload_type=list
+            ),
+            "critic",
+        ),
     )
     rows = []
-    for stage, index, parent_role in stage_rows:
-        source = recording["responses"][index]
-        selected = controlled["responses"][index]
-        if (
-            source.get("role") != parent_role
-            or selected.get("role") != parent_role
-            or source.get("status") != "success"
-            or selected.get("status") != "success"
-            or source.get("model_id") != recording["model_id"]
-            or selected.get("model_id") != recording["model_id"]
-        ):
-            raise ValueError("synthetic_provider_parent_response_identity_unresolved")
+    for stage, (_index, source, selected), parent_role in stage_rows:
+        source_raw = source["raw_response"]
+        selected_raw = selected["raw_response"]
         quantity = _usage_quantity(source.get("usage"))
         if quantity.status != "known":
             raise ValueError("synthetic_provider_explicit_usage_values_invalid")
         row = {
             "status": "success",
             "source_model_id": recording["model_id"],
-            "raw_response": selected["raw_response"],
+            "raw_response": selected_raw,
             "raw_response_hash": selected["raw_response_hash"],
             "usage": {
                 "prompt_tokens": quantity.prompt_tokens,
@@ -800,6 +1096,100 @@ def _current_compiler_problem(
     )
 
 
+def _controlled_formalizer_action(
+    responses: object,
+    response_index: int,
+    *,
+    expected_kind: str,
+) -> tuple[dict[str, object], dict[str, Any], dict[str, Any]]:
+    """Select one typed action from a hash-bound successful formalizer row."""
+    if not isinstance(responses, list) or not 0 <= response_index < len(responses):
+        raise ValueError("controlled_formalizer_response_index_unresolved")
+    response = responses[response_index]
+    if (
+        not isinstance(response, dict)
+        or response.get("role") != "formalizer"
+        or response.get("status") != "success"
+    ):
+        raise ValueError("controlled_formalizer_response_role_or_status_mismatch")
+    raw = response.get("raw_response")
+    recorded_hash = response.get("raw_response_hash")
+    if not isinstance(raw, str) or not raw.strip() or recorded_hash != gy_content_hash(raw):
+        raise ValueError("controlled_formalizer_response_bytes_not_hash_bound")
+    payload = dict(extract_llm_json_object(raw))
+    policy_spec = payload.get("policy_spec")
+    if not isinstance(policy_spec, dict):
+        raise ValueError("controlled_formalizer_policy_spec_not_object")
+    interventions = policy_spec.get("interventions")
+    if not isinstance(interventions, list) or any(
+        not isinstance(row, dict) for row in interventions
+    ):
+        raise ValueError("controlled_formalizer_interventions_not_typed_list")
+    selected = [row for row in interventions if row.get("kind") == expected_kind]
+    if len(selected) != 1:
+        raise ValueError("controlled_formalizer_expected_action_not_unique:" + expected_kind)
+    if not isinstance(selected[0].get("params"), dict) or not isinstance(
+        selected[0].get("notes"), list
+    ):
+        raise ValueError("controlled_formalizer_action_shape_not_established:" + expected_kind)
+    return response, payload, selected[0]
+
+
+def _replace_controlled_formalizer_payload(
+    response: dict[str, object], payload: dict[str, Any]
+) -> None:
+    """Bind each rewritten controlled response and extracted payload to its new bytes."""
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    response["raw_response"] = encoded
+    response["raw_response_hash"] = gy_content_hash(encoded)
+    response["raw_llm_response"] = copy.deepcopy(payload)
+    response["parsed"] = copy.deepcopy(payload)
+
+
+def _controlled_formalizer_action_indices(
+    responses: object, *, expected_kind: str
+) -> tuple[int, ...]:
+    """Select successful formalizer rows by parsed action shape, never position."""
+    if not isinstance(responses, list):
+        raise ValueError("controlled_formalizer_response_list_unresolved")
+    indices: list[int] = []
+    for index, response in enumerate(responses):
+        if not isinstance(response, dict):
+            continue
+        if response.get("role") != "formalizer" or response.get("status") != "success":
+            continue
+        raw = response.get("raw_response")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("controlled_formalizer_response_bytes_missing")
+        if response.get("raw_response_hash") != gy_content_hash(raw):
+            raise ValueError("controlled_formalizer_response_bytes_not_hash_bound")
+        try:
+            payload = extract_llm_json_object(raw)
+        except (TypeError, ValueError):
+            continue
+        policy_spec = payload.get("policy_spec")
+        if not isinstance(policy_spec, dict):
+            continue
+        interventions = policy_spec.get("interventions")
+        if not isinstance(interventions, list) or any(
+            not isinstance(row, dict) for row in interventions
+        ):
+            continue
+        selected = [row for row in interventions if row.get("kind") == expected_kind]
+        if not selected:
+            continue
+        if len(selected) != 1:
+            raise ValueError("controlled_formalizer_expected_action_not_unique:" + expected_kind)
+        if not isinstance(selected[0].get("params"), dict) or not isinstance(
+            selected[0].get("notes"), list
+        ):
+            raise ValueError("controlled_formalizer_action_shape_not_established:" + expected_kind)
+        indices.append(index)
+    if not indices:
+        raise ValueError("controlled_formalizer_expected_action_not_found:" + expected_kind)
+    return tuple(indices)
+
+
 def _controlled_registered_tax_recording(
     recording: dict[str, object], *, outcome_variable: str, rate: int = 0
 ) -> dict[str, object]:
@@ -816,24 +1206,17 @@ def _controlled_registered_tax_recording(
     base_recording_id = str(controlled.get("recording_id") or "recording")
     base_content_hash = str(controlled.get("recording_content_hash") or "")
     responses = controlled.get("responses")
-    assert isinstance(responses, list)
-    for index in (4, 8):
-        response = responses[index]
-        assert isinstance(response, dict)
-        raw = response.get("raw_response")
-        assert isinstance(raw, str)
-        trinity = json.loads(raw)
-        interventions = trinity["policy_spec"]["interventions"]
-        tax_action = next(item for item in interventions if item.get("kind") == "tax_relief_rate")
+    for index in _controlled_formalizer_action_indices(responses, expected_kind="tax_relief_rate"):
+        response, trinity, tax_action = _controlled_formalizer_action(
+            responses, index, expected_kind="tax_relief_rate"
+        )
         tax_action["params"] = {"rate": rate}
         tax_action["notes"] = [
             "do.target=global.tax_rate sign=decrease "
             f"outcome={outcome_variable} "
             f"effect_path=global.tax_rate,{outcome_variable}"
         ]
-        rewritten = json.dumps(trinity, sort_keys=True, separators=(",", ":"))
-        response["raw_response"] = rewritten
-        response["raw_response_hash"] = gy_content_hash(rewritten)
+        _replace_controlled_formalizer_payload(response, trinity)
 
     identity_seed = gy_content_hash(
         {
@@ -870,16 +1253,11 @@ def _controlled_procurement_recording(
     base_recording_id = str(controlled.get("recording_id") or "recording")
     base_content_hash = str(controlled.get("recording_content_hash") or "")
     responses = controlled.get("responses")
-    assert isinstance(responses, list)
-    for index in (4, 8):
-        response = responses[index]
-        assert isinstance(response, dict)
-        raw = response.get("raw_response")
-        assert isinstance(raw, str)
-        trinity = json.loads(raw)
-        interventions = trinity["policy_spec"]["interventions"]
-        procurement = next(
-            item for item in interventions if item.get("kind") == "procurement_shock_intensity"
+    for index in _controlled_formalizer_action_indices(
+        responses, expected_kind="procurement_shock_intensity"
+    ):
+        response, trinity, procurement = _controlled_formalizer_action(
+            responses, index, expected_kind="procurement_shock_intensity"
         )
         procurement["params"] = {"intensity": intensity}
         procurement["notes"] = [
@@ -887,9 +1265,7 @@ def _controlled_procurement_recording(
             f"outcome={outcome_variable} "
             f"effect_path=cells.distress_score,{outcome_variable}"
         ]
-        rewritten = json.dumps(trinity, sort_keys=True, separators=(",", ":"))
-        response["raw_response"] = rewritten
-        response["raw_response_hash"] = gy_content_hash(rewritten)
+        _replace_controlled_formalizer_payload(response, trinity)
 
     # Edited provider bytes are a synthetic test fixture, not the historical
     # provider capture. Give the overlay an identity derived from its changed

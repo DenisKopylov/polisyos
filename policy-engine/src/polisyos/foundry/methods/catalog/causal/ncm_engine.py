@@ -1007,6 +1007,23 @@ def _twin_network_from_ncm(ncm: NCMSpec) -> NCMSpec:
 # ── Foundry method ─────────────────────────────────────────────────────────────
 
 
+class NCMNonFiniteScalarDrawError(ValueError):
+    """Identify an NCM outcome with a non-finite scalar draw.
+
+    Args:
+        outcome_variable: Selected NCM variable whose draw failed validation.
+    """
+
+    def __init__(self, outcome_variable: str) -> None:
+        """Initialize the failure with its selected outcome variable.
+
+        Args:
+            outcome_variable: Selected NCM variable whose draw failed validation.
+        """
+        self.outcome_variable = outcome_variable
+        super().__init__(f"ncm world summary must contain finite scalar draws: {outcome_variable}")
+
+
 @foundry_method(
     namespace="causal.counterfactual",
     version="1.0.0",
@@ -1028,6 +1045,9 @@ class NCMEngineMethod:
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("numpy",)
+    NonFiniteScalarDrawError: ClassVar[type[NCMNonFiniteScalarDrawError]] = (
+        NCMNonFiniteScalarDrawError
+    )
 
     signature: ClassVar[MethodSignature] = MethodSignature(
         name="ncm_engine",
@@ -1159,8 +1179,10 @@ class NCMEngineMethod:
                 if arr is None or len(arr) == 0:
                     continue
                 values = np.asarray(arr, dtype=np.float64)
-                if values.ndim != 1 or not np.all(np.isfinite(values)):
+                if values.ndim != 1:
                     raise ValueError(f"ncm world summary must contain finite scalar draws: {var}")
+                if not np.all(np.isfinite(values)):
+                    raise NCMNonFiniteScalarDrawError(var)
                 samples = values.tolist()
                 mean = finite_binary64_mean(samples)
                 # Preserve the old ddof0 descriptive spread, using the existing
@@ -1217,6 +1239,7 @@ class NCMEngineMethod:
 
 __all__ = [
     "NCMEngineMethod",
+    "NCMNonFiniteScalarDrawError",
     "_abduce_exogenous",
     "_counterfactual_world",
     "_ncm_parents_map",

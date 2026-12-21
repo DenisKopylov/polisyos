@@ -907,6 +907,10 @@ def _run_activated_held_out_stock_scenario(
     monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "control.sqlite3"))
     monkeypatch.setenv("POLISYOS_CACHE_HOME", str(tmp_path / "runtime-cache"))
     if retained_sequence:
+        # The crash probe targets a completed durable write. Give both local
+        # stores room to finish under load before testing worker recovery.
+        monkeypatch.setenv("POLISYOS_RUNTIME_CONTROL_STORE_TIMEOUT_SECONDS", "10")
+        monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "10")
         monkeypatch.setenv("OMP_NUM_THREADS", "1")
     cas_root = tmp_path / "cas"
     runs_root = cas_root / "runs"
@@ -1403,7 +1407,10 @@ def _run_activated_held_out_stock_scenario(
         )
         path = f"/api/v1/runs/{run_id}/model-input-use"
 
-        with trust.authorization_exchange("acquisition-operator") as operator_authorization:
+        with (
+            trust.authorization_exchange("acquisition-operator") as operator_authorization,
+            trust.authorization_exchange("human-reviewer-1"),
+        ):
             with TestClient(app(root, profile)) as client:
                 control = client.app.state.runtime_container.control_service
                 stop_embedded_control_worker(control)
@@ -1816,13 +1823,17 @@ def _run_activated_held_out_stock_scenario(
                 )
 
         fresh = FileSystemCAS(cas_root).for_tenant(served.TENANT, served.CELL)
-        with TestClient(app(root)) as reader:
-            stop_embedded_control_worker(reader.app.state.runtime_container.control_service)
-            headers = {
+
+        def read_headers() -> dict[str, str]:
+            # Independent cold reads can be separated by several model runs.
+            return {
                 "Authorization": trust.authorization_header("acquisition-operator"),
                 "X-Tenant-ID": served.TENANT,
             }
-            original_get = reader.get(f"/api/v1/runs/{core_run_id}", headers=headers)
+
+        with TestClient(app(root)) as reader:
+            stop_embedded_control_worker(reader.app.state.runtime_container.control_service)
+            original_get = reader.get(f"/api/v1/runs/{core_run_id}", headers=read_headers())
             assert original_get.status_code == 200, original_get.text
             action_discovery = original_get.json()["run"]["model_input_use_actions"]
             assert action_discovery["run_id"] == run_id != core_run_id
@@ -1842,7 +1853,7 @@ def _run_activated_held_out_stock_scenario(
                 ArtifactRef.model_validate(row["model_input_routing"]["report_ref"]) == report_ref
             )
             result_path = path + f"/{action_job_id}/n5-result"
-            successor = reader.get(result_path, headers=headers)
+            successor = reader.get(result_path, headers=read_headers())
             assert successor.status_code == 200, successor.text
             selected = RunModelInputUseN5SuccessorResponse.model_validate(successor.json()).result
             assert selected.action_status == "completed", selected.limitation_code
@@ -1895,7 +1906,7 @@ def _run_activated_held_out_stock_scenario(
                     "/api/v1/artifacts/"
                     f"{selected_result_ref.artifact_id}/content"
                     f"?manifest_profile_sha256={selected_result_ref.manifest_profile_sha256}",
-                    headers={**headers, "Accept": "application/octet-stream"},
+                    headers={**read_headers(), "Accept": "application/octet-stream"},
                 )
                 assert result_content.status_code == 403, result_content.text
                 assert result_content.json()["code"] == "artifact_tenant_unscoped"
@@ -1929,7 +1940,7 @@ def _run_activated_held_out_stock_scenario(
             withheld = tmp_path / "withheld-successor-result"
             blob.rename(withheld)
             try:
-                removed = reader.get(result_path, headers=headers)
+                removed = reader.get(result_path, headers=read_headers())
                 assert removed.status_code == 200, removed.text
                 limited = RunModelInputUseN5SuccessorResponse.model_validate(removed.json()).result
                 assert limited.action_status == "completed"
@@ -2035,9 +2046,12 @@ def _run_activated_held_out_stock_scenario(
                     run_id=run_id,
                 )
                 reservations_before_current: tuple[Any, ...] | None = None
-                with trust.authorization_exchange(
-                    "acquisition-operator"
-                ) as sequence_operator_authorization:
+                with (
+                    trust.authorization_exchange(
+                        "acquisition-operator"
+                    ) as sequence_operator_authorization,
+                    trust.authorization_exchange("human-reviewer-1"),
+                ):
                     with TestClient(app(root, profile)) as decision_client:
                         sequence_control = (
                             decision_client.app.state.runtime_container.control_service
@@ -2578,7 +2592,7 @@ def _run_activated_held_out_stock_scenario(
                             parent_blob.write_bytes(b'{"corrupt":"original-basis"}')
                         refused_parent = post_change_reader.get(
                             path + f"/{equal_result.action_job_id}/n5-result",
-                            headers=headers,
+                            headers=read_headers(),
                         )
                         assert refused_parent.status_code == 200, refused_parent.text
                         refused_projection = RunModelInputUseN5SuccessorResponse.model_validate(
@@ -2591,7 +2605,7 @@ def _run_activated_held_out_stock_scenario(
                             parent_blob.unlink()
                         withheld_parent.rename(parent_blob)
                 restored_history = post_change_reader.get(
-                    path + f"/{equal_result.action_job_id}/n5-result", headers=headers
+                    path + f"/{equal_result.action_job_id}/n5-result", headers=read_headers()
                 )
                 assert restored_history.status_code == 200, restored_history.text
                 assert (
@@ -2705,7 +2719,7 @@ def _run_activated_held_out_stock_scenario(
                 active.authority.resolve(entry.entry_id)
 
             with (
-                trust.authorization_exchange("acquisition-operator") as operator_authorization,
+                trust.authorization_exchange("acquisition-operator"),
                 TestClient(app(root)) as historical_reader,
             ):
                 historical_control = historical_reader.app.state.runtime_container.control_service
@@ -2732,11 +2746,7 @@ def _run_activated_held_out_stock_scenario(
                         checkpoint=checkpoint,
                         expected_methodology_ref=expected_methodology_ref,
                     )
-                historical_headers = {
-                    "Authorization": operator_authorization,
-                    "X-Tenant-ID": served.TENANT,
-                }
-                historical = historical_reader.get(result_path, headers=historical_headers)
+                historical = historical_reader.get(result_path, headers=read_headers())
                 assert ledger.snapshot().invocation_reservations == reservations
                 assert historical.status_code == 200, historical.text
                 replayed = RunModelInputUseN5SuccessorResponse.model_validate(historical.json())
@@ -2747,7 +2757,7 @@ def _run_activated_held_out_stock_scenario(
                 withheld_signature = tmp_path / "withheld-successor-approval-signature"
                 signature.rename(withheld_signature)
                 try:
-                    unsigned = historical_reader.get(result_path, headers=historical_headers)
+                    unsigned = historical_reader.get(result_path, headers=read_headers())
                     assert unsigned.status_code == 200, unsigned.text
                     unverified = RunModelInputUseN5SuccessorResponse.model_validate(
                         unsigned.json()

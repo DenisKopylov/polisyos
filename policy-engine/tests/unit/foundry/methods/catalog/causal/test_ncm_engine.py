@@ -26,8 +26,10 @@ import math
 import numpy as np
 import pytest
 
+from polisyos.foundry.methods.catalog.causal import ncm_engine
 from polisyos.foundry.methods.catalog.causal.ncm_engine import (
     NCMEngineMethod,
+    NCMNonFiniteScalarDrawError,
     _abduce_exogenous,
     _counterfactual_world,
     _ncm_topological_order,
@@ -557,6 +559,35 @@ class TestNCMEnginePureStep:
         dumped = json.dumps(result["counterfactual_result"])
         reloaded = json.loads(dumped)
         assert reloaded["n_worlds"] == 1
+
+    def test_nonfinite_scalar_draw_is_typed_separately_from_bad_shape(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        query_data = NCMQueryData(
+            ncm_spec=_chain_ncm(),
+            interventions=[{"X": 0.0}],
+            query_vars=["Y"],
+            n_samples=1,
+        )
+        message = "ncm world summary must contain finite scalar draws: Y"
+        assert NCMEngineMethod.NonFiniteScalarDrawError is NCMNonFiniteScalarDrawError
+        monkeypatch.setattr(
+            ncm_engine,
+            "_parallel_worlds",
+            lambda *_args, **_kwargs: [{"Y": [math.nan]}],
+        )
+        with pytest.raises(NCMNonFiniteScalarDrawError, match=message) as nonfinite:
+            NCMEngineMethod.pure_step({"ncm_query_data": query_data}, {})
+        assert nonfinite.value.outcome_variable == "Y"
+
+        monkeypatch.setattr(
+            ncm_engine,
+            "_parallel_worlds",
+            lambda *_args, **_kwargs: [{"Y": [[1.0]]}],
+        )
+        with pytest.raises(ValueError, match=message) as malformed:
+            NCMEngineMethod.pure_step({"ncm_query_data": query_data}, {})
+        assert type(malformed.value) is ValueError
 
     def test_ncm_engine_registered(self):
         from polisyos.foundry.methods.catalog.causal import ensure_causal_methods_registered

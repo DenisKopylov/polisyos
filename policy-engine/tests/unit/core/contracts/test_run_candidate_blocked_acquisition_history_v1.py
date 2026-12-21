@@ -107,6 +107,21 @@ def test_candidate_blocked_history_round_trips_through_candidate_projection() ->
     assert restored_projection.publication_authority is False
 
 
+def test_candidate_unresolved_source_cannot_carry_blocked_history_or_its_limitation() -> None:
+    refusal = {
+        "run_id": "candidate-run",
+        "artifact_status": "not_established",
+        "limitation_code": "compiled_cycle_artifact_integrity_not_established",
+    }
+    assert not RunCandidateSimulationProjection.model_validate(refusal).acquisition_history
+    for extra in (
+        {"acquisition_history": [_wire_row()]},
+        {"acquisition_history_limitation_code": "acquisition_action_history_not_observed"},
+    ):
+        with pytest.raises(ValidationError, match="candidate_projection_refusal_not_fail_closed"):
+            RunCandidateSimulationProjection.model_validate({**refusal, **extra})
+
+
 @pytest.mark.parametrize("field_name", tuple(_REF_KINDS))
 @pytest.mark.parametrize("corruption", ["missing", "wrong_kind", "wrong_media", "unselected"])
 def test_candidate_blocked_history_rejects_unqualified_or_cross_bound_refs(

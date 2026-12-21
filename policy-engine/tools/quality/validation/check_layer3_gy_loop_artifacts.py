@@ -30,6 +30,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import patch
 
@@ -4317,7 +4318,7 @@ def _run_durable_workspace_loop_observation(
 
     request = CanonicalLoopRequest(fixture_id=fixture_id, catalog_mode=catalog_mode)
     fixed_now = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
-    uuid_iter = _deterministic_uuid_sequence(f"gy-loop-proof:{catalog_mode}:{fixture_id}")
+    uuid_seed = f"gy-loop-proof:{catalog_mode}:{fixture_id}"
     if catalog_mode == "production":
         catalog_root = repo_root / "production_data/datasets_full_phase3full_20260327_183054"
         catalog_path = catalog_root / "dataset_catalog.duckdb"
@@ -4422,30 +4423,27 @@ def _run_durable_workspace_loop_observation(
                     return_value=f"run-gy-loop-proof-{fixture_id}",
                 )
             )
-            for target in (
-                "polisyos.runtime.http.services.control.run_lifecycle.uuid.uuid4",
-                "polisyos.runtime.http.services.control.workspace_loop_transition.uuid.uuid4",
-                "polisyos.runtime.http.services.control_worker.uuid.uuid4",
+            # Patch module bindings, not the process-wide uuid module. Worker
+            # telemetry must not advance the stream used to name loop invocations.
+            for module in (
+                "control.run_lifecycle",
+                "control.workspace_loop_transition",
+                "control_worker",
             ):
-                stack.enter_context(patch(target, side_effect=lambda: next(uuid_iter)))
-            stack.enter_context(
-                patch(
-                    "polisyos.runtime.http.services.control_plane_store._utc_now",
-                    return_value=fixed_now,
+                ids = _deterministic_uuid_sequence(f"{uuid_seed}:{module}")
+                local_uuid = SimpleNamespace(uuid4=ids.__next__)
+                stack.enter_context(
+                    patch(f"polisyos.runtime.http.services.{module}.uuid", local_uuid)
                 )
-            )
-            stack.enter_context(
-                patch(
-                    "polisyos.runtime.quality.acquisition_planner._utc",
-                    return_value=fixed_now,
-                )
-            )
-            stack.enter_context(
-                patch(
-                    "polisyos.runtime.quality.workspace.loop._utc_now",
-                    return_value=fixed_now,
-                )
-            )
+            clocks = [
+                "polisyos.runtime.http.services.control_plane_store._utc_now",
+                "polisyos.runtime.quality.acquisition_planner._utc",
+                "polisyos.runtime.quality.workspace.loop._utc_now",
+            ]
+            if catalog_mode == "slice0_fixture":
+                clocks.append("polisyos.runtime.quality.data_forge_binding._utc_now")
+            for target in clocks:
+                stack.enter_context(patch(target, return_value=fixed_now))
             decision_validity_service = ControlPlaneService.build_decision_validity_owner(store)
             promotion_runtime = PromotionRuntime(
                 store=store,

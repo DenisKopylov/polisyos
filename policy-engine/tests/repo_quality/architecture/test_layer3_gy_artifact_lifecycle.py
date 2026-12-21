@@ -2230,10 +2230,34 @@ def test_layer3_gy_production_loop_run_proof_committed_and_authority_path_checke
         assert readback["matched_search_exit_contract_ref"] is True
         assert proof["control_store_state_transitions"] == ["pending", "running", "completed"]
         assert proof["worker_lease_id"].startswith("control-worker")
+        assert "authority_derivation_trace_ref" not in proof["artifacts_index_refs"]
         if readback["observed_authority_result"] == "verifier_stamped":
-            assert "authority_derivation_trace_ref" in proof["artifacts_index_refs"]
+            assert "authority_derivation_trace_refs" in proof["artifacts_index_refs"]
         if readback["observed_authority_result"] == "acquisition_required":
-            assert "authority_derivation_trace_ref" not in proof["artifacts_index_refs"]
+            assert "authority_derivation_trace_refs" not in proof["artifacts_index_refs"]
+
+
+def test_gy_loop_trace_index_follows_the_observed_authority_result() -> None:
+    owner = check_layer3_gy_loop_artifacts
+    proofs = json.loads((REPO_ROOT / owner.PROOFS_PATH).read_bytes())["proofs"]
+    rejected = set()
+    for index, proof in enumerate(proofs):
+        issues: list[dict[str, str]] = []
+        owner._validate_production_loop_proof(index, proof, issues)
+        assert issues == []
+        outcome = proof["surface_readbacks"][0]["observed_authority_result"]
+        if outcome == "verifier_stamped":
+            proof["artifacts_index_refs"].remove("authority_derivation_trace_refs")
+            code = "layer3_gy_proof_authority_trace_ref_missing"
+        elif outcome == "acquisition_required":
+            proof["artifacts_index_refs"].append("authority_derivation_trace_refs")
+            code = "layer3_gy_proof_acquisition_must_not_claim_authority_trace"
+        else:
+            continue
+        owner._validate_production_loop_proof(index, proof, issues)
+        assert {"code": code, "index": str(index)} in issues
+        rejected.add(outcome)
+    assert rejected == {"verifier_stamped", "acquisition_required"}
 
 
 def test_layer3_gy_proof_validator_rejects_route_markers_without_store_observation() -> None:

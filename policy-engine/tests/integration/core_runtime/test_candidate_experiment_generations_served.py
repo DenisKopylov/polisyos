@@ -697,12 +697,15 @@ def _continue_genuine_candidate_experiment_generations(
         with candidate_experiment_served_execution_owner(**retry_owner_args) as retry_owner:
             with monkeypatch.context() as no_n5:
                 no_n5.setattr(JointSimulationHorizonController, "run", forbid_n5)
-                retry_response, retry_digest = action_trust.post(
-                    action_client,
-                    execute_path,
-                    execute_body,
-                    route=execute_route,
-                )
+                # The independent retry can follow a worker lasting over an
+                # hour. Preserve the reviewed action and authenticate anew.
+                with action_trust.authorization_exchange("acquisition-operator"):
+                    retry_response, retry_digest = action_trust.post(
+                        action_client,
+                        execute_path,
+                        execute_body,
+                        route=execute_route,
+                    )
                 assert retry_response.status_code in {200, 202}, retry_response.text
                 assert retry_response.json()["job_id"] == execution.job_id
                 assert retry_digest == execution.response_digest
@@ -742,6 +745,10 @@ def _continue_genuine_candidate_experiment_generations(
     control = first_values["control"]
     action_service = first_values["action_service"]
     client, trust = values["client"], values["trust"]
+    # The third-generation replay alone took 246 s locally. Its fixture
+    # assertion must still be valid when the response is emitted. Keep the
+    # normal one-hour identity and the independent mandate cut unchanged.
+    monkeypatch.setattr(trust, "step_up_lifetime_seconds", 30 * 60)
     action_heads_scope = {
         "tenant_id": origin.tenant_id,
         "cell_id": origin.cell_id,

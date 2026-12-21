@@ -698,6 +698,7 @@ class _ExternalTrust:
     """Fixture institutional JWT/JWKS/OPA endpoints; runtime verifiers remain real."""
 
     def __init__(self, tmp_path):
+        self.step_up_lifetime_seconds = 240
         self.inputs = []
         self._active_authorizations: ContextVar[dict[str, str] | None] = ContextVar(
             f"external-trust-authorizations-{id(self)}", default=None
@@ -860,7 +861,7 @@ class _ExternalTrust:
                 "tenant_id": TENANT,
                 "jti": str(uuid.uuid4()),
                 "iat": now,
-                "exp": now + 240,
+                "exp": now + self.step_up_lifetime_seconds,
                 "mfa_verified": True,
                 "assurance": "fixture-real-signature",
                 "method": "POST",

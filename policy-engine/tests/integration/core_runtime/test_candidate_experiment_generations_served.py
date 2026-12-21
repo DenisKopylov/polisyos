@@ -1373,12 +1373,15 @@ def _continue_genuine_candidate_experiment_generations(
                     == "policyos.runtime.run_candidate_simulation_acquisition_history.v5"
                 )
                 assert tuple(row["action_generation"] for row in history_rows) == (1, 2, 3, 4)
-                assert tuple(
-                    row["comparison_result"] for row in history_rows
-                ) == tuple(
-                    item.terminal_history.decision.comparison_result
-                    for item in (first, b2, b3, history)
+                expected_histories = (
+                    initial_history,
+                    b2.terminal_history,
+                    b3.terminal_history,
+                    history,
                 )
+                for row, expected in zip(history_rows, expected_histories, strict=True):
+                    assert expected.decision is not None
+                    assert row["comparison_result"] == expected.decision.comparison_result
                 first_result_ref = first.terminal_history.terminal.selected_evaluation.n5_result_ref
                 assert first_result_ref is not None
                 for row in history_rows[:3]:

@@ -198,7 +198,7 @@
       "src/polisyos/runtime/http/services/control/generation_cycle.py:3218:call:build_default_recursive_generation_cycle_controller"
     ],
     "production_fixture_callers": [],
-    "source_content_hash": "sha256:8a3d40fdfd6bfe9150c515abcbb2d3bcf66262e859344a5e3ea56b337fecaf28",
+    "source_content_hash": "sha256:93beb974b61b999e60cc5ad875335b7c0c34728b21bb773b20b29fd0441d0d1d",
     "source_state": "available",
     "status": "strangled",
     "verified_by": "polisyos.runtime.quality.recursive_generation_cycle.recompute_depth_n_strangle_receipt"
@@ -441,7 +441,7 @@
   "recursive_runs": [
     {
       "authority_scope": "contract_testing",
-      "content_hash": "sha256:e7b6409327def3e613a57c58a862ab22cd5dc342b72a738bac82164bd3400fb7",
+      "content_hash": "sha256:e30ad509375f0e0c3816595bf416b5ce83b059a8946706289379a4bdc5f1c284",
       "controller_ref": "polisyos.runtime.quality.recursive_generation_cycle.RecursiveGenerationCycleController",
       "nodes": [
         {
@@ -599,17 +599,17 @@
                 {
                   "budget_source_basis_digest": null,
                   "budget_status": "not_established",
-                  "completed_at": "2026-12-20T19:57:50.900558Z",
-                  "duration_seconds": 0.718489042003057,
+                  "completed_at": "2026-12-21T01:13:57.527815Z",
+                  "duration_seconds": 0.906386124996061,
                   "effective_seed": 0,
                   "error_type": null,
-                  "event_id": "666b14537ee6495c882bd87e3d8e2ac9",
-                  "invocation_id": "a72e94cf51f34b2591f48e58d406411e",
+                  "event_id": "e7f7294800a247ec8c5d655a8ac49687",
+                  "invocation_id": "843f34aeb6a24f6bb33038a8b8438ce1",
                   "observation_basis": "in_process_call_boundary",
                   "physical_spec_ref": "9a5d74ee763b9aa42e856ecde0de3522a1f79da65ab2ea2c60c44d3de93c38ab",
                   "schema_version": "policyos.runtime.physical_simulation_work.v1",
                   "scientific_authenticity": "not_established",
-                  "started_at": "2026-12-20T19:57:50.182079Z",
+                  "started_at": "2026-12-21T01:13:56.621428Z",
                   "status": "completed",
                   "usd_cost": null,
                   "usd_cost_status": "not_established",
@@ -619,17 +619,17 @@
                 {
                   "budget_source_basis_digest": null,
                   "budget_status": "not_established",
-                  "completed_at": "2026-12-20T19:57:50.911437Z",
-                  "duration_seconds": 0.008436959000391653,
+                  "completed_at": "2026-12-21T01:13:57.537393Z",
+                  "duration_seconds": 0.00778408300539013,
                   "effective_seed": 0,
                   "error_type": null,
-                  "event_id": "f33fa2dcdcb348e48d32f17d640797a8",
-                  "invocation_id": "a72e94cf51f34b2591f48e58d406411e",
+                  "event_id": "68cd3ba02a6d4d1a8c708c27239604e9",
+                  "invocation_id": "843f34aeb6a24f6bb33038a8b8438ce1",
                   "observation_basis": "in_process_call_boundary",
                   "physical_spec_ref": "c65b1175fceb1704d881065c3d0b8f16f22d3ea213e815de6405038d3bffbf82",
                   "schema_version": "policyos.runtime.physical_simulation_work.v1",
                   "scientific_authenticity": "not_established",
-                  "started_at": "2026-12-20T19:57:50.903005Z",
+                  "started_at": "2026-12-21T01:13:57.529613Z",
                   "status": "completed",
                   "usd_cost": null,
                   "usd_cost_status": "not_established",
@@ -639,17 +639,17 @@
                 {
                   "budget_source_basis_digest": null,
                   "budget_status": "not_established",
-                  "completed_at": "2026-12-20T19:57:50.925080Z",
-                  "duration_seconds": 0.010355874997912906,
+                  "completed_at": "2026-12-21T01:13:57.547878Z",
+                  "duration_seconds": 0.00866445800056681,
                   "effective_seed": 0,
                   "error_type": null,
-                  "event_id": "a8b4a8396d0f4648a047c4837adc53eb",
-                  "invocation_id": "a72e94cf51f34b2591f48e58d406411e",
+                  "event_id": "bd3c157914c7489aaa80e9c953cb0344",
+                  "invocation_id": "843f34aeb6a24f6bb33038a8b8438ce1",
                   "observation_basis": "in_process_call_boundary",
                   "physical_spec_ref": "3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
                   "schema_version": "policyos.runtime.physical_simulation_work.v1",
                   "scientific_authenticity": "not_established",
-                  "started_at": "2026-12-20T19:57:50.914730Z",
+                  "started_at": "2026-12-21T01:13:57.539217Z",
                   "status": "completed",
                   "usd_cost": null,
                   "usd_cost_status": "not_established",
@@ -1083,18 +1083,18 @@
               ],
               "calibration_status": "content_bound_run_receipt",
               "diagnostics_attached": true,
-              "diagnostics_hash": "sha256:261e93d7033ac2f940737233fba0626dd301ce7baf24dd74bddb5bcad27dc19c",
+              "diagnostics_hash": "sha256:54e42653c8b4c677063134a2ef0e4549a6ac36373e42b55ff2f206f36d0d0dfc",
               "engine_kind": "coupled_des_abm",
               "may_not_use_for": [
                 "world_credal_state_shrinkage",
                 "promotion"
               ],
               "metrics_hash": "sha256:7a2f545d43ee18fe5157df4faf1b195756cb2a90afe060fa4162262e525b38ff",
-              "payload_hash": "sha256:bd3b8bd9dd658c66b407cf84836662dbc4f0987c4612902a1486d56d160b9491",
-              "receipt_id": "joint_sim_receipt_bd3b8bd9dd658c66",
+              "payload_hash": "sha256:3df70cec418944e1d021064bdee2d251de1f207eaa71a6fa78d42ba196bf8a68",
+              "receipt_id": "joint_sim_receipt_3df70cec418944e1",
               "schema_version": "policyos.runtime.joint_simulation_horizon.v5",
               "trajectory_count": 4,
-              "trajectory_hash": "sha256:f9db7b5c294fdbc964229a5e45ed126d4489ebe7805b9d703020dbcadba9f745",
+              "trajectory_hash": "sha256:16d8f5f1ae24cde7fa2a0983d9b436bba0ff711c3088d9ed8069a314a4cde675",
               "uncertainty_kind": "K_sim"
             },
             "refinement_decisions": [],
@@ -1126,7 +1126,7 @@
                   "physical_run_ref": "sha256:9a5d74ee763b9aa42e856ecde0de3522a1f79da65ab2ea2c60c44d3de93c38ab",
                   "physical_run_reused": false,
                   "physical_work_event_ids": [
-                    "666b14537ee6495c882bd87e3d8e2ac9"
+                    "e7f7294800a247ec8c5d655a8ac49687"
                   ],
                   "replication_seeds": [
                     0
@@ -1514,7 +1514,7 @@
                   "physical_run_ref": "sha256:c65b1175fceb1704d881065c3d0b8f16f22d3ea213e815de6405038d3bffbf82",
                   "physical_run_reused": false,
                   "physical_work_event_ids": [
-                    "f33fa2dcdcb348e48d32f17d640797a8"
+                    "68cd3ba02a6d4d1a8c708c27239604e9"
                   ],
                   "replication_seeds": [
                     0
@@ -1903,7 +1903,7 @@
                   "physical_run_ref": "sha256:3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
                   "physical_run_reused": false,
                   "physical_work_event_ids": [
-                    "a8b4a8396d0f4648a047c4837adc53eb"
+                    "bd3c157914c7489aaa80e9c953cb0344"
                   ],
                   "replication_seeds": [
                     0
@@ -2292,7 +2292,7 @@
                   "physical_run_ref": "sha256:3b4217b6696e93c25265d8c3bcd629a6c03e55424b5868bc7eac09a4b364f8e7",
                   "physical_run_reused": true,
                   "physical_work_event_ids": [
-                    "a8b4a8396d0f4648a047c4837adc53eb"
+                    "bd3c157914c7489aaa80e9c953cb0344"
                   ],
                   "replication_seeds": [
                     0
@@ -2675,7 +2675,7 @@
             "world_model_record_ref": "world_model_record_bd512d780e3e2ab5"
           },
           "joint_simulation_ref": {
-            "artifact_id": "sha256:a3f401a7ed7a90cffe89534b4e4d5b17448e854011e12b8975008267a71d1aa4",
+            "artifact_id": "sha256:4842ac0bcf9499512e493b0ae7639c977ea44e29821269e98563663088c694ea",
             "kind": "polisyos.runtime.joint_simulation_result",
             "manifest_profile_sha256": "sha256:ecfffc50172acbef4a175f8d0d964175616875661a6e609a79c9bdf61b36b3de",
             "media_type": "application/json"
@@ -3074,7 +3074,7 @@
               "authority_status": "bound",
               "branch_mode": "observed",
               "content_hash": "sha256:bd512d780e3e2ab57432584ef9e173e8aacd0c91d2cd23c9e445de312a31413f",
-              "created_at": "2026-12-20T19:57:49.820454+00:00",
+              "created_at": "2026-12-21T01:13:56.207186+00:00",
               "data_forge_binding_ref": {
                 "binding_path": null,
                 "claim_requirement_bindings": [],

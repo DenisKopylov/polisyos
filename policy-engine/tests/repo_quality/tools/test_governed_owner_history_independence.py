@@ -445,31 +445,27 @@ def _run_n11_owner(product_root: Path) -> tuple[bytes, int, int, int]:
         "ukraine_server_support_20260410/runtime_calibration_internals/"
         "calibration/d2/measurement_registry.json"
     )
-    original_n10 = adapter._recompute_n10_capstone
-    original_n13b = adapter._recompute_n13b_contract
-    original_bundle_loader = owner.load_owner_bundle
+    frozen_n10_projection = adapter._project_n10(capstone)
+    frozen_n13b_projection = adapter._project_n13b(
+        repo_root=product_root,
+        catalog_path=catalog_path,
+        l5_path=l5_path,
+        contract=n13b,
+        n10=frozen_n10_projection,
+    )
+    adapter.clear_owner_bundle_cache()
     try:
-        adapter._recompute_n10_capstone = lambda _root: capstone
-        adapter._recompute_n13b_contract = lambda _root, *, catalog_path, l5_path: n13b
-        adapter.clear_owner_bundle_cache()
-        bundle = adapter.load_owner_bundle(
-            product_root,
-            catalog_path=catalog_path,
-            l5_path=l5_path,
-        )
-        owner.load_owner_bundle = lambda *_args, **_kwargs: bundle
         contract = owner.build_live_contract(
             product_root,
             catalog_path=catalog_path,
             l5_path=l5_path,
         )
     finally:
-        owner.load_owner_bundle = original_bundle_loader
-        adapter._recompute_n13b_contract = original_n13b
-        adapter._recompute_n10_capstone = original_n10
         adapter.clear_owner_bundle_cache()
 
     assert owner.validate_payload(contract, expected=contract)["status"] == "pass"
+    assert contract.owner_bundle_projection.n10 == frozen_n10_projection
+    assert contract.owner_bundle_projection.n13b == frozen_n13b_projection
     projections = (
         contract.real_ledger_projection,
         contract.conformance_ledger_projection,

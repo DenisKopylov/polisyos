@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import importlib.util
+import importlib
 import json
-import sys
-from pathlib import Path
 from typing import TYPE_CHECKING, Never
 
 import pytest
@@ -24,17 +22,7 @@ if TYPE_CHECKING:
 
 
 def _load_candidate() -> ModuleType:
-    policy_root = Path(__file__).parents[6]
-    source = policy_root / "src/polisyos/foundry/methods/catalog/causal/pag_member_family.py"
-    spec = importlib.util.spec_from_file_location(
-        "polisyos.foundry.methods.catalog.causal.pag_member_family", source
-    )
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    return importlib.import_module("polisyos.foundry.methods.catalog.causal.pag_member_family")
 
 
 def _edge(left: str, right: str, left_mark: EdgeMark, right_mark: EdgeMark) -> CausalEdge:
@@ -136,6 +124,17 @@ def _r4_pag(*, reverse: bool = False) -> CausalGraphModel:
         ],
         reverse=reverse,
     )
+
+
+def test_candidate_preserves_active_producer_and_estimator_identity() -> None:
+    producer = importlib.import_module("polisyos.foundry.methods.catalog.causal.pag_member_family")
+    estimator = producer.pag_member_work_estimator_source_sha256
+
+    candidate = _load_candidate()
+
+    assert candidate is producer
+    assert candidate.pag_member_work_estimator_source_sha256 is estimator
+    assert importlib.import_module(producer.__name__) is producer
 
 
 def test_two_node_circle_pag_has_three_oracle_verified_members() -> None:
@@ -908,6 +907,8 @@ def test_full_zero_member_search_is_not_established_and_cannot_claim_empty_class
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _load_candidate()
+    admitted = _evaluate(_two_node_circle()).model_dump(mode="python")
+    assert admitted["counts"]["admitted"] == 3
 
     def reject_membership(
         *_args: object, **_kwargs: object
@@ -930,7 +931,6 @@ def test_full_zero_member_search_is_not_established_and_cannot_claim_empty_class
     assert result.counts.proposals_attempted == 4
     assert result.counts.unattempted_proposals == "0"
 
-    admitted = _evaluate(_two_node_circle()).model_dump(mode="python")
     admitted.update(
         status="not_established",
         coverage="not_established",

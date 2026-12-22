@@ -2020,6 +2020,50 @@ def test_grouped_local_object_map_getter_rejects_ambiguous_or_effectful_branch(r
     )
 
 
+def test_world_snapshot_routes_reconcile_without_resolving_optional_exports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The optional export list must not expose the live routing map to the branch."""
+
+    world = importlib.import_module("polisyos.fabric.world")
+    root = Path(ledger.__file__).parents[4]
+    closure = ((world.__name__, Path(world.__file__).relative_to(root).as_posix()),)
+    names = (
+        "WorldBranchGovernanceEvidence",
+        "WorldBranchRecord",
+        "WorldSnapshotRecord",
+        "create_world_branch",
+        "create_world_snapshot",
+        "update_world_branch_head",
+    )
+    before = {name: vars(world)[name] for name in names if name in vars(world)}
+    tree = ast.parse(Path(world.__file__).read_bytes())
+    index = ledger._source_module_provider_index(
+        root,
+        world.__name__,
+        tree,
+        directory_entries={},
+        source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+    )
+    assert index.mapping_names == frozenset({"_SNAPSHOT_ROUTES"})
+    assert index.providers_by_export == {
+        name: frozenset({"polisyos.fabric.world.store"}) for name in names
+    }
+    maps, invalid, _ = ledger._source_declared_facade_mapping_values(
+        tree, index.mapping_names, source_module_name=world.__name__
+    )
+    assert not invalid
+    routes = maps["_SNAPSHOT_ROUTES"]
+    assert routes == dict.fromkeys(names, "polisyos.fabric.world.store")
+    assert ledger._live_facade_map_matches(tree, "_SNAPSHOT_ROUTES", routes, vars(world))
+    assert before.keys() == {name for name in names if name in vars(world)}
+    assert all(vars(world)[key] is value for key, value in before.items())
+
+    monkeypatch.setitem(vars(world)["_SNAPSHOT_ROUTES"], names[0], "polisyos.fabric.world.write")
+    with pytest.raises(ledger.ConfidenceLedgerError, match="loaded facade map differs from source"):
+        ledger._source_facade_runtime_projection(root, closure)
+
+
 def test_data_requirement_grouped_getter_binds_actual_imported_objects():
     from polisyos.data_requirement import DataRequirementCompiler as ImportedCompiler
     from polisyos.data_requirement import (

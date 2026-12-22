@@ -202,8 +202,10 @@ __all__ = [
 if _MATERIALIZE_AVAILABLE:
     __all__.extend(_MATERIALIZE_EXPORTS)
 
+# Keep conditional publication separate from the mutable lazy routing table.
+_SNAPSHOT_EXPORTS = (*_SNAPSHOT_ROUTES,)
 if _DUCKDB_AVAILABLE:
-    __all__.extend([*_SNAPSHOT_ROUTES])
+    __all__.extend(_SNAPSHOT_EXPORTS)
 
 
 def __getattr__(name: str) -> object:

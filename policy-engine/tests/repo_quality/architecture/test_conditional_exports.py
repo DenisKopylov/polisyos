@@ -172,7 +172,8 @@ def test_world_facade_profiles_use_the_existing_static_export_binding_proof() ->
         tuple(base_exports),
         (*base_exports, *optional_exports, *snapshot_names),
     ]
-    assert [len(profile.exports) for profile in profiles] == [41, 65]
+    assert base_exports.count("resolve_simulation_cohorts") == 1
+    assert [len(profile.exports) for profile in profiles] == [42, 66]
 
 
 @pytest.mark.parametrize(

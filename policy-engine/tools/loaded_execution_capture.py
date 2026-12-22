@@ -838,7 +838,11 @@ def _route_table(value: object) -> dict[str, object] | None:
 
 
 def _retained_lazy_slot_matches(
-    held: _CompletedModuleState, name: str, value: object, capture: SourceExecutionCapture
+    held: _CompletedModuleState,
+    name: str,
+    value: object,
+    capture: SourceExecutionCapture,
+    dependencies: set[str],
 ) -> bool:
     """Walk observed re-exports to one original slot without invoking a getter."""
 
@@ -896,6 +900,7 @@ def _retained_lazy_slot_matches(
             or not _passive_binding_matches(source.namespace, symbol, value)
         ):
             return False
+        dependencies.update((provider, event.importer_name))
         capture.assert_retained(frozenset({provider, event.importer_name}))
         if event.importer is held.module:
             if event.caller_code is not code:
@@ -930,8 +935,9 @@ def _completed_module_state_matches(
     held: _CompletedModuleState,
     *,
     capture: SourceExecutionCapture,
+    dependencies: set[str],
 ) -> bool:
-    """Recheck only retained first-party slots and semantic model data."""
+    """Recheck retained slots and collect selected lazy providers and helpers."""
 
     if type(held) is not _CompletedModuleState:
         return False
@@ -967,7 +973,7 @@ def _completed_module_state_matches(
                 continue
             if name in initial_names:
                 selected_count += 1
-            elif not _retained_lazy_slot_matches(held, name, value, capture):
+            elif not _retained_lazy_slot_matches(held, name, value, capture, dependencies):
                 return False
     except RuntimeError:
         return False
@@ -2654,24 +2660,34 @@ class SourceExecutionCapture:
             or not required_modules.issubset(self._initial_source_names)
         ):
             raise CaptureError("capture_required_set_invalid")
-        self.assert_retained(required_modules)
-        for module_name in sorted(required_modules):
-            record = self._completed.get(module_name)
-            state = self._completed_state_anchors.get(module_name)
-            if record is None:
-                raise CaptureError("capture_required_module_not_completed")
-            if state is None:
-                reason = self._completed_state_failures.get(
-                    module_name, "completed_state_not_available"
-                )
-                raise CaptureError(reason)
-            if (
-                type(state) is not _CompletedModuleState
-                or state.module is not record.module
-                or self._execution_anchors.get(module_name, (None,))[0] is not record
-                or not _completed_module_state_matches(state, capture=self)
-            ):
-                raise CaptureError("completed_state_changed")
+        # A request may name just the consumer. Reconcile each provider and
+        # resolver actually traversed by a cache fill, even across lazy cycles.
+        checked: set[str] = set()
+        batch = required_modules
+        while batch:
+            dependencies: set[str] = set()
+            self.assert_retained(batch)
+            for module_name in sorted(batch):
+                record = self._completed.get(module_name)
+                state = self._completed_state_anchors.get(module_name)
+                if record is None:
+                    raise CaptureError("capture_required_module_not_completed")
+                if state is None:
+                    reason = self._completed_state_failures.get(
+                        module_name, "completed_state_not_available"
+                    )
+                    raise CaptureError(reason)
+                if (
+                    type(state) is not _CompletedModuleState
+                    or state.module is not record.module
+                    or self._execution_anchors.get(module_name, (None,))[0] is not record
+                    or not _completed_module_state_matches(
+                        state, capture=self, dependencies=dependencies
+                    )
+                ):
+                    raise CaptureError("completed_state_changed")
+            checked.update(batch)
+            batch = frozenset(dependencies - checked)
 
     def completed_binding(self, module_name: str, name: str) -> object:
         """Reconcile a chosen actual post-initializer module binding by identity."""

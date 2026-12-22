@@ -303,6 +303,15 @@ def reject_outer():
     else:
         raise AssertionError("unproven lazy chain was accepted")
 
+capture.assert_completed_state(outer)
+facade.__getattr__.__defaults__ = ("run",)
+reject_outer()  # Same getter and code, different retained call state.
+facade.__getattr__.__defaults__ = None
+provider.run.__defaults__ = ("wrong",)
+reject_outer()
+provider.run.__defaults__ = None
+capture.assert_completed_state(outer)
+
 public.auxiliary = provider.auxiliary
 reject_outer()  # No prior import for this slot.
 del public.auxiliary

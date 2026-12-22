@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +18,80 @@ def _write_source(root: Path, relative_path: str, content: bytes = b"# candidate
     path = root / relative_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
+
+
+_CAPTURE_UNEXECUTED_PROBE = r"""
+import hashlib
+import importlib
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from tools.loaded_execution_capture import CaptureError, ExpectedSource, SourceExecutionCapture
+
+root = pathlib.Path(sys.argv[2])
+mode = sys.argv[3]
+package = "capture_n11_optional"
+consumer = package + ".consumer"
+optional = package + ".optional_reset_bank"
+files = {
+    package: (package + "/__init__.py", b""),
+    consumer: (package + "/consumer.py", b"value = 'consumer'\n"),
+    optional: (package + "/optional_reset_bank.py", b"value = 'optional'\n"),
+}
+for relative, content in files.values():
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+expected = {
+    name: ExpectedSource(relative, hashlib.sha256(content).hexdigest())
+    for name, (relative, content) in files.items()
+}
+static_census = tuple(sorted(expected.items()))
+capture = SourceExecutionCapture(root, expected)
+capture.install()
+sys.path.insert(0, str(root))
+
+if mode == "unexecuted":
+    importlib.import_module(consumer)
+    assert optional in dict(static_census)
+    assert optional not in sys.modules
+    capture.assert_unexecuted(frozenset({optional}))
+    assert capture.completed(consumer).module is sys.modules[consumer]
+elif mode == "removed":
+    imported = importlib.import_module(optional)
+    assert capture.completed(optional).module is imported
+    sys.modules.pop(optional)
+    try:
+        capture.assert_unexecuted(frozenset({optional}))
+    except CaptureError as exc:
+        assert str(exc) == "capture_inactive_module_observed"
+    else:
+        raise AssertionError("a removed completed importer was accepted as unexecuted")
+else:
+    raise AssertionError(f"unexpected mode: {mode}")
+"""
+
+
+def _run_capture_unexecuted_probe(tmp_path: Path, mode: str) -> subprocess.CompletedProcess[str]:
+    product_root = Path(__file__).resolve().parents[3]
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            _CAPTURE_UNEXECUTED_PROBE,
+            str(product_root),
+            str(tmp_path),
+            mode,
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=20,
+    )
 
 
 def _retained_projection_fixture(
@@ -33,8 +109,15 @@ def _retained_projection_fixture(
     for _module_name, relative_path in closure:
         _write_source(root, relative_path)
 
-    captured = SimpleNamespace(canonical_first_party_direct_rows=lambda: (("n5", "retained"),))
-    live = {"selected": selected}
+    unexecuted_requests: list[frozenset[str]] = []
+    recorder = SimpleNamespace(
+        assert_unexecuted=lambda required_modules: unexecuted_requests.append(required_modules)
+    )
+    captured = SimpleNamespace(
+        canonical_first_party_direct_rows=lambda: (("n5", "retained"),),
+        capture=recorder,
+    )
+    live: dict[str, object] = {"selected": selected, "unexecuted_requests": unexecuted_requests}
     manifest_requests: list[tuple[tuple[str, str], ...]] = []
     observed_code_requests: list[tuple[tuple[str, str], ...]] = []
 
@@ -65,25 +148,35 @@ def _retained_projection_fixture(
     ) -> tuple[str, tuple[tuple[str, str], ...]]:
         assert candidate == closure
         assert n5_recorded_optional_imports is captured
+        selected_live = live["selected"]
+        assert type(selected_live) is tuple
+        unexecuted_sources = sorted(set(dict(closure)).difference(dict(selected_live)))
+        if unexecuted_sources:
+            n5_recorded_optional_imports.capture.assert_unexecuted(
+                frozenset(unexecuted_sources)
+            )
         proof = {
             "schema": "test.n11.observed-execution.v1",
+            "selected_sources": selected_live,
+            "unexecuted_sources": unexecuted_sources,
             "candidates": [
                 {
                     "module": module_name,
                     "path": relative_path,
                     "state": "selected"
-                    if (module_name, relative_path) in live["selected"]
-                    else "not_invoked",
+                    if (module_name, relative_path) in selected_live
+                    else "unexecuted",
                     "non_invocation_basis": (
                         None
-                        if (module_name, relative_path) in live["selected"]
-                        else "owner_condition_and_complete_capture"
+                        if (module_name, relative_path) in selected_live
+                        else "capture_asserted_unexecuted"
                     ),
                 }
                 for module_name, relative_path in closure
             ],
         }
-        return json.dumps(proof, sort_keys=True, separators=(",", ":")), live["selected"]
+        live["proof"] = proof
+        return json.dumps(proof, sort_keys=True, separators=(",", ":")), selected_live
 
     monkeypatch.setattr(
         confidence_ledger,
@@ -145,7 +238,7 @@ def test_retained_capture_binds_full_source_census_and_selected_live_subset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Dormant candidates remain hash-bound while only observed code enters the manifest."""
+    """Unexecuted candidates remain hash-bound while only observed code enters the manifest."""
 
     closure = (
         ("tools._probe_consumer", "tools/_probe_consumer.py"),
@@ -178,6 +271,117 @@ def test_retained_capture_binds_full_source_census_and_selected_live_subset(
     assert manifest_requests == []
     assert observed_code_requests == [selected, closure]
     assert second_digest != first_digest
+
+
+def test_unexecuted_optional_source_stays_in_full_census_with_distinct_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An absent optional importer remains source-bound and is explicitly unexecuted."""
+
+    closure = (
+        (
+            "polisyos.scientist.methods.search.strategies._deps",
+            "src/polisyos/scientist/methods/search/strategies/_deps.py",
+        ),
+        (
+            "polisyos.scientist.methods.search.strategies.bayesian",
+            "src/polisyos/scientist/methods/search/strategies/bayesian.py",
+        ),
+    )
+    selected = (closure[0],)
+    _manifest_requests, observed_code_requests, live = _retained_projection_fixture(
+        tmp_path,
+        monkeypatch,
+        closure,
+        selected,
+    )
+
+    _digest, census, source_hashes = adapter._owner_source_runtime_projection(tmp_path)
+
+    assert census == closure
+    assert set(source_hashes) == {module_name for module_name, _path in closure}
+    assert source_hashes == {
+        module_name: adapter._file_sha256(tmp_path / relative_path)
+        for module_name, relative_path in closure
+    }
+    assert live["unexecuted_requests"] == [frozenset({closure[1][0]})]
+    proof = live["proof"]
+    assert type(proof) is dict
+    assert proof["selected_sources"] == selected
+    assert proof["unexecuted_sources"] == [closure[1][0]]
+    assert proof["candidates"][1]["state"] == "unexecuted"
+    assert observed_code_requests == [selected]
+
+
+def test_observed_source_proof_rejects_missing_unexecuted_complement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A selected subset cannot silently erase absent static candidates."""
+
+    closure = (
+        (
+            "polisyos.scientist.methods.search.strategies._deps",
+            "src/polisyos/scientist/methods/search/strategies/_deps.py",
+        ),
+        (
+            "polisyos.scientist.methods.search.strategies.bayesian",
+            "src/polisyos/scientist/methods/search/strategies/bayesian.py",
+        ),
+    )
+    selected = (closure[0],)
+    manifest_requests, observed_code_requests, _live = _retained_projection_fixture(
+        tmp_path,
+        monkeypatch,
+        closure,
+        selected,
+    )
+
+    def incomplete_proof(
+        _root: Path,
+        candidate: tuple[tuple[str, str], ...],
+        *,
+        n5_recorded_optional_imports: object,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        assert candidate == closure
+        assert n5_recorded_optional_imports is not None
+        return (
+            json.dumps(
+                {
+                    "schema": "test.n11.observed-execution.v1",
+                    "selected_sources": selected,
+                    "unexecuted_sources": [],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            selected,
+        )
+
+    monkeypatch.setattr(
+        confidence_ledger,
+        "_observed_source_execution_projection",
+        incomplete_proof,
+    )
+    with pytest.raises(adapter.OwnerProjectionError) as failure:
+        adapter._owner_source_runtime_projection(tmp_path)
+
+    assert failure.value.code == "owner_source_inactive_complement_invalid"
+    assert manifest_requests == []
+    assert observed_code_requests == []
+
+
+def test_capture_distinguishes_never_executed_from_removed_completed_importer(
+    tmp_path: Path,
+) -> None:
+    """Only a positively checked never-started module can be unexecuted."""
+
+    unexecuted = _run_capture_unexecuted_probe(tmp_path / "unexecuted", "unexecuted")
+    assert unexecuted.returncode == 0, unexecuted.stderr
+
+    removed = _run_capture_unexecuted_probe(tmp_path / "removed", "removed")
+    assert removed.returncode == 0, removed.stderr
 
 
 def test_retained_capture_rejects_live_member_outside_full_source_census(
@@ -266,7 +470,14 @@ def test_retained_capture_refuses_source_change_before_projection_returns(
         assert n5_recorded_optional_imports is not None
         _write_source(tmp_path, closure[0][1], b"# changed during projection\n")
         return (
-            json.dumps({"schema": "test.n11.observed-execution.v1"}, sort_keys=True),
+            json.dumps(
+                {
+                    "schema": "test.n11.observed-execution.v1",
+                    "selected_sources": closure,
+                    "unexecuted_sources": [],
+                },
+                sort_keys=True,
+            ),
             closure,
         )
 

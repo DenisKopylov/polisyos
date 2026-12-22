@@ -350,6 +350,10 @@ def test_gcm_query_surfaces_mechanism_fallback_warning() -> None:
 def test_gcm_query_dowhy_parity_optional() -> None:
     pytest.importorskip("dowhy")
 
+    # Both the GCM query and its DoWhy observational frame must draw from the
+    # same finite observed root rows. Location/scale alone would be a declared
+    # hypothesis, not an empirical source for either comparison.
+    observed_root_rows = np.random.default_rng(77).normal(size=512).tolist()
     graph = CausalGraphModel(
         graph_type=GraphType.DAG,
         nodes=["Z", "X", "Y"],
@@ -366,7 +370,14 @@ def test_gcm_query_dowhy_parity_optional() -> None:
                 variable="Z",
                 parents=[],
                 family=MechanismFamily.EMPIRICAL,
-                family_params={"mean": 0.0, "std": 1.0},
+                family_params={
+                    "mean": 0.0,
+                    "std": 1.0,
+                    "observed_samples": observed_root_rows,
+                    "observed_samples_source": "synthetic-parity-fixture:seed-77",
+                    "observed_sample_alignment": "root-row-index",
+                    "joint_sample_group": "dowhy-parity-fixture",
+                },
                 source=MechanismSource.DATA_FITTED,
             ),
             NodeMechanism(

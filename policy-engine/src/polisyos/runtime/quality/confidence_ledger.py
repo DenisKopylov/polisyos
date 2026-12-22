@@ -21004,7 +21004,7 @@ def _source_retained_qualified_threading_factory(
 
 
 def _source_retained_dataclass_call_import_matches(
-    call: ast.Call | ast.Name,
+    call: ast.Call,
     *,
     tree: ast.Module,
     module_name: str,
@@ -21012,10 +21012,9 @@ def _source_retained_dataclass_call_import_matches(
     export: Literal["dataclass", "field"],
 ) -> bool:
     """Bind a selected dataclass call to its sole preceding stdlib import."""
-    target = call.func if isinstance(call, ast.Call) else call
-    if not isinstance(target, ast.Name):
+    if not isinstance(call.func, ast.Name):
         return False
-    bindings = _module_scope_direct_binding_sites(tree, target.id)
+    bindings = _module_scope_direct_binding_sites(tree, call.func.id)
     if len(bindings) != 1:
         return False
     kind, statement, alias = bindings[0]
@@ -21034,7 +21033,7 @@ def _source_retained_dataclass_call_import_matches(
         importer = recorded_imports.capture.completed(module_name).module
         if type(importer) is not types.ModuleType:
             return False
-        expected_export = _passive_capture_lookup(vars(importer), target.id)
+        expected_export = _passive_capture_lookup(vars(importer), call.func.id)
         if export == "dataclass":
             if expected_export is not _dataclasses.dataclass:
                 return False
@@ -21166,12 +21165,30 @@ def _source_retained_dataclass_factory(
         if kind == "local" and isinstance(statement, ast.ClassDef) and type(function) is type:
             # A class used directly as a field factory must be constructible
             # without arguments. Do not execute it to discover that fact.
+            namespace = type.__getattribute__(function, "__dict__")
             if (
-                statement.bases
+                not _source_plain_dataclass_params_match(
+                    _passive_capture_lookup(namespace, "__dataclass_params__"),
+                    frozen=True,
+                    slots_enabled=False,
+                )
+                or not _source_plain_literal_dataclass_fields_match(
+                    _passive_capture_lookup(namespace, "__dataclass_fields__")
+                )
+                or any(
+                    name in namespace
+                    for name in (
+                        "__new__",
+                        "__post_init__",
+                        "__init_subclass__",
+                        "__getattribute__",
+                    )
+                )
+                or statement.bases
                 or statement.keywords
                 or statement.type_params
                 or len(statement.decorator_list) != 1
-                or not isinstance(decorator := statement.decorator_list[0], (ast.Name, ast.Call))
+                or not isinstance(decorator := statement.decorator_list[0], ast.Call)
                 or not _source_retained_dataclass_call_import_matches(
                     decorator,
                     tree=tree,
@@ -21207,7 +21224,13 @@ def _source_retained_dataclass_factory(
             if recorded_imports.capture.completed_binding(
                 module_name, node.id
             ) is function and _source_python_dataclass_binding_supported(
-                repo_root, module_name, node.id, relative, tree, statement
+                repo_root,
+                module_name,
+                node.id,
+                relative,
+                tree,
+                statement,
+                recorded_imports=recorded_imports,
             ):
                 return function
             return _SOURCE_DERIVATION_FAILED
@@ -23282,12 +23305,13 @@ def _source_python_dataclass_binding_supported_body(
         if not isinstance(replay_code, types.CodeType):
             return False
         replay_namespace = dict(namespace)
-        if recorded_imports is not None:
-            replay_builtins = _passive_capture_lookup(replay_namespace, "__builtins__")
-            builtin_namespace = vars(_builtins)
-            if replay_builtins is not builtin_namespace and replay_builtins is not _builtins:
-                return False
-            replay_namespace["__builtins__"] = builtin_namespace
+        # Nested constructor checks can intentionally omit the recorder. A
+        # copied module must never choose the class builder used for replay.
+        replay_builtins = _passive_capture_lookup(replay_namespace, "__builtins__")
+        builtin_namespace = vars(_builtins)
+        if replay_builtins is not builtin_namespace and replay_builtins is not _builtins:
+            return False
+        replay_namespace["__builtins__"] = builtin_namespace
         if contextmanager_terminals:
             # Preserve the source decorator locations and replay only the methods.
             # Their real wrappers have already been verified at the loaded slots.

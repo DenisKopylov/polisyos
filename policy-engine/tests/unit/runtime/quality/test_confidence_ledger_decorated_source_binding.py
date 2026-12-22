@@ -2992,9 +2992,13 @@ class CallbackPlan:
 class WithDirectPlan:
     plan: SimplePlan = field(default_factory=SimplePlan)
 
+@dataclass(frozen=True)
+class RequiredPlan:
+    field_name: str
+
 @dataclass
 class WithRequiredArgument:
-    step: LocalStep = field(default_factory=LocalStep)
+    plan: RequiredPlan = field(default_factory=RequiredPlan)
 
 @dataclass
 class WithCallbackPlan:
@@ -3122,7 +3126,7 @@ capture = recorder.SourceExecutionCapture(
                              "DefaultRebound", "ExtraBase", "OpaqueGeneric", "LocalStep",
                              "local_step", "dynamic_step", "HookedStep", "hooked_step",
                              "RestoredAliasStep", "restored_alias_step",
-                             "SimplePlan", "CallbackPlan",
+                             "SimplePlan", "CallbackPlan", "RequiredPlan",
                              "InlineParameters", "BoundedInline", "DefaultedInline",
                              "InlineWithBase", "InlineWithMethod"}},
 )
@@ -3195,6 +3199,32 @@ try:
     refuse(provider_name, "WithDirectPlan", retained())
 finally:
     del provider.SimplePlan.__new__
+import builtins
+calls = []
+def unexpected_builder(*args, **kwargs):
+    calls.append("builder")
+    raise AssertionError("the module's substituted class builder must never run")
+class UnobservedMetadata:
+    def __get__(self, instance, owner):
+        calls.append("descriptor")
+        raise AssertionError("the verifier must read passive class state")
+
+for slot in ("__dataclass_fields__", "__dataclass_params__"):
+    original_slot = vars(provider.SimplePlan)[slot]
+    setattr(provider.SimplePlan, slot, UnobservedMetadata())
+    try:
+        refuse(provider_name, "WithDirectPlan", retained())
+        assert not calls
+    finally:
+        setattr(provider.SimplePlan, slot, original_slot)
+original_builtins = provider.__builtins__
+provider.__builtins__ = {**vars(builtins), "__build_class__": unexpected_builder}
+try:
+    refuse(provider_name, "WithDirectPlan", retained())
+    refuse(provider_name, "LocalConstructor", retained())
+    assert calls == []
+finally:
+    provider.__builtins__ = original_builtins
 assert route(provider_name, "WithDirectPlan", retained())[2] == "WithDirectPlan"
 assert provider.opaque_calls == [provider.P]
 assert provider.restored_field is provider.field

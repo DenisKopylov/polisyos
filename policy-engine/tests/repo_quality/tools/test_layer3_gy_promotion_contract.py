@@ -962,13 +962,13 @@ def test_n9_source_flip_harness_targets_current_n11_guards_and_tests() -> None:
     for case in cases:
         for replacement in case.replacements:
             source = (POLICY_ENGINE_ROOT / replacement.relative_path).read_text(encoding="utf-8")
-            assert replacement.old in source, case.mutation_id
+            assert source.count(replacement.old) == 1, case.mutation_id
         for node_id in case.probe_command:
             if "::" not in node_id:
                 continue
             relative_path, test_name = node_id.split("::", 1)
             test_source = (POLICY_ENGINE_ROOT / relative_path).read_text(encoding="utf-8")
-            assert f"def {test_name}(" in test_source, case.mutation_id
+            assert test_source.count(f"def {test_name}(") == 1, case.mutation_id
 
 
 def test_n9_credal_edge_replay_round_trips_nested_captured_provenance() -> None:

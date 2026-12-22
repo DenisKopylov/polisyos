@@ -448,8 +448,22 @@ def _source_flip_cases() -> tuple[_SourceFlipCase, ...]:
             replacements=(
                 _SourceFlipReplacement(
                     relative_path="src/polisyos/pdc/_impl/gy_waist.py",
-                    old='        if self.transform_mismatch_disposition not in {"matched", "downgraded", "rejected"}:\n            raise ValueError("authority_transform hints cannot self-promote")',
-                    new='        if False and self.transform_mismatch_disposition not in {"matched", "downgraded", "rejected"}:\n            raise ValueError("authority_transform hints cannot self-promote")',
+                    old=(
+                        "        if self.transform_mismatch_disposition not in {\n"
+                        '            "matched",\n'
+                        '            "downgraded",\n'
+                        '            "rejected",\n'
+                        "        }:\n"
+                        '            raise ValueError("authority_transform hints cannot self-promote")'
+                    ),
+                    new=(
+                        "        if False and self.transform_mismatch_disposition not in {\n"
+                        '            "matched",\n'
+                        '            "downgraded",\n'
+                        '            "rejected",\n'
+                        "        }:\n"
+                        '            raise ValueError("authority_transform hints cannot self-promote")'
+                    ),
                 ),
             ),
             probe_command=_pytest_probe(

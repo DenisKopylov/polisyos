@@ -5692,6 +5692,12 @@ def capture_loaded_deployment_identity() -> LoadedDeploymentIdentityObservation:
     """
 
     _finish_deferred_identity()
+    return _published_deployment_identity()
+
+
+def _published_deployment_identity() -> LoadedDeploymentIdentityObservation:
+    """Read the already published value without re-entering host handoff."""
+
     if not _IMPORT_TIME_LOADED_CODE_CONSISTENT:
         return LoadedDeploymentIdentityObservation(
             status="not_established",
@@ -9920,7 +9926,9 @@ def _observe_unsealed_host_capture(
             "protected_through_use",
         ),
     }
-    identity = capture_loaded_deployment_identity()
+    # The host is still collecting the references needed to finalize the
+    # snapshot. Diagnostics must never start that finalization recursively.
+    identity = _published_deployment_identity()
     report["legacy_identity_status"] = identity.status
     report["legacy_identity_reason"] = identity.reason_code
     report["protected_loaded_execution_status"] = "not_established"
@@ -35046,7 +35054,11 @@ def _assert_ledger_artifact_contracts_current(
         source_bytes = source_path.read_bytes()
         analysis.remember_source(source_path, source_bytes)
         source_hash = _bytes_hash(source_bytes)
-        source_contract_projection = _source_ledger_contract_projection(source_bytes)
+        # Initial capture reconciled these exact bytes with the declarations.
+        # Reopen and hash them on every read, then check the live table below.
+        # A changed byte invalidates this session even for an identical table.
+        if source_hash != expected_source_hash:
+            raise ValueError("ledger source differs from its import-time bytes")
         contract_projection = _runtime_ledger_contract_projection()
         model_projection = _ledger_model_projection(_LEDGER_ARTIFACT_CONTRACTS)
         snapshot_projection = _runtime_ledger_snapshot_projection(
@@ -35058,11 +35070,8 @@ def _assert_ledger_artifact_contracts_current(
         pinned_canon_projection = _canonical_json(
             _normalize_runtime_binding_value(_IMPORT_TIME_LEDGER_CANON_SPEC, seen=set())
         )
-        if source_contract_projection != contract_projection:
-            raise ValueError("runtime ledger contract differs from its source declaration")
         if (
-            source_hash != expected_source_hash
-            or contract_projection != expected_contract_projection
+            contract_projection != expected_contract_projection
             or model_projection != expected_model_projection
             or snapshot_projection != expected_snapshot_projection
             or canon_projection != expected_canon_projection

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 from polisyos.data_forge.domains.catalog.knowledge.variable_alignment import (
@@ -11,6 +14,40 @@ from polisyos.data_forge.domains.catalog.knowledge.variable_alignment import (
     load_seed_alignments,
     score_variable_pair,
 )
+
+
+def test_read_api_variable_alignment_import_does_not_require_yaml() -> None:
+    product_root = Path(__file__).resolve().parents[6]
+    program = textwrap.dedent(
+        """
+        import sys
+        from pathlib import Path
+
+        sys.path.insert(0, sys.argv[1])
+        sys.modules["yaml"] = None
+        from polisyos.data_forge.read_api.catalog import VariableAlignment, load_seed_alignments
+
+        try:
+            load_seed_alignments(Path(sys.argv[2]))
+        except ModuleNotFoundError as exc:
+            if exc.name != "yaml":
+                raise
+            print(VariableAlignment.__name__)
+        else:
+            raise AssertionError("Reading YAML seeds requires a YAML parser")
+        """
+    )
+    seeds = product_root / "data" / "dataset_catalog" / "seed_variable_alignments.yaml"
+    result = subprocess.run(  # noqa: S603 - fixed interpreter and repository source path
+        [sys.executable, "-I", "-B", "-c", program, str(product_root / "src"), str(seeds)],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "VariableAlignment"
 
 
 def test_load_seed_alignments_contains_core_sources() -> None:

@@ -8,7 +8,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.data_forge.domains.catalog._resources import catalog_default_resource_path
@@ -137,6 +136,8 @@ def calibrate_alignment_confidence(alignment: VariableAlignment) -> float:
 
 def load_seed_alignments(path: Path) -> list[VariableAlignment]:
     """Load exact seed alignments from YAML."""
+    import yaml
+
     with open(path, encoding="utf-8") as fh:
         payload = yaml.safe_load(fh) or {}
     if not isinstance(payload, dict):

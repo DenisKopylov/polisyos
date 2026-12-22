@@ -32,6 +32,7 @@ from types import (
     FunctionType,
     GetSetDescriptorType,
     MappingProxyType,
+    MemberDescriptorType,
     ModuleType,
 )
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -273,6 +274,752 @@ def _finder_callable_unchanged(held: tuple[object, ...]) -> bool:
     return True
 
 
+def _is_class_object(value: object) -> bool:
+    """Recognize class objects through the metaclass MRO without dispatch."""
+
+    metaclass = type(value)
+    if metaclass is type:
+        return True
+    if type(metaclass) is not type:
+        return False
+    try:
+        mro = type.__getattribute__(metaclass, "__mro__")
+    except (AttributeError, TypeError):
+        return False
+    return type(mro) is tuple and any(item is type for item in mro)
+
+
+def _class_module_name(cls: type[object]) -> str | None:
+    """Read a class's declared module from its passive namespace."""
+
+    try:
+        namespace = type.__getattribute__(cls, "__dict__")
+    except (AttributeError, TypeError):
+        return None
+    if type(namespace) is not MappingProxyType:
+        return None
+    found, module_name = _passive_lookup(namespace, "__module__")
+    return module_name if found and type(module_name) is str else None
+
+
+def _pydantic_model_instance(value: object) -> bool:
+    """Identify Pydantic model storage from class dictionaries only."""
+
+    value_type = type(value)
+    if not _is_class_object(value_type):
+        return False
+    try:
+        mro = type.__getattribute__(value_type, "__mro__")
+    except (AttributeError, TypeError):
+        return False
+    if type(mro) is not tuple:
+        return False
+    for base in mro:
+        try:
+            namespace = type.__getattribute__(base, "__dict__")
+        except (AttributeError, TypeError):
+            return False
+        if type(namespace) is not MappingProxyType:
+            return False
+        found, fields = _passive_lookup(namespace, "__pydantic_fields__")
+        if found and type(fields) in (dict, MappingProxyType):
+            return True
+    return False
+
+
+def _safe_instance_namespace(value: object) -> dict[str, object] | None:
+    """Read an instance dictionary through its exact builtin descriptor."""
+
+    value_type = type(value)
+    if not _is_class_object(value_type):
+        return None
+    try:
+        mro = type.__getattribute__(value_type, "__mro__")
+    except (AttributeError, TypeError):
+        return None
+    if type(mro) is not tuple:
+        return None
+    for base in mro:
+        try:
+            class_namespace = type.__getattribute__(base, "__dict__")
+        except (AttributeError, TypeError):
+            return None
+        if type(class_namespace) is not MappingProxyType:
+            return None
+        found, descriptor = _passive_lookup(class_namespace, "__dict__")
+        if not found:
+            continue
+        if type(descriptor) is not GetSetDescriptorType:
+            return None
+        try:
+            namespace = GetSetDescriptorType.__get__(descriptor, value, value_type)
+        except (AttributeError, TypeError):
+            return None
+        return namespace if type(namespace) is dict else None
+    return None
+
+
+def _scalar_state(value: object) -> tuple[object, ...] | None:
+    """Return a passive, equality-safe representation for exact scalar types."""
+
+    value_type = type(value)
+    if (
+        value_type is type(None)
+        or value_type is bool
+        or value_type is int
+        or value_type is str
+        or value_type is bytes
+    ):
+        return ("scalar", value_type, value)
+    if value_type is float:
+        return ("scalar", float, float.hex(value))
+    if value_type is complex:
+        return ("scalar", complex, (float.hex(value.real), float.hex(value.imag)))
+    return None
+
+
+def _snapshot_value(
+    value: object,
+    *,
+    source_class_ids: frozenset[int],
+    visiting: set[int],
+    budget: list[int],
+    depth: int = 0,
+) -> tuple[object, ...]:
+    """Capture finite builtin and model storage without calling application code.
+
+    Exact containers are copied structurally. Opaque objects are retained by
+    identity only. Pydantic models and instances of classes in the selected
+    source module also retain their native instance dictionary and Pydantic
+    slots. A cycle or repeated mutable reference is an identity observation,
+    since recursively interpreting it would create a graph-closure claim.
+    """
+
+    budget[0] -= 1
+    if budget[0] < 0 or depth > 64:
+        raise CaptureError("completed_state_too_complex")
+    value_type = type(value)
+    scalar = _scalar_state(value)
+    if scalar is not None:
+        return scalar
+    if value_type is bytearray:
+        return ("bytearray", value, bytes(value))
+    if (
+        value_type is tuple
+        or value_type is list
+        or value_type is dict
+        or value_type is set
+        or value_type is frozenset
+    ):
+        key = id(value)
+        if key in visiting:
+            return ("identity", value_type, value)
+        visiting.add(key)
+        try:
+            if value_type is tuple or value_type is list:
+                items = tuple(
+                    _snapshot_value(
+                        item,
+                        source_class_ids=source_class_ids,
+                        visiting=visiting,
+                        budget=budget,
+                        depth=depth + 1,
+                    )
+                    for item in value
+                )
+                return ("sequence", value_type, value, items)
+            if value_type is dict:
+                rows = tuple(
+                    (
+                        _snapshot_value(
+                            item_key,
+                            source_class_ids=source_class_ids,
+                            visiting=visiting,
+                            budget=budget,
+                            depth=depth + 1,
+                        ),
+                        _snapshot_value(
+                            item_value,
+                            source_class_ids=source_class_ids,
+                            visiting=visiting,
+                            budget=budget,
+                            depth=depth + 1,
+                        ),
+                    )
+                    for item_key, item_value in value.items()
+                )
+                return ("mapping", value, rows)
+            items = tuple(
+                _snapshot_value(
+                    item,
+                    source_class_ids=source_class_ids,
+                    visiting=visiting,
+                    budget=budget,
+                    depth=depth + 1,
+                )
+                for item in value
+            )
+            return ("set", value_type, value, items)
+        except RuntimeError as exc:
+            raise CaptureError("completed_state_changed_during_observation") from exc
+        finally:
+            visiting.remove(key)
+    source_owned_instance = id(value_type) in source_class_ids
+    pydantic_instance = _pydantic_model_instance(value)
+    if source_owned_instance or pydantic_instance:
+        key = id(value)
+        if key in visiting:
+            return ("identity", value_type, value)
+        visiting.add(key)
+        try:
+            state: list[tuple[str, tuple[object, ...]]] = []
+            namespace = _safe_instance_namespace(value)
+            if namespace is None:
+                return ("identity", value_type, value)
+            state.append(
+                (
+                    "__dict__",
+                    _snapshot_value(
+                        namespace,
+                        source_class_ids=source_class_ids,
+                        visiting=visiting,
+                        budget=budget,
+                        depth=depth + 1,
+                    ),
+                )
+            )
+            if pydantic_instance:
+                seen_slots: set[str] = set()
+                try:
+                    mro = type.__getattribute__(value_type, "__mro__")
+                except (AttributeError, TypeError) as exc:
+                    raise CaptureError("completed_state_not_established") from exc
+                for base in mro:
+                    try:
+                        class_namespace = type.__getattribute__(base, "__dict__")
+                    except (AttributeError, TypeError) as exc:
+                        raise CaptureError("completed_state_not_established") from exc
+                    if type(class_namespace) is not MappingProxyType:
+                        raise CaptureError("completed_state_not_established")
+                    for slot_name, descriptor in class_namespace.items():
+                        if (
+                            type(slot_name) is not str
+                            or not slot_name.startswith("__pydantic_")
+                            or slot_name in seen_slots
+                            or (
+                                type(descriptor) is not GetSetDescriptorType
+                                and type(descriptor) is not MemberDescriptorType
+                            )
+                        ):
+                            continue
+                        seen_slots.add(slot_name)
+                        try:
+                            if type(descriptor) is GetSetDescriptorType:
+                                slot_value = GetSetDescriptorType.__get__(
+                                    descriptor, value, value_type
+                                )
+                            else:
+                                slot_value = MemberDescriptorType.__get__(
+                                    descriptor, value, value_type
+                                )
+                        except AttributeError:
+                            state.append((slot_name, ("uninitialized_slot",)))
+                        except TypeError as exc:
+                            raise CaptureError("completed_state_not_established") from exc
+                        else:
+                            state.append(
+                                (
+                                    slot_name,
+                                    _snapshot_value(
+                                        slot_value,
+                                        source_class_ids=source_class_ids,
+                                        visiting=visiting,
+                                        budget=budget,
+                                        depth=depth + 1,
+                                    ),
+                                )
+                            )
+            return ("object", value_type, value, tuple(state))
+        finally:
+            visiting.remove(key)
+    return ("identity", value_type, value)
+
+
+def _snapshot_matches(value: object, snapshot: tuple[object, ...]) -> bool:
+    """Compare a passive snapshot without candidate equality or lookup hooks."""
+
+    if type(snapshot) is not tuple or not snapshot or type(snapshot[0]) is not str:
+        return False
+    kind = snapshot[0]
+    if kind == "scalar":
+        return (
+            len(snapshot) == 3
+            and type(value) is snapshot[1]
+            and (value is snapshot[2] or value == snapshot[2])
+        )
+    if kind == "bytearray":
+        return (
+            len(snapshot) == 3
+            and type(value) is bytearray
+            and value is snapshot[1]
+            and bytes(value) == snapshot[2]
+        )
+    if kind == "sequence":
+        if len(snapshot) != 4 or type(value) is not snapshot[1] or value is not snapshot[2]:
+            return False
+        items = snapshot[3]
+        return (
+            type(items) is tuple
+            and len(value) == len(items)
+            and all(_snapshot_matches(item, held) for item, held in zip(value, items, strict=True))
+        )
+    if kind == "mapping":
+        if len(snapshot) != 3 or type(value) is not dict or value is not snapshot[1]:
+            return False
+        rows = snapshot[2]
+        if type(rows) is not tuple or len(value) != len(rows):
+            return False
+        try:
+            iterator = iter(value.items())
+            for key_state, value_state in rows:
+                actual_key, actual_value = next(iterator)
+                if not _snapshot_matches(actual_key, key_state):
+                    return False
+                if not _snapshot_matches(actual_value, value_state):
+                    return False
+        except (RuntimeError, StopIteration):
+            return False
+        try:
+            next(iterator)
+        except StopIteration:
+            return True
+        except RuntimeError:
+            return False
+        return False
+    if kind == "set":
+        if len(snapshot) != 4 or type(value) is not snapshot[1] or value is not snapshot[2]:
+            return False
+        items = snapshot[3]
+        if type(items) is not tuple or len(value) != len(items):
+            return False
+        for held in items:
+            try:
+                found = any(_snapshot_matches(item, held) for item in value)
+            except RuntimeError:
+                return False
+            if not found:
+                return False
+        return True
+    if kind == "object":
+        if len(snapshot) != 4 or type(value) is not snapshot[1] or value is not snapshot[2]:
+            return False
+        fields = snapshot[3]
+        if type(fields) is not tuple:
+            return False
+        namespace = _safe_instance_namespace(value)
+        if namespace is None:
+            return False
+        for name, state in fields:
+            if name == "__dict__":
+                if not _snapshot_matches(namespace, state):
+                    return False
+                continue
+            if name == "uninitialized_slot":
+                continue
+            if type(name) is not str:
+                return False
+            found, current = _native_pydantic_slot(value, type(value), name)
+            if not found or not _snapshot_matches(current, state):
+                return False
+        return True
+    if kind == "identity":
+        return len(snapshot) == 3 and type(value) is snapshot[1] and value is snapshot[2]
+    if kind == "uninitialized_slot":
+        return len(snapshot) == 1
+    return False
+
+
+def _native_pydantic_slot(value: object, owner: type[object], name: str) -> tuple[bool, object]:
+    """Read one recorded Pydantic slot through its native descriptor only."""
+
+    try:
+        mro = type.__getattribute__(owner, "__mro__")
+    except (AttributeError, TypeError):
+        return False, None
+    if type(mro) is not tuple:
+        return False, None
+    for base in mro:
+        try:
+            namespace = type.__getattribute__(base, "__dict__")
+        except (AttributeError, TypeError):
+            return False, None
+        if type(namespace) is not MappingProxyType:
+            return False, None
+        found, descriptor = _passive_lookup(namespace, name)
+        if not found:
+            continue
+        if type(descriptor) is GetSetDescriptorType:
+            try:
+                return True, GetSetDescriptorType.__get__(descriptor, value, owner)
+            except AttributeError:
+                return False, None
+        if type(descriptor) is MemberDescriptorType:
+            try:
+                return True, MemberDescriptorType.__get__(descriptor, value, owner)
+            except AttributeError:
+                return False, None
+        return False, None
+    return False, None
+
+
+def _completed_callable_state(
+    function: FunctionType,
+    *,
+    source_class_ids: frozenset[int],
+    budget: list[int],
+) -> _CompletedCallableState:
+    """Retain native function slots and finite mutable captured state."""
+
+    if type(function) is not FunctionType or type(function.__globals__) is not dict:
+        raise CaptureError("completed_state_not_established")
+    visiting: set[int] = set()
+    defaults = function.__defaults__
+    keyword_defaults = function.__kwdefaults__
+    annotation_thunk = function.__annotate__
+    attributes = function.__dict__
+    closure = function.__closure__
+    cells: list[tuple[CellType, bool, object, tuple[object, ...] | None]] = []
+    if closure is not None and (
+        type(closure) is not tuple or any(type(cell) is not CellType for cell in closure)
+    ):
+        raise CaptureError("completed_state_not_established")
+    for cell in closure or ():
+        try:
+            content = cell.cell_contents
+        except ValueError:
+            cells.append((cell, False, None, None))
+        else:
+            cells.append(
+                (
+                    cell,
+                    True,
+                    content,
+                    _snapshot_value(
+                        content,
+                        source_class_ids=source_class_ids,
+                        visiting=visiting,
+                        budget=budget,
+                    ),
+                )
+            )
+    metadata = (function.__module__, function.__name__, function.__qualname__, function.__doc__)
+    if any(value is not None and type(value) is not str for value in metadata):
+        raise CaptureError("completed_state_not_established")
+    if annotation_thunk is None:
+        annotation_thunk_state = None
+        annotation_thunk_globals = None
+    elif type(annotation_thunk) is FunctionType:
+        annotation_thunk_state = _finder_callable_hold(annotation_thunk)
+        annotation_thunk_globals = annotation_thunk.__globals__
+        if annotation_thunk_state is None or type(annotation_thunk_globals) is not dict:
+            raise CaptureError("completed_state_not_established")
+    else:
+        raise CaptureError("completed_state_not_established")
+    return _CompletedCallableState(
+        function=function,
+        code=function.__code__,
+        globals_namespace=function.__globals__,
+        defaults=defaults,
+        defaults_state=_snapshot_value(
+            defaults,
+            source_class_ids=source_class_ids,
+            visiting=visiting,
+            budget=budget,
+        ),
+        keyword_defaults=keyword_defaults,
+        keyword_defaults_state=_snapshot_value(
+            keyword_defaults,
+            source_class_ids=source_class_ids,
+            visiting=visiting,
+            budget=budget,
+        ),
+        closure=closure,
+        closure_cells=tuple(cells),
+        annotation_thunk=annotation_thunk,
+        annotation_thunk_state=annotation_thunk_state,
+        annotation_thunk_globals=annotation_thunk_globals,
+        attributes=attributes,
+        attributes_state=_snapshot_value(
+            attributes,
+            source_class_ids=source_class_ids,
+            visiting=visiting,
+            budget=budget,
+        ),
+        metadata=metadata,
+    )
+
+
+def _completed_callable_matches(held: _CompletedCallableState) -> bool:
+    """Recheck a retained function without calling it or its metadata hooks."""
+
+    function = held.function
+    if type(function) is not FunctionType:
+        return False
+    metadata = (function.__module__, function.__name__, function.__qualname__, function.__doc__)
+    if (
+        function.__code__ is not held.code
+        or function.__globals__ is not held.globals_namespace
+        or function.__defaults__ is not held.defaults
+        or function.__kwdefaults__ is not held.keyword_defaults
+        or function.__closure__ is not held.closure
+        or function.__dict__ is not held.attributes
+        or function.__annotate__ is not held.annotation_thunk
+    ):
+        return False
+    if any(
+        (actual is None) != (expected is None)
+        or (
+            actual is not None
+            and (type(actual) is not str or type(expected) is not str or actual != expected)
+        )
+        for actual, expected in zip(metadata, held.metadata, strict=True)
+    ):
+        return False
+    if not _snapshot_matches(function.__defaults__, held.defaults_state):
+        return False
+    if not _snapshot_matches(function.__kwdefaults__, held.keyword_defaults_state):
+        return False
+    if held.annotation_thunk is None:
+        if held.annotation_thunk_state is not None or held.annotation_thunk_globals is not None:
+            return False
+    elif (
+        type(held.annotation_thunk) is not FunctionType
+        or held.annotation_thunk_state is None
+        or held.annotation_thunk_globals is not held.annotation_thunk.__globals__
+        or not _finder_callable_unchanged(held.annotation_thunk_state)
+    ):
+        return False
+    if not _snapshot_matches(function.__dict__, held.attributes_state):
+        return False
+    cells = function.__closure__ or ()
+    if len(cells) != len(held.closure_cells):
+        return False
+    for cell, (expected_cell, initialized, expected_value, expected_state) in zip(
+        cells, held.closure_cells, strict=True
+    ):
+        if cell is not expected_cell:
+            return False
+        try:
+            value = cell.cell_contents
+        except ValueError:
+            if initialized:
+                return False
+            continue
+        if not initialized or value is not expected_value or expected_state is None:
+            return False
+        if not _snapshot_matches(value, expected_state):
+            return False
+    return True
+
+
+def _completed_module_state_matches(
+    held: _CompletedModuleState,
+    *,
+    capture: SourceExecutionCapture,
+) -> bool:
+    """Recheck only retained first-party slots and semantic model data."""
+
+    if type(held) is not _CompletedModuleState or type(held.module) is not ModuleType:
+        return False
+    module_name = _passive_lookup(held.namespace, "__name__")[1]
+    if (
+        type(module_name) is not str
+        or _raw_module_namespace(held.module) is not held.namespace
+        or _passive_lookup(sys.modules, module_name)[1] is not held.module
+    ):
+        return False
+    for name, expected in held.callable_slots:
+        if not _passive_binding_matches(held.namespace, name, expected):
+            return False
+    selected_count = 0
+    try:
+        entries = held.namespace.items()
+        for name, value in entries:
+            if type(name) is not str:
+                continue
+            if type(value) is FunctionType:
+                selected = value.__globals__ is held.namespace or (
+                    type(value.__module__) is str
+                    and value.__module__ in capture._initial_source_names
+                )
+            elif _is_class_object(value):
+                selected = _class_module_name(cast("type[object]", value)) in (
+                    capture._initial_source_names
+                )
+            else:
+                selected = False
+            if not selected:
+                continue
+            selected_count += 1
+            if not any(name == held_name for held_name, _expected in held.callable_slots):
+                return False
+    except RuntimeError:
+        return False
+    if selected_count != len(held.callable_slots):
+        return False
+    if not all(_completed_callable_matches(item) for item in held.callable_states):
+        return False
+    if not all(_completed_class_matches(item) for item in held.class_states):
+        return False
+    for name, expected_value, state in held.structural_slots:
+        found, actual = _passive_lookup(held.namespace, name)
+        if not found or actual is not expected_value or not _snapshot_matches(actual, state):
+            return False
+    return True
+
+
+def _completed_class_state(
+    cls: type[object],
+    module_name: str,
+    *,
+    owner_namespace: dict[str, object],
+    source_code: CodeType,
+    capture: SourceExecutionCapture,
+    source_class_ids: frozenset[int],
+    seen: set[int],
+    budget: list[int],
+) -> _CompletedClassState:
+    """Retain one source-owned class's data and callable slots passively."""
+
+    identity = id(cls)
+    if identity in seen:
+        raise CaptureError("completed_state_class_cycle")
+    seen.add(identity)
+    try:
+        namespace = type.__getattribute__(cls, "__dict__")
+        bases = type.__getattribute__(cls, "__bases__")
+        class_name = type.__getattribute__(cls, "__name__")
+        qualified_name = type.__getattribute__(cls, "__qualname__")
+        if (
+            type(namespace) is not MappingProxyType
+            or type(bases) is not tuple
+            or type(class_name) is not str
+            or type(qualified_name) is not str
+            or _class_module_name(cls) != module_name
+        ):
+            raise CaptureError("completed_state_not_established")
+        fields: list[tuple[str, object, tuple[object, ...]]] = []
+        callables: list[_CompletedCallableState] = []
+        nested_classes: list[_CompletedClassState] = []
+        semantic_fields = {
+            "__annotations__",
+            "__dataclass_fields__",
+            "__match_args__",
+            "__slots__",
+            "model_config",
+        }
+        for name, value in namespace.items():
+            if type(name) is not str:
+                raise CaptureError("completed_state_not_established")
+            descriptors = _finder_descriptor_functions(value)
+            source_functions = tuple(
+                function
+                for function in descriptors or ()
+                if function.__globals__ is owner_namespace
+                and capture._code_belongs_to(source_code, function.__code__)
+            )
+            if source_functions:
+                fields.append((name, value, ("identity", type(value), value)))
+                callables.extend(
+                    _completed_callable_state(
+                        function,
+                        source_class_ids=source_class_ids,
+                        budget=budget,
+                    )
+                    for function in source_functions
+                )
+            elif name in semantic_fields:
+                fields.append(
+                    (
+                        name,
+                        value,
+                        _snapshot_value(
+                            value,
+                            source_class_ids=source_class_ids,
+                            visiting=set(),
+                            budget=budget,
+                        ),
+                    )
+                )
+            if (
+                _is_class_object(value)
+                and _class_module_name(cast("type[object]", value)) == module_name
+            ):
+                nested_classes.append(
+                    _completed_class_state(
+                        cast("type[object]", value),
+                        module_name,
+                        owner_namespace=owner_namespace,
+                        source_code=source_code,
+                        capture=capture,
+                        source_class_ids=source_class_ids,
+                        seen=seen,
+                        budget=budget,
+                    )
+                )
+        return _CompletedClassState(
+            cls=cls,
+            module_name=module_name,
+            class_name=class_name,
+            qualified_name=qualified_name,
+            bases=bases,
+            fields=tuple(fields),
+            callables=tuple(callables),
+            nested_classes=tuple(nested_classes),
+        )
+    finally:
+        seen.remove(identity)
+
+
+def _completed_class_matches(
+    held: _CompletedClassState,
+) -> bool:
+    """Recheck one retained class and its direct descriptor slots."""
+
+    cls = held.cls
+    try:
+        namespace = type.__getattribute__(cls, "__dict__")
+        bases = type.__getattribute__(cls, "__bases__")
+        class_name = type.__getattribute__(cls, "__name__")
+        qualified_name = type.__getattribute__(cls, "__qualname__")
+    except (AttributeError, TypeError):
+        return False
+    if (
+        not _is_class_object(cls)
+        or type(namespace) is not MappingProxyType
+        or type(bases) is not tuple
+        or type(class_name) is not str
+        or class_name != held.class_name
+        or type(qualified_name) is not str
+        or qualified_name != held.qualified_name
+        or _class_module_name(cls) != held.module_name
+        or len(bases) != len(held.bases)
+        or any(actual is not expected for actual, expected in zip(bases, held.bases, strict=True))
+    ):
+        return False
+    for name, expected_value, expected_state in held.fields:
+        found, actual = _passive_lookup(namespace, name)
+        if (
+            not found
+            or actual is not expected_value
+            or not _snapshot_matches(actual, expected_state)
+        ):
+            return False
+    if not all(_completed_callable_matches(item) for item in held.callables):
+        return False
+    return all(_completed_class_matches(item) for item in held.nested_classes)
+
+
 class CaptureError(ImportError):
     """Source execution evidence could not be collected or retained."""
 
@@ -394,6 +1141,135 @@ class _SourceBoundModuleClass:
     module_type: type[object]
     resolution_order: tuple[type[object], ...]
     classes: tuple[_SourceBoundClass, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _CompletedCallableState:
+    """Retain one live function and its source-independent mutable bindings."""
+
+    function: FunctionType
+    code: CodeType
+    globals_namespace: dict[str, object]
+    defaults: object
+    defaults_state: tuple[object, ...]
+    keyword_defaults: object
+    keyword_defaults_state: tuple[object, ...]
+    closure: tuple[CellType, ...] | None
+    closure_cells: tuple[tuple[CellType, bool, object, tuple[object, ...] | None], ...]
+    annotation_thunk: object
+    annotation_thunk_state: tuple[object, ...] | None
+    annotation_thunk_globals: dict[str, object] | None
+    attributes: object
+    attributes_state: tuple[object, ...]
+    metadata: tuple[object, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _CompletedClassState:
+    """Retain a source-owned class namespace and every direct method slot."""
+
+    cls: type[object]
+    module_name: str
+    class_name: str
+    qualified_name: str
+    bases: tuple[type[object], ...]
+    fields: tuple[tuple[str, object, tuple[object, ...]], ...]
+    callables: tuple[_CompletedCallableState, ...]
+    nested_classes: tuple[_CompletedClassState, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _CompletedModuleState:
+    """Initializer-end references for selected callable, class, and model slots."""
+
+    module: ModuleType
+    namespace: dict[str, object]
+    callable_slots: tuple[tuple[str, object], ...]
+    callable_states: tuple[_CompletedCallableState, ...]
+    class_states: tuple[_CompletedClassState, ...]
+    structural_slots: tuple[tuple[str, object, tuple[object, ...]], ...]
+
+
+def _completed_module_state(
+    record: ModuleExecution,
+    capture: SourceExecutionCapture,
+) -> _CompletedModuleState:
+    """Hold source-owned callable slots and small semantic data at init end."""
+
+    module_name = record.module_name
+    namespace = _raw_module_namespace(record.module)
+    if namespace is None:
+        raise CaptureError("completed_state_not_established")
+    try:
+        entries = tuple(namespace.items())
+    except RuntimeError as exc:
+        raise CaptureError("completed_state_changed_during_observation") from exc
+    source_classes = tuple(
+        value
+        for name, value in entries
+        if type(name) is str
+        and _is_class_object(value)
+        and _class_module_name(cast("type[object]", value)) in capture._initial_source_names
+    )
+    source_class_ids = frozenset(id(cls) for cls in source_classes)
+    budget = [100_000]
+    callable_slots: list[tuple[str, object]] = []
+    callable_states: list[_CompletedCallableState] = []
+    class_states: list[_CompletedClassState] = []
+    structural_slots: list[tuple[str, object, tuple[object, ...]]] = []
+    for name, value in entries:
+        if type(name) is not str:
+            continue
+        if type(value) is FunctionType and (
+            value.__globals__ is namespace or value.__module__ in capture._initial_source_names
+        ):
+            callable_slots.append((name, value))
+            callable_states.append(
+                _completed_callable_state(
+                    value,
+                    source_class_ids=source_class_ids,
+                    budget=budget,
+                )
+            )
+        elif _is_class_object(value) and _class_module_name(cast("type[object]", value)) in (
+            capture._initial_source_names
+        ):
+            callable_slots.append((name, value))
+            if _class_module_name(cast("type[object]", value)) == module_name:
+                class_states.append(
+                    _completed_class_state(
+                        cast("type[object]", value),
+                        module_name,
+                        owner_namespace=namespace,
+                        source_code=record.code,
+                        capture=capture,
+                        source_class_ids=source_class_ids,
+                        seen=set(),
+                        budget=budget,
+                    )
+                )
+        if id(type(value)) in source_class_ids or _pydantic_model_instance(value):
+            structural_slots.append(
+                (
+                    name,
+                    value,
+                    _snapshot_value(
+                        value,
+                        source_class_ids=source_class_ids,
+                        visiting=set(),
+                        budget=budget,
+                    ),
+                )
+            )
+    callable_slots.sort(key=lambda item: item[0])
+    return _CompletedModuleState(
+        module=record.module,
+        namespace=namespace,
+        callable_slots=tuple(callable_slots),
+        callable_states=tuple(callable_states),
+        class_states=tuple(class_states),
+        structural_slots=tuple(structural_slots),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -991,6 +1867,8 @@ class SourceExecutionCapture:
         self._pending_codes: dict[str, CodeType] = {}
         self._completed: dict[str, ModuleExecution] = {}
         self._execution_anchors: dict[str, tuple[object, ...]] = {}
+        self._completed_state_anchors: dict[str, _CompletedModuleState] = {}
+        self._completed_state_failures: dict[str, str] = {}
         self._module_failures: dict[str, str] = {}
         self._importer_failures: dict[str, list[str]] = {}
         self._code_trees: dict[int, tuple[CodeType, ...]] = {}
@@ -1377,6 +2255,8 @@ class SourceExecutionCapture:
             self._native_completed,
             self._native_anchors,
             self._execution_anchors,
+            self._completed_state_anchors,
+            self._completed_state_failures,
             self._module_failures,
             self._importer_failures,
             self._code_trees,
@@ -1556,6 +2436,47 @@ class SourceExecutionCapture:
             ) or len(record.watched_exports) != len(original_exports):
                 self._fail("retained_export_changed")
                 raise CaptureError("retained_export_changed")
+
+    def assert_completed_state(self, required_modules: frozenset[str]) -> None:
+        """Recheck retained first-party callables and supported semantic state.
+
+        This bounded observation checks exact function code/default/closure/global
+        references, selected source-owned class method slots, and structural
+        builtin or Pydantic instance data captured when each initializer ended.
+        It does not inspect the whole module dictionary, external module state,
+        arbitrary instance attributes, or invoke annotation thunks, getters,
+        comparators, descriptors, or callbacks. A mismatch is reported to the
+        caller without poisoning this producer's independent observations.
+        """
+
+        if not self._same_process():
+            raise CaptureError("capture_inherited_across_fork")
+        if self._phase != "collecting":
+            raise CaptureError("capture_not_collecting")
+        if (
+            type(required_modules) is not frozenset
+            or not required_modules
+            or any(type(name) is not str for name in required_modules)
+            or not required_modules.issubset(self._initial_source_names)
+        ):
+            raise CaptureError("capture_required_set_invalid")
+        for module_name in sorted(required_modules):
+            record = self._completed.get(module_name)
+            state = self._completed_state_anchors.get(module_name)
+            if record is None:
+                raise CaptureError("capture_required_module_not_completed")
+            if state is None:
+                reason = self._completed_state_failures.get(
+                    module_name, "completed_state_not_available"
+                )
+                raise CaptureError(reason)
+            if (
+                type(state) is not _CompletedModuleState
+                or state.module is not record.module
+                or self._execution_anchors.get(module_name, (None,))[0] is not record
+                or not _completed_module_state_matches(state, capture=self)
+            ):
+                raise CaptureError("completed_state_changed")
 
     def completed_binding(self, module_name: str, name: str) -> object:
         """Reconcile a chosen actual post-initializer module binding by identity."""
@@ -2693,6 +3614,11 @@ class SourceExecutionCapture:
             package_path,
         )
         self._completed[name] = record
+        if name in self._initial_source_names:
+            try:
+                self._completed_state_anchors[name] = _completed_module_state(record, self)
+            except CaptureError as exc:
+                self._completed_state_failures[name] = str(exc) or "completed_state_not_established"
         del self._pending[name]
         del self._pending_codes[name]
         self._refresh_meta_path()

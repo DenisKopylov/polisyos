@@ -13,6 +13,23 @@ import pytest
 _PRODUCT = Path(__file__).resolve().parents[3]
 
 
+def test_protected_promotion_never_falls_back_to_a_candidate_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing capture or caller-supplied mode override cannot reach the writer."""
+    from tools import authority_bootstrap as host
+
+    def unexpected_import(name: str) -> None:
+        pytest.fail(f"uncontrolled operation dispatched to {name}")
+
+    monkeypatch.setattr(host.importlib, "import_module", unexpected_import)
+    with pytest.raises(RuntimeError, match="protected_promotion_launch_profile_unavailable"):
+        host._launch("protected-promotion", [])
+    for reason in ("source_snapshot_unavailable", "source_checkout_unavailable"):
+        assert host._invoke_entry("protected-promotion", [], candidate_reason=reason) == 1
+    assert host._invoke_entry("protected-promotion", ["--store", "untrusted"]) == 1
+
+
 @pytest.mark.parametrize("invalid", ["0", "-1", "401", "3.2", " 5", "True", "0007"])
 def test_local_wheel_read_limit_rejects_invalid_options(tmp_path: Path, invalid: str) -> None:
     """An explicit aggregate must be bounded and apply only to a local directory."""

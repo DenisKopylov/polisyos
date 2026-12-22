@@ -85,9 +85,6 @@ DEFAULT_REGISTRY_RELATIVE_PATH = Path("architecture/production_quality/confidenc
 
 _MAINTAINED_ASSUMPTIONS = ("obligation_completeness", "validator_soundness")
 _DISPLAY_DECIMAL_PLACES = 48
-# 355/113 is a certified upper bound for pi.  This is therefore a conservative
-# exact rational lower bound for 6/pi^2.  Decimal strings are display-only.
-_BASEL_COEFFICIENT_LOWER = Fraction(6 * 113 * 113, 355 * 355)
 _SUPPORTED_SCHEDULE_KERNELS = frozenset({"basel_square_v1"})
 _SUPPORTED_PROOF_KERNELS = frozenset(
     {
@@ -1658,6 +1655,7 @@ class ConfidenceLedgerSession:
         loaded_root = _loaded_policy_engine_root()
         if root != loaded_root:
             raise ConfidenceLedgerError("canonical_deployment_identity_invalid")
+        _require_protected_execution_current()
         (
             _deployment_baseline_value,
             deployment_quick_fence,
@@ -3830,6 +3828,7 @@ class ConfidenceLedgerSession:
                         if observed is not None and self._journal_path.exists():
                             self._persist_deployment_drift_poison_locked(observed)
                         raise ConfidenceLedgerError("canonical_deployment_identity_invalid")
+            _require_protected_execution_current()
         _assert_ledger_artifact_contracts_current()
 
     def _read_pinned_cas_json_for_drift_poison_locked(
@@ -5045,6 +5044,13 @@ def _recompute_check_id(check: ConfidenceLedgerCheck) -> str:
     )
 
 
+def _schedule_coefficient() -> Fraction:
+    """Derive the spend and receipt coefficient from the same code-bound integers."""
+    # 355/113 bounds pi from above. Keep the exact lower bound for 6/pi^2
+    # local to each calculation so no mutable module value supplies the spend.
+    return Fraction(6 * 113 * 113, 355 * 355)
+
+
 def _schedule_alpha(
     *,
     delta: Fraction,
@@ -5058,7 +5064,7 @@ def _schedule_alpha(
         delta
         * obligation_weight
         * schedule.mass.fraction
-        * _BASEL_COEFFICIENT_LOWER
+        * _schedule_coefficient()
         / ((query_index + 1) ** 2)
     )
 
@@ -5070,7 +5076,7 @@ def _schedule_projection_hash(
         {
             "schedule": schedule,
             "kernel": "6/(pi^2*(t+1)^2)",
-            "certified_rational_coefficient": _rational_spec(_BASEL_COEFFICIENT_LOWER),
+            "certified_rational_coefficient": _rational_spec(_schedule_coefficient()),
             "delta": registry.policy.delta,
             "obligation_weights": {
                 item.value: _rational_spec(weight)
@@ -5677,6 +5683,7 @@ def capture_loaded_deployment_identity() -> LoadedDeploymentIdentityObservation:
     revalidates currentness before it can admit N9 authority.
     """
 
+    _finish_deferred_identity()
     if not _IMPORT_TIME_LOADED_CODE_CONSISTENT:
         return LoadedDeploymentIdentityObservation(
             status="not_established",
@@ -6219,6 +6226,8 @@ def observe_n6_deployment_currentness(
 def _policy_engine_deployment_identity(repo_root: Path) -> str:
     """Bind authority to disk bytes, runtime ABI, and actually loaded code."""
 
+    if _IMPORT_TIME_HOST_CAPTURE_DEFERRED:
+        _require_import_time_identity_snapshot()
     return _deployment_identity_from_baseline(_deployment_baseline(repo_root))
 
 
@@ -6245,6 +6254,14 @@ def _assert_loaded_runtime_matches_import_baseline(
 
     _require_import_time_identity_snapshot()
     _assert_ledger_artifact_contracts_current()
+    if _OBSERVED_LEDGER_EXECUTION is not None:
+        if (
+            repo_root != _IMPORT_TIME_OWNER_ROOT
+            or (deployment_baseline or _deployment_baseline(repo_root))
+            != _OBSERVED_LEDGER_EXECUTION.baseline
+        ):
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+        return
     observed_binding_references: list[_FacadeRuntimeBindingReference] = []
     facade_projection, supplemental_closure = _source_facade_runtime_projection(
         repo_root,
@@ -6296,7 +6313,14 @@ def _admit_loaded_runtime(
     """Freeze and admit one complete runtime deployment identity."""
 
     _require_import_time_identity_snapshot()
-    deployment_baseline, deployment_quick_fence = _stable_deployment_snapshot(repo_root)
+    if _OBSERVED_LEDGER_EXECUTION is not None:
+        # The full captured source set is pinned. Re-read every member, lock
+        # and project file but avoid rediscovering the same imports per open.
+        deployment_baseline, deployment_quick_fence = _stable_deployment_snapshot(
+            repo_root, capture_closure=_OBSERVED_LEDGER_EXECUTION.closure
+        )
+    else:
+        deployment_baseline, deployment_quick_fence = _stable_deployment_snapshot(repo_root)
     _assert_loaded_runtime_matches_import_baseline(
         repo_root,
         deployment_baseline=deployment_baseline,
@@ -6311,6 +6335,7 @@ def _admit_loaded_runtime(
 def _require_import_time_identity_snapshot() -> None:
     """Refuse authority when import-time identity was not captured successfully."""
 
+    _finish_deferred_identity()
     if not _IMPORT_TIME_LOADED_CODE_CONSISTENT:
         failure = _IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE
         detail = (
@@ -10280,6 +10305,342 @@ def _check_loaded_execution_observation_currentness(capture: Any) -> dict[str, o
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _ObservedLedgerExecution:
+    """One verification identity with process-local, nontransferable holdings."""
+
+    seal: _LoadedExecutionObservationSeal
+    closure: tuple[tuple[str, str], ...]
+    projection: str
+    manifest: str
+    baseline: str
+    bindings: tuple[tuple[object, ...], ...]
+
+
+_OBSERVED_LEDGER_EXECUTION: _ObservedLedgerExecution | None = None
+_OBSERVATION_LOCK = threading.RLock()
+_OBSERVATION_IN_PROGRESS = False
+
+
+def _handoff_completed_owner() -> None:
+    """Offer late imports to the same checked one-shot callback as collection."""
+
+    if _LOADED_EXECUTION_OBSERVATION_SEAL is not None:
+        return
+    if _candidate_n5_host_capture() is None:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", "host_capture_unavailable")
+    host = _passive_capture_lookup(sys.modules, "_polisyos_early_host")
+    if type(host) is not types.ModuleType:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+    # _host_recorder_anchor_matches checked the callback and its host code.
+    host.handoff_if_ready()
+
+
+def _observed_source_execution_projection(
+    repo_root: Path,
+    closure: tuple[tuple[str, str], ...],
+    *,
+    n5_recorded_optional_imports: _N5LockedOptionalImports,
+    retained_bindings: list[tuple[object, ...]] | None = None,
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """Reconcile selected initializers within a separately derived source census.
+
+    An unloaded candidate remains in the caller's source census. Its absence
+    never establishes a branch decision or authorizes a later call. The live
+    denominator is recomputed before lookup and after producer execution.
+    """
+
+    recorded = n5_recorded_optional_imports
+    owner = _retained_n5_host_capture()
+    if (
+        owner is None
+        or recorded.capture is not owner[0].capture
+        or recorded.member is not owner[0].locked_python_member
+        or recorded.root != repo_root
+        or repo_root != _IMPORT_TIME_OWNER_ROOT
+        or not closure
+        or len(dict(closure)) != len(closure)
+    ):
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", "execution_owner_changed")
+    capture = recorded.capture
+    selected = tuple((name, path) for name, path in closure if name in sys.modules)
+    names = frozenset(dict(selected))
+    if not names:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", "no_selected_execution")
+    try:
+        capture.assert_retained(names)
+        graph = capture.relevant_graph(names)
+        if names.intersection(graph.pending_modules) or any(
+            name in names for name, _reason in graph.failed_modules
+        ):
+            raise ValueError("selected_execution_incomplete")
+        for name, relative in selected:
+            execution = capture.completed(name)
+            source = repo_root / relative
+            if (
+                execution.relative_path != relative
+                or execution.module is not _passive_capture_lookup(sys.modules, name)
+                or Path(execution.origin).resolve(strict=True) != source.resolve(strict=True)
+                or execution.source_sha256
+                != hashlib.sha256(recorded.analysis.source_bytes(source)).hexdigest()
+            ):
+                raise ValueError(f"selected_execution_source_mismatch: {name}")
+        # External packages have their own wheel/member and native checks.
+        # Never treat a transient local as a retained module attribute.
+        bindings, disagreements = _observed_source_bindings(
+            repo_root,
+            capture,
+            _dataclasses.replace(graph, reached_sources=tuple(sorted(names))),
+            retained_bindings=retained_bindings,
+        )
+        if disagreements:
+            raise ValueError(f"selected_execution_binding_changed: {disagreements[0]}")
+        if selected != tuple((name, path) for name, path in closure if name in sys.modules):
+            raise ValueError("execution_selection_changed")
+    except (
+        AttributeError,
+        ImportError,
+        KeyError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", str(exc)) from exc
+    return (
+        _canonical_json(
+            {
+                "identity_rule": "canonical-source-execution/1",
+                "purpose": "verification",
+                "initializer_bindings": bindings,
+                "selected_sources": selected,
+                "protected_through_use": "not_established",
+            }
+        ),
+        selected,
+    )
+
+
+def _observed_code_manifest(
+    root: Path,
+    closure: tuple[tuple[str, str], ...],
+    analysis: _IntegrityAnalysisContext,
+) -> tuple[str, bool]:
+    """Cross-check executed module code against independently compiled source.
+
+    The early recorder holds the exact code passed to exec and the actual
+    callable slots it produced. Compare the complete compiled code trees,
+    including nested functions, then reconcile the live slots. Do not execute
+    decorators or replay model constructors in order to inspect them.
+    """
+
+    owner = _retained_n5_host_capture()
+    if owner is None or root != _IMPORT_TIME_OWNER_ROOT or not closure:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+    capture = cast("Any", owner[0].capture)
+    rows: dict[str, object] = {}
+    try:
+        names = frozenset(dict(closure))
+        if len(names) != len(closure):
+            raise ValueError("duplicate_selected_module")
+        capture.assert_retained(names)
+        for name, relative in closure:
+            execution = capture.completed(name)
+            path = root / relative
+            source = analysis.source_bytes(path)
+            digest = hashlib.sha256(source).hexdigest()
+            if (
+                execution.module is not _passive_capture_lookup(sys.modules, name)
+                or execution.relative_path != relative
+                or execution.source_sha256 != digest
+                or path.resolve(strict=True) != Path(execution.origin).resolve(strict=True)
+                or type(execution.code) is not types.CodeType
+                or execution.code.co_filename != execution.origin
+                or execution.code
+                != compile(
+                    source, execution.origin, "exec", dont_inherit=True, optimize=sys.flags.optimize
+                )
+            ):
+                return "{}", False
+            rows[name] = {
+                "relative_path": relative,
+                "source_hash": f"sha256:{digest}",
+                "identity_rule": "canonical-source-execution/1",
+                "compiled_code": "independently_reconciled",
+            }
+        capture.assert_completed_state(names)
+    except (
+        AttributeError,
+        ImportError,
+        KeyError,
+        OSError,
+        RuntimeError,
+        SyntaxError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", str(exc)) from exc
+    return _canonical_json(rows), True
+
+
+def _assert_observed_execution_current(held: _ObservedLedgerExecution) -> None:
+    """Reopen actual module, callable, value and provider-consumer holdings."""
+
+    if (
+        held.seal is not _LOADED_EXECUTION_OBSERVATION_SEAL
+        or held.closure is not _IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE
+        or held.closure is not _IMPORT_TIME_RUNTIME_CODE_CLOSURE
+        or held.manifest is not _IMPORT_TIME_LOADED_CODE_MANIFEST
+        or held.projection is not _IMPORT_TIME_FACADE_RUNTIME_PROJECTION
+        or held.baseline is not _IMPORT_TIME_DEPLOYMENT_BASELINE
+        or _IMPORT_TIME_LOADED_CODE_CONSISTENT is not True
+        or _retained_n5_host_capture() is None
+    ):
+        raise ConfidenceLedgerError(
+            "canonical_loaded_runtime_mismatch", "execution_snapshot_changed"
+        )
+    capture = cast("Any", held.seal.capture)
+    try:
+        if _deployment_quick_fence(_IMPORT_TIME_OWNER_ROOT) != _IMPORT_TIME_DEPLOYMENT_QUICK_FENCE:
+            baseline, _ = _stable_deployment_snapshot(
+                _IMPORT_TIME_OWNER_ROOT, capture_closure=held.closure
+            )
+            if baseline != held.baseline:
+                raise ValueError("observed_source_changed")
+        capture.assert_completed_state(frozenset(dict(held.closure)))
+        for _event, provider, consumer, symbol, alias, value, original in held.bindings:
+            if (
+                value is not original
+                or _passive_capture_lookup(capture._module_namespace(provider.module), symbol)
+                is not value
+                or _passive_capture_lookup(capture._module_namespace(consumer.module), alias)
+                is not value
+            ):
+                raise ValueError("held_import_binding_changed")
+        checked = _check_loaded_execution_observation_currentness(capture)
+        if checked["held_binding_endpoint_currentness"] != "current_at_endpoint":
+            raise ValueError("owner_observation_changed")
+    except (
+        AttributeError,
+        ImportError,
+        KeyError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", str(exc)) from exc
+
+
+def _finish_deferred_identity() -> None:
+    """Publish a single, verified source-checkout observation after initialization."""
+
+    global _OBSERVATION_IN_PROGRESS, _OBSERVED_LEDGER_EXECUTION
+    global _IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE, _IMPORT_TIME_DEPLOYMENT_BASELINE
+    global _IMPORT_TIME_DEPLOYMENT_QUICK_FENCE, _IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE
+    global _IMPORT_TIME_RUNTIME_CODE_CLOSURE, _IMPORT_TIME_FACADE_RUNTIME_PROJECTION
+    global _IMPORT_TIME_LOADED_CODE_MANIFEST, _IMPORT_TIME_LOADED_CODE_CONSISTENT
+
+    if not _IMPORT_TIME_HOST_CAPTURE_DEFERRED or _IMPORT_TIME_LOADED_CODE_CONSISTENT:
+        return
+    with _OBSERVATION_LOCK:
+        if (
+            _OBSERVATION_IN_PROGRESS
+            or _IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE is not None
+            or _OBSERVED_LEDGER_EXECUTION is not None
+        ):
+            return
+        _OBSERVATION_IN_PROGRESS = True
+        root = _IMPORT_TIME_OWNER_ROOT
+        analysis = _IntegrityAnalysisContext()
+        token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            _handoff_completed_owner()
+            seal = _LOADED_EXECUTION_OBSERVATION_SEAL
+            if seal is None or seal.state != "retained":
+                raise ValueError("completed_capture_unavailable")
+            closure = _resolve_authority_import_closure(
+                root, __name__, _allow_unrecorded_optional_import_candidates=True
+            )
+            # N6's existing manifest requires every declared ledger member.
+            # This does not import the separate, much larger N11 census.
+            _import_authority_closure_modules(closure)
+            recorded = _n5_locked_optional_imports(root, analysis)
+            if recorded is None or closure != _resolve_authority_import_closure(
+                root,
+                __name__,
+                _n5_optional_imports=recorded,
+                _allow_unrecorded_optional_import_candidates=True,
+            ):
+                raise ValueError("observed_ledger_closure_incomplete")
+            baseline, fence = _stable_deployment_snapshot(root, capture_closure=closure)
+            references: list[tuple[object, ...]] = []
+            projection, selected = _observed_source_execution_projection(
+                root, closure, n5_recorded_optional_imports=recorded, retained_bindings=references
+            )
+            if selected != closure or not references:
+                raise ValueError("ledger_execution_incomplete")
+            manifest, consistent = _observed_code_manifest(root, closure, analysis)
+            if not consistent or _deployment_quick_fence(root, capture_closure=closure) != fence:
+                raise ValueError("ledger_execution_changed")
+            endpoint = _check_loaded_execution_observation_currentness(seal.capture)
+            if endpoint.get("held_binding_endpoint_currentness") != "current_at_endpoint":
+                raise ValueError("ledger_execution_unavailable")
+            analysis.assert_sources_unchanged()
+            held = _ObservedLedgerExecution(
+                seal, closure, projection, manifest, baseline, tuple(references)
+            )
+        except (
+            AttributeError,
+            ImportError,
+            KeyError,
+            OSError,
+            RuntimeError,
+            SyntaxError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            _IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE = (
+                "canonical_loaded_runtime_mismatch",
+                str(exc),
+            )
+        else:
+            _IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE = closure
+            _IMPORT_TIME_RUNTIME_CODE_CLOSURE = closure
+            _IMPORT_TIME_DEPLOYMENT_BASELINE = baseline
+            _IMPORT_TIME_DEPLOYMENT_QUICK_FENCE = fence
+            _IMPORT_TIME_FACADE_RUNTIME_PROJECTION = projection
+            _IMPORT_TIME_LOADED_CODE_MANIFEST = manifest
+            _OBSERVED_LEDGER_EXECUTION = held
+            _IMPORT_TIME_LOADED_CODE_CONSISTENT = True
+        finally:
+            _ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+            _OBSERVATION_IN_PROGRESS = False
+
+
+def _require_protected_execution_current() -> None:
+    """Require a current, appointed execution before opening or committing N9."""
+
+    _require_import_time_identity_snapshot()
+    held = _OBSERVED_LEDGER_EXECUTION
+    if held is None or _OBSERVATION_IN_PROGRESS:
+        raise ConfidenceLedgerError(
+            "canonical_loaded_runtime_mismatch", "controlled_execution_required"
+        )
+    _assert_observed_execution_current(held)
+    observed = capture_loaded_deployment_identity()
+    current = observe_n6_deployment_currentness(
+        recorded_identity_status=observed.status,
+        recorded_deployment_identity=observed.deployment_identity,
+    )
+    if current.status != "current":
+        raise ConfidenceLedgerError(current.reason_code)
+    endpoint = _check_loaded_execution_observation_currentness(held.seal.capture)
+    if endpoint.get("protected_through_use") != "established":
+        raise ConfidenceLedgerError("protected_execution_through_use_not_established")
+    _assert_loaded_runtime_matches_import_baseline(_IMPORT_TIME_OWNER_ROOT)
+
+
 def _resolve_authority_import_closure(
     repo_root: Path,
     entry_module: str | Iterable[str],
@@ -10347,6 +10708,10 @@ def _resolve_authority_import_closure(
             bank = {}
         return (relative, tree, arms, bank) if arms or bank else None
 
+    # Repeated imports of the same symbol share source discovery *within*
+    # this invocation. The cycle path is part of the key. Importer-specific
+    # optional evidence and live binding checks remain outside this cache.
+    @functools.cache
     def candidate_route_for_closure(
         base: str,
         export_name: str,
@@ -10560,7 +10925,11 @@ def _resolve_authority_import_closure(
 def _derived_authority_import_closure(repo_root: Path) -> tuple[tuple[str, str], ...]:
     """Recompute and admit only the import-time authority closure."""
 
-    resolved = _resolve_authority_import_closure(repo_root, __name__)
+    resolved = _resolve_authority_import_closure(
+        repo_root,
+        __name__,
+        _allow_unrecorded_optional_import_candidates=_OBSERVED_LEDGER_EXECUTION is not None,
+    )
     if resolved != _IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE:
         raise ConfidenceLedgerError(
             "canonical_loaded_runtime_mismatch",
@@ -34692,7 +35061,9 @@ def _assert_ledger_artifact_contracts_current(
             or pinned_canon_projection != expected_canon_projection
         ):
             raise ValueError("runtime ledger contract differs from its import-time source")
-        if _IMPORT_TIME_LOADED_CODE_MANIFEST:
+        if _OBSERVED_LEDGER_EXECUTION is not None:
+            _assert_observed_execution_current(_OBSERVED_LEDGER_EXECUTION)
+        elif _IMPORT_TIME_LOADED_CODE_MANIFEST:
             if _IMPORT_TIME_LOADED_CODE_CONSISTENT is not True:
                 raise ValueError("loaded authority code was not consistent at import")
             observed_binding_references: list[_FacadeRuntimeBindingReference] = []

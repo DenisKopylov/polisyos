@@ -77,8 +77,14 @@ _OWNER_CAPTURE_EXPORTS = frozenset(
     }
 )
 _N9_REPLAY_MODE = "promotion-contract-replay"
+_PROTECTED_PROMOTION_MODE = "protected-promotion"
 _N9_REGISTRY_PATH = "architecture/production_quality/confidence_ledger.toml"
 _ENTRY_TARGETS = {
+    _PROTECTED_PROMOTION_MODE: (
+        "polisyos.runtime.quality.promotion_permit",
+        "controlled_promotion_main",
+        True,
+    ),
     "tools": ("tools.cli", "main", True),
     "confidence-ledger": (
         "tools.quality.validation.check_layer3_gy_confidence_ledger",
@@ -1656,6 +1662,15 @@ def _launch(
         sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
     )
     n9_replay = mode == _N9_REPLAY_MODE
+    protected = mode == _PROTECTED_PROMOTION_MODE
+    if protected and (
+        argv
+        or not parent_startup_isolated
+        or sys.flags.optimize
+        or wheel_directory is None
+        or native_profile != "locked_wheel_providers"
+    ):
+        raise RuntimeError("protected_promotion_launch_profile_unavailable")
     reference_fts_directory = None
     if n9_replay:
         if wheel_directory is None or native_profile != "locked_wheel_providers":
@@ -1682,7 +1697,7 @@ def _launch(
             source_frame,
             host_source,
             recorder_source,
-        ) = _selected_snapshot(include_n9_registry=n9_replay)
+        ) = _selected_snapshot(include_n9_registry=n9_replay or protected)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"source execution evidence unavailable: {type(exc).__name__}", file=sys.stderr)
         return _invoke_entry(mode, list(argv), candidate_reason="source_snapshot_unavailable")
@@ -2466,7 +2481,7 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
         channel.sendall(b"candidate\n")
         _close_host_capture(session)
         return 1
-    if mode == _N9_REPLAY_MODE and (
+    if mode in {_N9_REPLAY_MODE, _PROTECTED_PROMOTION_MODE} and (
         capture_failure is not None
         or selector is None
         or selector_failure is not None
@@ -2478,6 +2493,8 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
         session["phase"] = "failed"
         channel.sendall(b"candidate\n")
         _close_host_capture(session)
+        if mode == _PROTECTED_PROMOTION_MODE:
+            return 1
         return _n9_replay_unavailable("promotion_contract_replay_capture_unavailable")
     channel.sendall(b"installed\n" if capture_failure is None else b"candidate\n")
     return_code = 0
@@ -2665,6 +2682,8 @@ def _attach_tools_handoff() -> None:
 
 
 def _invoke_entry(mode: str, arguments: list[str], *, candidate_reason: str | None = None) -> int:
+    if mode == _PROTECTED_PROMOTION_MODE and (candidate_reason is not None or arguments):
+        return 1
     if mode == _N9_REPLAY_MODE and candidate_reason is not None:
         return _n9_replay_unavailable(candidate_reason)
     # An unavailable source snapshot stays candidate work, including when the
@@ -2681,7 +2700,15 @@ def _invoke_entry(mode: str, arguments: list[str], *, candidate_reason: str | No
             pytest = importlib.import_module("pytest")
             # pytest.ini uses these plugins even when no external tests are selected.
             # Explicit loading is not itself plugin authority qualification.
-            plugin_args = ["-p", "pytest_benchmark.plugin", "-p", "pytest_asyncio.plugin"]
+            # Assertion rewriting installs a mutable finder after the recorder
+            # has pinned the import surface. Plain asserts retain their semantics.
+            plugin_args = [
+                "--assert=plain",
+                "-p",
+                "pytest_benchmark.plugin",
+                "-p",
+                "pytest_asyncio.plugin",
+            ]
             return int(pytest.main([*plugin_args, *arguments], plugins=[_CollectionHandoff()]))
         finally:
             if previous_autoload is None:
@@ -3038,7 +3065,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             "usage: authority_bootstrap.py [--wheel-dir DIRECTORY [--local-wheel-read-mib N]] "
             "[--native-profile selected-modules|locked-wheel-providers] "
-            "{tools|confidence-ledger|promotion-contract-replay|"
+            "{tools|confidence-ledger|promotion-contract-replay|protected-promotion|"
             "runtime|foundry|server|polisy|causal-capabilities|"
             "ukraine-data|test|diagnose} [arguments...]"
         )

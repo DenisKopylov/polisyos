@@ -1027,11 +1027,17 @@ class _ControlJobAuditSinkAttemptObserver:
         control_run_id: str,
         attempt: int,
         core_run_id: str,
+        tenant_id: str,
+        cell_id: str,
+        run_dir: Path,
     ) -> None:
         self._job_id = job_id
         self._control_run_id = control_run_id
         self._attempt = attempt
         self._core_run_id = core_run_id
+        self._tenant_id = tenant_id
+        self._cell_id = cell_id
+        self._run_dir = run_dir
         self._lock = threading.RLock()
         self._selection: AuditSinkSelectionObservation | None = None
         self._calls: list[AuditSinkCallObservation] = []
@@ -1081,6 +1087,40 @@ class _ControlJobAuditSinkAttemptObserver:
                 or observation.constructor_call is None
             ):
                 raise ValueError("control_job_audit_sink_provider_not_established")
+            expected_chain_id = (
+                f"{self._tenant_id or 'global'}:{self._cell_id or 'default'}:{self._core_run_id}"
+            )
+            expected_local_path = (self._run_dir / "audit.jsonl").resolve(strict=False)
+            constructor_backends = observation.constructor_call.backends
+            consumer_backends = getattr(observation.consumer, "_replica_backends", None)
+            local_backend = getattr(observation.consumer, "_local", None)
+            if (
+                observation.constructor_call.chain_id != expected_chain_id
+                or observation.constructor_call.local_path.resolve(strict=False)
+                != expected_local_path
+                or getattr(observation.consumer, "_chain_id", None) != expected_chain_id
+                or getattr(local_backend, "path", None) != expected_local_path
+                or not isinstance(consumer_backends, list)
+                or len(constructor_backends) != len(observation.backends)
+                or any(
+                    constructor is not selected
+                    for constructor, selected in zip(
+                        constructor_backends,
+                        observation.backends,
+                        strict=True,
+                    )
+                )
+                or len(consumer_backends) != len(observation.backends)
+                or any(
+                    consumed is not selected
+                    for consumed, selected in zip(
+                        consumer_backends,
+                        observation.backends,
+                        strict=True,
+                    )
+                )
+            ):
+                raise ValueError("control_job_audit_sink_constructor_binding_mismatch")
         elif (
             observation.status != "disabled"
             or observation.provider is not None
@@ -1171,6 +1211,9 @@ class ControlJobAttemptPublicationMixin:
             control_run_id=control_run_id,
             attempt=job.attempt,
             core_run_id=core_run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            run_dir=run_dir,
         )
         context = run.RunContext.start(
             self._artifact_store,
@@ -1205,10 +1248,19 @@ class ControlJobAttemptPublicationMixin:
             raise error
         # This is the explicit stable-control-job -> attempt-Core join. Do not
         # encode the stable run as parent_run_id: it is not a Core parent run.
-        context.update_manifest(
-            control_job_id=job.job_id,
-            execution_profile=job.effective_execution_profile,
-        )
+        try:
+            context.update_manifest(
+                control_job_id=job.job_id,
+                execution_profile=job.effective_execution_profile,
+            )
+        except BaseException as exc:
+            try:
+                context.suspend_for_resume()
+            except BaseException as cleanup_exc:
+                exc.add_note(
+                    f"control_job_core_run_suspend_failed:{type(cleanup_exc).__name__}"
+                )
+            raise
         return core_run_id, context
 
     def _finish_generation_run_context(

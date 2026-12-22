@@ -7,6 +7,8 @@ import pytest
 
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.run import context as run_context
+from polisyos.core.run.context import RunContext
+from polisyos.core.security.audit_sink import ChainedAuditSink
 from polisyos.runtime.http.services.control.job_attempt_publication import (
     ControlJobAttemptPublicationMixin,
 )
@@ -88,10 +90,11 @@ def test_control_attempt_binds_actual_provider_and_consumer_profile(
     monkeypatch.setenv("POLISYOS_AUDIT_CHAIN_ENABLED", "1")
     job = _job()
     host = _AttemptHost(tmp_path, job)
+    scope = _scope()
 
     core_run_id, context = host._start_generation_run_context(
         job=job,
-        execution_scope=_scope(),
+        execution_scope=scope,
     )
     profile = context.audit_sink_observation
 
@@ -100,6 +103,17 @@ def test_control_attempt_binds_actual_provider_and_consumer_profile(
     assert profile.selection.status == "constructed"
     assert profile.selection.backend_factory_called is True
     assert profile.selection.consumer is context._audit_sink
+    assert profile.selection.constructor_call is not None
+    assert profile.selection.constructor_call.chain_id == (
+        f"{scope.tenant_id}:{scope.cell_id}:{core_run_id}"
+    )
+    trace_path = context.trace_path
+    assert trace_path is not None
+    expected_local_path = trace_path.parent / "audit.jsonl"
+    assert profile.selection.constructor_call.local_path == expected_local_path
+    assert isinstance(profile.selection.consumer, ChainedAuditSink)
+    assert profile.selection.consumer._chain_id == profile.selection.constructor_call.chain_id
+    assert profile.selection.consumer._local.path == expected_local_path
     assert context.run_manifest.control_job_id == job.job_id
     assert [call.record.event for call in profile.calls if call.record is not None] == [
         "RUN_STARTED",
@@ -139,3 +153,64 @@ def test_control_attempt_refuses_changed_consumer_before_trace_output(
         match="run_audit_sink_consumer_changed_before_close",
     ):
         context.suspend_for_resume()
+
+
+def test_control_attempt_releases_post_start_snapshot_failure_and_preserves_trace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_audit_environment(monkeypatch)
+    monkeypatch.setenv("POLISYOS_AUDIT_CHAIN_ENABLED", "1")
+    job = _job()
+    host = _AttemptHost(tmp_path, job)
+    started: list[RunContext] = []
+    original_start = RunContext.start
+
+    def start_then_fail_snapshot(
+        cls: type[RunContext], *args: object, **kwargs: object
+    ) -> RunContext:
+        context = original_start(*args, **kwargs)
+        started.append(context)
+        sink = context._audit_sink
+        assert sink is not None
+        original_emit = sink.emit
+
+        def fail_snapshot(record: object) -> None:
+            if getattr(record, "event", None) == "RUN_CONTEXT_SNAPSHOT":
+                raise OSError("snapshot audit call failed")
+            original_emit(record)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(sink, "emit", fail_snapshot)
+        return context
+
+    monkeypatch.setattr(RunContext, "start", classmethod(start_then_fail_snapshot))
+    try:
+        with pytest.raises(OSError, match="snapshot audit call failed"):
+            host._start_generation_run_context(job=job, execution_scope=_scope())
+
+        assert len(started) == 1
+        context = started[0]
+        assert context._active_lease is None
+        assert context._closed is True
+        assert context._audit_sink is None
+        assert context.audit_sink_recovery_required is True
+        trace_path = context.trace_path
+        assert trace_path is not None
+        records = [
+            run_context.TraceRecord.model_validate_json(line)
+            for line in trace_path.read_text(encoding="utf-8").splitlines()
+        ]
+        assert records[0].event == "RUN_STARTED"
+        assert records[-1].event == "RUN_CONTEXT_SNAPSHOT"
+        failed_audit_calls = [
+            call
+            for call in context.audit_sink_calls
+            if call.record is not None and call.record.event == "RUN_CONTEXT_SNAPSHOT"
+        ]
+        assert len(failed_audit_calls) == 1
+        assert failed_audit_calls[0].status == "failed"
+        assert context.audit_sink_calls[-1].operation == "close"
+        assert context.audit_sink_calls[-1].status == "called"
+    finally:
+        if started and started[0]._active_lease is not None:
+            started[0].suspend_for_resume()

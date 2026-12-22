@@ -9340,6 +9340,15 @@ def test_source_discovery_distinguishes_overload_stubs_from_rebinding(tmp_path, 
     assert candidate.binding_basis == "source_expression"
     assert candidate.route == ("symbol", module_name, "choose")
     assert (module_name, "choose") in census
+    # A declaration alone does not prove which function was actually installed.
+    with pytest.raises(ledger.ConfidenceLedgerError, match="rebound direct source export"):
+        ledger._source_module_import_route_candidate(
+            root,
+            module_name,
+            "choose",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+        )
     # A fresh non-diagnostic index keeps genuine source rebinding fail-closed.
     with pytest.raises(ledger.ConfidenceLedgerError, match="rebound direct source export"):
         ledger._source_module_import_route_candidate(
@@ -9350,6 +9359,118 @@ def test_source_discovery_distinguishes_overload_stubs_from_rebinding(tmp_path, 
             source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
             discovery_only=True,
         )
+
+
+@pytest.mark.integration
+def test_retained_overload_group_uses_only_the_recorded_implementation(monkeypatch):
+    """Exercise the real tracing decorator and refuse lost evidence or a changed implementation."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos.core.observability import decorators
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, analysis)
+    assert recorded is not None
+    name = decorators.__name__
+    function = decorators.traced
+
+    def route():
+        return ledger._source_module_import_route(
+            root,
+            name,
+            "traced",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected = ("symbol", name, "traced")
+        assert route() == expected
+
+        @function
+        def observed(value: int) -> int:
+            return value + 1
+
+        assert observed(5) == 6
+        refusal = "rebound direct source export"
+        for field, replacement in (
+            ("__code__", function.__code__.replace()),
+            ("__kwdefaults__", {**function.__kwdefaults__, "capture_args": True}),
+            ("__kwdefaults__", {**function.__kwdefaults__, "kind": None}),
+        ):
+            with monkeypatch.context() as changed:
+                changed.setattr(function, field, replacement)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route()
+            assert route() == expected
+        with monkeypatch.context() as changed:
+            changed.delitem(recorded.events, (name, "typing"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        assert route() == expected
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_frozen_slotted_registry_snapshot_binds_key_and_value(monkeypatch):
+    """Read the real snapshot and require both its recorded TypeVars in order."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos.core.registry import generic
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, analysis)
+    assert recorded is not None
+    module_name = generic.__name__
+    name = "GenericRegistrySnapshot"
+
+    def route():
+        return ledger._source_module_import_route(
+            root,
+            module_name,
+            name,
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected = ("symbol", module_name, name)
+        assert route() == expected
+        registry = generic.GenericRegistry(key_fn=lambda item: item[0])
+        registry.register(("station", 7))
+        snapshot = registry.snapshot()
+        assert type(snapshot) is generic.GenericRegistrySnapshot
+        assert snapshot.as_dict() == {"station": ("station", 7)}
+        with pytest.raises(FrozenInstanceError):
+            snapshot.keys = ()
+        assert not hasattr(snapshot, "__dict__")
+        refusal = "decorated direct source binding is unresolved"
+        with monkeypatch.context() as changed:
+            changed.setattr(type(snapshot), "__parameters__", (generic.T, generic.K))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        with monkeypatch.context() as changed:
+            changed.delitem(recorded.events, (module_name, "collections.abc"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        assert route() == expected
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 def _write_locked_facade_sources(tmp_path):

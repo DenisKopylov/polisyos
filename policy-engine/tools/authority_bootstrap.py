@@ -305,10 +305,17 @@ def _source_generic_typevar_candidates(
             and local not in definitions
         )
 
-    def supported_bound(value: ast.expr, before: int) -> bool:
+    def hashable_bound(value: ast.expr, before: int) -> bool:
         match value:
             case ast.Name(id=local):
                 return imported(abc_imports, local, "Hashable", before)
+            case _:
+                return False
+
+    def supported_bound(value: ast.expr, before: int) -> bool:
+        match value:
+            case ast.Name():
+                return hashable_bound(value, before)
             case ast.Subscript(
                 value=ast.Name(id=local),
                 slice=ast.Tuple(elts=[ast.Name(id="str"), ast.Name(id=any_name)]),
@@ -409,17 +416,15 @@ def _source_generic_typevar_candidates(
                     or typevar_name[1] >= assignment.lineno
                 ):
                     break
-                if exception_base:
+                if keywords:
                     match keywords:
-                        case [ast.keyword(arg="bound", value=ast.Name(id=bound))] if (
-                            bound in abc_imports
-                            and abc_imports[bound][0] == "Hashable"
-                            and abc_imports[bound][1] < assignment.lineno
+                        case [ast.keyword(arg="bound", value=value)] if hashable_bound(
+                            value, assignment.lineno
                         ):
                             pass
                         case _:
                             break
-                elif keywords:
+                elif exception_base:
                     break
             parameters.add(parameter)
         else:

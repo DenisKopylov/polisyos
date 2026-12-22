@@ -6281,6 +6281,8 @@ def _verify_loaded_code_manifest(
     expected_manifest: str,
 ) -> None:
     """Recompute loaded code for the selected closure without appointing a deployment."""
+    if not closure:
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
     observed, consistent = _loaded_code_manifest(repo_root, closure)
     if (
         not consistent
@@ -22273,7 +22275,12 @@ def _source_python_dataclass_binding_supported_body(
                 return False
         elif isinstance(first_base, ast.Subscript):
             if (
-                options not in ({}, {"slots": True}, {"frozen": True})
+                options not in (
+                    {},
+                    {"slots": True},
+                    {"frozen": True},
+                    {"frozen": True, "slots": True},
+                )
                 or ordering_name is not None
                 or recorded_imports is None
                 or not _source_dataclass_generic_base_matches(
@@ -23428,10 +23435,7 @@ def _source_dataclass_generic_base_matches(
             ):
                 return False
             keywords = declaration.value.keywords
-            if exception_base is None:
-                if keywords:
-                    return False
-            elif not (
+            if (keywords or exception_base is not None) and not (
                 len(keywords) == 1
                 and keywords[0].arg == "bound"
                 and isinstance(keywords[0].value, ast.Name)
@@ -27812,6 +27816,139 @@ def _source_retained_literal_path_matches(
         return False
 
 
+def _source_retained_overload_implementation(
+    repo_root: Path,
+    module_name: str,
+    export_name: str,
+    relative: Path,
+    tree: ast.Module,
+    source_index: _AuthorityImportClosureSourceIndex,
+    directory_entries: dict[Path, frozenset[str]],
+) -> bool:
+    """Bind a final implementation after PEP 484 heads to its recorded execution.
+
+    Cold discovery only nominates the group. The actual implementation must
+    still be the undecorated function produced by that exact initializer.
+    """
+    recorded = source_index.n5_recorded_optional_imports
+    if (
+        type(recorded) is not _N5LockedOptionalImports
+        or recorded.root != repo_root
+        or recorded.analysis is not _active_integrity_analysis()
+    ):
+        return False
+    host = _retained_n5_host_capture()
+    if (
+        host is None
+        or host[0].capture is not recorded.capture
+        or host[0].locked_python_member is not recorded.member
+    ):
+        return False
+    if not _source_direct_expression_candidate(
+        repo_root,
+        module_name,
+        export_name,
+        directory_entries=directory_entries,
+        source_index=source_index,
+    ):
+        return False
+    sites = _module_scope_direct_binding_sites(tree, export_name)
+    final = sites[-1][1]
+    if (
+        len(sites) < 3
+        or not isinstance(final, (ast.FunctionDef, ast.AsyncFunctionDef))
+        or final not in tree.body
+        or not _source_future_annotations_enabled(tree)
+    ):
+        return False
+    end = tree.body.index(final) + 1
+    if tuple(tree.body[end - len(sites) : end]) != tuple(node for _, node, _ in sites):
+        return False
+    module = _passive_capture_lookup(sys.modules, module_name)
+    if type(module) is not types.ModuleType:
+        return False
+    try:
+        if not recorded.retains_repository_source(module, module_name, relative):
+            return False
+        actual = recorded.capture.completed_binding(module_name, export_name)
+        if not (
+            type(actual) is types.FunctionType
+            and actual.__globals__ is vars(module)
+            and actual.__builtins__ is vars(_builtins)
+            and actual.__closure__ is None
+            and type(actual.__qualname__) is str
+            and actual.__qualname__ == export_name
+            and type(actual.__module__) is str
+            and actual.__module__ == module_name
+            and actual.__code__.co_qualname == export_name
+            and actual.__code__.co_firstlineno == final.lineno
+            and _code_tree_contains(recorded.capture.completed(module_name).code, actual.__code__)
+        ):
+            return False
+        overload = _passive_capture_lookup(vars(typing), "overload")
+        _StdlibAliasSourceOwner("typing", typing, recorded.analysis).function("overload")
+        for _, head, _ in sites[:-1]:
+            if not (
+                isinstance(head, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and isinstance(head.decorator_list[0], ast.Name)
+                and _source_retained_typing_import_matches(
+                    module_name,
+                    tree,
+                    head.decorator_list[0].id,
+                    "overload",
+                    head.lineno,
+                    overload,
+                    recorded,
+                )
+            ):
+                return False
+        defaults: dict[tuple[str, str], object] = {}
+        for expression in (*final.args.defaults, *final.args.kw_defaults):
+            if not (
+                isinstance(expression, ast.Attribute) and isinstance(expression.value, ast.Name)
+            ):
+                continue
+            owner_name = expression.value.id
+            match _module_scope_direct_binding_sites(tree, owner_name):
+                case (("import_from", ast.ImportFrom(level=0) as site, alias),) if (
+                    site.module is not None
+                    and alias is not None
+                    and site in tree.body
+                    and site.lineno < final.lineno
+                ):
+                    owner = _passive_capture_lookup(vars(module), owner_name)
+                    if type(owner) is not type(Enum):
+                        return False
+                    recorded._initializer_edge(
+                        module_name,
+                        site.module,
+                        site,
+                        alias,
+                        expected_export=owner,
+                        exact_fromlist=True,
+                    )
+                case _:
+                    return False
+            namespace = type.__getattribute__(owner, "__dict__")
+            value = _passive_capture_lookup(namespace, expression.attr)
+            members = _passive_capture_lookup(namespace, "_member_map_")
+            if not (
+                type(value) is owner
+                and type(members) is dict
+                and _passive_capture_lookup(members, expression.attr) is value
+            ):
+                return False
+            defaults[(owner_name, expression.attr)] = value
+        _, hashes = recorded.analysis.compiled_source_index(
+            repo_root / relative, optimize=sys.flags.optimize
+        )
+        return _source_function_defaults_match(
+            actual, final, enum_defaults=defaults
+        ) and _source_function_annotations_match(actual, final, source_code_hashes=hashes)
+    except (AttributeError, ImportError, OSError, RuntimeError, SyntaxError, TypeError, ValueError):
+        return False
+
+
 def _source_module_direct_binding_route(
     repo_root: Path,
     module_name: str,
@@ -27938,6 +28075,10 @@ def _source_module_direct_binding_route(
             )
         return None
     if len(sites) != 1:
+        if _source_retained_overload_implementation(
+            repo_root, module_name, export_name, relative, tree, source_index, directory_entries
+        ):
+            return "symbol", module_name, export_name
         raise ConfidenceLedgerError(
             "canonical_loaded_runtime_mismatch",
             f"rebound direct source export: {module_name}.{export_name}",
@@ -29026,6 +29167,7 @@ def _source_function_defaults_match(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     *,
     named_defaults: Mapping[str, object] | None = None,
+    enum_defaults: Mapping[tuple[str, str], object] | None = None,
 ) -> bool:
     """Require literal defaults or explicitly reconciled provider sentinel identities."""
 
@@ -29033,6 +29175,15 @@ def _source_function_defaults_match(
         return False
 
     def matches(actual: object, expression: ast.expr) -> bool:
+        if (
+            enum_defaults is not None
+            and isinstance(expression, ast.Attribute)
+            and isinstance(expression.value, ast.Name)
+        ):
+            selected = enum_defaults.get(
+                (expression.value.id, expression.attr), _NO_EXECUTION_BINDING
+            )
+            return selected is not _NO_EXECUTION_BINDING and actual is selected
         if named_defaults is not None and isinstance(expression, ast.Name):
             selected = _passive_capture_lookup(named_defaults, expression.id)
             return selected is not _NO_EXECUTION_BINDING and actual is selected
@@ -32588,6 +32739,11 @@ def _loaded_code_manifest_body(
     manifest: dict[str, object] = {}
     all_consistent = True
     for module_name, relative_path in closure:
+        if module_name in manifest:
+            raise ConfidenceLedgerError(
+                "canonical_loaded_runtime_mismatch",
+                f"duplicate loaded closure module: {module_name}",
+            )
         module = sys.modules.get(module_name)
         if module is None:
             raise ConfidenceLedgerError(

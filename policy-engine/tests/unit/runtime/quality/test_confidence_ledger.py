@@ -3878,7 +3878,10 @@ def test_loaded_code_manifest_fails_closed_on_missing_declared_member(
     closure = ledger_module._resolve_authority_import_closure(REPO_ROOT, ledger_module.__name__)
     ledger_module._import_authority_closure_modules(closure)
     baseline, consistent = ledger_module._loaded_code_manifest(REPO_ROOT, closure)
-    assert consistent and set(json.loads(baseline)) == dict(closure).keys()
+    paths = {key: row["relative_path"] for key, row in json.loads(baseline).items()}
+    assert consistent and len(paths) == len(closure) and paths == dict(closure)
+    with pytest.raises(ConfidenceLedgerError, match="duplicate loaded closure module"):
+        ledger_module._loaded_code_manifest(REPO_ROOT, (closure[0], *closure))
     module_name = next(name for name, _ in reversed(closure) if name != ledger_module.__name__)
     monkeypatch.delitem(sys.modules, module_name)
 
@@ -4337,8 +4340,11 @@ def test_rehashed_loaded_code_manifest_cannot_replace_runtime_evidence(
     closure = ledger_module._resolve_authority_import_closure(REPO_ROOT, ledger_module.__name__)
     ledger_module._import_authority_closure_modules(closure)
     baseline, consistent = ledger_module._loaded_code_manifest(REPO_ROOT, closure)
-    assert consistent and set(json.loads(baseline)) == dict(closure).keys()
+    paths = {key: row["relative_path"] for key, row in json.loads(baseline).items()}
+    assert consistent and len(paths) == len(closure) and paths == dict(closure)
     ledger_module._verify_loaded_code_manifest(REPO_ROOT, closure, baseline)
+    with pytest.raises(ConfidenceLedgerError, match="canonical_loaded_runtime_mismatch"):
+        ledger_module._verify_loaded_code_manifest(REPO_ROOT, (), "{}")
     forged_manifest = json.loads(baseline)
     module_name = min(forged_manifest)
     forged_manifest[module_name]["source_hash"] = "sha256:" + "0" * 64

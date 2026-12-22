@@ -125,6 +125,76 @@ class Multiple(Base[S], Other): pass
     ] == {"P"}
 
 
+def test_source_candidates_hold_hashable_bound_legacy_generic_parameters() -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    module = "polisyos.example.hashable_generic"
+    source = b"""
+from collections.abc import Hashable as KeyBound, Mapping as MapBound
+from elsewhere import Hashable as ForeignBound
+from typing import Any as Top, Generic as Base, TypeVar as Parameter
+
+K = Parameter("K", bound=KeyBound)
+T = Parameter("T")
+Foreign = Parameter("Foreign", bound=ForeignBound)
+Mapped = Parameter("Mapped", bound=MapBound[str, Top])
+Constrained = Parameter("Constrained", int, str)
+Repeated = Parameter("Repeated")
+R = Parameter("R", bound=KeyBound)
+PlainError = Parameter("PlainError")
+Ambiguous = Parameter("Ambiguous", bound=KeyBound)
+Ambiguous = Parameter("Ambiguous", bound=KeyBound)
+
+class Selected(Base[K, T]): pass
+class ForeignOwner(Base[Foreign]): pass
+class MappingOwner(Base[Mapped]): pass
+class ConstrainedOwner(Base[Constrained]): pass
+class RepeatedOwner(Base[Repeated, Repeated]): pass
+class AmbiguousOwner(Base[Ambiguous]): pass
+class LateOwner(Base[After]): pass
+class SelectedError(RuntimeError, Base[R]): pass
+class UnboundedError(RuntimeError, Base[PlainError]): pass
+After = Parameter("After", bound=KeyBound)
+"""
+    candidates = _source_export_candidates(
+        module,
+        "src/polisyos/example/hashable_generic.py",
+        source,
+    )
+    assert candidates[module] == {"K", "T", "R"}
+
+    ambiguous_import = _source_export_candidates(
+        module,
+        "src/polisyos/example/ambiguous_hashable_generic.py",
+        b"""
+from collections.abc import Hashable as KeyBound
+from elsewhere import Hashable as KeyBound
+from typing import Generic as Base, TypeVar as Parameter
+K = Parameter("K", bound=KeyBound)
+class AmbiguousBound(Base[K]): pass
+""",
+    )
+    assert module not in ambiguous_import
+
+    reassigned_bound = _source_export_candidates(
+        module,
+        "src/polisyos/example/reassigned_hashable_generic.py",
+        b"""
+from collections.abc import Hashable as KeyBound
+from typing import Generic as Base, TypeVar as Parameter
+KeyBound = object()
+K = Parameter("K", bound=KeyBound)
+class ReassignedBound(Base[K]): pass
+""",
+    )
+    assert module not in reassigned_bound
+
+    registry = "polisyos.core.registry.generic"
+    relative = "src/polisyos/core/registry/generic.py"
+    selected = _source_export_candidates(registry, relative, (_PRODUCT / relative).read_bytes())
+    assert selected[registry] == {"K", "T"}
+
+
 def test_source_candidates_hold_canonical_protocol_parameters_from_the_existing_owner() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

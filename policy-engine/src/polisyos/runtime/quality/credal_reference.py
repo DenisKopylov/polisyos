@@ -1684,6 +1684,75 @@ def edge_payload_sample(
     return samples
 
 
+def _selected_boundary_skg_uri(root: Path, world: WorldModelRecord) -> str:
+    """Resolve a portable limited-world prior against its live selected L2 entry.
+
+    The table-count reference alone is never a selector. Keep the original world
+    and its content hash on the read profile; the SKG owner emits the local URI.
+    """
+    from polisyos.runtime.quality import substrate_registry as registry
+    from polisyos.runtime.quality.cycle_substrate import (
+        _candidate_cycle_bind_current_skg_snapshot,
+        _candidate_source_database_path,
+    )
+    from polisyos.runtime.quality.world_model_record import (
+        WorldModelRecordError,
+        _resolved_substrate_entry_ref_from_registry_entry,
+    )
+
+    prior = world.skg_causal_prior_ref
+    serving = current_catalog_serving_source()
+    if serving is not None and serving.repo_root != root:
+        raise WorldModelRecordError("boundary_skg_registry_mismatch")
+    owner_root = (
+        root if serving is None or serving.source_owner_root is None else serving.source_owner_root
+    )
+    if (
+        world.authority_status != "limited"
+        or world.simulation_model_ref.fidelity_level != "boundary"
+        or world.fabric_world_ref.world_query_policy != "selected_substrate_registry_entries"
+        or world.producer_ref
+        != "polisyos.runtime.quality.generation_cycle._build_boundary_world_model_record"
+        or prior.skg_snapshot_ref
+        != registry._repo_ref(
+            owner_root / DEFAULT_L2_SCHOLAR_KG_PATH, marker="table_counts", repo_root=owner_root
+        )
+    ):
+        raise WorldModelRecordError("skg_prior_ref_unresolved")
+    # Check containment before the registry opens even a read-only connection.
+    _candidate_source_database_path(owner_root, prior.skg_snapshot_ref)
+    live = registry.build_substrate_registry_from_existing_catalogs(root)
+    selected = world.substrate_registry_ref
+    if (
+        selected.content_hash != live.content_hash
+        or selected.substrate_version_id != live.substrate_version_id
+        or world.fabric_world_ref.snapshot_id != live.substrate_version_id
+    ):
+        raise WorldModelRecordError("boundary_skg_registry_mismatch")
+    by_hash = {entry.entry_content_hash: entry for entry in live.entries}
+    entries = []
+    for row in selected.resolved_entries:
+        entry = by_hash.get(row.entry_content_hash)
+        if entry is None or row != _resolved_substrate_entry_ref_from_registry_entry(entry):
+            raise WorldModelRecordError("boundary_skg_selected_source_mismatch")
+        if (
+            entry.layer is registry.SubstrateLayer.L2
+            and entry.coverage.coverage_kind == "l2.duckdb.real_store.table_coverage"
+        ):
+            entries.append(entry)
+    if len(entries) != 1:
+        raise WorldModelRecordError("boundary_skg_source_not_established")
+    entry = entries[0]
+    if (
+        entry.provenance_refs[:1] != (prior.skg_snapshot_ref,)
+        or entry.data_version != prior.skg_version_id
+        or entry.source_snapshot_id != prior.source_data_snapshot_id
+    ):
+        raise WorldModelRecordError("boundary_skg_selected_source_mismatch")
+    bound = _candidate_cycle_bind_current_skg_snapshot(owner_root, world)
+    return bound.skg_causal_prior_ref.skg_snapshot_ref
+
+
 @contextmanager
 def _prepared_l2_source(
     repo_root: Path,
@@ -1711,7 +1780,10 @@ def _prepared_l2_source(
         prior_ref = verified_world_record.skg_causal_prior_ref
         if type(prior_ref) is not SkgCausalPriorRef:
             raise ValueError("credal_reference_skg_wmr_selector_untyped")
-        parsed_ref = _parse_skg_snapshot_ref(prior_ref.skg_snapshot_ref)
+        snapshot_uri = prior_ref.skg_snapshot_ref
+        if snapshot_uri.startswith("repo://"):
+            snapshot_uri = _selected_boundary_skg_uri(repo_root, verified_world_record)
+        parsed_ref = _parse_skg_snapshot_ref(snapshot_uri)
         try:
             declared_version = int(prior_ref.skg_version_id)
         except (TypeError, ValueError) as exc:

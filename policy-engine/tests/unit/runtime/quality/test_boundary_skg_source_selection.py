@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import shutil
 from pathlib import Path
 
 import pytest
 
+from polisyos.pdc import SkgCausalPriorRef, world_model_record_content_hash
+from polisyos.runtime.quality import credal_reference, substrate_registry
 from polisyos.runtime.quality.generation_cycle import _build_boundary_world_model_record
 from polisyos.runtime.quality.substrate_registry import (
+    DEFAULT_L2_SCHOLAR_KG_PATH,
     SubstrateCoverage,
     SubstrateLayer,
     SubstrateRegistration,
@@ -17,10 +22,16 @@ from polisyos.runtime.quality.substrate_registry import (
     SubstrateTrustTier,
     build_substrate_registry,
     build_substrate_registry_entry,
+    default_substrate_catalog_paths,
+    load_l5_catalog_authority,
 )
 from polisyos.runtime.quality.world_model_record import WorldModelRecord, WorldModelRecordError
-from tests._helpers.controlled_candidate_profile import _problem
+from tests._helpers.controlled_candidate_profile import (
+    _problem,
+    _seed_controlled_selected_skg_source,
+)
 
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 _READINESS = "production_data_root_manifest.readiness"
 _ACTUAL_STORE = "l2.duckdb.real_store.table_coverage"
 
@@ -93,10 +104,13 @@ def _registry(*entries: SubstrateRegistryEntry) -> SubstrateRegistry:
 
 
 def _boundary_world(
-    registry: SubstrateRegistry, selected_hashes: tuple[str, ...]
+    registry: SubstrateRegistry,
+    selected_hashes: tuple[str, ...],
+    *,
+    repo_root: Path | None = None,
 ) -> WorldModelRecord:
     return _build_boundary_world_model_record(
-        repo_root=Path(__file__).resolve().parents[4],
+        repo_root=repo_root or _REPO_ROOT,
         problem=_problem("boundary_skg_source_selection"),
         outcome="firm_survival",
         policy_slot_ids=("firm_survival",),
@@ -238,3 +252,205 @@ def test_one_explicit_custom_l2_prior_remains_a_candidate_input() -> None:
     assert record.substrate_registry_ref.resolved_entries[0].entry_content_hash == (
         custom.entry_content_hash
     )
+
+
+def _rehash_world(
+    world: WorldModelRecord,
+    *,
+    skg_prior: SkgCausalPriorRef | None = None,
+    substrate_registry_ref: object | None = None,
+) -> WorldModelRecord:
+    """Rehash a copied test WMR after changing one selected-source binding."""
+    updates: dict[str, object] = {}
+    if skg_prior is not None:
+        updates["skg_causal_prior_ref"] = skg_prior
+    if substrate_registry_ref is not None:
+        updates["substrate_registry_ref"] = substrate_registry_ref
+    changed = world.model_copy(update=updates)
+    content_hash = world_model_record_content_hash(changed)
+    changed = changed.model_copy(
+        update={
+            "content_hash": content_hash,
+            "world_model_record_id": (
+                "world_model_record_" + content_hash.removeprefix("sha256:")[:16]
+            ),
+        }
+    )
+    return WorldModelRecord.model_validate(changed.model_dump(mode="python"))
+
+
+def test_portable_boundary_wmr_reads_only_its_selected_actual_skg(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind a portable boundary WMR ref to its exact selected SKG bytes and version."""
+    from polisyos.data_forge.domains.academic.knowledge import skg_versioning
+    from polisyos.data_forge.read_api.academic import SKGQuery
+
+    root = (tmp_path / "selected-owner").resolve()
+    root.mkdir()
+    generated = _seed_controlled_selected_skg_source(
+        tmp_path,
+        recorded_problem=_problem("fresh_boundary_skg_source"),
+        source_root=root / "fresh-synthetic-source",
+    )
+    selected_db = root / DEFAULT_L2_SCHOLAR_KG_PATH
+    selected_db.parent.mkdir(parents=True, exist_ok=True)
+    # Reuse the helper's tiny, fresh owner-built SKG bytes at the canonical path.
+    shutil.copyfile(generated.db_path, selected_db)
+
+    # The L5 value is read from the real owner; only its loader is replaced for
+    # the temporary root, which deliberately contains no production catalog or L3 DB.
+    l5 = load_l5_catalog_authority(
+        default_substrate_catalog_paths(_REPO_ROOT),
+        repo_root=_REPO_ROOT,
+    )
+    entries = substrate_registry._entries_from_l2_l3_knowledge_substrates(root, l5=l5)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.layer is SubstrateLayer.L2
+    assert entry.coverage.coverage_kind == _ACTUAL_STORE
+    registry = build_substrate_registry(
+        entries,
+        producer_ref="tests.unit.runtime.quality.test_boundary_skg_source_selection",
+        source_catalog_refs=(entry.authority_refs[0],),
+    )
+
+    def supply_selected_registry(
+        repo_root: Path,
+        **_kwargs: object,
+    ) -> SubstrateRegistry:
+        assert Path(repo_root).resolve() == root
+        return registry
+
+    monkeypatch.setattr(
+        substrate_registry,
+        "build_substrate_registry_from_existing_catalogs",
+        supply_selected_registry,
+    )
+    world = _boundary_world(
+        registry,
+        (entry.entry_content_hash,),
+        repo_root=root,
+    )
+    original_hash = world.content_hash
+    original_portable_ref = world.skg_causal_prior_ref.skg_snapshot_ref
+    assert original_portable_ref == entry.provenance_refs[0]
+    assert original_portable_ref.startswith("repo://")
+
+    query = SKGQuery(db_path=selected_db, index_dir=selected_db.parent / "index")
+    try:
+        version_id = query.latest_skg_version_id()
+        assert version_id is not None
+        expected_source_ref = query.skg_snapshot_ref(version_id=version_id)
+    finally:
+        query.close()
+    assert str(version_id) == entry.data_version
+    assert expected_source_ref is not None
+
+    active_source = substrate_registry.resolve_catalog_serving_source(
+        root,
+        selection=None,
+        requested_profile=None,
+    )
+    assert active_source.source_owner_root is None
+    with (
+        substrate_registry.catalog_serving_source_scope(active_source),
+        credal_reference._prepared_l2_source(root, world) as selected,
+    ):
+        assert selected is not None
+        assert selected.profile.selection_owner == "world_model_record.skg_causal_prior_ref"
+        assert selected.profile.source_snapshot_ref == expected_source_ref
+        assert selected.profile.source_snapshot_ref.startswith("duckdb://")
+        assert selected.profile.skg_causal_prior_ref == world.skg_causal_prior_ref
+        assert selected.profile.world_model_record_content_hash == original_hash
+        assert selected.profile.source_snapshot_sha256 == hashlib.sha256(
+            selected_db.read_bytes()
+        ).hexdigest()
+        assert selected.version == entry.data_version
+
+    assert world.content_hash == original_hash
+    assert world.skg_causal_prior_ref.skg_snapshot_ref == original_portable_ref
+
+    unselected_readiness = _l2_entry(
+        source_id="production_data:unselected_scholar_bundle",
+        coverage_kind=_READINESS,
+        identification_mode="scholarly_prior_not_direct_identification",
+    )
+    mismatch_registry = build_substrate_registry(
+        (*entries, unselected_readiness),
+        producer_ref=registry.producer_ref,
+        source_catalog_refs=registry.source_catalog_refs,
+    )
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            substrate_registry,
+            "build_substrate_registry_from_existing_catalogs",
+            lambda _repo_root, **_kwargs: mismatch_registry,
+        )
+        with (
+            pytest.raises(WorldModelRecordError) as raised,
+            credal_reference._prepared_l2_source(root, world),
+        ):
+            pytest.fail("a full-registry mismatch must be refused before source read")
+    assert raised.value.code == "boundary_skg_registry_mismatch"
+
+    selected_rows = world.substrate_registry_ref.resolved_entries
+    assert len(selected_rows) == 1
+    forged_row = selected_rows[0].model_copy(
+        update={"data_version": str(int(entry.data_version) + 1)}
+    )
+    forged_registry_ref = world.substrate_registry_ref.model_copy(
+        update={"resolved_entries": (forged_row,)}
+    )
+    forged_selection = _rehash_world(world, substrate_registry_ref=forged_registry_ref)
+    with (
+        pytest.raises(WorldModelRecordError) as raised,
+        credal_reference._prepared_l2_source(root, forged_selection),
+    ):
+        pytest.fail("a forged resolved-row version must be refused")
+    assert raised.value.code == "boundary_skg_selected_source_mismatch"
+
+    mismatched_prior = _rehash_world(
+        world,
+        skg_prior=world.skg_causal_prior_ref.model_copy(
+            update={"skg_version_id": str(int(entry.data_version) + 1)}
+        ),
+    )
+    with (
+        pytest.raises(WorldModelRecordError) as raised,
+        credal_reference._prepared_l2_source(root, mismatched_prior),
+    ):
+        pytest.fail("a WMR prior version mismatch must be refused")
+    assert raised.value.code == "boundary_skg_selected_source_mismatch"
+
+    unrelated_db = root / "unrelated" / "other-skg.duckdb"
+    unrelated_db.parent.mkdir(parents=True)
+    shutil.copyfile(selected_db, unrelated_db)
+    unrelated_ref = (
+        "repo://" + unrelated_db.relative_to(root).as_posix() + "#table_counts"
+    )
+    unrelated_selection = _rehash_world(
+        world,
+        skg_prior=world.skg_causal_prior_ref.model_copy(
+            update={"skg_snapshot_ref": unrelated_ref}
+        ),
+    )
+    with (
+        pytest.raises(WorldModelRecordError) as raised,
+        credal_reference._prepared_l2_source(root, unrelated_selection),
+    ):
+        pytest.fail("an unrelated repo URI must not fall back to the selected source")
+    assert raised.value.code == "skg_prior_ref_unresolved"
+
+    monkeypatch.setattr(
+        skg_versioning,
+        "_HISTORICAL_SNAPSHOT_SHA256",
+        hashlib.sha256(selected_db.read_bytes()).hexdigest(),
+        raising=False,
+    )
+    with (
+        pytest.raises(ValueError, match="confidence_layer_vintage"),
+        credal_reference._prepared_l2_source(root, world),
+    ):
+        pytest.fail("historical confidence must be refused before source-profile creation")

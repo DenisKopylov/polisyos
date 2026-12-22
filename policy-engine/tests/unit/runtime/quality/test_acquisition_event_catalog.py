@@ -333,22 +333,47 @@ def test_writer_derived_always_cas_events_refuse_absent_or_inline_only_payload(
     original = writer_event.cas.get_bytes(ArtifactID.model_validate(event.payload_ref))
     for operation in ("prepare", "append"):
         attempted_id = event.event_id + "-" + storage + "-" + operation
-        candidate = event.model_copy(
-            update={"event_id": attempted_id, "execution_profile": "dev", "payload_ref": None}
+        candidate = invalid.model_copy(
+            update={"event_id": attempted_id, "execution_profile": "dev"}
         )
-        # A tiny dev-profile payload with an explicit nonauthority storage
-        # policy takes the actual inline path. The registered event type must
-        # still require CAS, independently of these caller-controlled options.
-        payload = None if storage == "absent" else {"component_input": "inline only"}
         with pytest.raises(DiagnosticEventContractError) as error:
             getattr(writer_event.events, operation)(
-                candidate,
-                payload=payload,
-                payload_policy=DiagnosticEventPayloadPolicy(authority_bearing=False),
+                candidate, payload_policy=DiagnosticEventPayloadPolicy(authority_bearing=False)
             )
-        assert error.value.code == "authority_cas_missing"
+        assert error.value.code == (
+            "authority_cas_missing" if storage == "absent" else "authority_ref_not_cas"
+        )
         assert writer_event.events.list_events(event_id=attempted_id, limit=2) == []
     assert writer_event.cas.get_bytes(ArtifactID.model_validate(event.payload_ref)) == original
+
+
+def test_registered_writer_forces_cas_for_small_dev_payload(writer_event: SimpleNamespace) -> None:
+    """A supplied payload must survive the real CAS path even for a permissive caller."""
+    source = writer_event.event
+    candidate = source.model_copy(
+        update={
+            "event_id": source.event_id + "-small-dev-payload",
+            "execution_profile": "dev",
+            "payload_ref": None,
+        }
+    )
+    policy = DiagnosticEventPayloadPolicy(authority_bearing=False)
+    payload = {"component_input": "inline only"}
+    prepared = writer_event.events.prepare(candidate, payload=payload, payload_policy=policy)
+    event, snapshot = prepared.publication_values()
+    assert snapshot == payload
+    assert not prepared.inline_payload
+    assert event.payload_ref == prepared.payload_ref == prepared.payload_sha256
+    assert event.payload_ref is not None and event.payload_ref != source.payload_ref
+    assert writer_event.events.list_events(event_id=candidate.event_id, limit=2) == []
+
+    saved = writer_event.events.append(candidate, payload=payload, payload_policy=policy)
+    (reopened,) = writer_event.events.list_events(event_id=candidate.event_id, limit=2)
+    assert reopened == saved
+    assert reopened.event == event
+    assert reopened.payload_inline is None
+    assert reopened.payload_ref == event.payload_ref
+    assert writer_event.events.load_payload(reopened) == payload
 
 
 @pytest.mark.parametrize(

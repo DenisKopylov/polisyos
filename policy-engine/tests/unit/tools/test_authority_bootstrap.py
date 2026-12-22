@@ -13,6 +13,63 @@ import pytest
 _PRODUCT = Path(__file__).resolve().parents[3]
 
 
+@pytest.mark.parametrize("native_first", [False, True])
+def test_local_platform_wheel_is_measured_once_for_python_and_native(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_first: bool
+) -> None:
+    """Two roles share one verified snapshot, never the other's installed-file verdict."""
+    import zipfile
+
+    from tools import authority_bootstrap as host
+
+    site = tmp_path / "site"
+    info = site / "mixed-1.0.dist-info"
+    info.mkdir(parents=True)
+    wheel_path = tmp_path / "mixed-1.0-cp314-cp314-test.whl"
+    files = {
+        "mixed.py": b"example = 42\n",
+        "native_part.so": b"extension file",
+        f"{info.name}/METADATA": b"Metadata-Version: 2.1\nName: mixed\nVersion: 1.0\n",
+        f"{info.name}/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: cp314-cp314-test\n",
+    }
+    with zipfile.ZipFile(wheel_path, "w") as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+            (site / name).write_bytes(content)
+    (info / "RECORD").write_text("mixed.py,,\nnative_part.so,,\n", encoding="utf-8")
+    digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+    size = wheel_path.stat().st_size
+    lock = (
+        '[[package]]\nname = "mixed"\nversion = "1.0"\n'
+        f'wheels = [{{url="https://fixtures.invalid/{wheel_path.name}", '
+        f'hash="sha256:{digest}", size={size}}}]\n'
+    ).encode()
+    monkeypatch.setattr(host, "_MAX_LOCAL_PROVIDER_TOTAL_BYTES", size)
+    reader = host._LockedWheelSourceSelector(tmp_path, site, lock, wheel_directory=tmp_path)
+    roles = [
+        (reader.select, "mixed", site / "mixed.py"),
+        (reader.select_native, "native_part", site / "native_part.so"),
+    ]
+    if native_first:
+        roles.reverse()
+    (first, first_name, first_path), (second, second_name, second_path) = roles
+    assert first(first_name, str(first_path)) is not None
+    assert reader._remaining_bytes == 0
+    wheel_path.unlink()
+    assert second(second_name, str(second_path)) is not None
+    assert reader._remaining_bytes == 0
+    assert reader._selected[first_name][2] == reader._selected[second_name][2] == f"sha256:{digest}"
+    second_path.write_bytes(b"different installed member")
+    assert second(second_name, str(second_path), _retained_only=True) is None
+    reason = (
+        "provider_installed_source_mismatch"
+        if native_first
+        else "provider_installed_native_mismatch"
+    )
+    assert reader.failure_for(second_name) == reason
+    assert first(first_name, str(first_path), _retained_only=True) is not None
+
+
 @pytest.mark.parametrize("options", [[], ["--native-profile", "selected-modules"]])
 def test_native_capture_profile_defaults_to_existing_selection(monkeypatch, options):
     from tools import authority_bootstrap as host

@@ -18,6 +18,7 @@ import csv
 import email.parser
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.util
 import io
 import itertools
@@ -1109,7 +1110,16 @@ class _LockedWheelSourceSelector:
         *,
         native_member: str | None,
     ) -> Iterator[tuple[str, BinaryIO]]:
-        content = self._native_wheel_archives.get(info) if native_member is not None else None
+        # A local platform distribution may supply both roles. Reopen only
+        # the same measured bytes, still checking the requested role's own
+        # archive limits, lock digest, member and installed file.
+        content = (
+            self._native_wheel_archives.get(info)
+            if native_member is not None or self._wheel_directory is not None
+            else None
+        )
+        if content is not None and len(content) != size:
+            raise ValueError("provider_wheel_size_mismatch")
         if content is None and (self._network_unavailable or size > self._remaining_bytes):
             raise ValueError("provider_wheel_budget_unavailable")
         if size > _MAX_PROVIDER_WHEEL_BYTES:
@@ -1271,6 +1281,19 @@ class _LockedWheelSourceSelector:
                     ):
                         raise ValueError("provider_wheel_source_unsupported")
                     source_hashes[member.filename] = _sha(archive.read(member))
+                if (
+                    native_member is None
+                    and self._wheel_directory is not None
+                    and isinstance(source, io.BytesIO)
+                    and wheel_metadata.get_all("Root-Is-Purelib", []) == ["false"]
+                    and any(
+                        filename.endswith(tuple(importlib.machinery.EXTENSION_SUFFIXES))
+                        for filename in names_in_archive
+                    )
+                ):
+                    # Only small platform archives are in memory. A streamed
+                    # Python wheel must never become a native candidate.
+                    self._native_wheel_archives[info] = source.getvalue()
                 result = wheel_hash, source_hashes
         except (
             OSError,

@@ -739,7 +739,18 @@ def test_guarded_repository_imports_require_every_recorded_world_event(
         assert edges[0][3:] == (provider, symbol, symbol)
         assert edges[-1][3] == vars(materialize)[symbol].__module__
         assert vars(world)[symbol] is vars(materialize)[symbol]
-    assert ledger.capture_loaded_deployment_identity().status == "not_established"
+    # A complete early observation identifies code. It cannot appoint the
+    # source-census issuer or authorize a protected operation.
+    observed = ledger.capture_loaded_deployment_identity()
+    assert observed.status == "established"
+    current = ledger.observe_n6_deployment_currentness(
+        recorded_identity_status=observed.status,
+        recorded_deployment_identity=observed.deployment_identity,
+    )
+    assert current.status == "not_established"
+    assert current.reason_code == "n6_census_issuer_not_appointed"
+    with pytest.raises(ledger.ConfidenceLedgerError, match="n6_census_issuer_not_appointed"):
+        ledger._require_protected_execution_current()
     analysis.assert_sources_unchanged()
 
 

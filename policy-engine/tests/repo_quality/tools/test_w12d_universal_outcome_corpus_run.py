@@ -3,11 +3,13 @@ from __future__ import annotations
 # ruff: noqa: S101
 import copy
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from polisyos.runtime.quality.proving_ground import pre_adapter_grounding_inventory as g0
 from tools.quality.validation import build_policy_evidence_capability_index as builder
 from tools.quality.validation import run_universal_outcome_corpus as w12d
 
@@ -22,6 +24,76 @@ W6_W7_W8_CASE_PATH = (
     REPO_ROOT / "tests/fixtures/universal-corpus/cases/w11a_uk_work_programme_2011.json"
 )
 G1_FIXTURE_DIR = REPO_ROOT / "tests/fixtures/layer3/g1"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def w12d_candidate_inventory_inputs(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[dict[Path, Path]]:
+    """Run G0 with explicit test manifests that enumerate no production assets."""
+    fixture_root = tmp_path_factory.mktemp("w12d-candidate-inventory-inputs").resolve()
+    manifests: dict[Path, Path] = {}
+    for relative, inventory in (
+        ("manifest.json", {"bundles": {}}),
+        ("ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json", {"files": []}),
+        (
+            "policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+            {"included_runtime_paths": [], "file_count": 0},
+        ),
+    ):
+        fixture = fixture_root / relative
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        fixture.write_text(
+            json.dumps({"source_use": "candidate_test_input_only", **inventory}) + "\n",
+            encoding="utf-8",
+        )
+        manifests[REPO_ROOT / "production_data" / relative] = fixture
+
+    read_json = g0._load_json
+
+    def read_candidate_inventory_json(path: Path) -> dict[str, Any]:
+        return read_json(manifests.get(path, path))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(g0, "_load_json", read_candidate_inventory_json)
+        yield manifests
+
+
+@pytest.fixture(scope="module")
+def w12d_fixture_index(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the shared candidate index once for read-only corpus consumers."""
+    index_dir = tmp_path_factory.mktemp("w12d-capability-index")
+    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
+    return index_dir / "capability_index_v1.duckdb"
+
+
+def test_w12d_g0_inventory_requires_an_explicit_manifest_for_an_unbound_root(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(FileNotFoundError) as missing:
+        g0.build_data_asset_inventory(tmp_path)
+    assert Path(missing.value.filename) == tmp_path / "production_data" / "manifest.json"
+
+
+def test_w12d_g0_candidate_input_loss_refuses_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    w12d_candidate_inventory_inputs: dict[Path, Path],
+) -> None:
+    manifest = REPO_ROOT / "production_data" / "manifest.json"
+    assert set(w12d_candidate_inventory_inputs) == {
+        manifest,
+        REPO_ROOT
+        / "production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        REPO_ROOT
+        / "production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+    }
+    missing_fixture = tmp_path / "missing-fixture.json"
+    monkeypatch.setitem(w12d_candidate_inventory_inputs, manifest, missing_fixture)
+
+    with pytest.raises(FileNotFoundError) as missing:
+        g0.build_data_asset_inventory(REPO_ROOT)
+    assert Path(missing.value.filename) == missing_fixture
 
 
 @pytest.fixture(scope="module")
@@ -378,6 +450,7 @@ def test_w12d_input_load_error_is_not_an_expected_negative_control() -> None:
 
 def test_w12d_corpus_stub_mode_can_produce_useful_design_without_production_authority(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
     stub_dir = tmp_path / "producer-stubs"
     stub_dir.mkdir()
@@ -396,8 +469,6 @@ def test_w12d_corpus_stub_mode_can_produce_useful_design_without_production_auth
         ),
         encoding="utf-8",
     )
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
@@ -406,7 +477,7 @@ def test_w12d_corpus_stub_mode_can_produce_useful_design_without_production_auth
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=stub_dir,
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     assert report["mode"] == "corpus_stub"
@@ -703,6 +774,7 @@ def test_w12d_layer3_g1_search_ceiling_does_not_count_as_domain_ceiling() -> Non
 
 def test_w12d_canonical_outcome_consumes_s1_governed_closeout_downgrade(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
     stub_dir = tmp_path / "producer-stubs"
     stub_dir.mkdir()
@@ -721,8 +793,6 @@ def test_w12d_canonical_outcome_consumes_s1_governed_closeout_downgrade(
         ),
         encoding="utf-8",
     )
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
 
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
@@ -731,7 +801,7 @@ def test_w12d_canonical_outcome_consumes_s1_governed_closeout_downgrade(
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=stub_dir,
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -808,10 +878,8 @@ def test_w12d_s2_shadow_search_does_not_change_canonical_closeout_outcome(
 
 def test_w12d_s1_route_does_not_override_production_or_hard_blockers(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
     probe_path = _ua_single_scope_probe_path(tmp_path)
     governed_report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
@@ -820,7 +888,7 @@ def test_w12d_s1_route_does_not_override_production_or_hard_blockers(
         hypothesis_ledger_output_dir=tmp_path / "governed-ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
     governed_case = governed_report["cases"][0]
     assert governed_case["authority_outcomes"]["governed"]["outcome"] == ("publish-with-limitation")
@@ -832,7 +900,7 @@ def test_w12d_s1_route_does_not_override_production_or_hard_blockers(
         graph_output_dir=tmp_path / "blocked-graphs",
         hypothesis_ledger_output_dir=tmp_path / "blocked-ledgers",
         mode="real_producer",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
     blocked_case = blocked_report["cases"][0]
     assert blocked_case["outcome"] == "typed_blocker"
@@ -846,10 +914,8 @@ def test_w12d_s1_route_does_not_override_production_or_hard_blockers(
 
 def test_w12d_corpus_stub_consumes_capability_index_and_emits_claim_binding_refs(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -857,7 +923,7 @@ def test_w12d_corpus_stub_consumes_capability_index_and_emits_claim_binding_refs
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -881,17 +947,15 @@ def test_w12d_corpus_stub_consumes_capability_index_and_emits_claim_binding_refs
 
 def test_w12d_real_producer_converts_capability_graph_blockers_to_actionable_evidence(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="real_producer",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     assert report["status"] == "pass"
@@ -917,10 +981,8 @@ def test_w12d_real_producer_converts_capability_graph_blockers_to_actionable_evi
 
 def test_w12d_real_producer_consumes_s3_closed_acquisition_binding(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
     probe_path = _ua_single_scope_probe_path(tmp_path)
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
@@ -928,7 +990,7 @@ def test_w12d_real_producer_consumes_s3_closed_acquisition_binding(
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="real_producer",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -1011,10 +1073,9 @@ def test_w12d_s4_records_w12_hypothesis(tmp_path: Path) -> None:
     assert all(row["expert_regime"] for row in summary["per_case_regime_table"])
 
 
-def test_w12d_s4_does_not_change_canonical_closeout_outcome(tmp_path: Path) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
+def test_w12d_s4_does_not_change_canonical_closeout_outcome(
+    tmp_path: Path, w12d_fixture_index: Path
+) -> None:
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1022,7 +1083,7 @@ def test_w12d_s4_does_not_change_canonical_closeout_outcome(tmp_path: Path) -> N
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -1120,10 +1181,9 @@ def test_w12d_s5_records_coupling_accuracy_and_false_modular_penalty(
     assert len(summary["per_case_coupling_table"]) == 13
 
 
-def test_w12d_s5_does_not_change_canonical_closeout_outcome(tmp_path: Path) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
+def test_w12d_s5_does_not_change_canonical_closeout_outcome(
+    tmp_path: Path, w12d_fixture_index: Path
+) -> None:
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1131,7 +1191,7 @@ def test_w12d_s5_does_not_change_canonical_closeout_outcome(tmp_path: Path) -> N
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -1191,16 +1251,15 @@ def test_w12d_case_loader_ignores_producer_stub_fixtures() -> None:
 
 def test_w12d_cli_writes_report_for_existing_single_case(
     tmp_path: Path,
+    w12d_fixture_index: Path,
     monkeypatch,
 ) -> None:
     probe_path = _ua_single_scope_probe_path(tmp_path)
     output_report = tmp_path / "w12d.json"
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
     monkeypatch.setattr(
         w12d,
         "DEFAULT_CAPABILITY_INDEX",
-        index_dir / "capability_index_v1.duckdb",
+        w12d_fixture_index,
     )
 
     exit_code = w12d.main(
@@ -1319,10 +1378,9 @@ def test_w12d_s6_gold_labels_cover_all_13_cases_and_five_axes() -> None:
         assert forbidden_gold_fields.isdisjoint(row)
 
 
-def test_w12d_s6_pinned_case_injects_posture_into_s2(tmp_path: Path) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
+def test_w12d_s6_pinned_case_injects_posture_into_s2(
+    tmp_path: Path, w12d_fixture_index: Path
+) -> None:
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=SINGLE_CASE_PATH,
@@ -1330,7 +1388,7 @@ def test_w12d_s6_pinned_case_injects_posture_into_s2(tmp_path: Path) -> None:
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -1402,10 +1460,9 @@ def test_w12d_s6_c3_authority_dimension_table_uses_canonical_dimensions(
         assert all(row["maturity"] == "fail_closed" for row in rows)
 
 
-def test_w12d_s6_canonical_outcome_effect_remains_shadow_only(tmp_path: Path) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
+def test_w12d_s6_canonical_outcome_effect_remains_shadow_only(
+    tmp_path: Path, w12d_fixture_index: Path
+) -> None:
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1413,7 +1470,7 @@ def test_w12d_s6_canonical_outcome_effect_remains_shadow_only(tmp_path: Path) ->
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -1538,10 +1595,8 @@ def test_w12d_s7_gold_labels_cover_all_13_cases_and_decision_need_reasons() -> N
 
 def test_w12d_s7_pinned_case_injects_delegation_posture_into_s2(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=SINGLE_CASE_PATH,
@@ -1549,7 +1604,7 @@ def test_w12d_s7_pinned_case_injects_delegation_posture_into_s2(
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -1570,10 +1625,8 @@ def test_w12d_s7_pinned_case_injects_delegation_posture_into_s2(
 
 def test_w12d_s7_decision_refs_are_closeout_visible_without_production_authority(
     tmp_path: Path,
+    w12d_fixture_index: Path,
 ) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1581,7 +1634,7 @@ def test_w12d_s7_decision_refs_are_closeout_visible_without_production_authority
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]
@@ -1691,10 +1744,9 @@ def test_w12d_s8_ranked_recommendations_require_authorized_value_source(
             assert block["authorized_value_schedule_ref"] is None
 
 
-def test_w12d_s8_pinned_s2_case_injects_value_posture(tmp_path: Path) -> None:
-    index_dir = tmp_path / "capability-index"
-    assert builder.main(["--mode", "fixture", "--output-dir", str(index_dir)]) == 0
-
+def test_w12d_s8_pinned_s2_case_injects_value_posture(
+    tmp_path: Path, w12d_fixture_index: Path
+) -> None:
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=SINGLE_CASE_PATH,
@@ -1702,7 +1754,7 @@ def test_w12d_s8_pinned_s2_case_injects_value_posture(tmp_path: Path) -> None:
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         mode="corpus_stub",
         producer_stub_dir=REPO_ROOT / "tests/fixtures/universal-corpus/producer_stubs",
-        capability_index_path=index_dir / "capability_index_v1.duckdb",
+        capability_index_path=w12d_fixture_index,
     )
 
     case = report["cases"][0]

@@ -4,12 +4,15 @@ import hashlib
 import json
 import multiprocessing
 import os
+import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Barrier, Event
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 
@@ -17,6 +20,7 @@ from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     ArtifactTenantContextInfo,
     CanonInfo,
+    EnvInfo,
     ProducerInfo,
     SchemaInfo,
     WarningRecord,
@@ -37,6 +41,8 @@ from polisyos.runtime.http.services.adapters.core_run import load_core_run
 
 def _fork_run_action(action: Any, run: RunContext) -> dict[str, Any]:
     """Run one probe in a forked process and return its refusal/state readback."""
+    if threading.active_count() != 1:
+        raise AssertionError("run lease fork probe requires an isolated single-thread process")
     read_fd, write_fd = os.pipe()
     child_pid = os.fork()
     if child_pid == 0:
@@ -75,10 +81,6 @@ def _fork_run_action(action: Any, run: RunContext) -> dict[str, Any]:
     if not os.WIFEXITED(wait_status) or os.WEXITSTATUS(wait_status) != 0:
         raise AssertionError("forked run-context probe did not exit cleanly")
     return json.loads(result_bytes.decode("utf-8"))
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _record_lease_event(
@@ -4381,12 +4383,11 @@ def test_run_context_pid_mismatch_refuses_terminal_transitions_and_unlock(
     run.finalize(status="ok")
 
 
-@pytest.mark.skipif(
-    sys.platform != "linux" or not hasattr(os, "fork"),
-    reason="run execution lease inheritance requires Linux fork/flock semantics",
-)
-def test_fork_inherited_run_lease_cannot_terminalize_or_unlock_parent(
-    store: FileSystemCAS, tmp_path: Path, producer, env_info
+def _assert_fork_inherited_run_lease_cannot_terminalize_or_unlock_parent(
+    store: FileSystemCAS,
+    tmp_path: Path,
+    producer: ProducerInfo,
+    env_info: EnvInfo,
 ) -> None:
     bundle_ref = _bootstrap_registry_bundle(store)
     run_dir = tmp_path / "runs" / "R_fork_inherited_active_lease"
@@ -4479,6 +4480,69 @@ def test_fork_inherited_run_lease_cannot_terminalize_or_unlock_parent(
     child_trace_lines = (child_run_dir / "trace.jsonl").read_text(encoding="utf-8").splitlines()
     child_trace = [TraceRecord.model_validate_json(line) for line in child_trace_lines]
     assert child_trace[-1].event == "RUN_FINALIZED"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(os, "fork"),
+    reason="run execution lease inheritance requires POSIX fork/flock semantics",
+)
+def test_fork_inherited_run_lease_cannot_terminalize_or_unlock_parent(
+    tmp_path: Path,
+    producer: ProducerInfo,
+    env_info: EnvInfo,
+) -> None:
+    """Exercise real fork lease inheritance in a fresh, single-threaded process."""
+    policy_root = Path(__file__).resolve().parents[4]
+    probe_script = r"""
+import runpy
+import sys
+import threading
+from pathlib import Path
+
+policy_root = Path(sys.argv[1])
+sys.path[:0] = [str(policy_root / "src"), str(policy_root)]
+from polisyos.core.artifacts.manifest import EnvInfo, ProducerInfo
+from polisyos.core.artifacts.store import FileSystemCAS
+
+namespace = runpy.run_path(sys.argv[2])
+if threading.active_count() != 1:
+    raise RuntimeError("isolated run lease probe unexpectedly has multiple threads")
+
+tmp_path = Path(sys.argv[3])
+producer = ProducerInfo.model_validate_json(sys.argv[4])
+env_info = EnvInfo.model_validate_json(sys.argv[5])
+store = FileSystemCAS(tmp_path / ".polisyos")
+namespace["_assert_fork_inherited_run_lease_cannot_terminalize_or_unlock_parent"](
+    store, tmp_path, producer, env_info
+)
+"""
+    probe_env = os.environ.copy()
+    probe_env["PYTHONPATH"] = os.pathsep.join(
+        (str(policy_root / "src"), str(policy_root))
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            probe_script,
+            str(policy_root),
+            str(Path(__file__).resolve()),
+            str(tmp_path),
+            producer.model_dump_json(),
+            env_info.model_dump_json(),
+        ],
+        env=probe_env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert completed.returncode == 0, (
+        "isolated fork lease probe failed\n"
+        f"stdout:\n{completed.stdout}\n"
+        f"stderr:\n{completed.stderr}"
+    )
 
 
 def test_artifact_tenant_context_is_bound_to_the_selected_run_owner(

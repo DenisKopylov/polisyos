@@ -122,8 +122,70 @@ def test_event_contract_preserves_validators_and_json_aliases() -> None:
     assert audit.model_dump(mode="json", by_alias=True)["pass"] is True
 
 
-def test_ddm_facade_imports_canonical_package() -> None:
-    import polisyos.ddm as ddm
+def test_ddm_lazy_exports_resolve_and_cache_only_known_public_names() -> None:
+    """Resolve each lazy name to its owner in a fresh interpreter."""
 
-    assert ddm.DriftAndDegradationMonitor.__module__.startswith("polisyos.ddm.")
-    assert "DriftAndDegradationMonitor" in ddm.__all__
+    project_root = Path(__file__).parents[3]
+    probe = """
+from importlib import import_module
+import sys
+
+import polisyos.ddm as ddm
+from polisyos.ddm.contracts import events
+
+owners = {
+    "DDMWindowResult": "polisyos.ddm.integration.monitor",
+    "DriftAndDegradationMonitor": "polisyos.ddm.integration.monitor",
+    "ModelRegistryReadinessRecord": "polisyos.ddm.integration.model_registry",
+    "RegistryGateDecision": "polisyos.ddm.integration.model_registry",
+    "allocate_conservative_budget": "polisyos.ddm.calibration.multiple_testing",
+    "paired_binary_shift": "polisyos.ddm.calibration.multiple_testing",
+}
+assert set(ddm.__all__) - vars(events).keys() == owners.keys()
+assert ddm.MonitoringWindow is events.MonitoringWindow
+assert not set(owners.values()).intersection(sys.modules)
+assert not set(owners).intersection(vars(ddm))
+
+try:
+    from polisyos.ddm import unavailable_export
+except ImportError as error:
+    assert "unavailable_export" in str(error)
+else:
+    raise AssertionError("unknown name imported successfully")
+try:
+    ddm.unavailable_export
+except AttributeError as error:
+    assert str(error) == "module 'polisyos.ddm' has no attribute 'unavailable_export'"
+    assert type(error.__cause__) is KeyError
+else:
+    raise AssertionError("unknown name resolved successfully")
+assert "unavailable_export" not in vars(ddm)
+assert not set(owners.values()).intersection(sys.modules)
+
+from polisyos.ddm import allocate_conservative_budget
+budget_module = sys.modules[owners["allocate_conservative_budget"]]
+assert allocate_conservative_budget is budget_module.allocate_conservative_budget
+assert "paired_binary_shift" not in vars(ddm)
+assert "polisyos.ddm.integration.monitor" not in sys.modules
+assert "polisyos.ddm.integration.model_registry" not in sys.modules
+try:
+    del budget_module.allocate_conservative_budget
+    from polisyos.ddm import allocate_conservative_budget as cached_export
+    assert cached_export is allocate_conservative_budget
+finally:
+    budget_module.allocate_conservative_budget = allocate_conservative_budget
+
+for name, owner in owners.items():
+    resolved = getattr(ddm, name)
+    assert resolved is getattr(import_module(owner), name)
+    assert vars(ddm)[name] is resolved
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", probe],
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr or result.stdout

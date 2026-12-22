@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from polisyos.ddm.contracts.events import (
     AffectedFeature,
@@ -20,13 +19,10 @@ from polisyos.ddm.contracts.events import (
     ShiftDetectedEvent,
     ShiftRiskEvent,
 )
+from polisyos.ir.api import resolve_lazy_export as _resolve_lazy_export
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from polisyos.ddm.calibration.multiple_testing import (
-        MultipleTestingPlan,
-        PairedBinaryShift,
         allocate_conservative_budget,
         paired_binary_shift,
     )
@@ -35,14 +31,6 @@ if TYPE_CHECKING:
         RegistryGateDecision,
     )
     from polisyos.ddm.integration.monitor import DDMWindowResult, DriftAndDegradationMonitor
-
-    type _LazyExport = (
-        type[DDMWindowResult]
-        | type[DriftAndDegradationMonitor]
-        | type[ModelRegistryReadinessRecord]
-        | type[RegistryGateDecision]
-        | Callable[..., MultipleTestingPlan | PairedBinaryShift]
-    )
 
 _LAZY_EXPORTS = {
     "allocate_conservative_budget": (
@@ -69,16 +57,10 @@ _LAZY_EXPORTS = {
 }
 
 
-def __getattr__(name: str) -> _LazyExport:
+def __getattr__(name: str) -> object:
     """Load orchestration exports only when a caller requests them."""
 
-    try:
-        module_name, attribute_name = _LAZY_EXPORTS[name]
-    except KeyError as exc:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
-    value = cast("_LazyExport", getattr(import_module(module_name), attribute_name))
-    globals()[name] = value
-    return value
+    return _resolve_lazy_export(name, namespace=globals(), exports=_LAZY_EXPORTS)
 
 
 __all__ = [

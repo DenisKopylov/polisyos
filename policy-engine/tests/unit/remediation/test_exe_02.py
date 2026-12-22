@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.manifest import ArtifactRef, ArtifactTenantContextInfo
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
@@ -24,6 +24,11 @@ from polisyos.scientist.orchestration.engine.state_merge import (
     merge_parallel_outcomes,
 )
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+
+_ARTIFACT_OWNER = ArtifactTenantContextInfo(
+    tenant_id="tenant-exe-02",
+    cell_id="cell-exe-02",
+)
 
 
 def _ref(tag: str, *, kind: str = "scientist.test") -> ArtifactRef:
@@ -69,6 +74,7 @@ def _context() -> ExecutionContext:
     run = MagicMock()
     run.trace_path = None
     run.finalize.return_value = _ref("f", kind="scientist.run")
+    run.artifact_tenant_context.return_value = _ARTIFACT_OWNER
     return ExecutionContext(store=store, run=run, logger=MagicMock())
 
 
@@ -203,7 +209,15 @@ async def _run_witness(
         _execute_node,
         checkpoint_hook=checkpoint_hook,
     )
-    task = asyncio.create_task(executor.execute(_workflow(c_depends_on=c_depends_on), state))
+
+    async def execute_and_check_owner_manifest():
+        result = await executor.execute(_workflow(c_depends_on=c_depends_on), state)
+        finalization_ref = executor._ctx.run.finalize.call_args.kwargs["workflow_finalization_ref"]
+        manifest = executor._ctx.store.get_manifest(finalization_ref)
+        assert manifest.tenant_context == _ARTIFACT_OWNER
+        return result
+
+    task = asyncio.create_task(execute_and_check_owner_manifest())
     await asyncio.wait_for(b_started.wait(), timeout=1)
     return task, b_release, c_started, b_finished, started, c_inputs
 
@@ -380,6 +394,9 @@ async def test_checkpoint_hook_preserves_tier_wide_successor_barrier() -> None:
     """A semantic tier hook keeps the established tier schedule."""
 
     class _NoopCheckpointHook:
+        def on_node_complete(self, **_kwargs):
+            return None
+
         def on_tier_complete(self, **_kwargs):
             return None
 
@@ -424,7 +441,7 @@ async def test_readiness_preserves_node_bindings_seed_and_record_order() -> None
                 "input_ref": node_state.inputs["fixture"],
             },
         )
-        node_state.params[alias] = "done"
+        node_state.params["result" if alias == "c" else alias] = "done"
         return NodeOutcome(status="ok", state=node_state), 1, False, None
 
     workflow = WorkflowSpec(

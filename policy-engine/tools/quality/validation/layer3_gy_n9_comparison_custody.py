@@ -45,6 +45,7 @@ from polisyos.runtime.quality.promotion_sequence import (
 from tools.quality.validation.layer3_gy_n9_contract_inputs import (
     _credal_reference,
     _proof_input_strangle,
+    _value_receipt,
 )
 
 OUTPUT_PATH = "architecture/policy_design_case/layer3_gy_promotion_contract.json"
@@ -65,6 +66,8 @@ _N9_V6_MEASUREMENT_OWNER = (
 )
 _N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES = frozenset(
     {
+        # The original pre-credal-upgrade fixture has its own journal lineage.
+        "sha256:fb6f68900447d62c06ad9ad87017e25c5cbfa7fac5d69093ba909880630589ab",
         "sha256:395cc00e65ec805fcda6af69950de5bfa7a3a0c6a0459d05ab2f3e7af92b06c1",
         "sha256:e7b4cc80e8958db0aa4dd6a6a1d8b299b43bd68edb1a755013e7e7b836068cd3",
     }
@@ -93,7 +96,7 @@ class _ComparisonCallbacks:
 
     output_path: str
     is_authorized_corr_input_epoch_reissue: Callable[
-        [dict[str, Any], dict[str, Any], GyComparisonProjectionPlan], bool
+        [dict[str, Any], dict[str, Any], GyComparisonProjectionPlan, dict[str, Any] | None], bool
     ]
     is_authorized_credal_input_epoch_reissue: Callable[
         [dict[str, Any], dict[str, Any], GyComparisonProjectionPlan], bool
@@ -245,7 +248,7 @@ def _reconcile_frozen_contract(
         return live
     if callbacks.is_authorized_credal_input_epoch_reissue(frozen, live, plan):
         return live
-    if callbacks.is_authorized_corr_input_epoch_reissue(frozen, live, plan):
+    if callbacks.is_authorized_corr_input_epoch_reissue(frozen, live, plan, None):
         return live
     identity_fields = _COMPARISON_IDENTITY_FIELDS | {"contract_content_hash"}
     frozen_body = {key: value for key, value in frozen.items() if key not in identity_fields}
@@ -355,7 +358,8 @@ def _authorized_corr_certificate_transition(
     previous = old["owner_projection"]["grounding_decision_certificate"]
     current = new["owner_projection"]["grounding_decision_certificate"]
     if previous is None and current is None:
-        return old == new, False
+        # The caller still compares the entire body, including this row.
+        return True, False
     if previous is None or current is None:
         return False, False
     old_input = GroundingDecisionCertificate.model_validate(
@@ -372,6 +376,10 @@ def _authorized_corr_certificate_transition(
     }
     if (
         old_input.schema_version not in old_reason_by_schema
+        or (
+            old_input.schema_version == "policyos.runtime.grounding_decision_certificate.v2"
+            and old_input.synthetic is not True
+        )
         or new_input.schema_version != "policyos.runtime.grounding_decision_certificate.v3"
         or old_input.authority_scope != "contract_testing"
         or new_input.authority_scope != "contract_testing"
@@ -416,12 +424,197 @@ def _authorized_corr_certificate_transition(
     return True, True
 
 
+def _corr_input_lineage_is_consistent(frozen: dict[str, Any], live: dict[str, Any]) -> bool:
+    """Distinguish the introduction of CG2 proof inputs from a bound v2 replay."""
+    modules = frozen.get("source_modules")
+    if not isinstance(modules, list):
+        return False
+    if frozen.get("schema_version") == GY_PROMOTION_SEQUENCE_SCHEMA_VERSION:
+        return (
+            "proof_input_strangle" not in frozen
+            and "synthetic" not in frozen
+            and _CREDAL_REFERENCE_SOURCE not in modules
+            and live.get("source_modules") == [*modules, _CREDAL_REFERENCE_SOURCE]
+        )
+    if (
+        frozen.get("schema_version") != _CONTRACT_SCHEMA_VERSION
+        or frozen.get("synthetic") is not True
+        or modules.count(_CREDAL_REFERENCE_SOURCE) != 1
+        or modules != live.get("source_modules")
+    ):
+        return False
+
+    # The anchored v2 source already carried an owner receipt. Verify its
+    # exact historical claims before the current binder verifies the new one.
+    prior = frozen.get("proof_input_strangle")
+    current = live.get("proof_input_strangle")
+    if not isinstance(prior, dict) or not isinstance(current, dict):
+        return False
+    try:
+        hashes = set()
+        for (key,) in _N9_COMPARISON_RECEIPT_PATHS:
+            body = frozen[key]["owner_projection"]["grounding_decision_certificate"]
+            if body is None:
+                continue
+            certificate = GroundingDecisionCertificate.model_validate(body)
+            if (
+                certificate.schema_version != "policyos.runtime.grounding_decision_certificate.v2"
+                or certificate.synthetic is not True
+                or certificate.production_promotable
+            ):
+                return False
+            hashes.add(certificate.content_hash)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if len(hashes) != 1:
+        return False
+    (digest,) = hashes
+    expected = {key: value for key, value in current.items() if key != "content_hash"}
+    expected.update(consumed_content_hash=digest, recomputed_content_hash=digest)
+    return prior == {**expected, "content_hash": gy_content_hash(expected)}
+
+
+def _reconcile_retired_calibration(
+    old: dict[str, Any], new: dict[str, Any], *, identification_retired: bool
+) -> bool:
+    """Compare a pinned v6 row with an independently admitted v8 owner replay.
+
+    The original S10 fixture claimed support without a forecast. Its replacement
+    is a refusal. The old journal and its expenses remain historical. Work on
+    the comparison projection only and require equality outside the two
+    affected obligations and their owner-validated ledger dependencies.
+    """
+    old_value = old["owner_projection"]["value_receipt"]
+    new_value = new["owner_projection"]["value_receipt"]
+    current_value = _value_receipt().model_dump(mode="json")
+    prior = old_value["calibration_receipt"]
+    current = new_value["calibration_receipt"]
+    if (
+        prior["status"] != "pass"
+        or prior["calibration_record_ref"] != "s10://unit"
+        or current != current_value["calibration_receipt"]
+        or current["status"] != "blocked"
+        or current["issue_codes"] != ["forecast_support_missing"]
+        or current["calibration_record_ref"] is not None
+        or "numerical_profile" in old_value["value_outer_set"]
+    ):
+        return False
+    old_value["calibration_receipt"] = current
+    old_value["value_outer_set"]["numerical_profile"] = current_value["value_outer_set"][
+        "numerical_profile"
+    ]
+    basis = old["computed_authority_boundary"]["evidence_basis"]
+    if basis["calibration_refs"] != [prior["calibration_record_ref"]]:
+        return False
+    basis["calibration_refs"] = []
+    old_ref = prior["calibration_record_ref"]
+    new_ref = f"n8://calibration/{new['candidate_id']}"
+    seen: set[str] = set()
+    for before, after in zip(old["obligations"], new["obligations"], strict=True):
+        role = before["obligation_class"]
+        if role != after["obligation_class"]:
+            return False
+        if role == "identification" and identification_retired:
+            if (
+                role in seen
+                or before["status"] != "satisfied"
+                or after["status"] != "failed"
+                or after["reason"] != "single_obligation_fail"
+                or after["evidence_refs"] != []
+            ):
+                return False
+            for field in ("detail", "status", "reason", "evidence_refs"):
+                before[field] = after[field]
+            seen.add(role)
+        if role == "calibration":
+            if (
+                role in seen
+                or before["status"] != "failed"
+                or after["status"] != "failed"
+                or not isinstance(before["risk_spend"], dict)
+                or before["risk_spend"]["certificate_ref"] != old_ref
+                or before["risk_spend"]["declared_delta_spend"] != 0
+                or after["risk_spend"] is not None
+            ):
+                return False
+            # The unsupported forecast now fails before an obligation can
+            # consume a certificate. Both journal rows below must still agree.
+            before["risk_spend"] = None
+            for field in (
+                "detail",
+                "owner_ref",
+                "obligation_instance_id",
+                "source_obligation_content_hash",
+            ):
+                before[field] = after[field]
+            seen.add(role)
+    if seen != ({"calibration", "identification"} if identification_retired else {"calibration"}):
+        return False
+    if identification_retired:
+        reasons = old["refusal_reasons"]
+        reasons.insert(
+            reasons.index("calibration:single_obligation_fail"),
+            "identification:single_obligation_fail",
+        )
+
+    for rows in (
+        old["risk_spend"]["spend_records"],
+        old["confidence_ledger_projection"]["promotion_rows"],
+    ):
+        selected = [row for row in rows if row["certificate_ref"] == old_ref]
+        if len(selected) != 1:
+            return False
+        selected[0]["certificate_ref"] = new_ref
+
+    # Both semantic histories were already validated by their owners. Only
+    # the calibration request and downstream linkage hashes can be different.
+    earlier = old["confidence_ledger_semantic_projection"]
+    later = new["confidence_ledger_semantic_projection"]
+    for group in ("checks", "events"):
+        affected = 0
+        for left, right in zip(earlier[group], later[group], strict=True):
+            if group == "events":
+                for field in ("event_projection_hash", "parent_event_projection_hash"):
+                    left[field] = right[field]
+                left, right = left["check"], right["check"]
+            if left["certificate_ref"] == old_ref:
+                if (
+                    left["certificate_class"] != "n8_fixed_time_calibration_candidate"
+                    or left["data_window_ref"] != old_ref
+                    or right["certificate_ref"] != new_ref
+                    or right["data_window_ref"] != new_ref
+                    or right["eligible_for_promotion"] is not False
+                ):
+                    return False
+                affected += 1
+                for field in (
+                    "certificate_ref",
+                    "data_window_ref",
+                    "claim_scope_ref",
+                    "request_key",
+                    "request_fingerprint",
+                ):
+                    left[field] = right[field]
+            for field in (
+                "claim_execution_projection_hash",
+                "check_projection_hash",
+                "filtration_projection_hash",
+            ):
+                left[field] = right[field]
+        if affected != 1:
+            return False
+    for field in ("head_event_projection_hash", "projection_hash"):
+        earlier[field] = later[field]
+    return old == new
+
+
 def _check_authorized_corr_input_epoch_transition(
     frozen: dict[str, Any],
     live: dict[str, Any],
     plan: GyComparisonProjectionPlan,
     *,
     expected_schema_pair: tuple[str, str],
+    original_v6: dict[str, Any] | None,
 ) -> bool:
     """Reissue only the governed CG2 input epoch and its measured dependencies.
 
@@ -443,17 +636,19 @@ def _check_authorized_corr_input_epoch_transition(
             for field in _COMPARISON_IDENTITY_FIELDS - {"comparison_content_hash"}
         )
         or frozen.get("comparison_content_hash") != _comparison_content_hash(frozen, plan)
-        or "proof_input_strangle" in frozen
-        or "synthetic" in frozen
         or live.get("synthetic") is not True
-        or live.get("source_modules")
-        != [*frozen.get("source_modules", ()), _CREDAL_REFERENCE_SOURCE]
+        or not _corr_input_lineage_is_consistent(frozen, live)
         or not _live_plan_has_exact_owner_proofs(live, plan)
     ):
         return False
     excluded = _COMPARISON_IDENTITY_FIELDS | _CONTENT_HASH_EXCLUDED_TOP_LEVEL
     before = plan.project({key: value for key, value in frozen.items() if key not in excluded})
     after = plan.project({key: value for key, value in live.items() if key not in excluded})
+    if original_v6 is not None and (
+        original_v6.get("contract_content_hash") not in _N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES
+        or original_v6["contract_content_hash"] != _contract_content_hash(original_v6)
+    ):
+        return False
     transitioned = False
     try:
         for entry in plan.entries:
@@ -471,6 +666,10 @@ def _check_authorized_corr_input_epoch_transition(
             )
             if not admitted:
                 return False
+            if original_v6 is not None and not _reconcile_retired_calibration(
+                old, new, identification_retired=changed
+            ):
+                return False
             transitioned = transitioned or changed
         before["schema_version"] = after["schema_version"]
         before["synthetic"] = after["synthetic"]
@@ -485,12 +684,14 @@ def _is_authorized_corr_input_epoch_reissue(
     frozen: dict[str, Any],
     live: dict[str, Any],
     plan: GyComparisonProjectionPlan,
+    original_v6: dict[str, Any] | None = None,
 ) -> bool:
     """Keep standalone CORR migration on the registered promotion.v3 pair."""
     return _check_authorized_corr_input_epoch_transition(
         frozen,
         live,
         plan,
+        original_v6=original_v6,
         expected_schema_pair=(GY_PROMOTION_SEQUENCE_SCHEMA_VERSION, _CONTRACT_SCHEMA_VERSION),
     )
 
@@ -953,7 +1154,9 @@ def _is_authorized_v6_source_scope_epoch_reissue(
         _set_comparison_identity(intermediate, plan)
         intermediate["contract_content_hash"] = _contract_content_hash(intermediate)
         if intermediate.get("schema_version") == GY_PROMOTION_SEQUENCE_SCHEMA_VERSION:
-            return callbacks.is_authorized_corr_input_epoch_reissue(intermediate, live, plan)
+            return callbacks.is_authorized_corr_input_epoch_reissue(
+                intermediate, live, plan, frozen
+            )
         if intermediate.get("schema_version") == _CONTRACT_SCHEMA_VERSION:
             schema_pair = (intermediate["schema_version"], live.get("schema_version"))
             return _check_authorized_corr_input_epoch_transition(
@@ -961,6 +1164,7 @@ def _is_authorized_v6_source_scope_epoch_reissue(
                 live,
                 plan,
                 expected_schema_pair=schema_pair,
+                original_v6=frozen,
             )
         return False
     except (KeyError, IndexError, TypeError, ValueError):

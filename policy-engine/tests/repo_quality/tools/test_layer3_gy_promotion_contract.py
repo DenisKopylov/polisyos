@@ -307,6 +307,58 @@ def test_n9_historical_v6_cg2_v2_is_in_the_exact_reissue_scope() -> None:
     assert frozen["contract_content_hash"] in checker._N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES
 
 
+def test_n9_corr_reason_requires_actual_synthetic_v2_provenance() -> None:
+    from polisyos.runtime.quality import grounding_bind
+    from tools.quality.validation import layer3_gy_n9_comparison_custody as custody
+
+    historical = json.loads(_historical_v6_cg2_v2_contract_bytes())
+    reference, emitted = checker._cg2_contract_bind()
+    live = {
+        "proof_input_strangle": custody._proof_input_strangle(consumed=emitted, reference=reference)
+    }
+    previous = historical["contract_lane_anytime_refusal"]
+    current = copy.deepcopy(previous)
+    current["owner_projection"]["grounding_decision_certificate"] = emitted.model_dump(mode="json")
+
+    def transition():
+        return custody._authorized_corr_certificate_transition(
+            copy.deepcopy(previous), current, previous, current, live
+        )
+
+    assert transition() == (True, True)
+    certificate = previous["owner_projection"]["grounding_decision_certificate"]
+    certificate["synthetic"] = False
+    certificate["run_admission"]["synthetic"] = False
+    certificate["admission_strangle"]["synthetic"] = False
+    certificate["content_hash"] = grounding_bind.recompute_grounding_decision_content_hash(
+        certificate
+    )
+    certificate["certificate_id"] = grounding_bind._decision_certificate_id(
+        certificate["content_hash"]
+    )
+    typed = grounding_bind.GroundingDecisionCertificate.model_validate(certificate)
+    assert typed.synthetic is False and typed.production_promotable is False
+    assert previous["cg2_resolution_reason"] == "synthetic_input_cannot_grant_authority"
+    assert transition() == (False, False)
+
+
+def test_n9_v2_source_keeps_one_reference_and_the_complete_original_proof() -> None:
+    from tools.quality.validation import layer3_gy_n9_comparison_custody as custody
+
+    frozen = json.loads(_historical_v6_cg2_v2_contract_bytes())
+    live = json.loads((POLICY_ENGINE_ROOT / checker.OUTPUT_PATH).read_bytes())
+    assert custody._corr_input_lineage_is_consistent(frozen, live)
+    duplicated = copy.deepcopy(live)
+    duplicated["source_modules"].append(checker._CREDAL_REFERENCE_SOURCE)
+    assert not custody._corr_input_lineage_is_consistent(frozen, duplicated)
+    previous = frozen["proof_input_strangle"]
+    previous["recomputed_content_hash"] = live["proof_input_strangle"]["consumed_content_hash"]
+    previous["content_hash"] = checker.gy_content_hash(
+        {key: value for key, value in previous.items() if key != "content_hash"}
+    )
+    assert not custody._corr_input_lineage_is_consistent(frozen, live)
+
+
 def test_n9_v6_cg2_v2_reissue_requires_exact_live_owner_proofs(
     live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
 ) -> None:
@@ -699,9 +751,18 @@ def test_n9_new_input_epoch_reissue_removal_keeps_the_ordinary_owner_strict(
     frozen = json.loads(historical)
     live, plan = live_credal_epoch_comparison
     assert checker._is_authorized_credal_input_epoch_reissue(frozen, live, plan) is False
+    assert checker._is_authorized_v6_source_scope_epoch_reissue(frozen, live, plan)
     monkeypatch.setattr(checker, "_is_authorized_corr_input_epoch_reissue", lambda *_: False)
-    with pytest.raises(ValueError, match="promotion_legacy_comparison_semantic_mismatch"):
+    # Distinct manifests refuse at the envelope. Exercise the ordinary owner
+    # itself as well so an earlier refusal cannot satisfy the semantic check.
+    with pytest.raises(ValueError, match="promotion_comparison_admission_manifest_drift"):
         checker._reconcile_frozen_contract(POLICY_ENGINE_ROOT, live, plan)
+    assert len(plan.entries) == 3
+    for entry in plan.entries:
+        (key,) = entry.path
+        assert entry.legacy_migrator is not None
+        with pytest.raises(ValueError, match="promotion_legacy_comparison_semantic_mismatch"):
+            entry.legacy_migrator(frozen[key], live[key])
     assert output.read_bytes() == historical
 
 

@@ -6,6 +6,29 @@ Owner: @runtime-owners, with the owning Core, Scientist, and Data Forge teams.
 Source of truth: [Predictive-calibration API](../reference/api/runs.md#predictive-calibration), [Artifact Inspection API](../reference/api/artifacts.md), [selected N4 inputs](../reference/api/nl-profiled-run-inputs.md), `src/polisyos/core/contracts/README.md`, and `src/polisyos/runtime/quality/README.md`.
 Status: operator guidance for the repository source contract. It does not establish a deployed service, external owner, or current production data.
 
+## Native ATE inference basis 1.0 and 1.1
+
+Upgrade readers before enabling writers that emit `ate_inference_basis` 1.1.
+Use `load_ate_inference_basis` with the original artifact reference. Check the
+stored schema version, payload version and inference profile together.
+
+- Read 1.0 only for the exact legacy Linux profile
+  `econml_native_mean_over_selected_x@1.0`. The reader checks the pinned
+  EconML 0.17.0 source digest and the registered CausalForestDML or
+  ForestDRLearner route. Preserve the original bytes and leave the platform,
+  wheel, RECORD and inventory fields unset. When constructing a legacy model,
+  supply `schema_version="1.0"` explicitly. The default is now 1.1.
+- Read 1.1 with `econml_native_mean_over_selected_x@1.1`. The registered
+  platform, wheel filename, wheel digest and payload inventory digest must
+  match. Leave `econml_record_sha256` unset. A RECORD digest cannot replace
+  the payload inventory.
+
+Hold rollout if a consumer accepts mixed versions or lacks the new reader.
+Keep historical results on their original profile. A new platform claim
+requires a new calculation with verified inputs. Run
+`tests/unit/ir/test_hte_outcome_contract.py` to check both round trips and
+the rejected identity substitutions.
+
 ## Persisted legacy N4 outcome binding
 
 A legacy-v2 predictive-calibration association is a persisted CAS artifact. An association without the complete current S10 owner projection is not upgraded in place. Keep its CAS bytes and event. A fresh read that returns 409 predictive_calibration_association_invalid is the expected refusal for an incomplete association.

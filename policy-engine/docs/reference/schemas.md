@@ -12,7 +12,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Snapshot Summary
 
-- IR snapshot: `108` schemas, generated `2026-12-17T01:34:12+00:00`.
+- IR snapshot: `108` schemas, generated `2026-12-22T07:03:12+00:00`.
 - Fabric ABI snapshot: `3` schemas, generated `2026-10-28T12:37:42+00:00`.
 - Direct-read compatibility is declared in `polisyos.ir.migrations.schema_registry` and surfaced below.
 
@@ -36,7 +36,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `distributional_report` | `polisyos.ir.analytics.distributional.DistributionalReport` | `analytics` | `1.0` | `p1` | `—` | `root_facade` | [DistributionalReport](ir/schema-catalog.md#polisyos-ir-analytics-distributional-distributionalreport) | `schemas/snapshots/ir/distributional_report.schema.json` |
 | `causal_evidence_bundle` | `polisyos.ir.analytics.evidence_bundle.EvidenceBundle` | `analytics` | `—` | `p1` | `—` | `snapshot_only` | [EvidenceBundle](ir/schema-catalog.md#polisyos-ir-analytics-evidence-bundle-evidencebundle) | `schemas/snapshots/ir/causal_evidence_bundle.schema.json` |
 | `forecasting_uncertainty_bundle` | `polisyos.ir.analytics.forecasting_uncertainty.ForecastingUncertaintyBundle` | `analytics` | `1.0` | `p1` | `—` | `root_facade` | [ForecastingUncertaintyBundle](ir/schema-catalog.md#polisyos-ir-analytics-forecasting-uncertainty-forecastinguncertaintybundle) | `schemas/snapshots/ir/forecasting_uncertainty_bundle.schema.json` |
-| `ate_inference_basis` | `polisyos.ir.analytics.hte.ATEInferenceBasis` | `analytics` | `1.0` | `p1` | `none` | `root_facade` | [ATEInferenceBasis](ir/schema-catalog.md#polisyos-ir-analytics-hte-ateinferencebasis) | `schemas/snapshots/ir/ate_inference_basis.schema.json` |
+| `ate_inference_basis` | `polisyos.ir.analytics.hte.ATEInferenceBasis` | `analytics` | `1.1` | `p1` | `none` | `root_facade` | [ATEInferenceBasis](ir/schema-catalog.md#polisyos-ir-analytics-hte-ateinferencebasis) | `schemas/snapshots/ir/ate_inference_basis.schema.json` |
 | `hte_outcome` | `polisyos.ir.analytics.hte.HTEOutcome` | `analytics` | `—` | `p1` | `—` | `root_facade` | [HTEOutcome](ir/schema-catalog.md#polisyos-ir-analytics-hte-hteoutcome) | `schemas/snapshots/ir/hte_outcome.schema.json` |
 | `hte_point_result` | `polisyos.ir.analytics.hte.HTEPointResult` | `analytics` | `1.0` | `p1` | `none` | `root_facade` | [HTEPointResult](ir/schema-catalog.md#polisyos-ir-analytics-hte-htepointresult) | `schemas/snapshots/ir/hte_point_result.schema.json` |
 | `hte_refusal_diagnostic` | `polisyos.ir.analytics.hte.HTERefusalDiagnostic` | `analytics` | `1.0` | `p1` | `none` | `root_facade` | [HTERefusalDiagnostic](ir/schema-catalog.md#polisyos-ir-analytics-hte-hterefusaldiagnostic) | `schemas/snapshots/ir/hte_refusal_diagnostic.schema.json` |

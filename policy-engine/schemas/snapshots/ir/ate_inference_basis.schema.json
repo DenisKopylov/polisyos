@@ -1009,6 +1009,45 @@
       ],
       "title": "Control Value"
     },
+    "econml_payload_inventory_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Econml Payload Inventory Sha256"
+    },
+    "econml_platform_tag": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Econml Platform Tag"
+    },
+    "econml_record_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Econml Record Sha256"
+    },
     "econml_source_profile_sha256": {
       "pattern": "^[0-9a-f]{64}$",
       "title": "Econml Source Profile Sha256",
@@ -1018,6 +1057,32 @@
       "minLength": 1,
       "title": "Econml Version",
       "type": "string"
+    },
+    "econml_wheel_filename": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Econml Wheel Filename"
+    },
+    "econml_wheel_sha256": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Econml Wheel Sha256"
     },
     "estimator_class": {
       "minLength": 1,
@@ -1066,7 +1131,10 @@
       "type": "string"
     },
     "inference_profile_id": {
-      "const": "econml_native_mean_over_selected_x@1.0",
+      "enum": [
+        "econml_native_mean_over_selected_x@1.0",
+        "econml_native_mean_over_selected_x@1.1"
+      ],
       "title": "Inference Profile Id",
       "type": "string"
     },
@@ -1403,8 +1471,11 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "1.0",
-      "default": "1.0",
+      "default": "1.1",
+      "enum": [
+        "1.0",
+        "1.1"
+      ],
       "title": "Schema Version",
       "type": "string"
     },

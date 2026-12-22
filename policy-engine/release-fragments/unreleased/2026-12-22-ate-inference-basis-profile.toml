@@ -1,0 +1,33 @@
+id = "2026-12-22-ate-inference-basis-profile"
+title = "Align the native ATE inference snapshot with the two supported profiles"
+type = "fixed"
+component = "ir"
+owner = "team-ir"
+summary = "The published schema now describes the existing version 1.1 platform and wheel evidence and the separately validated 1.0 records."
+change_class = "persisted-artifact-format"
+surface_classification = "public_stable: polisyos.ir.ATEInferenceBasis and ATEInferenceBasisRef"
+compatibility = "Strict 1.0 readers can reject 1.1 records. Current readers retain both exact profiles and reject mixed identities."
+migration = "Deploy readers first. Constructors default to schema 1.1. Specify schema_version='1.0' for the exact legacy profile. Preserve legacy bytes and use a fresh computation to make a new platform claim."
+limitations = "Schema validation alone cannot establish that the installed EconML payload matches a registered profile."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["docs/runbooks/e02-persisted-artifact-compatibility.md"]
+runbook_docs = ["docs/runbooks/migration-release-promotion.md"]
+evidence = [
+  "schemas/snapshots/ir/ate_inference_basis.schema.json",
+  "src/polisyos/ir/analytics/hte.py",
+  "tests/unit/ir/test_hte_outcome_contract.py",
+]
+
+[[compatibility_change]]
+id = "ate-inference-basis-profile-1-1"
+change_class = "persisted-artifact-format"
+impact = "breaking"
+surface = "Persisted polisyos.ir.ATEInferenceBasis schema 1.1"
+owner = "team-ir"
+version_owner = "team-ir"
+deprecation_window = "2 minor releases"
+release_note = "Consumers must support the 1.1 platform, wheel and payload inventory fields before reading new inference results. Historical 1.0 artifacts keep their original identity."
+generated_client_compatibility = "not_applicable"
+migration_docs = ["docs/runbooks/e02-persisted-artifact-compatibility.md"]
+runbook_docs = ["docs/runbooks/migration-release-promotion.md"]

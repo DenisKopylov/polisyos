@@ -8814,6 +8814,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
 | `conditioning` | `tuple[str]` | `no` | `()` | — |
+| `conditioning_values` | `tuple[tuple[str, float]]` | `no` | `()` | — |
 | `dataset_ref` | `str \| NoneType` | `no` | `—` | — |
 | `domain` | `polisyos.ir.analytics.estimand.DistributionDomain` | `yes` | `—` | `polisyos.ir.analytics.estimand.DistributionDomain` |
 | `event` | `polisyos.ir.analytics.estimand.EventPredicate \| NoneType` | `no` | `—` | `polisyos.ir.analytics.estimand.EventPredicate` |
@@ -10077,7 +10078,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 - Kind: `pydantic_model`
 - Public status: `root_facade`
-- Current version: `1.0`
+- Current version: `1.1`
 - Exported from: `polisyos.ir.analytics:ATEInferenceBasis`, `polisyos.ir:ATEInferenceBasis`
 - ABI snapshot: `ate_inference_basis` / `schemas/snapshots/ir/ate_inference_basis.schema.json`
 - Compatibility mode: `none`
@@ -10095,8 +10096,13 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `confidence_level` | `float` | `yes` | `—` | — |
 | `contrast_status` | `Literal[established, not_established]` | `yes` | `—` | — |
 | `control_value` | `float \| NoneType` | `yes` | `—` | — |
+| `econml_payload_inventory_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `econml_platform_tag` | `str \| NoneType` | `no` | `—` | — |
+| `econml_record_sha256` | `str \| NoneType` | `no` | `—` | — |
 | `econml_source_profile_sha256` | `str` | `yes` | `—` | — |
 | `econml_version` | `str` | `yes` | `—` | — |
+| `econml_wheel_filename` | `str \| NoneType` | `no` | `—` | — |
+| `econml_wheel_sha256` | `str \| NoneType` | `no` | `—` | — |
 | `estimator_class` | `str` | `yes` | `—` | — |
 | `estimator_params` | `dict[str, Any]` | `yes` | `—` | — |
 | `estimator_params_sha256` | `str` | `yes` | `—` | — |
@@ -10105,7 +10111,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `fit_rows_sha256` | `str` | `yes` | `—` | — |
 | `hte_result_ref` | `polisyos.ir.registry.refs.HTEResultEvidenceRef \| NoneType` | `no` | `—` | `polisyos.ir.registry.refs.HTEResultEvidenceRef` |
 | `inference_class` | `str` | `yes` | `—` | — |
-| `inference_profile_id` | `Literal[econml_native_mean_over_selected_x@1.0]` | `yes` | `—` | — |
+| `inference_profile_id` | `Literal[econml_native_mean_over_selected_x@1.0, econml_native_mean_over_selected_x@1.1]` | `yes` | `—` | — |
 | `inference_route` | `Literal[ate_inference.conf_int_mean]` | `yes` | `—` | — |
 | `input_profile_id` | `Literal[all_source_rows_in_input_order@1.0]` | `yes` | `—` | — |
 | `invocation_basis_reason` | `Literal[owner_selected_invocation_basis, no_invocation_basis_artifact_contract] \| NoneType` | `yes` | `—` | — |
@@ -10149,7 +10155,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `resource_evidence` | `polisyos.ir.analytics.hte.HTEResourceExecutionEvidenceV1` | `yes` | `—` | `polisyos.ir.analytics.hte.HTEResourceExecutionEvidenceV1` |
 | `sample_ids_sha256` | `str \| NoneType` | `no` | `—` | — |
 | `sample_ids_status` | `Literal[provided, not_established]` | `yes` | `—` | — |
-| `schema_version` | `Literal[1.0]` | `no` | `'1.0'` | — |
+| `schema_version` | `Literal[1.0, 1.1]` | `no` | `'1.1'` | — |
 | `search_uncertainty_task_binding_ref` | `polisyos.ir.registry.refs.SearchUncertaintyTaskBindingRef \| NoneType` | `no` | `—` | `polisyos.ir.registry.refs.SearchUncertaintyTaskBindingRef` |
 | `seed` | `int` | `yes` | `—` | — |
 | `selected_input_sha256` | `str` | `yes` | `—` | — |

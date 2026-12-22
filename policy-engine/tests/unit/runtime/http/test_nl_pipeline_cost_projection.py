@@ -47,6 +47,7 @@ from polisyos.scientist.orchestration.llm.prompt_cache import (
 from polisyos.scientist.orchestration.llm.simulated_gateway import (
     SimulatedGatewayLLMClient,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.control_worker import dispatch_one_control_job
 from tests._helpers.runtime_http import (
     build_runtime_api_env,
@@ -145,6 +146,8 @@ def test_runtime_api_env_builder_closes_worker_when_fixture_setup_raises(
     def _raise_during_fixture_materialization(**_kwargs: Any) -> None:
         raise RuntimeError("controlled_fixture_setup_failure")
 
+    catalog_selection = build_isolated_candidate_catalog(tmp_path)
+
     monkeypatch.setattr(runtime_http_module, "ControlPlaneService", _capture_control_service)
     monkeypatch.setattr(
         runtime_http_module,
@@ -154,7 +157,11 @@ def test_runtime_api_env_builder_closes_worker_when_fixture_setup_raises(
     registered_before = tuple(runtime_http_module._RUNTIME_API_ENVS)
 
     with pytest.raises(RuntimeError, match="controlled_fixture_setup_failure"):
-        runtime_http_module.build_runtime_api_env(tmp_path, include_test_client=False)
+        runtime_http_module.build_runtime_api_env(
+            tmp_path,
+            include_test_client=False,
+            app_kwargs={"catalog_source_selection": catalog_selection},
+        )
 
     assert len(services) == 1
     service = services[0]["service"]

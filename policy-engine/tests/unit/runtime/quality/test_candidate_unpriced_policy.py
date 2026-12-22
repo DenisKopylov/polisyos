@@ -42,6 +42,7 @@ from polisyos.scientist.orchestration.engine import (
     ProducerBudgetObserver,
     ProducerBudgetSourceError,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.lane01_wdi_profiles import UNEMPLOYMENT_PROFILE, build_fixture_wdi_authority
 from tests._helpers.runtime_http import _build_control_service
 from tests.unit.fabric.data_plane.test_evidence_journal import (
@@ -178,7 +179,10 @@ def test_selected_unpriced_policy_requires_real_config_and_resource_owners(
     # or acquisition price and does not establish a real source-run budget.
     _settle(middleware, profile.run_binding, "fixture-paid-producer", "0.20")
     authority, entry = build_fixture_wdi_authority(tmp_path / "source", UNEMPLOYMENT_PROFILE)
-    providers_source = resolve_control_registry_providers()
+    catalog_selection = build_isolated_candidate_catalog(tmp_path)
+    providers_source = resolve_control_registry_providers(
+        catalog_source_selection=catalog_selection,
+    )
     resolved = authority.resolve(entry.entry_id)
     constraints = _constraints(UNEMPLOYMENT_PROFILE)
     source_profile = providers_source.source_profiles.get(resolved.registration.source_profile_id)

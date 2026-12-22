@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tools.quality.validation import (
     check_layer3_artifact_surface_safety,
     check_layer3_gy_composition_artifacts,
@@ -2714,7 +2715,10 @@ def test_layer3_artifact_surface_safety_validator_recomputes_proofs() -> None:
         assert committed == live_payload
 
 
-def test_surface_proof_requires_a_real_measurement_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_surface_proof_requires_a_real_measurement_lease(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 
     original = ControlPlaneStore.lease_next_job
@@ -2725,6 +2729,17 @@ def test_surface_proof_requires_a_real_measurement_lease(monkeypatch: pytest.Mon
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(ControlPlaneStore, "lease_next_job", withhold_measurement)
+    catalog_selection = build_isolated_candidate_catalog(tmp_path)
+    from polisyos.runtime.http import app as runtime_http_app
+
+    original_create_app = runtime_http_app.create_runtime_api_app
+
+    def create_app_with_selected_catalog(*args, **kwargs):
+        kwargs["catalog_source_selection"] = catalog_selection
+        kwargs["catalog_run_profile"] = catalog_selection.catalog_run_profile
+        return original_create_app(*args, **kwargs)
+
+    monkeypatch.setattr(runtime_http_app, "create_runtime_api_app", create_app_with_selected_catalog)
     with pytest.raises(ValueError, match="surface_measurement_lease_missing"):
         check_layer3_artifact_surface_safety.build_live_proof_payloads(REPO_ROOT)
 
@@ -3202,7 +3217,7 @@ def test_gy_l_uses_selected_source_root_for_catalog_consumption(
 
 
 @pytest.fixture(scope="module")
-def gy_l_complete_live_population():
+def gy_l_complete_live_population(tmp_path_factory: pytest.TempPathFactory):
     """Execute the actual canonical producer once for this bounded test wave."""
     from contextlib import ExitStack
     from copy import deepcopy
@@ -3213,9 +3228,35 @@ def gy_l_complete_live_population():
     actual_verify = getattr(owner, "_verify_live_loop_observation", None)
     observations = []
     byte_comparison_controls = []
+    catalog_selection = build_isolated_candidate_catalog(
+        tmp_path_factory.mktemp("gy-l-catalog")
+    )
+    production_catalog_selection = catalog_selection.model_copy(
+        update={"catalog_run_profile": "prod_full"}
+    )
+    from polisyos.runtime.http.services import control_registry_providers
+
+    resolve_providers = control_registry_providers.resolve_control_registry_providers
 
     def capture(**kwargs):
-        observed = actual_run(**kwargs)
+        selection = (
+            production_catalog_selection
+            if kwargs["catalog_mode"] == "production"
+            else catalog_selection
+        )
+
+        def resolve_selected_catalog(**provider_kwargs):
+            selected_kwargs = dict(provider_kwargs)
+            selected_kwargs["catalog_source_selection"] = selection
+            selected_kwargs["catalog_run_profile"] = selection.catalog_run_profile
+            return resolve_providers(**selected_kwargs)
+
+        with patch.object(
+            control_registry_providers,
+            "resolve_control_registry_providers",
+            resolve_selected_catalog,
+        ):
+            observed = actual_run(**kwargs)
         observations.append(observed)
         return observed
 

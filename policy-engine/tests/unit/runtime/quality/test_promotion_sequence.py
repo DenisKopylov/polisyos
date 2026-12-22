@@ -590,7 +590,9 @@ def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow(
         timeout=240,
     )
     assert restarted.returncode == 0, restarted.stdout + restarted.stderr
-    assert "1 passed" in restarted.stdout
+    assert f"reopened-n8 {ledger_receipt.receipt_id}" in restarted.stdout.splitlines(), (
+        restarted.stdout
+    )
 
 
 @pytest.mark.parametrize(

@@ -50,3 +50,4 @@ def test_reopened_n8_refusal_is_unchanged(pytestconfig: pytest.Config) -> None:
     assert checks[0].execution_status == "refused"
     assert checks[0].refusal_code == "non_anytime_valid"
     assert checks[0].spend_decimal == "0"
+    print(f"reopened-n8 {receipt.receipt_id}", flush=True)

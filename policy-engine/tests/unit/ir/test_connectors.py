@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import importlib
+import pickle
 import runpy
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -46,8 +48,11 @@ def _assert_connector_exports_match_source(module: ModuleType) -> None:
     source_path = Path(module.__file__).resolve(strict=True)
     expected = _public_module_bindings(source_path)
     runtime_public_names = sorted(name for name in vars(module) if not name.startswith("_"))
-    assert runtime_public_names == expected, (
-        "connector runtime namespace must match source-bound public declarations"
+    # The generated, non-identifier pickle binding must be the exact declared
+    # specialization. It cannot become a second wildcard export.
+    assert vars(module)["FetchResult[Any]"] is module.AnyFetchResult
+    assert runtime_public_names == sorted([*expected, "FetchResult[Any]"]), (
+        "connector runtime namespace must match source declarations and the pickle binding"
     )
     exports = getattr(module, "__all__", None)
     assert isinstance(exports, list), "polisyos.ir.connectors must declare a list __all__"
@@ -63,6 +68,19 @@ def test_connectors_exports_match_all_source_bound_public_names() -> None:
     """The explicit facade must preserve the prior implicit wildcard surface."""
     module = importlib.import_module("polisyos.ir.connectors")
     _assert_connector_exports_match_source(module)
+
+
+def test_fetch_specialization_is_owned_before_ingestion_and_cannot_be_substituted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared runtime class is stable, pickleable and distinct from an arbitrary alias."""
+    module = importlib.import_module("polisyos.ir.connectors")
+    specialized = module.AnyFetchResult
+    assert specialized is module.FetchResult[Any]
+    assert pickle.loads(pickle.dumps(specialized)) is specialized  # noqa: S301
+    monkeypatch.setitem(vars(module), "FetchResult[Any]", module.FetchResult)
+    with pytest.raises(AssertionError):
+        _assert_connector_exports_match_source(module)
 
 
 def test_star_import_exposes_every_declared_public_binding(tmp_path: Path) -> None:

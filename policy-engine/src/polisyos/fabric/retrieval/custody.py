@@ -20,7 +20,7 @@ from polisyos.core import canon, scan_secret_and_pii
 from polisyos.core.artifacts.protocol import ProfileAddressedManifestStore
 from polisyos.core.contracts.control import FetchPlan
 from polisyos.data_forge.read_api import catalog as catalog_api
-from polisyos.ir.connectors import FetchRequest, FetchResult
+from polisyos.ir.connectors import AnyFetchResult, FetchRequest, FetchResult
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
@@ -469,7 +469,7 @@ def read_captured_fetch(
             inputs=[],
             max_bytes=max_payload_bytes,
         )
-        result = FetchResult[Any].model_validate(
+        result = AnyFetchResult.model_validate(
             {
                 **receipt.result.model_dump(mode="python", exclude={"data"}),
                 "data": _decode_payload(raw, receipt.payload_encoding),

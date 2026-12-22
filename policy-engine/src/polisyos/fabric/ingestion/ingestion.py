@@ -63,7 +63,7 @@ from polisyos.fabric.provenance.core import (
     ProvenanceEntity,
 )
 from polisyos.fabric.provenance.lineage import FabricLineageTracker
-from polisyos.ir.connectors import FetchRequest, FetchResult
+from polisyos.ir.connectors import AnyFetchResult, FetchRequest, FetchResult
 
 if TYPE_CHECKING:
     from pandas import DataFrame
@@ -99,11 +99,11 @@ class _TransformPipeline(Protocol):
 
 
 TransformPipelineFactory = Callable[[], _TransformPipeline]
-PreTransformFetchResultSink = Callable[[str, str, FetchRequest, FetchResult[Any]], None]
+PreTransformFetchResultSink = Callable[[str, str, FetchRequest, AnyFetchResult], None]
 FetchRequestTransform = Callable[[str, FetchRequest], FetchRequest]
 RawFetchResultSink = PreTransformFetchResultSink
 PersistedFetchResultSink = Callable[
-    [str, str, FetchRequest, FetchResult[Any], FetchResult[Any], ArtifactRef, EvidenceBundleRef],
+    [str, str, FetchRequest, AnyFetchResult, AnyFetchResult, ArtifactRef, EvidenceBundleRef],
     None,
 ]
 FetchFailureSink = Callable[[str, str, str], None]

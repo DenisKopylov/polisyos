@@ -1074,10 +1074,15 @@ def _hash_request_payload(canonical_data: dict[str, Any]) -> str:
 
 FetchResult.model_rebuild()
 
+# The ingestion sinks and receipt reader share this runtime specialization.
+# Pydantic registers its pickle name in the defining module at first use.
+AnyFetchResult = FetchResult[Any]
+
 
 __all__ = [
     "UTC",
     "Any",
+    "AnyFetchResult",
     "BaseModel",
     "CapabilitySet",
     "ClassVar",

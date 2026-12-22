@@ -197,6 +197,32 @@ def _install_builtin_worldbank_profile_scope(monkeypatch) -> SourceProfileRegist
     return registry
 
 
+def _scope_catalog_record(coverage: DatasetCoverage | None = None) -> DatasetRecord:
+    """Share one WDI row across the graph-only and fully published owner tests."""
+    return DatasetRecord(
+        id="catalog-scope",
+        title="Scoped GDP",
+        source="worldbank",
+        source_dataset_id="scope_dataset",
+        polisyos_metrics=["scope_metric"],
+        execution_tier="fetchable",
+        distributions=[
+            DistributionRecord(
+                id="dist-scope",
+                connector_type="worldbank.wdi",
+                source_locator="scope_dataset",
+                profile_id="worldbank_wdi",
+                machine_readable=True,
+                parser_supported=True,
+            )
+        ],
+        preferred_distribution_id="dist-scope",
+        coverage=coverage
+        if coverage is not None
+        else DatasetCoverage(countries=["DEU"], time_start="2020", time_end="2030"),
+    )
+
+
 def _actual_scope_catalog(
     tmp_path: Path,
     *,
@@ -238,28 +264,7 @@ def _actual_scope_catalog(
     build_graph(
         records=iter(
             [
-                DatasetRecord(
-                    id="catalog-scope",
-                    title="Scoped GDP",
-                    source="worldbank",
-                    source_dataset_id="scope_dataset",
-                    polisyos_metrics=["scope_metric"],
-                    execution_tier="fetchable",
-                    distributions=[
-                        DistributionRecord(
-                            id="dist-scope",
-                            connector_type="worldbank.wdi",
-                            source_locator="scope_dataset",
-                            profile_id="worldbank_wdi",
-                            machine_readable=True,
-                            parser_supported=True,
-                        )
-                    ],
-                    preferred_distribution_id="dist-scope",
-                    coverage=coverage
-                    if coverage is not None
-                    else DatasetCoverage(countries=["DEU"], time_start="2020", time_end="2030"),
-                ),
+                _scope_catalog_record(coverage),
                 *additional_records,
             ]
         ),

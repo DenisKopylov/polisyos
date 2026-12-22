@@ -2150,16 +2150,21 @@ def test_control_service_preserves_real_catalog_ownership(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
     injected: bool,
+    request: pytest.FixtureRequest,
 ) -> None:
     from polisyos.core.contracts.control import DataNeed, DataResolveRequest
     from polisyos.fabric.retrieval.service import RetrievalService
-    from tests.unit.fabric.test_retrieval_service_catalog import (
-        _actual_scope_catalog,
-        _install_builtin_worldbank_profile_scope,
-    )
+    from tests._helpers.published_catalog_fixture import build_published_catalog_fixture
+    from tests.unit.fabric.test_retrieval_service_catalog import _scope_catalog_record
 
-    profile_registry = _install_builtin_worldbank_profile_scope(monkeypatch)
-    catalog = _actual_scope_catalog(tmp_path, profile_registry=profile_registry)
+    published = build_published_catalog_fixture(
+        tmp_path / "catalog-owner", monkeypatch, additional_records=(_scope_catalog_record(),)
+    )
+    request.addfinalizer(published.close)
+    catalog = published.producer_graph
+    request.addfinalizer(catalog.close)
+    profile_registry = published.profile_registry
+    assert published.publish_receipt_state == "current", published.publish_receipt_reason
     database_path = catalog.database_path
     overlay_path = catalog.overlay_path
     monkeypatch.setattr(

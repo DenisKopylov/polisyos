@@ -1519,7 +1519,40 @@ def _assert_ds15_acquisition_openapi_contract(schema: dict[str, object]) -> None
         "replay_pins",
         "idempotency_key",
         "human_decision_record_ref",
+        "custody_recovery",
     }
+    assert "custody_recovery" not in body["required"]
+    recovery_models = {
+        "AcquisitionCustodyRecoveryRequest": ({"failed_attempt", "head_ref"}, {"settled_draft"}),
+        "AcquisitionInterruptedCustodyRecoveryRequest": (
+            {"interrupted_attempt", "head_ref", "n4_recovery"},
+            set(),
+        ),
+    }
+    assert body["properties"]["custody_recovery"]["anyOf"] == [
+        *({"$ref": f"#/components/schemas/{name}"} for name in recovery_models),
+        {"type": "null"},
+    ]
+    for name, (required, optional) in recovery_models.items():
+        recovery = schema["components"]["schemas"][name]
+        assert recovery["additionalProperties"] is False
+        assert set(recovery["properties"]) == required | optional
+        assert set(recovery["required"]) == required
+        head = recovery["properties"]["head_ref"]
+        assert set(head["required"]) == {
+            "artifact_id",
+            "kind",
+            "media_type",
+            "manifest_profile_sha256",
+        }
+        assert head["properties"]["media_type"] == {"const": "application/json"}
+        assert head["properties"]["manifest_profile_sha256"] == {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+        }
+        assert (
+            head["properties"]["kind"]["const"] == "runtime_quality.acquisition_route_phase_receipt"
+        )
     forbidden_authority_fields = {
         "gap_class",
         "cost",
@@ -1534,8 +1567,28 @@ def _assert_ds15_acquisition_openapi_contract(schema: dict[str, object]) -> None
     }
     assert forbidden_authority_fields.isdisjoint(body["properties"])
     projection = schema["components"]["schemas"]["AcquisitionRouteProjection"]
-    assert projection["properties"]["schema_version"]["const"] == ("AcquisitionRouteProjection@1.1")
+    version = projection["properties"]["schema_version"]
+    assert "const" not in version
+    assert version["default"] == "AcquisitionRouteProjection@1.1"
+    assert set(version["enum"]) == {
+        "AcquisitionRouteProjection@1.1",
+        "AcquisitionRouteProjection@1.2",
+    }
     model_schema = AcquisitionRouteProjection.model_json_schema(mode="serialization")
+    assert projection["oneOf"] == model_schema["oneOf"]
+    assert {
+        branch["properties"]["schema_version"]["const"]: branch["properties"]["route_status"]
+        for branch in projection["oneOf"]
+    } == {
+        "AcquisitionRouteProjection@1.1": {"enum": [None, "costed_actionable"]},
+        "AcquisitionRouteProjection@1.2": {"const": "paid_input_admission_only"},
+    }
+    assert {
+        branch["properties"]["schema_version"]["const"]: branch["properties"][
+            "prior_paid_input_admission"
+        ]["type"]
+        for branch in projection["oneOf"]
+    } == {"AcquisitionRouteProjection@1.1": "null", "AcquisitionRouteProjection@1.2": "object"}
     model_properties = model_schema["properties"]
     assert (
         projection["properties"]["world_growth"]["enum"] == model_properties["world_growth"]["enum"]
@@ -1661,7 +1714,16 @@ def test_openapi_p05_reuse_routes_and_v2_progress_are_explicitly_documented() ->
 
 @pytest.mark.parametrize(
     "mutation",
-    ["facet", "growth_delta", "schema_discriminator", "replay_pin", "operation_binding"],
+    [
+        "facet",
+        "growth_delta",
+        "schema_discriminator",
+        "paid_binding",
+        "recovery_authority",
+        "recovery_head",
+        "replay_pin",
+        "operation_binding",
+    ],
 )
 def test_ds15_acquisition_openapi_mutations_fail_the_semantic_contract(mutation: str) -> None:
     schema = export_runtime_openapi_schema()
@@ -1673,6 +1735,14 @@ def test_ds15_acquisition_openapi_mutations_fail_the_semantic_contract(mutation:
         projection["properties"]["admitted_observation_delta"]["default"] = 0
     elif mutation == "schema_discriminator":
         projection["properties"]["schema_version"]["const"] = "AcquisitionRouteProjection@0.0"
+    elif mutation == "paid_binding":
+        projection["oneOf"][1]["properties"]["prior_paid_input_admission"]["type"] = "null"
+    elif mutation == "recovery_authority":
+        recovery = schema["components"]["schemas"]["AcquisitionCustodyRecoveryRequest"]
+        recovery["properties"]["action_eligibility"] = {"type": "boolean"}
+    elif mutation == "recovery_head":
+        recovery = schema["components"]["schemas"]["AcquisitionInterruptedCustodyRecoveryRequest"]
+        recovery["properties"]["head_ref"]["required"].remove("manifest_profile_sha256")
     elif mutation == "replay_pin":
         del body["properties"]["replay_pins"]
     else:

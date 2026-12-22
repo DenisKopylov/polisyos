@@ -630,6 +630,21 @@ class RecordedClientWithCatalog(contract.RecordedGenerationReplayClient):
         return list(self._model_ids)
 
 
+class OfflineTextReplayWithCatalog(RecordedClientWithCatalog):
+    """Serve checked text at the local fixture's free rate, without historical usage."""
+
+    async def generate(self, **kwargs: Any) -> GatewayLLMResponse:
+        """Price only this offline delivery. Historic tokens and spend remain unknown."""
+        original = await super().generate(**kwargs)
+        return GatewayLLMResponse(
+            content=original.content,
+            model=original.model,
+            provider="offline_text_fixture",
+            usage=GatewayUsage(cost_usd=0.0, cost_status="known", usage_status="missing"),
+            raw={"content": original.content, "usage": {"cost_usd": 0.0}},
+        )
+
+
 class BadOrganReplayClient(contract.RecordedGenerationReplayClient):
     def __init__(self, recording: dict[str, Any], *, bad_role: str) -> None:
         super().__init__(recording)

@@ -24,22 +24,32 @@ def test_unknown_target_scope_selector_is_typed_input_not_authority() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("profile_id", "profile_status", "payload_schema_version", "simulate_only"),
+    ("profile_id", "profile_status", "payload_schema_version", "simulate_only", "unpriced"),
     [
         pytest.param(
             "future-profile-v2",
             "profile_admission_missing",
             "1.1",
             False,
+            False,
             id="unknown-profile",
         ),
-        pytest.param(None, "profile_not_requested", "1.0", False, id="omitted-profile"),
+        pytest.param(None, "profile_not_requested", "1.0", False, False, id="omitted-profile"),
         pytest.param(
             "future-profile-v2",
             "profile_admission_missing",
             "1.1",
             True,
+            False,
             id="simulate-only-unknown-profile",
+        ),
+        pytest.param(
+            "future-profile-v2",
+            "profile_admission_missing",
+            "1.1",
+            True,
+            True,
+            id="unpriced-historical-replay",
         ),
     ],
 )
@@ -50,6 +60,7 @@ async def test_served_unknown_scope_job_keeps_candidate_n4_without_default_ua_wo
     profile_status: str,
     payload_schema_version: str,
     simulate_only: bool,
+    unpriced: bool,
 ) -> None:
     """The persisted selector must not fall through to the fixed UA WMR."""
     import polisyos.runtime.http.services.control.generation_cycle as generation_cycle_service
@@ -76,6 +87,7 @@ async def test_served_unknown_scope_job_keeps_candidate_n4_without_default_ua_wo
         _intent_context,
     )
     from tests.unit.runtime.quality.test_design_generation import (
+        OfflineTextReplayWithCatalog,
         RecordedClientWithCatalog,
         _recording_with_successful_first_response,
     )
@@ -89,7 +101,8 @@ async def test_served_unknown_scope_job_keeps_candidate_n4_without_default_ua_wo
         models=[model_id],
         arguments=_design_problem_tool_args(),
     )
-    generation_gateway = RecordedClientWithCatalog(recording, model_ids=[model_id])
+    client_type = RecordedClientWithCatalog if unpriced else OfflineTextReplayWithCatalog
+    generation_gateway = client_type(recording, model_ids=[model_id])
     original_compiler = nl_pipeline.build_design_problem_from_nl_request
 
     async def run_real_compiler(**kwargs):
@@ -113,7 +126,7 @@ async def test_served_unknown_scope_job_keeps_candidate_n4_without_default_ua_wo
     fixture_gateway_config = GatewayLLMConfig(
         base_url="https://controlled-gateway.invalid/v1",
         api_key="sk-controlled-fixture-key",
-        default_provider="recorded_gateway_replay",
+        default_provider="recorded_gateway_replay" if unpriced else "offline_text_fixture",
         enable_prompt_sanitizer=False,
     )
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
@@ -216,6 +229,35 @@ async def test_served_unknown_scope_job_keeps_candidate_n4_without_default_ua_wo
         assert completed.progress["target_world_model_record_ref"] is None
         assert completed.progress["n5_status"] == "not_run"
         assert completed.progress["s8_status"] == "not_run"
+        binding = BudgetLedgerProducerRunBinding(
+            run_id=str(job.run_id),
+            tenant_id="tenant-fixture",
+            cell_id="cell-fixture",
+            profile_id=job.effective_execution_profile,
+            control_job_id=job.job_id,
+        )
+        producer_records = settlement_store.list_producer_events_for_run_safe(binding)
+        assert producer_records
+        if unpriced:
+            # A legacy response cannot establish provider spend. The next call
+            # must stay blocked, even if the first response text was successful.
+            assert len(producer_records) == 1
+            record = producer_records[0]
+            assert record.status == record.cost_origin == "unknown"
+            assert record.amount is None
+            assert completed.progress["n4_status"] == "generation_unavailable"
+            assert completed.progress["candidate_proposal_ref"] is None
+            assert completed.progress["simulation_status"] == "not_run"
+            assert completed.progress["simulation_limitation_code"] == "n4_generation_unavailable"
+            assert publication_calls == []
+            return
+        assert all(
+            record.provider == "offline_text_fixture"
+            and record.status == "committed"
+            and record.cost_origin == "reported"
+            and record.amount == 0
+            for record in producer_records
+        )
         if simulate_only:
             assert completed.progress["execution_intent_band"] == "simulate_only_attempt"
             assert completed.progress["simulation_status"] == "simulation_unavailable"
@@ -263,15 +305,6 @@ async def test_served_unknown_scope_job_keeps_candidate_n4_without_default_ua_wo
             }
             for ref in terminal.manifest.outputs
         )
-        binding = BudgetLedgerProducerRunBinding(
-            run_id=str(job.run_id),
-            tenant_id="tenant-fixture",
-            cell_id="cell-fixture",
-            profile_id=job.effective_execution_profile,
-            control_job_id=job.job_id,
-        )
-        producer_records = settlement_store.list_producer_events_for_run_safe(binding)
-        assert producer_records
         assert {event.event_id for event in proposal.producer_cost_events} == {
             record.event_id for record in producer_records
         }
@@ -357,10 +390,11 @@ def test_eval_safety_source_reader_accepts_v10_and_validated_v11_payloads(
 
 
 def test_eval_safety_source_reader_rejects_missing_artifact_schema_as_typed_error(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     """A missing CAS schema must produce the reader's typed binding refusal."""
+    from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+    from polisyos.core.canon import CanonSpec
     from tests.unit.runtime.http import test_control_service_di as fixtures
 
     service = fixtures._build_control_service(tmp_path)
@@ -385,28 +419,27 @@ def test_eval_safety_source_reader_rejects_missing_artifact_schema_as_typed_erro
             )
             == payload
         )
-        original_manifest = store.get_manifest(ref)
-        malformed_manifest = original_manifest.model_copy(update={"artifact_schema": None})
-
-        class _MissingSchemaStore:
-            def get_manifest(self, artifact_ref: object) -> object:
-                from polisyos.core.artifacts import ArtifactID
-
-                if isinstance(artifact_ref, ArtifactID) and str(artifact_ref) == ref:
-                    return malformed_manifest
-                return store.get_manifest(artifact_ref)
-
-            def get_bytes(self, artifact_ref: str) -> bytes:
-                return store.get_bytes(artifact_ref)
-
-        monkeypatch.setattr(reader, "_artifact_store", _MissingSchemaStore())
+        no_schema = store.put_json(
+            payload,
+            ArtifactWriteOptions(kind=kind, media_type="application/json"),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        assert str(no_schema.artifact_id) == ref
+        assert no_schema.manifest_profile_sha256 is not None
+        assert store.get_manifest(no_schema).artifact_schema is None
+        assert store.get_manifest(ref).artifact_schema is not None
+        assert store.get_bytes(no_schema) == store.get_bytes(ref)
+        inputs: list[str] = []
+        attempts: list[str] = []
         with pytest.raises(ValueError, match="promotion_source_artifact_binding_mismatch"):
             reader._read_promotion_source_json(
-                ref,
+                no_schema,
                 kind=kind,
                 schema_name=schema_name,
-                inputs_read=[],
-                read_attempts=[],
+                inputs_read=inputs,
+                read_attempts=attempts,
             )
+        assert inputs == attempts == [f"cas_manifest:{ref}", f"cas_bytes:{ref}"]
     finally:
         service.close()

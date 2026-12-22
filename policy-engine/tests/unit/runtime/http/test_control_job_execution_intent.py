@@ -1942,7 +1942,7 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
         _intent_context,
     )
     from tests.unit.runtime.quality.test_design_generation import (
-        RecordedClientWithCatalog,
+        OfflineTextReplayWithCatalog,
         _recording_with_successful_first_response,
     )
 
@@ -1952,7 +1952,7 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
         models=[model_id],
         arguments=_design_problem_tool_args(),
     )
-    generation_gateway = RecordedClientWithCatalog(recording, model_ids=[model_id])
+    generation_gateway = OfflineTextReplayWithCatalog(recording, model_ids=[model_id])
     original_compiler = nl_pipeline.build_design_problem_from_nl_request
 
     async def run_real_compiler(**kwargs):
@@ -1976,7 +1976,7 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
     fixture_gateway_config = GatewayLLMConfig(
         base_url="https://controlled-gateway.invalid/v1",
         api_key="sk-controlled-fixture-key",
-        default_provider="recorded_gateway_replay",
+        default_provider="offline_text_fixture",
         enable_prompt_sanitizer=False,
     )
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")

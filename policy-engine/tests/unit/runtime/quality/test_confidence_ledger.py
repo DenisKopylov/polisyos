@@ -2259,19 +2259,39 @@ def test_core_registry_source_resolution_covers_all_direct_and_lazy_exports() ->
     assert len(exports) == 12 and len(set(exports)) == 12
 
     source_index = ledger_module._AuthorityImportClosureSourceIndex({}, {})
+    assert source_index.n5_recorded_optional_imports is None
     directory_entries: dict[Path, frozenset[str]] = {}
     direct: dict[str, tuple[str, str]] = {}
     lazy: dict[str, tuple[str, str]] = {}
     for export_name in exports:
-        target = ledger_module._source_module_direct_export_target(
+        candidate = ledger_module._source_module_import_route_candidate(
             REPO_ROOT,
             "polisyos.core.registry",
             export_name,
             directory_entries=directory_entries,
             source_index=source_index,
+            discovery_only=True,
         )
-        if target is not None:
+        route = candidate.route
+        assert route is not None and route[0] == "symbol" and route[2] is not None
+        target = (route[1], route[2])
+        if ledger_module._module_scope_direct_binding_sites(tree, export_name):
             direct[export_name] = target
+            if export_name == "GenericRegistrySnapshot":
+                with pytest.raises(
+                    ConfidenceLedgerError,
+                    match=(
+                        "decorated direct source binding is unresolved: "
+                        r"polisyos\.core\.registry\.generic\.GenericRegistrySnapshot"
+                    ),
+                ):
+                    ledger_module._source_module_direct_export_target(
+                        REPO_ROOT,
+                        "polisyos.core.registry",
+                        export_name,
+                        directory_entries=directory_entries,
+                        source_index=source_index,
+                    )
         else:
             provider = ledger_module._literal_module_getattr_provider(
                 REPO_ROOT,
@@ -2295,7 +2315,9 @@ def test_core_registry_source_resolution_covers_all_direct_and_lazy_exports() ->
                 export_name, frozenset({export_name})
             )
             assert len(symbols) == 1, export_name
-            lazy[export_name] = (provider, next(iter(symbols)))
+            target = (provider, next(iter(symbols)))
+            assert route == ("symbol", *target)
+            lazy[export_name] = target
 
     assert len(direct) == 4
     assert len(lazy) == 8

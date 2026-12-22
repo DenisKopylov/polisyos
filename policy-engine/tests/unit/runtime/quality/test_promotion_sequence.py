@@ -534,7 +534,13 @@ def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow(
     assert _obligation(receipt, PromotionObligationClass.MEASUREMENT).status == (
         PromotionObligationStatus.SCOPE_INSUFFICIENT
     )
-    assert validate_canonical_promotion_receipt(receipt) == ()
+    assert validate_canonical_promotion_receipt(receipt) == (
+        {"code": "confidence_ledger_authority_provenance_invalid"},
+    )
+    issues = promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
+        receipt, repo_root=REPO_ROOT, confidence_ledger_session=session
+    )
+    assert issues == (), issues
     ledger_receipt = session.receipt()
     config_path = tmp_path / "n8-verification-restart.json"
     config_path.write_text(

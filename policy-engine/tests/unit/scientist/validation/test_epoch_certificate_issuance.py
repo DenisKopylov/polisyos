@@ -168,7 +168,7 @@ def test_invocation_input_refs_refuse_malformed_or_unknown_selectors(selector) -
 
 
 def test_epoch_basis_persistence_keeps_distinct_selected_input_views(tmp_path) -> None:
-    from pydantic import BaseModel
+    """The registered invocation recipe preserves every selected basis input view."""
 
     module = _issuance_module()
     store = artifacts.FileSystemCAS(tmp_path / "cas")
@@ -207,20 +207,60 @@ def test_epoch_basis_persistence_keeps_distinct_selected_input_views(tmp_path) -
     assert second_view.manifest_profile_sha256 is not None
     assert first_view.manifest_profile_sha256 != second_view.manifest_profile_sha256
 
-    class BasisPayload(BaseModel):
-        value: str = "profile-bound"
-
-    basis_ref = owner._persist(
-        BasisPayload(),
-        "test.epoch_selected_view_basis",
-        input_refs=(second_view, first_view, first_view),
+    refs = {}
+    for name in (
+        "invocation",
+        "epoch",
+        "code",
+        "tool",
+        "environment",
+        "environment-profile",
+        "admission",
+        "verifier",
+    ):
+        label = f"selected-view-{name}"
+        refs[name] = store.put_bytes(
+            label.encode("utf-8"),
+            artifacts.ArtifactWriteOptions(
+                kind=f"fixture.{label}", media_type="application/octet-stream"
+            ),
+        )
+    selected_inputs = (second_view, first_view, first_view)
+    closure = module.AdmittedDecisionPacketExecutionClosure(
+        invocation_ref=refs["invocation"],
+        invocation_content_hash=str(refs["invocation"].artifact_id),
+        epoch_manifest_ref=refs["epoch"],
+        authority_purpose="decision_validity_epoch_transition",
+        requested_query_context_ref="sha256:" + "a" * 64,
+        input_certificate_refs=selected_inputs,
+        code_source_refs=(refs["code"],),
+        tool_source_refs=(refs["tool"],),
+        environment_manifest_ref=refs["environment"],
+        environment_profile_ref=refs["environment-profile"],
+        admission_evidence_ref=refs["admission"],
+        verifier_provenance_ref=refs["verifier"],
     )
-    persisted_inputs = store.get_manifest(basis_ref).inputs
+    recipe = module._InvocationRecipe(
+        invocation_ref=refs["invocation"],
+        admitted_closure=closure,
+        input_certificate_refs=selected_inputs,
+    )
 
-    assert {(str(ref.artifact_id), ref.manifest_profile_sha256) for ref in persisted_inputs} == {
-        (str(first_view.artifact_id), first_view.manifest_profile_sha256),
-        (str(second_view.artifact_id), second_view.manifest_profile_sha256),
+    recipe_ref = owner._persist(
+        recipe,
+        "scientist.decision_packet_invocation_recipe",
+        input_refs=(*selected_inputs, refs["invocation"]),
+    )
+    persisted_inputs = store.get_manifest(recipe_ref).inputs
+    expected_inputs = {
+        (str(ref.artifact_id), ref.manifest_profile_sha256)
+        for ref in (*selected_inputs, refs["invocation"])
     }
+
+    assert len(persisted_inputs) == len(expected_inputs)
+    assert {
+        (str(ref.artifact_id), ref.manifest_profile_sha256) for ref in persisted_inputs
+    } == expected_inputs
 
 
 def _configured_fixture(tmp_path):
@@ -410,26 +450,82 @@ def test_copied_issuance_artifact_without_owner_admission_is_not_inventory(tmp_p
     assert other_owner.enumerate_registered_issuances() == ()
 
 
-def test_inventory_rechecks_packet_manifest_basis_with_exact_packet_bytes(
-    tmp_path, monkeypatch
-) -> None:
+def test_inventory_rechecks_packet_manifest_basis_with_exact_packet_bytes(tmp_path) -> None:
     """A valid CAS hash does not prove the packet still carries its issued input basis."""
 
-    _, store, owner, _, source, _ = _configured_fixture(tmp_path)
+    import os
+
+    from polisyos.common.canonical_profile import CanonicalProfileRefusalError
+    from polisyos.core import canon
+    from polisyos.runtime.quality.epoch_validity_cascade import bind_certificate_to_epoch
+
+    module, store, owner, epoch, source, _ = _configured_fixture(tmp_path)
     packet, _ = _run_canonical_node(tmp_path, store, owner, source)
-    read_manifest = store.get_manifest
+    (issued,) = owner.enumerate_registered_issuances()
+    packet_manifest = store.get_manifest(issued.binding.certificate_ref)
+    packet_bytes = store.get_bytes(issued.binding.certificate_ref)
+    packet_without_inputs_ref = store.put_bytes(
+        packet_bytes,
+        artifacts.ArtifactWriteOptions(
+            kind=packet_manifest.kind,
+            media_type=packet_manifest.media_type,
+            schema=packet_manifest.artifact_schema,
+            producer=packet_manifest.producer,
+            env=packet_manifest.env,
+            inputs=[],
+            canon=packet_manifest.canon,
+            governance=packet_manifest.governance,
+            tenant_context=packet_manifest.tenant_context,
+            same_input_closure=packet_manifest.same_input_closure,
+            authority=packet_manifest.authority,
+            warnings=packet_manifest.warnings,
+        ),
+        return_selected_profile=True,
+    )
+    assert packet_without_inputs_ref.artifact_id == packet.artifact_id
+    assert packet_without_inputs_ref.manifest_profile_sha256 is not None
+    assert packet_without_inputs_ref.manifest_profile_sha256 != (
+        issued.binding.certificate_ref.manifest_profile_sha256
+    )
+    assert store.get_bytes(packet_without_inputs_ref) == packet_bytes
+    assert store.get_manifest(packet_without_inputs_ref).inputs == []
 
-    def omit_packet_inputs(selector):
-        manifest = read_manifest(selector)
-        selected_artifact_id = getattr(selector, "artifact_id", selector)
-        if str(selected_artifact_id) == str(packet.artifact_id):
-            return manifest.model_copy(update={"inputs": []})
-        return manifest
+    missing_basis_binding = bind_certificate_to_epoch(
+        certificate_ref=packet_without_inputs_ref,
+        certificate_content_hash=issued.binding.certificate_content_hash,
+        epoch=epoch,
+        input_certificate_refs=issued.binding.input_certificate_refs,
+        recipe=issued.binding.recipe,
+        canonical_producer_ref=issued.binding.canonical_producer_ref,
+        authority_purpose=issued.binding.authority_purpose,
+        native_coordinate_refs=issued.binding.native_coordinate_refs,
+        rule_schema_profile_refs=issued.binding.rule_schema_profile_refs,
+    )
+    missing_basis_receipt = module._IssuanceReceipt(
+        preparation=issued.preparation,
+        epoch_manifest_ref=issued.epoch_manifest_ref,
+        binding=missing_basis_binding,
+    )
+    receipt_ref = owner._persist(
+        missing_basis_receipt,
+        module._RECEIPT_KIND,
+        input_refs=(
+            issued.preparation.issuance_basis_ref,
+            packet_without_inputs_ref,
+            issued.epoch_manifest_ref,
+        ),
+    )
+    owner._index.parent.mkdir(parents=True, exist_ok=True)
+    with owner._index.open("ab") as index_file:
+        index_file.write(
+            canon.to_canonical_bytes(receipt_ref.model_dump(mode="json"), module._CANON) + b"\n"
+        )
+        index_file.flush()
+        os.fsync(index_file.fileno())
 
-    monkeypatch.setattr(store, "get_manifest", omit_packet_inputs)
-    assert store.get_bytes(packet.artifact_id)
-    with pytest.raises(ValueError, match="epoch_certificate_issuance_evidence_unresolved"):
+    with pytest.raises(CanonicalProfileRefusalError) as refused:
         owner.enumerate_registered_issuances()
+    assert refused.value.code == "canon_profile_typed_artifact_profile_mismatch"
 
 
 def test_prepare_reconciles_native_projection_against_exact_history_bytes(
@@ -546,7 +642,10 @@ def _run_canonical_node(tmp_path, store, owner, source):
     packet_ref = outcome.state.artifacts_index["decision_packet_ref"]
     manifest = store.get_manifest(packet_ref.artifact_id)
     packet = artifacts.ArtifactRef(
-        artifact_id=manifest.artifact_id, kind=manifest.kind, media_type=manifest.media_type
+        artifact_id=manifest.artifact_id,
+        kind=manifest.kind,
+        media_type=manifest.media_type,
+        manifest_profile_sha256=artifacts.artifact_manifest_profile_sha256(manifest),
     )
     payload = from_canonical_bytes(store.get_bytes(packet_ref.artifact_id))
     return packet, DecisionValidityEnvelope.model_validate(payload["decision_validity_envelope"])

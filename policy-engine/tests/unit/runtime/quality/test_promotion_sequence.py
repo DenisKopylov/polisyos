@@ -3486,10 +3486,9 @@ def _assert_fetch_payload_custody_contract(owner, evidence):
     )
     assert receipt_manifest.producer == payload_manifest.producer
     assert receipt_manifest.inputs == [
-        core_artifacts.InputRef(artifact_id=result_ref.artifact_id, role="fetched_payload"),
-        core_artifacts.InputRef(
-            artifact_id=evidence.catalog_binding_ref.artifact_id,
-            role="catalog_binding",
+        core_artifacts.input_ref_from_artifact_ref(result_ref, role="fetched_payload"),
+        core_artifacts.input_ref_from_artifact_ref(
+            evidence.catalog_binding_ref, role="catalog_binding"
         ),
     ]
     assert receipt.result.data.artifact_id == evidence.payload.payload_ref.artifact_id
@@ -3572,7 +3571,7 @@ def _assert_invalid_recorded_observations_refused(owner, condition):
         measurement_providers=owner.providers,
     )
     try:
-        envelope = _fabric_measurement_envelope(owner)
+        envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
         bridge = repository.persist_measurement_root(promotion_input=initial, envelope=envelope)
         supplied = initial.model_copy(update={"producer_root_refs": (bridge,)})
     except (FabricFetchCustodyError, FabricMeasurementRootBindingError) as exc:
@@ -3590,6 +3589,39 @@ def _assert_invalid_recorded_observations_refused(owner, condition):
     )
 
 
+def test_measurement_root_refuses_changed_authority_times_before_n9(
+    fabric_measurement_owner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The root owner refuses changed emission times before N9 ledger replay."""
+
+    writer_owner = importlib.import_module("polisyos.runtime.http.services.control.artifacts")
+    owner = fabric_measurement_owner
+    real_write = writer_owner.write_authority_artifact
+    mutated_root_times: list[tuple[str, str]] = []
+
+    def write_wrong_time(store, payload, opts, **kwargs):
+        if opts.kind == "policyos.gy.measurement_root_payload":
+            kwargs["generated_at"] = kwargs["as_of_time"] = "2020-01-01T00:00:00Z"
+            mutated_root_times.append((kwargs["generated_at"], kwargs["as_of_time"]))
+        return real_write(store, payload, opts, **kwargs)
+
+    monkeypatch.setattr(writer_owner, "write_authority_artifact", write_wrong_time)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
+    assert mutated_root_times == [("2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z")]
+    initial = _promotion_input(
+        design_problem_binding=N9DesignProblemBinding.from_problem(owner.problem)
+    )
+    repository = promotion_sequence_module.N9PromotionEvidenceBridgeRepository(
+        store=owner.store,
+        execution_scope_binding=owner.measurement_execution_binding,
+        measurement_catalog=owner.graph,
+        measurement_providers=owner.providers,
+    )
+    with pytest.raises(ValueError, match="authority identity mismatch"):
+        repository.persist_measurement_root(promotion_input=initial, envelope=envelope)
+
+
 @pytest.mark.parametrize("mutation", ["phase", "profile", "problem", "time", "authority_role"])
 def test_n9_measurement_recomputes_full_authority_identity(
     fabric_measurement_owner,
@@ -3600,6 +3632,7 @@ def test_n9_measurement_recomputes_full_authority_identity(
 
     owner = fabric_measurement_owner
     real_write = writer_owner.write_authority_artifact
+    mutated_root_times: list[tuple[str, str]] = []
 
     def write_wrong_identity(store, payload, opts, **kwargs):
         if opts.kind == "policyos.gy.measurement_root_payload":
@@ -3615,12 +3648,15 @@ def test_n9_measurement_recomputes_full_authority_identity(
                 }
             elif mutation == "time":
                 kwargs["generated_at"] = kwargs["as_of_time"] = "2020-01-01T00:00:00Z"
+                mutated_root_times.append((kwargs["generated_at"], kwargs["as_of_time"]))
             else:
                 kwargs["authority_role"] = "projection_only"
         return real_write(store, payload, opts, **kwargs)
 
     monkeypatch.setattr(writer_owner, "write_authority_artifact", write_wrong_identity)
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
+    if mutation == "time":
+        assert mutated_root_times == [("2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z")]
     initial = _promotion_input(
         design_problem_binding=N9DesignProblemBinding.from_problem(owner.problem)
     )
@@ -3630,7 +3666,12 @@ def test_n9_measurement_recomputes_full_authority_identity(
         measurement_catalog=owner.graph,
         measurement_providers=owner.providers,
     )
-    with pytest.raises(ValueError, match="authority identity mismatch"):
+    expected_refusal = (
+        "measurement_root_source_manifest_invalid"
+        if mutation == "problem"
+        else "authority identity mismatch"
+    )
+    with pytest.raises(ValueError, match=expected_refusal):
         repository.persist_measurement_root(promotion_input=initial, envelope=envelope)
     receipt = run_canonical_promotion_sequence(
         initial,
@@ -3653,7 +3694,7 @@ def test_measurement_verification_time_cannot_claim_invalid_custody(
     from polisyos.runtime.quality import data_forge_binding as binding_owner
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     payload = binding_owner.FabricMeasurementRootPayload.model_validate(
         canon.from_canonical_bytes(
             owner.store.get_bytes(core_artifacts.ArtifactID(envelope.payload_ref))
@@ -3677,7 +3718,7 @@ def test_measurement_verification_time_cannot_claim_invalid_custody(
             binding_owner.FabricMeasurementRootPayload.model_validate(values)
         return
     future = binding_owner.FabricMeasurementRootPayload.model_validate(values)
-    source_id, source_profile = MeasurementRootProducer(
+    source_ref = MeasurementRootProducer(
         artifact_store=owner.store,
         execution_scope_binding=owner.measurement_execution_binding,
     )._persist_payload(
@@ -3686,12 +3727,12 @@ def test_measurement_verification_time_cannot_claim_invalid_custody(
         source_checked_at=future.source_agreement_checked_at,
         execution_scope_binding=owner.measurement_execution_binding,
     )
-    assert source_profile is not None
+    assert source_ref.manifest_profile_sha256 is not None
     with pytest.raises(ValueError, match="verification_time_in_future"):
         binding_owner.resolve_fabric_measurement_root(
             store=owner.store,
-            source_artifact_id=source_id,
-            manifest_profile_sha256=source_profile,
+            source_artifact_id=str(source_ref.artifact_id),
+            manifest_profile_sha256=source_ref.manifest_profile_sha256,
             catalog=owner.graph,
             providers=owner.providers,
             execution_scope_binding=owner.measurement_execution_binding,
@@ -3706,7 +3747,7 @@ def test_fabric_measurement_repeated_verification_emits_honest_event_identity(
     from polisyos.runtime.quality import data_forge_binding as binding_owner
 
     owner = fabric_measurement_owner
-    first = _fabric_measurement_envelope(owner)
+    first = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     first_payload = binding_owner.FabricMeasurementRootPayload.model_validate(
         canon.from_canonical_bytes(
             owner.store.get_bytes(
@@ -3880,35 +3921,104 @@ def test_source_requirement_validates_selected_and_registry_freshness_origins(
             assert requirement.recency_horizon == expected_recency
 
 
-def test_fabric_measurement_root_refuses_unapproved_registered_connector(tmp_path):
+def test_fabric_measurement_root_refuses_current_source_connector_mismatch(
+    fabric_measurement_owner,
+):
     from polisyos.data_forge.read_api import catalog as catalog_read_api
+
+    owner = fabric_measurement_owner
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
+    registry = catalog_read_api.load_catalog_source_registry()
+    binding = owner.graph.resolve_metric_bindings(owner.plan.metric_id, top_k=1)[0]
+    source = registry.source_by_id(binding.source)
+    assert source is not None
+    changed_source = source.model_copy(
+        update={"connector_id": f"{owner.plan.connector_id}.unapproved"}
+    )
+    fixture_registry = registry.model_copy(
+        update={
+            "sources": tuple(
+                changed_source if entry.source_id == source.source_id else entry
+                for entry in registry.sources
+            )
+        }
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            catalog_read_api,
+            "load_catalog_source_registry",
+            lambda: fixture_registry,
+        )
+        with pytest.raises(
+            FabricMeasurementRootBindingError,
+            match="measurement_root_source_requirement_mismatch",
+        ):
+            resolve_measurement_root_evidence(
+                store=owner.store,
+                measurement_root=envelope,
+                catalog=owner.graph,
+                providers=owner.providers,
+                execution_scope_binding=owner.measurement_execution_binding,
+            )
+
+
+def test_fabric_measurement_root_refuses_unapproved_registered_connector(tmp_path):
+    from polisyos.data_forge.domains.catalog.registry import (
+        CatalogSourceRegistryEntry,
+        CatalogSourceRegistrySpec,
+    )
+    from polisyos.data_forge.read_api import catalog as catalog_read_api
+    from polisyos.runtime.quality import data_forge_binding as binding_owner
     from tests.unit.fabric.test_retrieval_fetch_custody import (
         build_recorded_file_fetch_owner,
     )
 
-    with build_recorded_file_fetch_owner(tmp_path) as owner:
-        registry = catalog_read_api.load_catalog_source_registry()
-        source = registry.source_by_id("recorded_file")
-        assert source is not None
-        fixture_source = source.model_copy(update={"update_frequency": "controlled-fixture-only"})
-        fixture_registry = registry.model_copy(update={"sources": (fixture_source,)})
+    with build_recorded_file_fetch_owner(tmp_path, with_catalog_profile=True) as owner:
+        assert owner.plan.profile_id == "recorded_file_local"
+        source = CatalogSourceRegistryEntry(
+            source_id="recorded_file",
+            family="files",
+            wave="T",
+            endpoint="file://controlled-recorded-file-fixture",
+            connector_id=owner.plan.connector_id,
+            profile_id=owner.plan.profile_id,
+            execution_tier="transport_ready",
+            run_lane="empirical",
+            publish_blocking=True,
+            update_frequency="recorded-fixture-source-state",
+        )
+        registry = CatalogSourceRegistrySpec(sources=(source,))
+        changed_source = source.model_copy(
+            update={"connector_id": f"{owner.plan.connector_id}.unapproved"}
+        )
+        changed_registry = registry.model_copy(update={"sources": (changed_source,)})
+        binding = owner.graph.bind_fetch_target(
+            metric_id=owner.plan.metric_id,
+            connector_id=owner.plan.connector_id,
+            request_dataset_id=owner.plan.dataset_id,
+            profile_id=owner.plan.profile_id,
+            filters=owner.plan.filters,
+        )
+        assert binding is not None
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(
-                catalog_read_api,
-                "load_catalog_source_registry",
-                lambda: fixture_registry,
-            )
+            patch.setattr(catalog_read_api, "load_catalog_source_registry", lambda: changed_registry)
             with pytest.raises(
-                FabricMeasurementRootBindingError,
-                match="measurement_root_connector_not_admitted",
+                binding_owner.FabricMeasurementRootBindingError,
+                match="measurement_root_source_profile_not_current",
             ):
-                _fabric_measurement_envelope(owner)
+                binding_owner._validate_fabric_measurement_source_selection(
+                    catalog=owner.graph,
+                    catalog_binding=binding,
+                    connector_id=owner.plan.connector_id,
+                    profile_id=owner.plan.profile_id,
+                    providers=owner.providers,
+                )
 
 
 @pytest.mark.parametrize("mutation", ["requirement", "problem"])
 def test_n9_measurement_rechecks_source_requirement_and_problem(fabric_measurement_owner, mutation):
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     initial = _promotion_input(
         design_problem_binding=N9DesignProblemBinding.from_problem(owner.problem)
     )
@@ -3958,7 +4068,7 @@ def test_n9_measurement_rechecks_source_requirement_and_problem(fabric_measureme
 )
 def test_n9_replays_current_measurement_source_at_admission(fabric_measurement_owner, mutation):
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     initial = _promotion_input(
         design_problem_binding=N9DesignProblemBinding.from_problem(owner.problem)
     )
@@ -4021,7 +4131,10 @@ def test_n9_measurement_bridge_replays_current_connector_contract(
 ) -> None:
     """The bound bridge reopens selected connector custody on each read."""
 
-    from polisyos.fabric.connectors.contracts import ContractRegistry
+    from polisyos.fabric.connectors.contracts import (
+        ContractRegistry,
+        MeasurementObservationRoleMap,
+    )
     from polisyos.fabric.connectors.sources._contracts import build_builtin_contract_registry
 
     owner = fabric_measurement_owner
@@ -4057,7 +4170,20 @@ def test_n9_measurement_bridge_replays_current_connector_contract(
     contracts = build_builtin_contract_registry()
     selected = contracts.resolve(owner.plan.connector_id, owner.plan.dataset_id)
     assert selected is not None
-    replacement = selected.model_copy(update={"min_completeness": 0.75})
+    replacement = selected.model_copy(
+        update={
+            "min_completeness": 0.75,
+            "measurement_observation_roles": MeasurementObservationRoleMap(
+                value_field="value",
+                metric_field="indicator_id",
+                metric_value_source="request_dataset_id",
+                geography_code_system="iso3166_alpha3",
+                unit_field="unit",
+                time_role="observation_time",
+                period_basis="calendar_year",
+            ),
+        }
+    )
     assert replacement.contract_id == selected.contract_id
     assert replacement.schema_version == selected.schema_version
     assert replacement.content_hash != selected.content_hash
@@ -4087,23 +4213,37 @@ def test_n9_measurement_bridge_replays_current_connector_contract(
 
 
 @pytest.mark.parametrize("mutation", ["empty", "not_observations", "has_more"])
-def test_measurement_root_refuses_unestablished_observations(
-    controlled_measurement_owner, mutation
-):
-    owner = controlled_measurement_owner
+def test_measurement_root_refuses_unestablished_observations(mutation):
+    from polisyos.runtime.quality.data_forge_binding import _fabric_measurement_payload
+
     if mutation == "empty":
-        owner.payload["value"] = []
+        rows = []
     elif mutation == "not_observations":
-        owner.payload["value"] = [{"not_observations": True, "row_id": "marker-still-present"}]
+        rows = [{"not_observations": True, "row_id": "marker-still-present"}]
     else:
-        owner.result_updates["has_more"] = True
+        rows = [{"row_id": "complete-page-row"}]
     code = {
         "empty": "measurement_root_observations_not_established",
         "not_observations": "measurement_root_explicit_non_observations",
         "has_more": "measurement_root_full_fetch_not_established",
     }[mutation]
     with pytest.raises(ValueError, match=code):
-        _fabric_measurement_envelope(owner)
+        _fabric_measurement_payload(
+            SimpleNamespace(
+                source_agreement="recomputed",
+                result=SimpleNamespace(
+                    data=rows,
+                    row_count=len(rows),
+                    has_more=mutation == "has_more",
+                    next_page_token=None,
+                    total_count=len(rows),
+                ),
+            ),
+            catalog=None,
+            design_problem=None,
+            source_requirement=None,
+            providers=None,
+        )
 
 
 def test_measurement_root_evidence_replays_canonical_base_dataset_envelope(
@@ -4112,7 +4252,7 @@ def test_measurement_root_evidence_replays_canonical_base_dataset_envelope(
     """The resolver accepts the producer's BaseDataset/MeasurementRoot pair."""
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     evidence = resolve_measurement_root_evidence(
         store=owner.store,
         measurement_root=envelope,
@@ -4178,7 +4318,7 @@ def test_measurement_root_data_snapshot_projects_replayed_payload(
     from polisyos.runtime.quality import data_forge_binding as binding_owner
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     evidence = resolve_measurement_root_evidence(
         store=owner.store,
         measurement_root=envelope,
@@ -4524,7 +4664,7 @@ def test_measurement_root_data_snapshot_rejects_forged_evidence_without_cas_writ
     from polisyos.runtime.quality import data_forge_binding as binding_owner
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     evidence = resolve_measurement_root_evidence(
         store=owner.store,
         measurement_root=envelope,
@@ -4596,7 +4736,7 @@ def test_measurement_root_data_snapshot_rejects_payload_ref_rebind_before_cas_wr
     from polisyos.runtime.quality import data_forge_binding as binding_owner
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     evidence = resolve_measurement_root_evidence(
         store=owner.store,
         measurement_root=envelope,
@@ -4693,7 +4833,7 @@ def test_measurement_root_data_snapshot_rejects_missing_or_corrupt_payload_custo
     from polisyos.runtime.quality import data_forge_binding as binding_owner
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     evidence = resolve_measurement_root_evidence(
         store=owner.store,
         measurement_root=envelope,
@@ -4702,13 +4842,21 @@ def test_measurement_root_data_snapshot_rejects_missing_or_corrupt_payload_custo
         execution_scope_binding=owner.measurement_execution_binding,
     )
     result_ref = _assert_fetch_payload_custody_contract(owner, evidence)
-    payload_blob, payload_manifest = owner.store._paths(result_ref.artifact_id)
+    payload_blob, _default_payload_manifest = owner.store._paths(result_ref.artifact_id)
     if corruption == "missing_payload_blob":
         payload_blob.unlink()
     else:
-        manifest = owner.store.get_manifest(result_ref.artifact_id)
+        assert result_ref.manifest_profile_sha256 is not None
+        selected_manifest_path = owner.store._manifest_path_for_ref(
+            result_ref.artifact_id,
+            result_ref.manifest_profile_sha256,
+        )
+        manifest = owner.store.get_manifest_by_profile(
+            result_ref.artifact_id,
+            result_ref.manifest_profile_sha256,
+        )
         corrupted = manifest.model_copy(update={"kind": "fabric.fetch_receipt"})
-        payload_manifest.write_bytes(
+        selected_manifest_path.write_bytes(
             json.dumps(
                 corrupted.model_dump(mode="json", by_alias=True, exclude_none=True),
                 sort_keys=True,
@@ -4767,7 +4915,7 @@ def test_measurement_root_registry_rejects_unreplayed_or_mismatched_lineage(
     """Registry persistence cannot be reached through a forged custody ref."""
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     evidence = resolve_measurement_root_evidence(
         store=owner.store,
         measurement_root=envelope,
@@ -4871,7 +5019,7 @@ def test_real_measurement_root_resolves_and_binds_into_n9(
     fabric_measurement_owner,
 ) -> None:
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     promotion_input = _promotion_input(
         design_problem_binding=N9DesignProblemBinding.from_problem(owner.problem),
     )
@@ -5016,7 +5164,7 @@ def test_owned_source_selection_reaches_default_controller_and_real_n9_writers(
             graph_id="source-selection-independence",
         ),
         measurement_root=promotion_sequence_module._MeasurementRootWriterInput(
-            envelope=_fabric_measurement_envelope(owner),
+            envelope=_fabric_measurement_envelope(owner, selected_plan=owner.plan),
         ),
         promotion_safety_source_refs=("sha256:" + "f" * 64,),
     )
@@ -5545,7 +5693,7 @@ def test_production_n9_port_persists_and_consumes_measurement_root_evidence(
 
     owner = fabric_measurement_owner
     runtime = PromotionRuntime(store=owner.store)
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     problem = owner.problem
     summary = _summary()
     admitted_batch = _positive_epoch_admitted_batch(
@@ -7999,7 +8147,7 @@ def test_n9_measurement_fresh_reader_rejects_missing_or_foreign_admitted_scope(
     )
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     admission = owner.measurement_execution_binding.admission
     if mutation == "missing":
         foreign_binding = None
@@ -8066,7 +8214,7 @@ def test_measurement_root_persistence_rechecks_admitted_scope_before_cas_write(
     )
 
     owner = fabric_measurement_owner
-    envelope = _fabric_measurement_envelope(owner)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
     admitted = owner.measurement_execution_binding
     evidence = resolve_measurement_root_evidence(
         store=owner.store,

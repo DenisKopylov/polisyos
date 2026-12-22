@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
     from polisyos.runtime.quality.public_counterexample import PublicCounterexampleOwner
+    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 
 from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, KeyPair, SchemaInfo
 from polisyos.core.artifacts.signing import Ed25519Signer
@@ -59,6 +60,7 @@ from polisyos.scientist.governance.continuous.governed_public_record_contracts i
 from polisyos.scientist.governance.continuous.lifecycle_bridge import load_lifecycle_bridge_result
 from polisyos.scientist.validation.decision_validity import DecisionValidityService
 from tests._helpers.artifacts import overwrite_signature_sidecar_for_test
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _claims,
@@ -87,6 +89,7 @@ class _PublicationCase:
     config: dict[str, object]
     publisher: KeyPair
     institution: KeyPair
+    catalog_source: CatalogServingSourceSelection
     run_id: str = "packet-snapshot"
 
     def make_app(
@@ -102,6 +105,7 @@ class _PublicationCase:
         app = create_runtime_api_app(
             cas_root=self.context.cas_root,
             core_runs_root=self.context.cas_root / "runs",
+            catalog_source_selection=self.catalog_source,
             enable_security_middlewares=True,
             identity_provider=self.provider,
             cell_registry=self.registry,
@@ -198,6 +202,7 @@ class _PublicationCase:
 def _build_publication_case(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    catalog_source: CatalogServingSourceSelection,
     *,
     selected_profile_evidence: bool = False,
     selected_packet: bool = False,
@@ -320,14 +325,27 @@ def _build_publication_case(
         config,
         publisher,
         institution,
+        catalog_source,
     )
     case.own_artifacts()
     return case
 
 
+@pytest.fixture(scope="module")
+def publication_catalog(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> CatalogServingSourceSelection:
+    """Select a real test-owned Catalog for all Runtime app lifecycles in this module."""
+    return build_isolated_candidate_catalog(tmp_path_factory.mktemp("publication-catalog"))
+
+
 @pytest.fixture
-def publication_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _PublicationCase:
-    return _build_publication_case(tmp_path, monkeypatch)
+def publication_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    publication_catalog: CatalogServingSourceSelection,
+) -> _PublicationCase:
+    return _build_publication_case(tmp_path, monkeypatch, publication_catalog)
 
 
 def _prepare_and_authorize(
@@ -1031,10 +1049,14 @@ def test_candidate_preparation_remains_available_without_public_root_custody(
 
 
 def test_http_publication_relocates_selected_manifest_profiles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    publication_catalog: CatalogServingSourceSelection,
 ) -> None:
     """The served route preserves distinct selected views without publishing digests."""
-    case = _build_publication_case(tmp_path, monkeypatch, selected_profile_evidence=True)
+    case = _build_publication_case(
+        tmp_path, monkeypatch, publication_catalog, selected_profile_evidence=True
+    )
     draft = _prepare_and_authorize(case)
     with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
         snapshot = case.claim_owner.resolve_current_for_packet(decision_packet_ref=case.packet_ref)
@@ -1063,10 +1085,14 @@ def test_http_publication_relocates_selected_manifest_profiles(
 
 
 def test_governed_owner_rejects_removed_selected_view_and_keeps_tenant_reads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    publication_catalog: CatalogServingSourceSelection,
 ) -> None:
     """A missing selected view cannot fall back to its same-blob default profile."""
-    case = _build_publication_case(tmp_path, monkeypatch, selected_profile_evidence=True)
+    case = _build_publication_case(
+        tmp_path, monkeypatch, publication_catalog, selected_profile_evidence=True
+    )
     _prepare_and_authorize(case)
     with case.client() as client:
         issued = case.post(client, "governed_public_record")

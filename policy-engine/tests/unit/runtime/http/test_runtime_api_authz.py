@@ -842,7 +842,9 @@ def _align_decision_packet_owner(runtime_api_env, *, cell_id: str) -> None:
 
 
 def _create_production_scorecard(runtime_api_env, *, cell_id: str) -> str:
-    store = FileSystemCAS(runtime_api_env["cas_root"])
+    store = FileSystemCAS(runtime_api_env["cas_root"]).for_tenant(
+        runtime_api_env["tenant_a"], cell_id=cell_id
+    )
     scorecard_ref = store.put_json(
         {
             "schema_version": "policyos.quality_scorecard.v1",
@@ -859,12 +861,6 @@ def _create_production_scorecard(runtime_api_env, *, cell_id: str) -> str:
             media_type="application/json",
         ),
         canon_spec=CanonSpec(forbid_floats=False),
-    )
-    store.record_artifact_owner(
-        scorecard_ref.artifact_id,
-        tenant_id=runtime_api_env["tenant_a"],
-        cell_id=cell_id,
-        writer="tests.ds20.authorized_matrix",
     )
     return str(scorecard_ref.artifact_id)
 
@@ -1806,56 +1802,6 @@ def _observe_actual_route_handler(
     return calls, operation_id
 
 
-def _assert_authority_surface_admission_refusal(
-    response,
-    *,
-    expected_surface: str,
-) -> None:
-    payload = response.json()
-    assert payload["code"] == "authority_surface_admission_blocked"
-    decision = payload["extensions"]["authority_surface_decision"]
-    assert decision["surface"] == expected_surface
-    assert decision["purpose"] == "runtime_closeout_authority"
-    assert decision["status"] == "blocked"
-    assert decision["authority_result"] == "not_applicable"
-    assert decision["transition_disposition"] is None
-    assert decision["authority_boundary_ref"] is None
-    assert decision["consumed_authority_boundary"] is False
-    assert decision["may_not_use_for"] == []
-    assert decision["reason"] == "authority_surface_signal_missing"
-    assert decision["blocking"] is True
-    assert decision["visible_downgrade"] is True
-    assert decision["composed_gate_inputs"] == [
-        "authority_boundary",
-        "secret_pii_scan",
-        "cas_integrity",
-        "time_source_envelope",
-        "s12_dereference",
-        "candidate_firewall",
-    ]
-    assert decision["secret_pii_finding_kinds"] == []
-    assert decision["integrity_status"] == "verified"
-    assert decision["integrity_error"] is None
-    assert decision["time_source_dispositions"] == []
-    assert decision["s12_issue_codes"] == []
-    assert decision["candidate_firewall_issue_codes"] == []
-    assert decision["authority_contributors"] == [
-        {
-            "basis": "base_surface",
-            "status": "blocked",
-            "authority_result": "not_applicable",
-            "transition_disposition": None,
-            "authority_boundary_ref": None,
-            "consumed_authority_boundary": False,
-            "may_not_use_for": [],
-            "reason": "authority_surface_signal_missing",
-            "blocking": True,
-            "visible_downgrade": True,
-            "resolution_error": None,
-        }
-    ]
-
-
 def _build_secure_client(
     runtime_api_env,
     *,
@@ -2304,6 +2250,8 @@ def test_mutating_operation_authorized_request_reaches_handler(
         "Authorization": f"Bearer {bearer}",
         "X-Tenant-ID": runtime_api_env["tenant_a"],
     }
+    if case_id == "launch-nl-run":
+        headers["Idempotency-Key"] = "authz-matrix-launch-nl-run"
 
     with client:
         audit = _install_authorization_audit_capture(client)
@@ -2320,6 +2268,8 @@ def test_mutating_operation_authorized_request_reaches_handler(
         if case_id in {
             "get-artifact-batch",
             "get-lineage-batch",
+            "launch-nl-run",
+            "create-run-production-approval",
             "create-run-predictive-calibration",
             _HUMAN_DECISION_RECOVERY_CASE_ID,
             "settle-run-native-model-input-use-terminal",
@@ -2368,7 +2318,6 @@ def test_mutating_operation_authorized_request_reaches_handler(
             "registered_sql_source_owner_verification_missing",
         ),
         "get-artifact-batch": (200, None),
-        "get-lineage-batch": (409, "authority_surface_admission_blocked"),
         "create-run-human-decision": (409, "DS9-DECISION-ARTIFACT-MISSING"),
         _HUMAN_DECISION_RECOVERY_CASE_ID: (200, None),
         "create-run-predictive-calibration": (
@@ -2429,7 +2378,26 @@ def test_mutating_operation_authorized_request_reaches_handler(
         assert len(artifacts) == 1
         assert ArtifactManifestView.model_validate(artifacts[0]) == expected_artifact
     elif case_id == "get-lineage-batch":
-        _assert_authority_surface_admission_refusal(response, expected_surface="lineage")
+        packet_id = runtime_api_env["decision_packet_artifact_id"]
+        payload = response.json()
+        lineages = payload["lineages"]
+        assert len(lineages) == 1
+        assert lineages[0]["id"] == f"artifact:{packet_id}"
+        assert payload["lineage_resolutions"] == [
+            {
+                "requested_lineage_id": f"artifact:{packet_id}",
+                "resolved_lineage_id": f"artifact:{packet_id}",
+            }
+        ]
+        # An unqualified artifact ID resolves lineage without establishing a trusted profile.
+        assert lineages[0]["profile_binding_status"] == "not_established"
+        assert lineages[0]["selected_artifact_ref"] is None
+        assert lineages[0]["artifact_ref_provenance"] is None
+        assert lineages[0]["source_run_id"] is None
+        assert lineages[0]["trust_metadata"] is None
+    elif case_id == "launch-nl-run":
+        assert response.json()["status"] == "accepted"
+        assert response.json()["job_id"]
     elif case_id == "cancel-control-job":
         from polisyos.core.contracts.control import ControlJobResponse
 

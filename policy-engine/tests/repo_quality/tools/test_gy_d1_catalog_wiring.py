@@ -22,6 +22,20 @@ TARGETS = {
     "polisyos.fabric.retrieval.RetrievalService",
     "polisyos.fabric.retrieval.service.RetrievalService",
 }
+EXPECTED_CONSTRUCTOR_SITES = {
+    (
+        "src/polisyos/runtime/quality/acquisition_planner.py",
+        "RealAcquisitionOwnerGateway._new_retrieval_service",
+    ),
+    (
+        "src/polisyos/runtime/http/services/control/run_lifecycle.py",
+        "ControlPlaneService.__init__",
+    ),
+    (
+        "src/polisyos/runtime/http/services/control/nl_pipeline.py",
+        "NaturalLanguageRunMixin._execute_nl_pipeline_impl._agent_pipeline._run_variant",
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -315,6 +329,7 @@ def _construct(
         "self": owner,
         "curated_dir": context["curated"],
         "cas_root": context["root"] / "cas",
+        "providers": context["providers"],
         "graph": context["graph"],
         "dataset_catalog": context["graph"],
         "retrieval_catalog": context["graph"],
@@ -336,6 +351,14 @@ def _construct(
 def test_complete_constructor_census():
     sites, report = constructor_census()
     assert sites, report
+    actual_sites = {(site.path, site.owner) for site in sites}
+    assert actual_sites == EXPECTED_CONSTRUCTOR_SITES, {
+        "expected_sites": sorted(EXPECTED_CONSTRUCTOR_SITES),
+        "actual_sites": sorted(actual_sites),
+    }
+    assert report["ast_call_count"] == report["independent_token_call_count"] == len(
+        EXPECTED_CONSTRUCTOR_SITES
+    )
     sys.__stdout__.write(json.dumps({"constructor_census": report}, indent=2) + "\n")
 
 
@@ -365,6 +388,7 @@ def _fetch_context(owner, root: Path, monkeypatch):
         "root": root,
         "curated": owner.curated_dir,
         "graph": owner.graph,
+        "providers": owner.providers,
         "control": control,
         "acquisition": RealAcquisitionOwnerGateway(repo_root=root, artifact_store=owner.store),
     }
@@ -516,7 +540,9 @@ def test_every_constructor_resolves_catalog_and_removal_refuses_fetch(
     from tests.unit.fabric.test_retrieval_fetch_custody import build_worldbank_fetch_owner
 
     sites, report = constructor_census()
-    with build_worldbank_fetch_owner(tmp_path) as owner:
+    with build_worldbank_fetch_owner(
+        tmp_path, publish_current_catalog=True, monkeypatch=monkeypatch
+    ) as owner:
         context = _fetch_context(owner, tmp_path, monkeypatch)
         request = DataResolveRequest(
             data_needs=[DataNeed(metric=owner.plan.metric_id)],
@@ -558,7 +584,7 @@ def test_every_constructor_resolves_catalog_and_removal_refuses_fetch(
                 else:
                     row["passed"] = True
             outcomes.append(row)
-    assert len(outcomes) == report["ast_call_count"] == 4
+    assert len(outcomes) == report["ast_call_count"] == len(EXPECTED_CONSTRUCTOR_SITES)
     packet = {"constructor_denominator": report["ast_call_count"], "outcomes": outcomes}
     sys.__stdout__.write(json.dumps(packet, indent=2) + "\n")
     assert all(row["passed"] for row in outcomes), json.dumps(packet, indent=2)
@@ -627,7 +653,9 @@ def test_actual_nl_fetch_default_binds_measurement_and_persistence_removal_refus
     sites, _ = constructor_census()
     nl = [site for site in sites if site.path.endswith("/nl_pipeline.py")]
     assert len(nl) == 1
-    with build_worldbank_fetch_owner(tmp_path) as owner:
+    with build_worldbank_fetch_owner(
+        tmp_path, publish_current_catalog=True, monkeypatch=monkeypatch
+    ) as owner:
         context = _fetch_context(owner, tmp_path, monkeypatch)
         service = _construct(nl[0], context, monkeypatch)
         resolved = service.resolve(

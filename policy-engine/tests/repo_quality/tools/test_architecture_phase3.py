@@ -664,13 +664,20 @@ def test_catalog_fromlist_targets_are_declared_supported_entrypoints(
         / "src/polisyos/data_forge/domains/catalog/knowledge/acquisition_authority.py"
     )
     tree = ast.parse(caller.read_text(encoding="utf-8"))
-    observed_imports = {
-        f"{node.module}.{alias.name}"
+    observed_module_imports = {
+        alias.name
         for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module == "polisyos.fabric"
+        if isinstance(node, ast.Import)
         for alias in node.names
     }
-    assert expected <= observed_imports
+    observed_fromlist_modules = {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module in expected
+    }
+    assert expected <= observed_module_imports
+    # fromlist imports bind symbols from these declared package entrypoints.
+    assert expected <= observed_fromlist_modules
 
     policies = guardrails._parse_public_surface(
         guardrails.REPO_ROOT / "architecture/public_surface/contract.toml"

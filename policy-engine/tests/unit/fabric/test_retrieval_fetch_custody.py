@@ -462,7 +462,9 @@ def build_recorded_file_fetch_owner(
 
 
 @contextmanager
-def build_worldbank_fetch_owner(tmp_path, *, artifact_store=None):
+def build_worldbank_fetch_owner(
+    tmp_path, *, artifact_store=None, publish_current_catalog=False, monkeypatch=None
+):
     """Run the committed WDI HTTP fixture against its exact graph-bound plan.
 
     Publisher currentness is witnessed separately through the complete catalog fixture.
@@ -582,9 +584,24 @@ def build_worldbank_fetch_owner(tmp_path, *, artifact_store=None):
     providers.profiles.register(
         next(profile for profile in BUILTIN_PROFILES if profile.profile_id == "worldbank_wdi")
     )
-    with pytest.MonkeyPatch.context() as patch:
+    with ExitStack() as stack:
+        patch = stack.enter_context(pytest.MonkeyPatch.context())
         patch.setattr(WorldBankConnector, "_request_json", staticmethod(request_json))
         patch.setattr(WorldBankConnector, "_get_session", get_session)
+        catalog_graph = None
+        if publish_current_catalog:
+            if monkeypatch is None:
+                raise ValueError("published_worldbank_fixture_requires_monkeypatch")
+            from tests._helpers.published_catalog_fixture import build_published_catalog_fixture
+
+            published = build_published_catalog_fixture(
+                tmp_path / "published-catalog",
+                monkeypatch,
+                additional_records=(record,),
+            )
+            catalog_graph = published.producer_graph
+            stack.callback(published.close)
+            stack.callback(catalog_graph.close)
         with build_real_fetch_owner(
             tmp_path,
             dataset_names=("NY.GDP.MKTP.CD",),
@@ -595,6 +612,7 @@ def build_worldbank_fetch_owner(tmp_path, *, artifact_store=None):
             metric_id="gdp",
             dataset_records=[record],
             artifact_store=artifact_store,
+            catalog_graph=catalog_graph,
         ) as owner:
             owner.plan = owner.plan.model_copy(
                 update={"profile_id": "worldbank_wdi", "filters": {"country": ["US", "DE"]}}

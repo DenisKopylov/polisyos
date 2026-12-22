@@ -213,19 +213,21 @@ def _measurement(
     }
 
 
-def test_public_retrieval_constructor_resolves_published_catalog(tmp_path) -> None:
+def test_public_retrieval_constructor_resolves_published_catalog(tmp_path, monkeypatch) -> None:
     """A canonical batch-produced graph yields a plan through the public API."""
 
     from tests.unit.fabric.test_retrieval_fetch_custody import build_worldbank_fetch_owner
 
-    with build_worldbank_fetch_owner(tmp_path) as owner:
+    with build_worldbank_fetch_owner(
+        tmp_path, publish_current_catalog=True, monkeypatch=monkeypatch
+    ) as owner:
         service = _public_retrieval_service(owner, dataset_catalog=owner.graph)
         plan = _resolved_plan(service, owner)
         assert service.artifact_store is owner.store
         assert plan.dataset_id == owner.plan.dataset_id
 
 
-def test_catalog_removal_refuses_real_fetch(tmp_path) -> None:
+def test_catalog_removal_refuses_real_fetch(tmp_path, monkeypatch) -> None:
     """Removing the public catalog input blocks receipt issuance and full fetch."""
     import pandas as pd
 
@@ -237,7 +239,9 @@ def test_catalog_removal_refuses_real_fetch(tmp_path) -> None:
         _promotion_input,
     )
 
-    with build_worldbank_fetch_owner(tmp_path) as owner:
+    with build_worldbank_fetch_owner(
+        tmp_path, publish_current_catalog=True, monkeypatch=monkeypatch
+    ) as owner:
         service = _public_retrieval_service(owner, dataset_catalog=owner.graph)
         plan = _resolved_plan(service, owner)
         problem = _d1_worldbank_problem(owner)
@@ -276,7 +280,7 @@ def test_catalog_removal_refuses_real_fetch(tmp_path) -> None:
         assert _full_worldbank_fetch_count(owner) == full_fetch_count
 
 
-def test_persistence_removal_does_not_satisfy_n9(tmp_path) -> None:
+def test_persistence_removal_does_not_satisfy_n9(tmp_path, monkeypatch) -> None:
     """A real full fetch without persisted custody cannot satisfy measurement."""
     from polisyos.pdc import PromotionObligationStatus
     from polisyos.runtime.quality.promotion_sequence import N9DesignProblemBinding
@@ -286,7 +290,9 @@ def test_persistence_removal_does_not_satisfy_n9(tmp_path) -> None:
         _promotion_input,
     )
 
-    with build_worldbank_fetch_owner(tmp_path) as owner:
+    with build_worldbank_fetch_owner(
+        tmp_path, publish_current_catalog=True, monkeypatch=monkeypatch
+    ) as owner:
         service = _public_retrieval_service(owner, dataset_catalog=owner.graph)
         plan = _resolved_plan(service, owner)
         problem = _d1_worldbank_problem(owner)

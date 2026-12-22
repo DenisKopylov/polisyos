@@ -225,6 +225,7 @@ def _produce(
     )
 
     with pytest.MonkeyPatch.context() as patch, ControlledCandidateGateway() as gateway:
+        patch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
         patch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
         gateway.set_fixture(controlled, problem=problem, provider_profile=provider)
         _, bind_l6, assert_l6 = install_candidate_cycle_l6_source_root_reader(

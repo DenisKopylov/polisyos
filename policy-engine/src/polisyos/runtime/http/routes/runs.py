@@ -3480,6 +3480,135 @@ def _configured_n5_public_numerical_read(
     return resolved, body
 
 
+def _failed_candidate_n5_cycle_index_from_bound_progress(
+    *,
+    execution: Any,
+    execution_ref: ArtifactRef,
+    core_run_id: str,
+    failed_stage: Literal["value_projection", "revision"] | None,
+    control_service: Any | None,
+) -> int | None:
+    """Read a diagnostic cycle index from the exact failed-attempt outbox only."""
+    if control_service is None or failed_stage is None:
+        return None
+    try:
+        from polisyos.runtime.http.services.control_plane_store import (
+            _control_job_execution_scope_from_event,
+            _control_job_outbox_identity_envelope,
+            _job_event_topic,
+            _json_values_equal_strict,
+        )
+
+        control_store = control_service._control_store
+        job = control_store.get_job(execution.job_id)
+        if (
+            job is None
+            or job.job_id != execution.job_id
+            or job.run_id != execution.run_id
+            or job.state != "failed"
+            or type(job.attempt) is not int
+            or job.attempt < 1
+        ):
+            return None
+        created_event = control_store.get_job_created_event_payload(job.job_id)
+        event_scope = _control_job_execution_scope_from_event(created_event)
+        if (
+            created_event.get("job_id") != job.job_id
+            or created_event.get("run_id") != job.run_id
+            or event_scope.status != "established"
+            or (event_scope.tenant_id, event_scope.cell_id)
+            != (execution.tenant_id, execution.cell_id)
+        ):
+            return None
+        terminal = control_store._get_job_terminal_source_event_for_core_run(
+            job_id=job.job_id,
+            control_run_id=job.run_id,
+            core_run_id=core_run_id,
+            expected_state="failed",
+        )
+        if (
+            terminal.job_id != job.job_id
+            or terminal.event_type != "job_failed"
+            or terminal.payload.get("state") != "failed"
+            or type(terminal.payload.get("attempt")) is not int
+            or terminal.payload.get("attempt") != job.attempt
+        ):
+            return None
+        failure_outbox = control_store._get_outbox_event_by_key(
+            topic=_job_event_topic("job_failed"),
+            event_key=f"{job.job_id}:job_failed:attempt:{job.attempt}",
+        ) or control_store._get_outbox_event_by_key(
+            topic=_job_event_topic("job_failed"),
+            event_key=f"{job.job_id}:job_failed",
+        )
+        expected_outbox_payload = {
+            **_control_job_outbox_identity_envelope(job),
+            **terminal.payload,
+            "progress": job.progress,
+        }
+        if (
+            failure_outbox is None
+            or (failure_outbox.job_id, failure_outbox.run_id) != (job.job_id, job.run_id)
+            or not _json_values_equal_strict(failure_outbox.payload, expected_outbox_payload)
+        ):
+            return None
+
+        progress = job.progress
+        partial = progress.get("partial_candidate_simulation")
+        failure = progress.get("failure")
+        cycle_index = partial.get("cycle_index") if isinstance(partial, dict) else None
+        if (
+            progress.get("state") != "failed"
+            or progress.get("runtime_state") != "candidate_only"
+            or progress.get("authority_result") != "candidate_only"
+            or progress.get("run_id") != job.run_id
+            or progress.get("job_id") != job.job_id
+            or type(progress.get("attempt")) is not int
+            or progress.get("attempt") != job.attempt
+            or progress.get("core_run_id") != core_run_id
+            or progress.get("core_terminal_status") != "error"
+            or progress.get("phase") != f"generation_cycle_{failed_stage}"
+            or not isinstance(partial, dict)
+            or partial.get("artifact_status") != "resolved"
+            or partial.get("authority_purpose") != "candidate_scenario_n5_only"
+            or partial.get("candidate_id") != execution.original_candidate_id
+            or partial.get("candidate_hash") != execution.original_candidate_hash
+            or partial.get("problem_ref") != execution.problem_ref
+            or partial.get("world_model_record_hash") != execution.world_model_record_hash
+            or partial.get("completed_stage") != "n5_simulation"
+            or partial.get("failed_stage") != failed_stage
+            or partial.get("cycle_completed") is not False
+            or partial.get("publication_authority") is not False
+            or type(cycle_index) is not int
+            or cycle_index < 0
+            or not isinstance(failure, dict)
+            or failure.get("layer") != "generation_cycle"
+            or failure.get("phase") != failed_stage
+            or failure.get("run_id") != job.run_id
+            or failure.get("job_id") != job.job_id
+            or type(failure.get("attempt")) is not int
+            or failure.get("attempt") != job.attempt
+        ):
+            return None
+
+        selected_refs = {
+            "n5_input_ref": execution.n5_input_ref,
+            "execution_ref": execution_ref,
+            "n4_source_ref": execution.n4_source_ref,
+            "context_job_ref": execution.context_job_ref,
+            "simulation_result_ref": execution.n5_result_ref,
+        }
+        for field, expected_ref in selected_refs.items():
+            if expected_ref.manifest_profile_sha256 is None:
+                return None
+            if ArtifactRef.model_validate(partial.get(field)) != expected_ref:
+                return None
+        return cycle_index
+    except Exception:
+        # This optional diagnostic cannot suppress independently reopened N5 numbers.
+        return None
+
+
 def _failed_candidate_stage_from_terminal(
     *,
     run_id: str,
@@ -3565,9 +3694,31 @@ def _failed_candidate_n5_projection(
             control_service=control_service,
         )
         execution, input_record, result = resolved.execution, resolved.input_record, resolved.result
+        failed_stage = _failed_candidate_stage_from_terminal(
+            run_id=run_id,
+            control_job_id=execution.job_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            required_roots=(
+                execution_ref,
+                execution.n5_input_ref,
+                execution.n4_source_ref,
+                execution.n5_result_ref,
+            ),
+            store=store,
+            control_service=control_service,
+        )
+        cycle_index = _failed_candidate_n5_cycle_index_from_bound_progress(
+            execution=execution,
+            execution_ref=execution_ref,
+            core_run_id=run_id,
+            failed_stage=failed_stage,
+            control_service=control_service,
+        )
         observation = RunCandidateSimulationN5Observation(
             node_ref="control-job://" + execution.job_id,
             design_problem_ref=execution.problem_ref,
+            cycle_index=cycle_index,
             candidate_id=execution.original_candidate_id,
             atom_ids=result.atom_ids,
             selected_outcomes=result.selected_outcomes,
@@ -3597,20 +3748,7 @@ def _failed_candidate_n5_projection(
             artifact_status="resolved",
             source_ref=execution_ref,
             source_content_hash=execution.content_hash,
-            failed_stage=_failed_candidate_stage_from_terminal(
-                run_id=run_id,
-                control_job_id=execution.job_id,
-                tenant_id=tenant_id,
-                cell_id=cell_id,
-                required_roots=(
-                    execution_ref,
-                    execution.n5_input_ref,
-                    execution.n4_source_ref,
-                    execution.n5_result_ref,
-                ),
-                store=store,
-                control_service=control_service,
-            ),
+            failed_stage=failed_stage,
             n5_observations=(observation,),
         )
     except CanonicalProfileRefusalError:

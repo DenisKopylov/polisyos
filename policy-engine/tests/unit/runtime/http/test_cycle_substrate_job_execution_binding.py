@@ -824,7 +824,8 @@ def test_candidate_handoff_requires_complete_model_binding_and_exact_ncm_members
 
     handoff = CandidateSimulationContextHandoff.model_validate(payload)
     assert artifact_ref_identity_key(handoff.ncm_ref) == artifact_ref_identity_key(ncm_ref)
-    assert handoff.ncm_ref.manifest_profile_sha256 is None
+    assert ncm_ref.manifest_profile_sha256 is not None
+    assert handoff.ncm_ref.manifest_profile_sha256 == ncm_ref.manifest_profile_sha256
     assert foreign_ncm_ref.artifact_id == handoff.ncm_ref.artifact_id
     assert artifact_ref_identity_key(foreign_ncm_ref) != artifact_ref_identity_key(handoff.ncm_ref)
     assert foreign_ncm_ref.manifest_profile_sha256 is not None

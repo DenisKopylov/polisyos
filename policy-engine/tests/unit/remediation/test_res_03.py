@@ -1084,7 +1084,7 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
                 assert input_record.run_id == failed_job.run_id
                 assert input_record.tenant_id == tenant_id
                 assert input_record.cell_id == cell_id
-                assert input_record.context_job_ref.manifest_profile_sha256 is None
+                assert input_record.context_job_ref.manifest_profile_sha256 is not None
                 input_ref = ArtifactRef.model_validate(
                     failed_simulation.diagnostics["candidate_simulation_n5_input_selected_ref"]
                 )
@@ -1348,10 +1348,7 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
                     partial_candidate_simulation[field_name]
                 )
                 assert selected_progress_ref == expected_ref
-                if field_name == "context_job_ref":
-                    assert selected_progress_ref.manifest_profile_sha256 is None
-                else:
-                    assert selected_progress_ref.manifest_profile_sha256 is not None
+                assert selected_progress_ref.manifest_profile_sha256 is not None
             assert not {
                 "compiled_recursive_generation_cycle_ref",
                 "candidate_simulation_n5_input_ref",
@@ -1443,6 +1440,37 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
                 ) == tuple(
                     (point.step, point.outcomes, point.effect) for point in stored_trajectory.points
                 )
+
+            fresh_service = fresh_app.state._control_service
+            mutable_job = fresh_service._control_store.get_job(failed_job.job_id)
+            assert mutable_job is not None
+            mutable_progress = dict(mutable_job.progress)
+            mutable_partial = dict(mutable_progress["partial_candidate_simulation"])
+            mutable_partial["cycle_index"] += 1
+            mutable_progress["partial_candidate_simulation"] = mutable_partial
+            fresh_service._control_store.upsert_progress(
+                job_id=failed_job.job_id,
+                progress=mutable_progress,
+            )
+            changed_progress_response = fresh_reader.get(
+                f"/api/v1/runs/{failed_job.progress['core_run_id']}"
+            )
+            assert changed_progress_response.status_code == 200, changed_progress_response.text
+            changed_progress_view = RunDetailsResponse.model_validate_json(
+                changed_progress_response.content
+            )
+            changed_progress_projection = changed_progress_view.run.candidate_simulation
+            assert changed_progress_projection is not None
+            assert changed_progress_projection.artifact_status == "resolved"
+            assert changed_progress_projection.publication_authority is False
+            changed_progress_observation = next(
+                row
+                for row in changed_progress_projection.n5_observations
+                if row.simulation_result_ref == result_ref
+            )
+            assert changed_progress_observation.cycle_index is None
+            assert changed_progress_observation.result_body_status == "resolved"
+            assert changed_progress_observation.simulation_result_ref == result_ref
 
             artifact_response = fresh_reader.get(
                 f"/api/v1/artifacts/{result_ref.artifact_id}/content",

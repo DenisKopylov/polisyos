@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
+import pytest
 
-def test_reopened_n8_refusal_is_unchanged() -> None:
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Accept the explicit path to this check's isolated restart input."""
+
+    parser.addoption("--n8-restart-config", type=Path)
+
+
+def test_reopened_n8_refusal_is_unchanged(pytestconfig: pytest.Config) -> None:
     """Reopen the exact isolated journal and reconcile its N8 refusal."""
 
     host = sys.__dict__.get("_polisyos_loaded_host_v1")
@@ -26,7 +33,7 @@ def test_reopened_n8_refusal_is_unchanged() -> None:
         ConfidenceRiskBudgetScope,
     )
 
-    config_path = Path(os.environ["POLISYOS_N8_RESTART_CONFIG"]).resolve(strict=True)
+    config_path = pytestconfig.getoption("--n8-restart-config").resolve(strict=True)
     config = json.loads(config_path.read_text(encoding="utf-8"))
     scope = ConfidenceRiskBudgetScope.model_validate(config["scope"])
     session = ConfidenceLedgerSession._for_verification(

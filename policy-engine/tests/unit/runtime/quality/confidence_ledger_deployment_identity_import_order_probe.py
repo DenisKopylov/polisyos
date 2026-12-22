@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from importlib import import_module
 from pathlib import Path
@@ -12,6 +11,12 @@ from typing import Any
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Pass the restart root through the controlled test runner."""
+
+    parser.addoption("--ledger-restart-root", type=Path)
 
 
 def _assert_locked_local_host() -> None:
@@ -28,7 +33,9 @@ def _assert_locked_local_host() -> None:
     assert type(read_limit_bytes) is int and read_limit_bytes > 0
 
 
-def _assert_observation_and_verification_identity(ledger: Any, *, restart: bool) -> None:
+def _assert_observation_and_verification_identity(
+    ledger: Any, config: pytest.Config, *, restart: bool
+) -> None:
     """Check the public held observation and the exact declared source closure."""
 
     observation = ledger.capture_loaded_deployment_identity()
@@ -55,7 +62,7 @@ def _assert_observation_and_verification_identity(ledger: Any, *, restart: bool)
     )
     from polisyos.core.artifacts import FileSystemCAS
 
-    tmp_path = Path(os.environ["POLISYOS_TEST_RESTART_ROOT"]).resolve(strict=True)
+    tmp_path = config.getoption("--ledger-restart-root").resolve(strict=True)
     assert not tmp_path.is_relative_to(REPO_ROOT)
     session = ledger.ConfidenceLedgerSession._for_verification(
         REPO_ROOT,
@@ -118,7 +125,7 @@ def _assert_observation_and_verification_identity(ledger: Any, *, restart: bool)
     )
 
 
-def test_confidence_ledger_imports_first() -> None:
+def test_confidence_ledger_imports_first(pytestconfig: pytest.Config) -> None:
     """Importing the ledger before its depth consumer yields the retained identity."""
 
     _assert_locked_local_host()
@@ -129,10 +136,10 @@ def test_confidence_ledger_imports_first() -> None:
     )
     assert depth_n.__name__.endswith("check_layer3_gy_depth_n_universality_contract")
 
-    _assert_observation_and_verification_identity(ledger, restart=False)
+    _assert_observation_and_verification_identity(ledger, pytestconfig, restart=False)
 
 
-def test_depth_n_imports_first() -> None:
+def test_depth_n_imports_first(pytestconfig: pytest.Config) -> None:
     """Importing the depth consumer first yields the same complete ledger identity."""
 
     _assert_locked_local_host()
@@ -143,4 +150,4 @@ def test_depth_n_imports_first() -> None:
 
     from polisyos.runtime.quality import confidence_ledger as ledger
 
-    _assert_observation_and_verification_identity(ledger, restart=True)
+    _assert_observation_and_verification_identity(ledger, pytestconfig, restart=True)

@@ -556,8 +556,6 @@ def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow(
     read_limit = getattr(selector, "_read_limit_bytes", None)
     assert isinstance(wheel_directory, Path) and wheel_directory.is_dir()
     assert type(read_limit) is int and read_limit > 0
-    env = os.environ.copy()
-    env["POLISYOS_N8_RESTART_CONFIG"] = str(config_path)
     restarted = subprocess.run(
         [
             str(REPO_ROOT / "tools/authority"),
@@ -572,10 +570,13 @@ def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow(
             "--assert=plain",
             "-q",
             "-s",
+            "-p",
+            "tests.unit.runtime.quality.confidence_ledger_n8_restart_probe",
+            "--n8-restart-config",
+            str(config_path),
             f"{restart_probe}::test_reopened_n8_refusal_is_unchanged",
         ],
         cwd=REPO_ROOT,
-        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -4136,7 +4137,9 @@ def test_fabric_measurement_root_refuses_unapproved_registered_connector(tmp_pat
         )
         assert binding is not None
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(catalog_read_api, "load_catalog_source_registry", lambda: changed_registry)
+            patch.setattr(
+                catalog_read_api, "load_catalog_source_registry", lambda: changed_registry
+            )
             with pytest.raises(
                 binding_owner.FabricMeasurementRootBindingError,
                 match="measurement_root_source_profile_not_current",

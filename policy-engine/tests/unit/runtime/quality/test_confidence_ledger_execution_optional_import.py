@@ -644,7 +644,7 @@ def test_retained_import_arm_binds_telemetry_exports_as_one_group(
     name = observability.__name__
     closure = tuple(
         (owner, Path(sys.modules[owner].__file__).relative_to(root).as_posix())
-        for owner in (name, f"{name}.decorators")
+        for owner in (name, f"{name}.decorators", f"{name}.metrics", f"{name}.metrics_parts")
     )
 
     def project() -> tuple[str, tuple[tuple[str, str], ...]]:
@@ -662,6 +662,15 @@ def test_retained_import_arm_binds_telemetry_exports_as_one_group(
         "traced",
         "traced",
     )
+    assert [edge[3] for edge in recorded.first_party_direct_rows[name, "MetricsRegistry"]] == [
+        f"{name}.metrics",
+        f"{name}.metrics_parts",
+    ]
+    with monkeypatch.context() as changed:
+        changed.delitem(recorded.events, (f"{name}.metrics", f"{name}.metrics_parts"))
+        with pytest.raises(ledger.ConfidenceLedgerError):
+            project()
+    assert project() == expected
     recorded.first_party_direct_rows.clear()
     with monkeypatch.context() as changed:
         changed.delitem(recorded.events, (name, f"{name}.tracer"))

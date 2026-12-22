@@ -8806,12 +8806,13 @@ class _N5LockedOptionalImports:
         node: ast.ImportFrom,
         alias: ast.alias,
         provider: str,
+        terminal: tuple[str, str],
     ) -> bool:
         """Bind a selected module-level optional import to the original provider.
 
         Only a unique, import-only success arm can contribute a row. The
         fallback, partial imports and missing events cannot attest a slot.
-        The caller separately resolves the provider's direct source route.
+        Reconcile the complete re-export chain for the selected symbol.
         """
         local = alias.asname or alias.name
         sites = _module_scope_direct_binding_sites(tree, local)
@@ -8839,7 +8840,7 @@ class _N5LockedOptionalImports:
         package = importer if relative.name == "__init__.py" else importer.rpartition(".")[0]
         if _resolve_import_from_base(node, package) != provider:
             return False
-        pending: dict[tuple[str, str], tuple[_InitializerImportEdge, ...]] = {}
+        seen: set[str] = set()
         try:
             if not self.retains_repository_source(
                 _passive_capture_lookup(sys.modules, importer), importer, relative
@@ -8858,13 +8859,12 @@ class _N5LockedOptionalImports:
                     return False
                 for binding in item.names:
                     name = binding.asname or binding.name
-                    key = (importer, name)
-                    if key in pending or _module_scope_direct_binding_sites(tree, name) != (
+                    if name in seen or _module_scope_direct_binding_sites(tree, name) != (
                         ("unsupported", statement, None),
                     ):
                         return False
                     selected = self.capture.completed_binding(importer, name)
-                    edge = self._initializer_edge(
+                    self._initializer_edge(
                         importer,
                         base,
                         item,
@@ -8872,10 +8872,20 @@ class _N5LockedOptionalImports:
                         expected_export=selected,
                         exact_fromlist=True,
                     )
-                    pending[key] = (edge,)
+                    seen.add(name)
+            edges = self.reconcile_first_party(
+                importer,
+                local,
+                provider,
+                node,
+                alias,
+                wrapper_relative=relative,
+                terminal=terminal,
+                selected=self.capture.completed_binding(importer, local),
+            )
         except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
             return False
-        self.first_party_direct_rows.update(pending)
+        self.first_party_direct_rows[importer, local] = edges
         return True
 
     def canonical_first_party_direct_rows(
@@ -15059,10 +15069,14 @@ def _source_facade_runtime_projection(
                         scope_kind == "module_controlled"
                         and scope_owner == "<module>"
                         and n5_recorded_optional_imports is not None
-                        and target_module == base
-                        and target_symbol == alias.name
                         and n5_recorded_optional_imports.reconcile_relative_import_arm(
-                            module_name, Path(closure_by_name[module_name]), tree, node, alias, base
+                            module_name,
+                            Path(closure_by_name[module_name]),
+                            tree,
+                            node,
+                            alias,
+                            base,
+                            (target_module, target_symbol),
                         )
                     ):
                         # The exact recorded module import still goes through

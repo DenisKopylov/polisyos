@@ -288,3 +288,57 @@ capture.assert_completed_state(required)
 """,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_initializer_only_import_distinguishes_cleanup_from_later_deletion(tmp_path: Path) -> None:
+    """A discarded temporary is never accepted as a live retained alias."""
+
+    result = _run_state_probe(
+        tmp_path,
+        r"""
+import hashlib, importlib, pathlib, sys
+
+sys.path.insert(0, sys.argv[1] + "/tools")
+from loaded_execution_capture import CaptureError, ExpectedSource, SourceExecutionCapture
+
+root = pathlib.Path(sys.argv[2])
+files = {
+    "temporary_provider": b"class Outcome: pass\n",
+    "temporary_consumer": (
+        b"from temporary_provider import Outcome as kept, Outcome as transient\n"
+        b"Selected = transient\ndel transient\n"
+    ),
+}
+sources = {}
+for name, data in files.items():
+    path = root / (name + ".py")
+    path.write_bytes(data)
+    sources[name] = ExpectedSource(path.name, hashlib.sha256(data).hexdigest())
+capture = SourceExecutionCapture(root, sources, exports={"temporary_provider": {"Outcome"}})
+capture.install()
+sys.path.insert(0, str(root))
+consumer = importlib.import_module("temporary_consumer")
+event, = [entry for entry in capture.import_events()
+          if entry.importer_name == "temporary_consumer" and entry.provider_name == "temporary_provider"]
+assert consumer.Selected is consumer.kept
+capture.assert_import_binding(event, importer_attribute="kept", provider_export="Outcome")
+capture.assert_initializer_only_import(event, importer_attribute="transient", provider_export="Outcome")
+consumer.transient = consumer.Selected
+del consumer.kept
+for alias in ("transient", "kept"):
+    try:
+        capture.assert_initializer_only_import(event, importer_attribute=alias, provider_export="Outcome")
+    except CaptureError as error:
+        assert str(error) == "initializer_only_import_changed"
+    else:
+        raise AssertionError("changed live alias was accepted as an initializer-only observation")
+del consumer.transient
+try:
+    capture.assert_import_binding(event, importer_attribute="transient", provider_export="Outcome")
+except CaptureError as error:
+    assert str(error) == "import_event_binding_changed"
+else:
+    raise AssertionError("a temporary name counted as a live binding")
+""",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

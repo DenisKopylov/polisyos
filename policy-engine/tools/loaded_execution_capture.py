@@ -1249,6 +1249,7 @@ class _CompletedModuleState:
 
     module: ModuleType
     namespace: dict[str, object]
+    initialized_names: frozenset[str]
     callable_slots: tuple[tuple[str, object], ...]
     callable_states: tuple[_CompletedCallableState, ...]
     class_states: tuple[_CompletedClassState, ...]
@@ -1351,6 +1352,7 @@ def _completed_module_state(
         lazy_routes=tuple(routes),
         module=record.module,
         namespace=namespace,
+        initialized_names=frozenset(key for key in namespace if type(key) is str),
         callable_slots=tuple(callable_slots),
         callable_states=tuple(callable_states),
         class_states=tuple(class_states),
@@ -2877,6 +2879,54 @@ class SourceExecutionCapture:
         external providers and material state; one matching event is not closure.
         """
 
+        namespace, retained = self._assert_observed_provider(
+            event, importer_attribute=importer_attribute, provider_export=provider_export
+        )
+        if not _passive_binding_matches(namespace, importer_attribute, retained):
+            self._fail("import_event_binding_changed")
+            raise CaptureError("import_event_binding_changed")
+
+    def assert_initializer_only_import(
+        self,
+        event: ImportEvidence,
+        *,
+        importer_attribute: str,
+        provider_export: str,
+    ) -> None:
+        """Reconcile a temporary import without claiming a live consumer.
+
+        Require absence at initializer completion as well as now. The caller
+        must independently derive this exact alias from the executed source.
+        This is not evidence for a retained dependency or a function call.
+        """
+
+        namespace, _ = self._assert_observed_provider(
+            event, importer_attribute=importer_attribute, provider_export=provider_export
+        )
+        state = self._completed_state_anchors.get(event.importer_name)
+        if (
+            state is None
+            or state.namespace is not namespace
+            or state.module is not event.importer
+            or event.route != "builtin_import"
+            or event.provider_name not in self._initial_source_names
+            or event.caller_code is not self.completed(event.importer_name).code
+            or provider_export not in event.requested_exports
+            or provider_export in event.unresolved_exports
+            or importer_attribute in state.initialized_names
+            or _passive_lookup(namespace, importer_attribute)[0]
+        ):
+            raise CaptureError("initializer_only_import_changed")
+
+    def _assert_observed_provider(
+        self,
+        event: ImportEvidence,
+        *,
+        importer_attribute: str,
+        provider_export: str,
+    ) -> tuple[Mapping[str, object], object]:
+        """Verify the recorded event and live provider before classifying its consumer."""
+
         if (
             type(event) is not ImportEvidence
             or type(importer_attribute) is not str
@@ -2947,15 +2997,10 @@ class SourceExecutionCapture:
             self._fail("import_event_binding_unresolved")
             raise CaptureError("import_event_binding_unresolved")
         provider_found, current_provider = _passive_lookup(provider_namespace, provider_export)
-        importer_found, current_importer = _passive_lookup(importer_namespace, importer_attribute)
-        if (
-            not provider_found
-            or current_provider is not retained
-            or not importer_found
-            or current_importer is not retained
-        ):
+        if not provider_found or current_provider is not retained:
             self._fail("import_event_binding_changed")
             raise CaptureError("import_event_binding_changed")
+        return importer_namespace, retained
 
     def assert_module_import_binding(
         self, event: ImportEvidence, *, importer_attribute: str

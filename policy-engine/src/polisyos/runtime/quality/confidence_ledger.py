@@ -7051,6 +7051,7 @@ def _observed_source_bindings(
     *,
     retained_bindings: list[tuple[object, ...]] | None = None,
     retained_importer_name: str | None = None,
+    initializer_only: set[tuple[str, str, str, str]] | None = None,
 ) -> tuple[
     tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...],
     tuple[tuple[str, str, str, str], ...],
@@ -7114,6 +7115,17 @@ def _observed_source_bindings(
                     namespaces[event.importer_name] = importer_namespace
                 current_provider = _passive_capture_lookup(provider_namespace, symbol)
                 current_consumer = _passive_capture_lookup(importer_namespace, alias)
+                if (
+                    initializer_only is not None
+                    and current_consumer is _NO_EXECUTION_BINDING
+                    and event_value is retained
+                    and current_provider is retained
+                ):
+                    capture.assert_initializer_only_import(
+                        event, importer_attribute=alias, provider_export=symbol
+                    )
+                    initializer_only.add((event.provider_name, symbol, event.importer_name, alias))
+                    continue
                 if (
                     event_value is not retained
                     or current_provider is not retained
@@ -10470,11 +10482,13 @@ def _observed_source_execution_projection(
                 raise ValueError(f"selected_execution_source_mismatch: {name}")
         # External packages have their own wheel/member and native checks.
         # Never treat a transient local as a retained module attribute.
+        initializer_only: set[tuple[str, str, str, str]] = set()
         bindings, disagreements = _observed_source_bindings(
             repo_root,
             capture,
             _dataclasses.replace(graph, reached_sources=tuple(sorted(names))),
             retained_bindings=retained_bindings,
+            initializer_only=initializer_only,
         )
         if disagreements:
             raise ValueError(f"selected_execution_binding_changed: {disagreements[0]}")
@@ -10496,6 +10510,7 @@ def _observed_source_execution_projection(
                 "identity_rule": "canonical-source-execution/1",
                 "purpose": "verification",
                 "initializer_bindings": bindings,
+                "initializer_only_imports": sorted(initializer_only),
                 "selected_sources": selected,
                 "unexecuted_sources": sorted(inactive),
                 "protected_through_use": "not_established",

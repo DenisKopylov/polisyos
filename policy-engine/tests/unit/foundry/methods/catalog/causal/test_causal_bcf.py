@@ -224,6 +224,40 @@ def test_bcf_requested_stochtree_fallback_reports_actual_backend(monkeypatch):
     assert result["hte_result"].metadata["backend_used"] == "sklearn"
 
 
+def test_causal_bcf_preserves_distinct_stochtree_warnings_once(monkeypatch):
+    state = _make_hte_data(n=120, seed=22)
+    n_obs = state["covariates"].shape[0]
+    expected_warnings = [
+        "stochtree backend uses explicit propensity augmentation with tau-term predictions",
+        "stochtree fit returned a separate diagnostic",
+    ]
+
+    monkeypatch.setattr(
+        "polisyos.foundry.methods.catalog.causal.causal_bcf._fit_stochtree_bcf",
+        lambda *args, **kwargs: (
+            np.zeros(n_obs, dtype=float),
+            np.linspace(-0.2, 0.2, n_obs),
+            np.full(n_obs, 0.1, dtype=float),
+            np.zeros(state["covariates"].shape[1] + 1, dtype=float),
+            expected_warnings,
+            lambda X_new: np.zeros(X_new.shape[0], dtype=float),
+        ),
+    )
+
+    result = CausalBCF.pure_step(
+        state,
+        {
+            "backend": "stochtree",
+            "__seed__": 11,
+            "bootstrap_runs": 20,
+            "feature_importance_mode": "model_based",
+        },
+    )
+
+    assert result["warnings"] == expected_warnings
+    assert result["hte_result"].metadata["warnings"] == expected_warnings
+
+
 def test_causal_bcf_uses_numpy_ridge_when_requested_optional_backends_are_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

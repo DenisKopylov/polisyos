@@ -621,7 +621,6 @@ class CausalBCF:
             if stochtree_result is not None:
                 backend_used = "stochtree"
                 implementation_identity = "stochtree.BCFModel"
-                warnings.extend(stochtree_result[4])
 
         if stochtree_result is None:
             (

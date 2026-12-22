@@ -16,6 +16,7 @@ import pytest
 POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
 REPOSITORY_ROOT = POLICY_ENGINE_ROOT.parent
 _WORKER_RESULT_PREFIX = "POLISYOS_GOVERNED_HISTORY_WITNESS="
+_WORKER_MODULE = "tests.repo_quality.tools.test_governed_owner_history_independence"
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,48 @@ _PRODUCER_CASES = (
         minimum_lineage_count=3,
     ),
 )
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Register arguments for the fresh-process worker invocation."""
+
+    group = parser.getgroup("governed-owner-history-worker")
+    group.addoption(
+        "--governed-history-worker-kind",
+        choices=("fresh", "registry-binding-incompatible"),
+        default=None,
+    )
+    group.addoption("--governed-history-worker-root", default=None)
+
+
+def _worker_host_profile() -> tuple[Path, int]:
+    """Reuse the active locked wheel profile or an explicit local setting."""
+
+    session = sys.__dict__.get("_polisyos_loaded_host_v1")
+    selector = session.get("external_source_selector") if type(session) is dict else None
+    wheel_directory = getattr(selector, "_wheel_directory", None)
+    read_limit_bytes = getattr(selector, "_read_limit_bytes", None)
+    if not isinstance(wheel_directory, Path):
+        configured_directory = os.environ.get(
+            "POLISYOS_AUTHORITY_WHEEL_DIRECTORY"
+        ) or os.environ.get("WHEELS")
+        if not configured_directory:
+            raise AssertionError("locked wheel directory must be supplied for the worker")
+        wheel_directory = Path(configured_directory)
+    wheel_directory = wheel_directory.resolve(strict=True)
+    if not wheel_directory.is_dir():
+        raise AssertionError("locked wheel directory is unavailable")
+
+    if type(read_limit_bytes) is int and read_limit_bytes > 0:
+        read_limit_mib = read_limit_bytes // (1024 * 1024)
+        if read_limit_mib < 1:
+            raise AssertionError("locked wheel byte limit is below one MiB")
+    else:
+        configured_limit = os.environ.get("POLISYOS_AUTHORITY_LOCAL_WHEEL_READ_MIB", "400")
+        if not configured_limit.isdecimal() or int(configured_limit) < 1:
+            raise AssertionError("locked wheel MiB limit is invalid")
+        read_limit_mib = int(configured_limit)
+    return wheel_directory, read_limit_mib
 
 
 def _tree_digest(root: Path) -> tuple[str, int]:
@@ -127,39 +170,72 @@ def _install_durable_history(product_root: Path, history_kind: str) -> str:
     )
 
     scope = _history_scope()
-    if history_kind == "fresh":
-        session = ConfidenceLedgerSession.from_repo(product_root, risk_scope=scope)
-        receipt = session.receipt()
-        assert receipt.events == ()
-        assert receipt.checks == ()
-        return "fresh_authority_empty_history"
-
-    if history_kind != "registry-binding-incompatible":
-        raise AssertionError(f"unknown_history_kind:{history_kind}")
-
     registry = load_confidence_ledger_registry(
         product_root / "architecture/production_quality/confidence_ledger.toml"
     )
     registry_source = registry.source_payload()
-    current_profile = registry_source["policy"]["default_schedule_profile_id"]
+    artifact_store = FileSystemCAS(product_root / ".polisyos/cas")
+    state_root = product_root / ".polisyos/runtime/confidence_ledger"
+
+    if history_kind == "fresh":
+        seed = ConfidenceLedgerSession._for_verification(
+            product_root,
+            risk_scope=scope,
+            artifact_store=artifact_store,
+            state_root=state_root,
+            registry_source=registry_source,
+        )
+        seed_receipt = seed.receipt()
+        assert seed.authority_provenance == "verification"
+        assert seed.is_authority_session is False
+        assert seed_receipt.events == ()
+        assert seed_receipt.checks == ()
+
+        reader = ConfidenceLedgerSession._for_verification(
+            product_root,
+            risk_scope=scope,
+            artifact_store=artifact_store,
+            state_root=state_root,
+            registry_source=registry_source,
+        )
+        receipt = reader.receipt()
+        assert reader.authority_provenance == "verification"
+        assert reader.is_authority_session is False
+        assert receipt.events == ()
+        assert receipt.checks == ()
+        return "fresh_verification_empty_history"
+
+    if history_kind != "registry-binding-incompatible":
+        raise AssertionError(f"unknown_history_kind:{history_kind}")
+
+    incompatible_registry_source = registry.source_payload()
+    current_profile = incompatible_registry_source["policy"]["default_schedule_profile_id"]
     alternate_profile = next(
         row["profile_id"]
-        for row in registry_source["schedule_profiles"]
+        for row in incompatible_registry_source["schedule_profiles"]
         if row["profile_id"] != current_profile
     )
-    registry_source["policy"]["default_schedule_profile_id"] = alternate_profile
+    incompatible_registry_source["policy"]["default_schedule_profile_id"] = alternate_profile
     incompatible = ConfidenceLedgerSession._for_verification(
         product_root,
         risk_scope=scope,
-        artifact_store=FileSystemCAS(product_root / ".polisyos/cas"),
-        state_root=product_root / ".polisyos/runtime/confidence_ledger",
-        registry_source=registry_source,
+        artifact_store=artifact_store,
+        state_root=state_root,
+        registry_source=incompatible_registry_source,
     )
     incompatible_receipt = incompatible.receipt()
+    assert incompatible.authority_provenance == "verification"
+    assert incompatible.is_authority_session is False
     assert incompatible_receipt.events == ()
     assert incompatible_receipt.checks == ()
     with pytest.raises(ConfidenceLedgerError, match="ledger_scope_binding_mismatch"):
-        ConfidenceLedgerSession.from_repo(product_root, risk_scope=scope)
+        ConfidenceLedgerSession._for_verification(
+            product_root,
+            risk_scope=scope,
+            artifact_store=artifact_store,
+            state_root=state_root,
+            registry_source=registry_source,
+        )
     return "ledger_scope_binding_mismatch"
 
 
@@ -394,10 +470,6 @@ def _run_owner(product_root: Path, producer_id: str) -> tuple[bytes, int, int, i
 
 def _worker_main(producer_id: str, history_kind: str, product_root: Path) -> int:
     started = time.monotonic()
-    history_terminal = _install_durable_history(product_root, history_kind)
-    authority_root = product_root / ".polisyos"
-    digest_before, history_file_count = _tree_digest(authority_root)
-
     from polisyos.runtime.quality.confidence_ledger import ConfidenceLedgerSession
 
     from_repo_code = ConfidenceLedgerSession.from_repo.__func__.__code__
@@ -421,6 +493,9 @@ def _worker_main(producer_id: str, history_kind: str, product_root: Path) -> int
         sys.monitoring.events.PY_START,
     )
     try:
+        history_terminal = _install_durable_history(product_root, history_kind)
+        authority_root = product_root / ".polisyos"
+        digest_before, history_file_count = _tree_digest(authority_root)
         output, verification_count, non_promotable_count, lineage_count = _run_owner(
             product_root,
             producer_id,
@@ -500,26 +575,31 @@ def _run_history_case(
     *,
     product_root: Path,
 ) -> dict[str, Any]:
-    environment = os.environ.copy()
-    environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    environment["PYTHONPATH"] = os.pathsep.join(
-        (
-            (product_root / "src").as_posix(),
-            product_root.as_posix(),
-        )
-    )
+    wheel_directory, read_limit_mib = _worker_host_profile()
+    test_path = Path(__file__).resolve().relative_to(POLICY_ENGINE_ROOT).as_posix()
     try:
         completed = subprocess.run(
             (
-                sys.executable,
-                Path(__file__).resolve().as_posix(),
-                "--worker",
-                case.producer_id,
+                (product_root / "tools/authority").as_posix(),
+                "--wheel-dir",
+                wheel_directory.as_posix(),
+                "--native-profile",
+                "locked-wheel-providers",
+                "--local-wheel-read-mib",
+                str(read_limit_mib),
+                "test",
+                "-p",
+                _WORKER_MODULE,
+                "-s",
+                "--assert=plain",
+                f"{test_path}::test_real_governed_owner_bytes_ignore_incompatible_durable_history"
+                f"[{case.producer_id}]",
+                "--governed-history-worker-kind",
                 history_kind,
+                "--governed-history-worker-root",
                 product_root.as_posix(),
             ),
             cwd=product_root,
-            env=environment,
             check=False,
             capture_output=True,
             text=True,
@@ -556,8 +636,20 @@ def _run_history_case(
 def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
     case: _ProducerCase,
     tmp_path: Path,
+    pytestconfig: pytest.Config,
 ) -> None:
-    """Recompute one governed owner over both authority-history terminals."""
+    """Recompute one governed owner over both durable-history terminals."""
+
+    worker_kind = getattr(pytestconfig.option, "governed_history_worker_kind", None)
+    worker_root = getattr(pytestconfig.option, "governed_history_worker_root", None)
+    if worker_kind is not None or worker_root is not None:
+        if worker_kind is None or worker_root is None:
+            pytest.fail("governed history worker arguments must be supplied together")
+        worker_product_root = Path(worker_root).resolve(strict=True)
+        if worker_product_root != POLICY_ENGINE_ROOT:
+            pytest.fail("governed history worker root differs from its source checkout")
+        assert _worker_main(case.producer_id, worker_kind, worker_product_root) == 0
+        return
 
     head = subprocess.run(
         ("git", "rev-parse", "HEAD"),
@@ -572,7 +664,7 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
         "fresh",
         product_root=product_root,
     )
-    fresh_history = tmp_path / "fresh-authority-history"
+    fresh_history = tmp_path / "fresh-verification-history"
     (product_root / ".polisyos").rename(fresh_history)
     assert _tree_digest(fresh_history) == (
         fresh["history_digest_after"],
@@ -584,7 +676,7 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
         product_root=product_root,
     )
 
-    assert fresh["history_terminal"] == "fresh_authority_empty_history"
+    assert fresh["history_terminal"] == "fresh_verification_empty_history"
     assert incompatible["history_terminal"] == "ledger_scope_binding_mismatch"
     assert fresh["history_file_count"] > 0
     assert incompatible["history_file_count"] > 0
@@ -604,9 +696,3 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
         json.loads(fresh_output),
         json.loads(incompatible_output),
     )
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 5 or sys.argv[1] != "--worker":
-        raise SystemExit("usage: test_file --worker PRODUCER HISTORY PRODUCT_ROOT")
-    raise SystemExit(_worker_main(sys.argv[2], sys.argv[3], Path(sys.argv[4])))

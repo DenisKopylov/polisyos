@@ -1590,26 +1590,87 @@ print(json.dumps(results))
     assert valid_observation["identity"]["status"] == "established"
 
 
-def test_deployment_identity_manifest_is_complete_and_import_order_independent() -> None:
-    """The declared authority closure, not import chronology, owns E12 identity."""
+def test_deployment_identity_manifest_is_complete_and_import_order_independent(
+    tmp_path: Path,
+) -> None:
+    """The actual hosted observation binds the complete closure in either import order."""
 
-    script = """
-import json
+    host = sys.__dict__.get("_polisyos_loaded_host_v1")
+    assert type(host) is dict
+    assert host.get("native_capture_profile") == "locked_wheel_providers"
+    selector = host.get("external_source_selector")
+    assert selector is not None
+    wheel_directory = getattr(selector, "_wheel_directory", None)
+    read_limit_bytes = getattr(selector, "_read_limit_bytes", None)
+    assert isinstance(wheel_directory, Path) and wheel_directory.is_dir()
+    assert type(read_limit_bytes) is int and read_limit_bytes > 0
+    assert read_limit_bytes % (1024 * 1024) == 0
+
+    probe = (
+        REPO_ROOT
+        / "tests/unit/runtime/quality/confidence_ledger_deployment_identity_import_order_probe.py"
+    )
+    assert probe.is_file()
+    authority = REPO_ROOT / "tools/authority"
+    assert authority.is_file()
+    probe_node_ids = (
+        f"{probe}::test_confidence_ledger_imports_first",
+        f"{probe}::test_depth_n_imports_first",
+    )
+    observations: list[dict[str, object]] = []
+    for node_id in probe_node_ids:
+        completed = subprocess.run(
+            [
+                str(authority),
+                "--wheel-dir",
+                str(wheel_directory),
+                "--native-profile",
+                "locked-wheel-providers",
+                "--local-wheel-read-mib",
+                str(read_limit_bytes // (1024 * 1024)),
+                "test",
+                "-q",
+                "-s",
+                "--assert=plain",
+                node_id,
+            ],
+            env={**os.environ, "POLISYOS_TEST_RESTART_ROOT": str(tmp_path)},
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+        )
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+        payload_lines = [
+            line.removeprefix("DEPLOYMENT_IDENTITY_PROBE ")
+            for line in completed.stdout.splitlines()
+            if line.startswith("DEPLOYMENT_IDENTITY_PROBE ")
+        ]
+        assert len(payload_lines) == 1, completed.stdout
+        observations.append(json.loads(payload_lines[0]))
+    assert observations[0] == observations[1]
+
+    cold_script = r"""
 import sys
 import tempfile
 from pathlib import Path
 
-if sys.argv[1] == "depth_first":
-    import tools.quality.validation.check_layer3_gy_depth_n_universality_contract
+repo_root = Path(sys.argv[1]).resolve(strict=True)
+sys.path.insert(0, str(repo_root / "src"))
+assert "_polisyos_loaded_host_v1" not in sys.__dict__
+assert "_polisyos_loaded_execution_owner_v1" not in sys.__dict__
 
 from polisyos.runtime.quality import confidence_ledger as ledger
-from polisyos.core.artifacts import FileSystemCAS
 
-manifest = json.loads(ledger._IMPORT_TIME_LOADED_CODE_MANIFEST)
+observation = ledger.capture_loaded_deployment_identity()
+assert observation.status == "not_established"
+assert observation.deployment_identity is None
+assert observation.reason_code == "canonical_loaded_runtime_mismatch"
 scope = ledger.ConfidenceRiskBudgetScope(
     scope_owner_ref="polisyos.runtime.quality.promotion_sequence",
     authority_purpose="n9_promotion",
-    owner_scope_key="design-problem:import-order-verification",
+    owner_scope_key="design-problem:cold-direct-refusal",
     owner_projection_hash="sha256:" + "1" * 64,
     epoch_ref=None,
     model_ref=None,
@@ -1617,42 +1678,29 @@ scope = ledger.ConfidenceRiskBudgetScope(
     schema_ref="policyos.runtime.design_problem.v1",
 )
 with tempfile.TemporaryDirectory() as temporary:
-    root = Path(temporary)
-    session = ledger.ConfidenceLedgerSession._for_verification(
-        Path.cwd(),
-        risk_scope=scope,
-        artifact_store=FileSystemCAS(root / "cas"),
-        state_root=root / "state",
-    )
-print(json.dumps({
-    "closure": [name for name, _path in ledger._IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE],
-    "identity": ledger._policy_engine_deployment_identity(Path.cwd()),
-    "manifest_keys": sorted(manifest),
-    "verification_identity": session.deployment_identity,
-    "public_session_identity": session.deployment_identity,
-}, sort_keys=True))
-"""
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(REPO_ROOT / "src")
-
-    payloads = []
-    for mode in ("confidence_first", "depth_first"):
-        completed = subprocess.run(
-            [sys.executable, "-c", script, mode],
-            cwd=REPO_ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+    state_root = Path(temporary) / "state"
+    try:
+        ledger.ConfidenceLedgerSession._for_verification(
+            repo_root,
+            risk_scope=scope,
+            artifact_store=None,
+            state_root=state_root,
         )
-        assert completed.returncode == 0, completed.stdout + completed.stderr
-        payloads.append(json.loads(completed.stdout))
-
-    for payload in payloads:
-        assert payload["manifest_keys"] == payload["closure"]
-        assert payload["verification_identity"] == payload["identity"]
-        assert payload["public_session_identity"] == payload["identity"]
-    assert payloads[0]["identity"] == payloads[1]["identity"]
+    except ledger.ConfidenceLedgerError as exc:
+        assert exc.code == "canonical_loaded_runtime_mismatch"
+    else:
+        raise AssertionError("cold_direct_verification_session_was_admitted")
+    assert not state_root.exists()
+"""
+    cold = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", cold_script, str(REPO_ROOT)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert cold.returncode == 0, cold.stdout + cold.stderr
 
 
 def test_authority_import_closure_includes_every_live_repository_import_binding() -> None:

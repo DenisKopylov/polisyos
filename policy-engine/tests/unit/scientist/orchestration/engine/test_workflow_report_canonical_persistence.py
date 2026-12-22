@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from contextlib import nullcontext
 from unittest.mock import MagicMock
 
 import pytest
@@ -12,6 +13,11 @@ from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import from_canonical_bytes
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+from polisyos.core.registry.builder import build_default_registry_bundle
+from polisyos.core.run.context import RunContext
+from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.scientist.nodes.builtins.causal.resolve_parameters import ResolveParametersNode
+from polisyos.scientist.orchestration.engine import retry as retry_module
 from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.executor import (
@@ -27,22 +33,25 @@ from polisyos.scientist.orchestration.engine.protocol import (
     NodeOutcome,
     NodeSpec,
 )
-from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+from polisyos.scientist.orchestration.engine.registry import NodeRegistry, discover_nodes
 from polisyos.scientist.orchestration.engine.runner.serialization import (
     deserialize_outcome,
     serialize_outcome,
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+from tests._helpers.b61_timeout_worker import run_held_timeout_worker_after_group_ready
 
 _FAKE_SHA = "sha256:" + "ab" * 32
 _NODE_ID = "test.canonical_report@1.0.0"
 _TIMEOUT_SECONDS = 1.0
+_TIMEOUT_NODE_ID = "scientist.node_resolve_parameters@1.0.0"
+_TIMEOUT_TENANT_ID = "workflow-report-timeout-tenant"
+_TIMEOUT_CELL_ID = "workflow-report-timeout-cell"
 
 
 class _ReportNode:
-    def __init__(self, *, timeout: bool) -> None:
-        self.timeout = timeout
+    def __init__(self) -> None:
         self.spec = NodeSpec(
             metadata=ComponentMetadata(
                 component_id=ComponentId.parse(_NODE_ID),
@@ -60,9 +69,6 @@ class _ReportNode:
 
     def execute(self, ctx, state):
         del ctx
-        if self.timeout:
-            time.sleep(1.05)
-            return NodeOutcome(status="ok", state=state)
         return NodeOutcome(
             status="fail",
             state=state,
@@ -109,6 +115,27 @@ def _build_context(tmp_path) -> tuple[FileSystemCAS, ExecutionContext]:
     )
 
 
+def _build_timeout_context(tmp_path, run_id: str) -> tuple[FileSystemCAS, ExecutionContext]:
+    store = FileSystemCAS(
+        tmp_path / "timeout-cas", tenant_id=_TIMEOUT_TENANT_ID, cell_id=_TIMEOUT_CELL_ID
+    )
+    with tenant_scope(None, tenant_id=_TIMEOUT_TENANT_ID, cell_id=_TIMEOUT_CELL_ID):
+        registry_bundle = build_default_registry_bundle(store, return_selected_profile=True)
+        run = RunContext.start(
+            store=store,
+            registry_bundle=registry_bundle.bundle_ref,
+            run_dir=store.root / "timeout-run",
+            run_id=run_id,
+            tenant_id=_TIMEOUT_TENANT_ID,
+            cell_id=_TIMEOUT_CELL_ID,
+        )
+    return store, ExecutionContext(
+        store=store,
+        run=run,
+        logger=logging.getLogger("workflow_report_timeout_worker_test"),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("executor_kind", "is_timeout"),
@@ -123,34 +150,66 @@ async def test_workflow_executor_persists_and_reopens_canonical_report(
     tmp_path,
     executor_kind: str,
     is_timeout: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    node = _ReportNode(timeout=is_timeout)
-    registry = MagicMock(spec=NodeRegistry)
-    registry.get.return_value = node
-    store, ctx = _build_context(tmp_path)
     run_id = f"canonical-report-{executor_kind}-{is_timeout}"
+    if is_timeout:
+        registry = NodeRegistry()
+        discovery = discover_nodes(
+            registry,
+            include_entry_points=False,
+            include_builtin_nodes=True,
+            include_dev_scan=False,
+        )
+        assert not discovery.errors and not discovery.discovery_errors
+        node = registry.get(_TIMEOUT_NODE_ID)
+        assert type(node) is ResolveParametersNode
+        node_id = _TIMEOUT_NODE_ID
+        timeout_s = _TIMEOUT_SECONDS
+        store, ctx = _build_timeout_context(tmp_path, run_id)
+    else:
+        node = _ReportNode()
+        registry = MagicMock(spec=NodeRegistry)
+        registry.get.return_value = node
+        node_id = _NODE_ID
+        timeout_s = None
+        store, ctx = _build_context(tmp_path)
     workflow = WorkflowSpec(
         workflow_id="canonical_report_test",
         nodes=[
             NodeInvocation(
                 alias="reported",
-                node_id=_NODE_ID,
-                timeout_s=_TIMEOUT_SECONDS if is_timeout else None,
+                node_id=node_id,
+                timeout_s=timeout_s,
             )
         ],
     )
     initial_state = ExperimentState(run_id=run_id)
 
-    if executor_kind == "sync":
-        result = WorkflowExecutor(ctx, registry).execute(workflow, initial_state)
-    else:
-        result = await AsyncWorkflowExecutor(ctx, registry).execute(workflow, initial_state)
+    # Hold the admitted worker past its deadline even when process startup is fast.
+    if is_timeout:
+        monkeypatch.setattr(
+            retry_module,
+            "_typed_node_timeout_worker",
+            run_held_timeout_worker_after_group_ready,
+        )
+    scope = (
+        tenant_scope(None, tenant_id=_TIMEOUT_TENANT_ID, cell_id=_TIMEOUT_CELL_ID)
+        if is_timeout
+        else nullcontext()
+    )
+    with scope:
+        if executor_kind == "sync":
+            result = WorkflowExecutor(ctx, registry).execute(workflow, initial_state)
+        else:
+            result = await AsyncWorkflowExecutor(ctx, registry).execute(workflow, initial_state)
 
     assert result.report.status == "fail"
     assert result.report.nodes[0].error is not None
     if is_timeout:
-        assert result.report.nodes[0].error.code == "node.timeout"
-        encoded_timeout = result.report.nodes[0].error.details["timeout_seconds_binary64_hex"]
+        error = result.report.nodes[0].error
+        assert error.code == "node.timeout", error.details
+        encoded_timeout = error.details["timeout_seconds_binary64_hex"]
         reported_timeout = float.fromhex(encoded_timeout)
         assert 0 < reported_timeout <= _TIMEOUT_SECONDS
         if executor_kind == "sync":
@@ -173,7 +232,7 @@ async def test_workflow_executor_persists_and_reopens_canonical_report(
 
 @pytest.mark.asyncio
 async def test_async_semaphore_timeout_persists_exact_timeout_report(tmp_path) -> None:
-    node = _SlowCanonicalFailureNode(timeout=False)
+    node = _SlowCanonicalFailureNode()
     registry = MagicMock(spec=NodeRegistry)
     registry.get.return_value = node
     store, ctx = _build_context(tmp_path)

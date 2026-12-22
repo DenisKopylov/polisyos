@@ -453,6 +453,55 @@ def bind_retained_skg_source(
     )
 
 
+def _canonical_workflow_skg_source_ref(value: object) -> ArtifactRef:
+    """Materialize only the state journal's exact retained-ref wrapper.
+
+    Workflow state branching wraps validated Pydantic models in a registered,
+    process-local tracking class. Core run manifests intentionally accept only
+    canonical ``ArtifactRef``/``ArtifactID`` shapes, so remove that trusted
+    wrapper before recording the selected source. Arbitrary subclasses are
+    refused; their serializers are never used to establish a run-owner input.
+    """
+    if type(value) is ArtifactRef and type(value.artifact_id) is ArtifactID:
+        return value
+    if not isinstance(value, ArtifactRef):
+        raise RetainedSKGSnapshotError("retained_skg_input_ref_required")
+
+    from polisyos.scientist.orchestration.engine.state_branching import (
+        _completed_producer_value,
+        _registered_tracked_model_origin,
+    )
+
+    try:
+        ref_origin = (
+            ArtifactRef if type(value) is ArtifactRef else _registered_tracked_model_origin(value)
+        )
+        if ref_origin is not ArtifactRef:
+            raise TypeError("retained source ref is not an owned tracked ArtifactRef")
+        artifact_id = value.artifact_id
+        id_origin = (
+            ArtifactID
+            if type(artifact_id) is ArtifactID
+            else _registered_tracked_model_origin(artifact_id)
+        )
+        if id_origin is not ArtifactID:
+            raise TypeError("retained source id is not an owned tracked ArtifactID")
+        canonical = _completed_producer_value(value)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise RetainedSKGSnapshotError("retained_skg_input_ref_required") from exc
+
+    if type(canonical) is not ArtifactRef or type(canonical.artifact_id) is not ArtifactID:
+        raise RetainedSKGSnapshotError("retained_skg_input_ref_required")
+    if (
+        str(canonical.artifact_id) != str(artifact_id)
+        or canonical.kind != value.kind
+        or canonical.media_type != value.media_type
+        or canonical.manifest_profile_sha256 != value.manifest_profile_sha256
+    ):
+        raise RetainedSKGSnapshotError("retained_skg_input_ref_required")
+    return canonical
+
+
 def bind_retained_skg_workflow_input(
     ctx: ExecutionContext,
     state: ExperimentState,
@@ -468,9 +517,7 @@ def bind_retained_skg_workflow_input(
     """
     if SNAPSHOT_INPUT_KEY not in state.inputs:
         return state
-    ref = state.inputs[SNAPSHOT_INPUT_KEY]
-    if not isinstance(ref, ArtifactRef):
-        raise RetainedSKGSnapshotError("retained_skg_input_ref_required")
+    ref = _canonical_workflow_skg_source_ref(state.inputs[SNAPSHOT_INPUT_KEY])
     store = _require_retained_skg_read_store(ctx.store)
     bound_state = bind_retained_skg_source(
         store,

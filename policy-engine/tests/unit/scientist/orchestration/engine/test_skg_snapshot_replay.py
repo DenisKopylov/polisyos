@@ -102,7 +102,10 @@ from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
 from polisyos.scientist.replay import replay_dead_letter
-from tests._helpers.b61_timeout_worker import run_delayed_timeout_task_after_release
+from tests._helpers.b61_timeout_worker import (
+    run_delayed_timeout_task_after_release,
+    run_held_timeout_worker_after_group_ready,
+)
 
 if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.executor import WorkflowExecutionResult
@@ -1025,6 +1028,22 @@ def test_managed_subworkflow_admits_and_reads_selected_skg_snapshot(tmp_path: Pa
         manifest = RunManifest.model_validate(from_canonical_bytes(fresh.get_bytes(child_ref)))
         assert manifest.parent_run_id == run.run_manifest.run_id
         assert manifest.status == "ok"
+        retained_ref = next(
+            ref for ref in manifest.inputs if ref.kind == "scientist.skg_source_snapshot"
+        )
+        assert type(retained_ref) is ArtifactRef
+        assert type(retained_ref.artifact_id) is ArtifactID
+        assert (
+            retained_ref.artifact_id,
+            retained_ref.kind,
+            retained_ref.media_type,
+            retained_ref.manifest_profile_sha256,
+        ) == (
+            source_ref.artifact_id,
+            source_ref.kind,
+            source_ref.media_type,
+            source_ref.manifest_profile_sha256,
+        )
         admission_ref = next(
             ref for ref in manifest.inputs if ref.kind == "scientist.child_workflow_input_admission"
         )
@@ -1075,6 +1094,25 @@ def test_managed_subworkflow_admits_and_reads_selected_skg_snapshot(tmp_path: Pa
         )
         assert fresh_report.status == "ok"
         assert [(node.alias, node.status) for node in fresh_report.nodes] == [("resolve", "ok")]
+
+
+def test_workflow_skg_input_refuses_unregistered_artifact_ref_subclass(tmp_path: Path) -> None:
+    """Only the state journal's registered wrapper can materialize as an owner ref."""
+    with tenant_scope(None, tenant_id="retained-tenant", cell_id="retained-cell"):
+        _, _, run, ctx, state, source_ref = _workflow_fixture(tmp_path)
+
+        class UnregisteredArtifactRef(ArtifactRef):
+            pass
+
+        unregistered = UnregisteredArtifactRef.model_validate(source_ref.model_dump(mode="python"))
+        replay_state = state.model_copy(update={"inputs": {SNAPSHOT_INPUT_KEY: unregistered}})
+
+        with pytest.raises(RetainedSKGSnapshotError, match="retained_skg_input_ref_required"):
+            _bind_retained_workflow_input(ctx, replay_state)
+
+        assert replay_state.inputs[SNAPSHOT_INPUT_KEY] is unregistered
+        assert run.run_manifest.inputs == []
+        assert replay_state.params["skg_db_path"] == state.params["skg_db_path"]
 
 
 def test_source_bound_prior_reaches_native_hybrid_fit_and_fresh_query(tmp_path: Path) -> None:
@@ -2446,7 +2484,14 @@ def test_spawn_timeout_reaps_worker_and_reports_unresolved_group_truthfully(
                 dispatch_params={},
             )
 
-        assert len(worker_groups) == 1
+        assert len(worker_groups) <= 1
+        if not worker_groups:
+            assert timeout.value.code == "node.timeout"
+            assert timeout.value.details["execution_state"] in {"not_admitted", "not_started"}
+            assert (
+                state.model_dump(mode="python", by_alias=True, exclude_none=False) == original_state
+            )
+            return
         worker_pid, group_id, group_ready = worker_groups[0]
         assert worker_pid is not None
         assert all(child.pid != worker_pid for child in mp.active_children())
@@ -2460,6 +2505,87 @@ def test_spawn_timeout_reaps_worker_and_reports_unresolved_group_truthfully(
             assert not group_ready
             assert timeout.value.details["execution_state"] == "external_outcome_unknown"
             assert timeout.value.details["cleanup_complete"] is False
+        assert state.model_dump(mode="python", by_alias=True, exclude_none=False) == original_state
+
+
+def test_spawn_timeout_reaps_worker_after_controlled_start_barrier(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unchanged 1 ms deadline reaps a worker after its owned group is observed."""
+    with tenant_scope(None, tenant_id="retained-tenant", cell_id="retained-cell"):
+        _, _, _, ctx, state, _ = _workflow_fixture(tmp_path)
+        worker_groups: list[tuple[int | None, int | None, bool]] = []
+        original_group_reader = retry_module._owned_process_group_id
+        original_process_factory = retry_module._process_factory
+        original_time = retry_module.time
+
+        class ControlledDeadlineClock:
+            def __init__(self) -> None:
+                self.frozen_at = original_time.monotonic()
+                self._offset: float | None = None
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(original_time, name)
+
+            def monotonic(self) -> float:
+                if self._offset is None:
+                    return self.frozen_at
+                return original_time.monotonic() + self._offset
+
+            def expire_after_group_ready(self, deadline: float) -> None:
+                self._offset = deadline + 0.001 - original_time.monotonic()
+
+        clock = ControlledDeadlineClock()
+        deadline = clock.frozen_at + 0.001
+
+        def record_owned_group(process, group_ready, **kwargs):
+            ready = group_ready.wait(timeout=10.0)
+            clock.expire_after_group_ready(deadline)
+            group_id = original_group_reader(process, group_ready, **kwargs)
+            worker_groups.append((process.pid, group_id, ready))
+            return group_id
+
+        def controlled_process_factory(context):
+            factory = original_process_factory(context)
+
+            def create_process(*, target, args, **kwargs):
+                if target is retry_module._typed_node_timeout_worker:
+                    return factory(
+                        target=run_held_timeout_worker_after_group_ready,
+                        args=args,
+                        **kwargs,
+                    )
+                return factory(target=target, args=args, **kwargs)
+
+            return create_process
+
+        monkeypatch.setattr(retry_module, "time", clock)
+        monkeypatch.setattr(retry_module, "_timeout_worker_start_method", lambda: "spawn")
+        monkeypatch.setattr(retry_module, "_owned_process_group_id", record_owned_group)
+        monkeypatch.setattr(retry_module, "_process_factory", controlled_process_factory)
+        original_state = state.model_dump(mode="python", by_alias=True, exclude_none=False)
+
+        with pytest.raises(NodeTimeoutError) as timeout:
+            execute_with_retry_sync(
+                ResolveParametersNode(),
+                ctx,
+                state,
+                retry_policy=RetryPolicy(),
+                timeout_s=0.001,
+                alias="resolve",
+                dispatch_params={},
+            )
+
+        assert len(worker_groups) == 1
+        worker_pid, group_id, group_ready = worker_groups[0]
+        assert worker_pid is not None
+        assert group_ready
+        assert group_id == worker_pid
+        assert all(child.pid != worker_pid for child in mp.active_children())
+        assert not retry_module._owned_process_group_is_alive(group_id)
+        assert timeout.value.details["execution_state"] == "owned_processes_reaped"
+        assert timeout.value.details["cleanup_complete"] is True
         assert state.model_dump(mode="python", by_alias=True, exclude_none=False) == original_state
 
 

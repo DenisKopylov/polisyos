@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from typing import Any
 
 
@@ -35,3 +37,19 @@ def run_delayed_timeout_task_after_release(
         result_sender.send(("ok", outcome))
     finally:
         result_sender.close()
+
+
+def run_held_timeout_worker_after_group_ready(
+    _task: Any,
+    result_channel: Any,
+    group_ready: Any,
+    _completion_time: Any,
+    _deadline_monotonic: float,
+    _authority_active: Any,
+) -> None:
+    """Create an owned group and remain alive until the parent reaps it."""
+    result_channel.close_reader()
+    os.setsid()
+    group_ready.set()
+    time.sleep(10.0)
+    result_channel.close_writer()

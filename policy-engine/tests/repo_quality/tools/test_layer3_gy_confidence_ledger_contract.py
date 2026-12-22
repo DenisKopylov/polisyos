@@ -2825,11 +2825,25 @@ def test_n11_consumed_inputs_reconcile_complete_loaded_tools_closure(
     try:
         monitoring.register_callback(tool_id, event, observe_return)
         monitoring.set_local_events(tool_id, projection_function.__code__, event)
-        positive = adapter._owner_consumed_input_set(
-            POLICY_ENGINE_ROOT,
-            catalog_path=CATALOG_PATH,
-            l5_path=L5_PATH,
-        )
+        # Use the exact process settings that load_owner_bundle supplies.
+        # The raw seal still has to reconcile every value against os.environ.
+        declared = adapter._declared_owner_environment()
+        previous = {name: os.environ.get(name) for name in declared}
+        with adapter._temporary_owner_environment(declared):
+            positive = adapter._owner_consumed_input_set(
+                POLICY_ENGINE_ROOT,
+                catalog_path=CATALOG_PATH,
+                l5_path=L5_PATH,
+            )
+        assert {name: os.environ.get(name) for name in declared} == previous
+        assert {
+            member.member_id: member.resolved_identity
+            for member in positive.members
+            if member.member_kind == "environment"
+        } == {
+            name: adapter._content_sha256({"name": name, "value": value})
+            for name, value in declared.items()
+        }
     finally:
         try:
             monitoring.set_local_events(tool_id, projection_function.__code__, 0)

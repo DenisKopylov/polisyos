@@ -221,7 +221,11 @@ class ReassignedBound(Base[K]): pass
     registry = "polisyos.core.registry.generic"
     relative = "src/polisyos/core/registry/generic.py"
     selected = _source_export_candidates(registry, relative, (_PRODUCT / relative).read_bytes())
-    assert selected[registry] == {"K", "T", "IndexKey"}
+    assert selected[registry] == {"K", "T", "IndexKey", "Indexer"}
+    base = "polisyos.common.migrations.base"
+    module_path = "src/polisyos/common/migrations/base.py"
+    held = _source_export_candidates(base, module_path, (_PRODUCT / module_path).read_bytes())
+    assert "MigrationFn" in held[base] and "MigrationDecorator" not in held[base]
     unused = (_PRODUCT / relative).read_bytes().replace(b"Indexer = Callable", b"Indexer = Other")
     assert _source_export_candidates(registry, relative, unused)[registry] == {"K", "T"}
 

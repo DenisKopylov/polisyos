@@ -297,9 +297,6 @@ def _source_generic_typevar_candidates(
         if alias.name in {"Any", "Generic", "Protocol", "TypeVar"}
         and direct_import_names[alias.asname or alias.name] == 1
     }
-    typing_exports = {name for name, _line in typing_names.values()}
-    if "TypeVar" not in typing_exports or not typing_exports & {"Generic", "Protocol"}:
-        return set()
     abc_imports = {
         alias.asname or alias.name: (alias.name, statement.lineno)
         for statement in tree.body
@@ -469,12 +466,21 @@ def _source_generic_typevar_candidates(
     for statement in tree.body:
         match statement:
             case ast.Assign(
-                targets=[ast.Name()],
+                targets=[ast.Name(id=alias_name)],
                 value=ast.Subscript(
                     value=ast.Name(id=origin), slice=ast.Tuple(elts=[ast.List(), _]) as signature
                 ),
-            ) if imported(abc_imports, origin, "Callable", statement.lineno):
-                pass
+            ) if (
+                imported(abc_imports, origin, "Callable", statement.lineno)
+                and not direct_import_names[alias_name]
+                and alias_name not in definitions
+                and len(assignments.get(alias_name, ())) == 1
+                and not any(
+                    isinstance(item, ast.Constant) and item.value is not None
+                    for item in ast.walk(signature)
+                )
+            ):
+                result.add(alias_name)
             case _:
                 continue
         for name in {node.id for node in ast.walk(signature) if isinstance(node, ast.Name)}:

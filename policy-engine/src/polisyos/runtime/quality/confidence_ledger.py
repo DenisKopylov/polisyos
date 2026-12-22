@@ -8798,6 +8798,86 @@ class _N5LockedOptionalImports:
             provider, symbol = target, binding.name
         raise ValueError("n5_optional_first_party_source_not_established")
 
+    def reconcile_relative_import_arm(
+        self,
+        importer: str,
+        relative: Path,
+        tree: ast.Module,
+        node: ast.ImportFrom,
+        alias: ast.alias,
+        provider: str,
+    ) -> bool:
+        """Bind a selected module-level optional import to the original provider.
+
+        Only a unique, import-only success arm can contribute a row. The
+        fallback, partial imports and missing events cannot attest a slot.
+        The caller separately resolves the provider's direct source route.
+        """
+        local = alias.asname or alias.name
+        sites = _module_scope_direct_binding_sites(tree, local)
+        if len(sites) != 1 or sites[0][0] != "unsupported":
+            return False
+        statement = sites[0][1]
+        if (
+            not isinstance(statement, ast.Try)
+            or statement.orelse
+            or statement.finalbody
+            or len(statement.handlers) != 1
+            or not isinstance(statement.handlers[0].type, ast.Name)
+            or statement.handlers[0].type.id not in {"ImportError", "ModuleNotFoundError"}
+            or node not in statement.body
+            or alias not in node.names
+            or not all(
+                isinstance(item, ast.ImportFrom)
+                and item.level
+                and item.module
+                and all(binding.name != "*" for binding in item.names)
+                for item in statement.body
+            )
+        ):
+            return False
+        package = importer if relative.name == "__init__.py" else importer.rpartition(".")[0]
+        if _resolve_import_from_base(node, package) != provider:
+            return False
+        pending: dict[tuple[str, str], tuple[_InitializerImportEdge, ...]] = {}
+        try:
+            if not self.retains_repository_source(
+                _passive_capture_lookup(sys.modules, importer), importer, relative
+            ):
+                return False
+            for item in statement.body:
+                if not isinstance(item, ast.ImportFrom):
+                    return False
+                base = _resolve_import_from_base(item, package)
+                if base is None or base == importer:
+                    return False
+                path = _repository_module_source(self.root, base)
+                if path is None or not self.retains_repository_source(
+                    _passive_capture_lookup(sys.modules, base), base, path
+                ):
+                    return False
+                for binding in item.names:
+                    name = binding.asname or binding.name
+                    key = (importer, name)
+                    if key in pending or _module_scope_direct_binding_sites(tree, name) != (
+                        ("unsupported", statement, None),
+                    ):
+                        return False
+                    selected = self.capture.completed_binding(importer, name)
+                    edge = self._initializer_edge(
+                        importer,
+                        base,
+                        item,
+                        binding,
+                        expected_export=selected,
+                        exact_fromlist=True,
+                    )
+                    pending[key] = (edge,)
+        except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+            return False
+        self.first_party_direct_rows.update(pending)
+        return True
+
     def canonical_first_party_direct_rows(
         self,
     ) -> tuple[tuple[str, str, tuple[_InitializerImportEdge, ...]], ...]:
@@ -14975,6 +15055,19 @@ def _source_facade_runtime_projection(
                             "canonical_loaded_runtime_mismatch",
                             f"source facade map differs from binding: {base}.{alias.name}",
                         )
+                    if (
+                        scope_kind == "module_controlled"
+                        and scope_owner == "<module>"
+                        and n5_recorded_optional_imports is not None
+                        and target_module == base
+                        and target_symbol == alias.name
+                        and n5_recorded_optional_imports.reconcile_relative_import_arm(
+                            module_name, Path(closure_by_name[module_name]), tree, node, alias, base
+                        )
+                    ):
+                        # The exact recorded module import still goes through
+                        # the ordinary facade and provider binding checks below.
+                        scope_kind = "module"
                     if scope_kind not in {"module", "function_local"}:
                         raise ConfidenceLedgerError(
                             "canonical_loaded_runtime_mismatch",
@@ -26427,7 +26520,7 @@ def _source_python_protocol_binding_supported_body(
             )
             if all(
                 decorator_type is not candidate
-                for candidate in (property, classmethod, staticmethod)
+                for candidate in (property, classmethod, staticmethod, contextmanager)
             ):
                 return False
         raw = _passive_capture_lookup(actual_ns, member.name)
@@ -26439,6 +26532,35 @@ def _source_python_protocol_binding_supported_body(
             if type(raw) is not decorator_type:
                 return False
             function = raw.__func__
+        elif decorator_type is contextmanager:
+            if (
+                overload_final
+                or recorded is None
+                or not isinstance(member, ast.FunctionDef)
+                or type(raw) is not types.FunctionType
+                or not _source_retained_contextmanager_import(
+                    repo_root, module, module_name, relative, tree, statement, recorded=recorded
+                )
+            ):
+                return False
+            slots = tuple(
+                slot
+                for slot in _loader_owned_callable_slots(source_path)
+                if slot.owner_path == (export_name,) and slot.binding_name == member.name
+            )
+            if len(slots) != 1 or slots[0].decorators != ("contextmanager",):
+                return False
+            slot = slots[0]
+            _row, matches = _loader_owned_slot_binding(
+                module, module_name, source_path, slot, hashes.get(slot.qualname, ()), hashes
+            )
+            if not matches:
+                return False
+            function, _chain = _unwrapped_function_chain(raw)
+            if not recorded.capture._code_belongs_to(
+                recorded.capture.completed(module_name).code, function.__code__
+            ):
+                return False
         else:
             function = raw
         if overload_final and not (

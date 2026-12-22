@@ -159,7 +159,7 @@ def _module_name(relative: str) -> str | None:
 
 
 def _source_optional_arm_import_aliases(tree: ast.Module) -> set[str]:
-    """Find local names imported by finite, explicitly flagged optional arms."""
+    """Nominate aliases in finite repository and explicitly flagged external arms."""
 
     aliases: set[str] = set()
     for statement in tree.body:
@@ -218,6 +218,39 @@ def _source_optional_arm_import_aliases(tree: ast.Module) -> set[str]:
             break
         else:
             aliases.update(imported)
+    # Import-only repository arms can publish unflagged aliases. Retain
+    # the receiving slots too, including the runtime half of TYPE_CHECKING.
+    # This nominates candidates only. The owner must recover the actual site.
+    arms = list(tree.body)
+    for branch in tree.body:
+        if (
+            isinstance(branch, ast.If)
+            and isinstance(branch.test, ast.Name)
+            and branch.test.id == "TYPE_CHECKING"
+        ):
+            arms.extend(branch.orelse)
+    for node in arms:
+        if (
+            isinstance(node, ast.Try)
+            and not node.orelse
+            and not node.finalbody
+            and len(node.handlers) == 1
+            and isinstance(node.handlers[0].type, ast.Name)
+            and node.handlers[0].type.id in {"ImportError", "ModuleNotFoundError"}
+            and all(
+                isinstance(item, ast.ImportFrom)
+                and item.level
+                and item.module
+                and all(alias.name != "*" for alias in item.names)
+                for item in node.body
+            )
+        ):
+            aliases.update(
+                alias.asname or alias.name
+                for item in node.body
+                if isinstance(item, ast.ImportFrom)
+                for alias in item.names
+            )
     return aliases
 
 

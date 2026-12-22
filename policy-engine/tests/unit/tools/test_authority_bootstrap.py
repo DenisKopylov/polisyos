@@ -71,6 +71,35 @@ def test_source_candidates_follow_relative_imports_and_module_aliases() -> None:
     assert "answer" in candidates["example.other"]
 
 
+def test_source_candidates_hold_only_module_level_relative_import_arms() -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    name = "polisyos.core.observability"
+    relative = "src/polisyos/core/observability/__init__.py"
+    retained = _source_export_candidates(name, relative, (_PRODUCT / relative).read_bytes())
+    assert {"traced", "traced_method", "get_tracer"} <= retained[name]
+    code = b"""
+if TYPE_CHECKING:
+    from .types import spec
+else:
+    try:
+        from .service import read as selected
+    except ImportError:
+        pass
+def caller():
+    try:
+        from .service import read as local
+    except ImportError:
+        pass
+try:
+    from .service import other
+    callback()
+except ImportError:
+    pass
+"""
+    assert _source_export_candidates(name, relative, code)[name] == {"selected"}
+
+
 def test_source_candidates_hold_unique_top_level_external_module_aliases() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

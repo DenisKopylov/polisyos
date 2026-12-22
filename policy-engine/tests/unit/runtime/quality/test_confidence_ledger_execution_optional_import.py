@@ -626,6 +626,56 @@ def test_n11_callable_facades_have_only_finite_cold_candidates() -> None:
     assert not any(name.startswith("polisyos.foundry") for name in sys.modules.keys() - before)
 
 
+@pytest.mark.integration
+def test_retained_import_arm_binds_telemetry_exports_as_one_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing sibling event or a duplicate event invalidates the selected arm."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos.core import observability
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, analysis)
+    assert recorded is not None
+    name = observability.__name__
+    relative = Path(observability.__file__).relative_to(root)
+    closure = ((name, relative.as_posix()),)
+
+    def project() -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=recorded
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    expected = project()
+    assert recorded.first_party_direct_rows[name, "traced"][0][3:] == (
+        f"{name}.decorators",
+        "traced",
+        "traced",
+    )
+    recorded.first_party_direct_rows.clear()
+    with monkeypatch.context() as changed:
+        changed.delitem(recorded.events, (name, f"{name}.tracer"))
+        with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported selected import scope"):
+            project()
+        assert (name, "traced") not in recorded.first_party_direct_rows
+    assert project() == expected
+    key = (name, f"{name}.decorators")
+    with monkeypatch.context() as changed:
+        changed.setitem(recorded.events, key, recorded.events[key] * 2)
+        with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported selected import scope"):
+            project()
+    assert project() == expected
+    analysis.assert_sources_unchanged()
+
+
 def test_n11_observability_reexport_has_a_provisional_source_route() -> None:
     """Discover the real nested owner while leaving the unrecorded route unqualified."""
     root = ledger._loaded_policy_engine_root()

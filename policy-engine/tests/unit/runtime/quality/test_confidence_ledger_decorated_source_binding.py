@@ -9421,6 +9421,60 @@ def test_retained_overload_group_uses_only_the_recorded_implementation(monkeypat
 
 
 @pytest.mark.integration
+def test_retained_protocol_context_managers_bind_each_original_stub(monkeypatch):
+    """Reconcile both real protocol methods, including decorator and terminal evidence."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos.core.security import db_backend
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, analysis)
+    assert recorded is not None
+    name = db_backend.__name__
+
+    def route():
+        return ledger._source_module_import_route(
+            root,
+            name,
+            "DatabaseBackend",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected = ("symbol", name, "DatabaseBackend")
+        assert route() == expected
+        methods = vars(db_backend.DatabaseBackend)
+        transaction = methods["transaction"]
+        scope = methods["tenant_scope"]
+        refusal = "decorated direct source binding is unresolved"
+        for target, field, replacement in (
+            (transaction, "__wrapped__", scope.__wrapped__),
+            (scope.__wrapped__, "__code__", scope.__wrapped__.__code__.replace()),
+            (transaction.__wrapped__, "__defaults__", (None,)),
+        ):
+            with monkeypatch.context() as changed:
+                changed.setattr(target, field, replacement)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route()
+            assert route() == expected
+        with monkeypatch.context() as changed:
+            changed.delitem(recorded.events, (name, "contextlib"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        assert route() == expected
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
 def test_retained_frozen_slotted_registry_snapshot_binds_key_and_value(monkeypatch):
     """Read the real snapshot and require both its recorded TypeVars in order."""
     host = sys.modules.get("_polisyos_early_host")

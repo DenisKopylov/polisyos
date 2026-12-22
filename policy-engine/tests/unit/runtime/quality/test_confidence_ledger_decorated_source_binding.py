@@ -9511,6 +9511,21 @@ def test_retained_callable_alias_reconciles_input_and_optional_iterable_result(m
         registry.register(2)
         registry.register(3)
         assert registry.find("labels", "even") == [2]
+        metadata = ledger._native_type_metadata_provider()
+        assert metadata is not None
+        iterable = generic.Iterable[generic.IndexKey]
+        [starred] = iterable
+        shape = ledger._SourceTypeState(
+            "builtin_generic",
+            generic.Iterable,
+            (ledger._SourceTypeState("typevar", generic.IndexKey),),
+        )
+        assert ledger._source_type_state_matches(
+            iterable, shape, metadata, recorded_imports=recorded
+        )
+        assert not ledger._source_type_state_matches(
+            starred, shape, metadata, recorded_imports=recorded
+        )
         variants = (
             generic.Callable[
                 [generic.K], generic.IndexKey | generic.Iterable[generic.IndexKey] | None

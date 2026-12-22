@@ -1389,15 +1389,37 @@ def test_retained_foundry_root_resolver_preserves_cold_and_cached_bindings(
 
     token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     try:
+        child = importlib.import_module(f"{name}.compile")
+        relative = Path(facade.__file__).relative_to(root)
+        tree = analysis.source_tree(root / relative)
+        first = observed.facade_effect_view(name, relative, tree)
+        assert first is not None and "compile" in first.child_exports
+        assert namespace["compile"] is child
+        closure = ((name, relative.as_posix()),)
+
+        def project():
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=observed
+            )
+
         with monkeypatch.context() as cold:
             cold.setitem(cache, symbol, None)
             cold.delitem(cache, symbol)
             assert symbol not in namespace
             selected = resolve()
             assert selected.route == target
+            original_projection = project()
             assert symbol not in cache and symbol not in namespace
             assert facade.SocialWeightProvenance is vars(importlib.import_module(provider))[symbol]
             assert cache[symbol] is facade.SocialWeightProvenance
+            assert resolve().route == target
+            assert project() == original_projection
+            with monkeypatch.context() as shadow:
+                shadow.setitem(
+                    types.ModuleType.__getattribute__(facade, "__dict__"), symbol, object()
+                )
+                with pytest.raises(ledger.ConfidenceLedgerError):
+                    resolve()
             assert resolve().route == target
             with monkeypatch.context() as changed:
                 changed.setitem(cache, symbol, object())

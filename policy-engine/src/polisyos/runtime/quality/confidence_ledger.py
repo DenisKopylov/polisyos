@@ -6516,6 +6516,7 @@ class _CallableFacadeEffectView:
     namespace: Mapping[str, object]
     installation_sha256: str
     side_cache: dict[str, object] | None = None
+    child_exports: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -8613,7 +8614,6 @@ class _N5LockedOptionalImports:
                 type(lock) is not _passive_capture_lookup(vars(threading), "_CRLock")
                 or type(cache) is not dict
                 or type(mapping) is not dict
-                or any(type(key) is not str for key in cache)
             ):
                 raise ValueError("locked_facade_state_changed")
             effect_tree = _source_callable_facade_effect_tree(tree, statement)
@@ -8624,13 +8624,15 @@ class _N5LockedOptionalImports:
             if not isinstance(value, ast.Dict):
                 raise ValueError("locked_facade_map_missing")
             expected = ast.literal_eval(value)
+            held = cache.copy()
             if (
                 len(expected) != len(value.keys)
+                or any(type(key) is not str for key in held)
                 or not _live_facade_map_matches(effect_tree, resolver.mapping, expected, namespace)
-                or not cache.keys() <= expected.keys()
+                or not held.keys() <= expected.keys()
             ):
                 raise ValueError("locked_facade_map_or_cache_changed")
-            held = cache.copy()
+            children: set[str] = set()
             for key, target in expected.items():
                 if (
                     type(key) is not str
@@ -8642,6 +8644,21 @@ class _N5LockedOptionalImports:
                 provider, symbol = target
                 if key in held:
                     self.reconcile_callable_facade_cache(held[key], provider, symbol)
+                # Importing a subpackage can set its parent slot before a
+                # facade read. A child is not the declared leaf function.
+                visible = _passive_capture_lookup(namespace, key)
+                child_name = f"{module_name}.{key}"
+                if (
+                    visible is not _NO_EXECUTION_BINDING
+                    and visible is not None
+                    and visible is _passive_capture_lookup(sys.modules, child_name)
+                ):
+                    child_path = _repository_module_source(self.root, child_name)
+                    if child_path is None or not self.retains_repository_source(
+                        visible, child_name, child_path
+                    ):
+                        raise ValueError("locked_facade_child_changed")
+                    children.add(key)
         except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
             raise ConfidenceLedgerError(
                 "canonical_loaded_runtime_mismatch",
@@ -8655,23 +8672,31 @@ class _N5LockedOptionalImports:
                     module_name,
                     execution.source_sha256,
                     class_name,
-                    tuple(sorted(held)),
                     _normalize_code_object(access.__code__),
                     _normalize_code_object(getter.__code__),
                     _normalize_code_object(helper.__code__),
                 )
             ),
             side_cache=held,
+            child_exports=frozenset(children),
         )
+
+    def facade_effect_view(
+        self, module_name: str, relative: Path, tree: ast.Module
+    ) -> _CallableFacadeEffectView | None:
+        """Keep call-only packages distinct from locked attribute resolvers."""
+        return self.callable_facade_effect_view(
+            module_name, relative, tree
+        ) or self._locked_facade_effect_view(module_name, relative, tree)
 
     def callable_facade_effect_view(
         self, module_name: str, relative: Path, tree: ast.Module
     ) -> _CallableFacadeEffectView | None:
-        """Expose the literal map only after qualifying the installed class."""
+        """Separate an observed call-only module class from its literal map."""
 
         install = _source_callable_facade_installation(tree)
         if install is None:
-            return self._locked_facade_effect_view(module_name, relative, tree)
+            return None
         statement, sys_name, types_name, class_name = install
         module = _passive_capture_lookup(sys.modules, module_name)
         try:
@@ -14740,7 +14765,7 @@ def _source_facade_runtime_projection(
                 n5_recorded_optional_imports is not None
                 and Path(relative_path).name == "__init__.py"
             ):
-                callable_facade = n5_recorded_optional_imports.callable_facade_effect_view(
+                callable_facade = n5_recorded_optional_imports.facade_effect_view(
                     module_name, Path(relative_path), tree
                 )
                 if callable_facade is not None:
@@ -15001,6 +15026,15 @@ def _source_facade_runtime_projection(
                         export, frozenset()
                     )
                     if export not in namespace:
+                        continue
+                    view = callable_facades.get(module_name)
+                    if (
+                        view is not None
+                        and view.side_cache is not None
+                        and (export in view.child_exports or namespace[export] is None)
+                    ):
+                        # Only skip implicit cache discovery. Explicitly selected
+                        # imports must still resolve the actual visible object.
                         continue
                     if module_targets:
                         relative_path = closure_by_name[module_name]
@@ -16086,12 +16120,25 @@ def _source_facade_runtime_projection(
             callable_facade = callable_facades.get(module_name)
             if n5_recorded_optional_imports is not None and callable_facade is not None:
                 relative = Path(closure_by_name[module_name])
-                current = n5_recorded_optional_imports.callable_facade_effect_view(
+                current = n5_recorded_optional_imports.facade_effect_view(
                     module_name, relative, analysis.source_tree(repo_root / relative)
                 )
                 if (
                     current is None
                     or current.installation_sha256 != callable_facade.installation_sha256
+                    or current.child_exports != callable_facade.child_exports
+                    or (current.side_cache is None) != (callable_facade.side_cache is None)
+                    or (
+                        current.side_cache is not None
+                        and callable_facade.side_cache is not None
+                        and (
+                            current.side_cache.keys() != callable_facade.side_cache.keys()
+                            or any(
+                                current.side_cache[key] is not value
+                                for key, value in callable_facade.side_cache.items()
+                            )
+                        )
+                    )
                 ):
                     raise ConfidenceLedgerError(
                         "canonical_loaded_runtime_mismatch",
@@ -17576,7 +17623,7 @@ def _source_module_import_route_candidate_body(
     source_candidate_tree = None
     if initializer_tree is not None and module_source is not None:
         if recorded is not None and recorded.root == repo_root:
-            callable_facade = recorded.callable_facade_effect_view(
+            callable_facade = recorded.facade_effect_view(
                 module_name, module_source, initializer_tree
             )
         elif discovery_only and source_index.source_closure_candidate and recorded is None:
@@ -31957,6 +32004,12 @@ def _source_type_state_matches(
         if (
             type(actual) is not alias_type
             or provider.generic_origin.__get__(actual, alias_type) is not origin
+        ):
+            return False
+        unpacked = _native_owned_member(provider.generic_type, "__unpacked__")
+        if (
+            unpacked is _SOURCE_DERIVATION_FAILED
+            or unpacked.__get__(actual, alias_type) is not False
         ):
             return False
         arguments = provider.generic_arguments.__get__(actual, alias_type)

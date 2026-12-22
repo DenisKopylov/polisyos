@@ -552,10 +552,14 @@ def _snapshot_matches(value: object, snapshot: tuple[object, ...]) -> bool:
         return False
     kind = snapshot[0]
     if kind == "scalar":
+        # Float and complex captures store hexadecimal components. Reapply
+        # exactly the same passive encoding, including the sign of zero.
+        observed = _scalar_state(value)
         return (
-            len(snapshot) == 3
+            observed is not None
+            and len(snapshot) == 3
             and type(value) is snapshot[1]
-            and (value is snapshot[2] or value == snapshot[2])
+            and observed[2] == snapshot[2]
         )
     if kind == "bytearray":
         return (
@@ -841,13 +845,16 @@ def _retained_lazy_slot_matches(
     routes = [route for route in held.lazy_routes if route[1] == name]
     if len(routes) != 1:
         return False
-    slot, _, provider, symbol = routes[0]
+    slot, _, provider, symbol, same_name = routes[0]
     getter = _passive_lookup(held.namespace, "__getattr__")[1]
     mapping = _route_table(_passive_lookup(held.namespace, slot)[1])
     if type(getter) is not FunctionType or mapping is None:
         return False
     pair = _passive_lookup(mapping, name)[1]
-    if (
+    if same_name:
+        if type(pair) is not str or pair != provider or symbol != name:
+            return False
+    elif (
         type(pair) is not tuple
         or len(pair) != 2
         or not all(type(x) is str for x in pair)
@@ -1254,7 +1261,7 @@ class _CompletedModuleState:
     callable_states: tuple[_CompletedCallableState, ...]
     class_states: tuple[_CompletedClassState, ...]
     structural_slots: tuple[tuple[str, object, tuple[object, ...]], ...]
-    lazy_routes: tuple[tuple[str, str, str, str], ...]
+    lazy_routes: tuple[tuple[str, str, str, str, bool], ...]
 
 
 def _completed_module_state(
@@ -1332,7 +1339,7 @@ def _completed_module_state(
     callable_slots.sort(key=lambda item: item[0])
     # Retain literal route pairs used by a source-owned module getter. A
     # matching name by itself is never enough to accept a later cache fill.
-    routes: list[tuple[str, str, str, str]] = []
+    routes: list[tuple[str, str, str, str, bool]] = []
     getter = _passive_lookup(namespace, "__getattr__")[1]
     if type(getter) is FunctionType and getter.__globals__ is namespace:
         for slot in getter.__code__.co_names:
@@ -1347,7 +1354,11 @@ def _completed_module_state(
                     and type(pair[0]) is str
                     and type(pair[1]) is str
                 ):
-                    routes.append((slot, key, pair[0], pair[1]))
+                    routes.append((slot, key, pair[0], pair[1], False))
+                elif (
+                    type(key) is str and type(pair) is str and pair in capture._initial_source_names
+                ):
+                    routes.append((slot, key, pair, key, True))
     return _CompletedModuleState(
         lazy_routes=tuple(routes),
         module=record.module,

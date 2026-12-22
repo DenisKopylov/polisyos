@@ -60,6 +60,7 @@ sources = {
         b"        return state\n"
         b"    return runner\n"
         b"\n"
+        b"def calibrate(*, tolerance=0.05, phase=complex(-0.0, 1.25)):\n    return tolerance, phase\n"
         b"OBSERVATION_STREAM_TRANSPORT = Descriptor()\n"
         b"RUNNER = make_runner()\n",
     ),
@@ -84,6 +85,19 @@ consumer = importlib.import_module("capture_state_case.consumer")
 provider = importlib.import_module("capture_state_case.provider")
 required = frozenset(sources)
 capture.assert_completed_state(required)
+
+for name, replacement in (("tolerance", 0.051), ("phase", complex(0.0, 1.25))):
+    defaults = provider.calibrate.__kwdefaults__
+    original = defaults[name]
+    defaults[name] = replacement
+    try:
+        capture.assert_completed_state(required)
+    except CaptureError as exc:
+        assert str(exc) == "completed_state_changed"
+    else:
+        raise AssertionError("changed numeric default was accepted")
+    defaults[name] = original
+    capture.assert_completed_state(required)
 
 original = consumer.choose
 consumer.choose = consumer.replacement
@@ -231,9 +245,13 @@ sources = {
         "capture_lazy_case/facade.py",
         b"import importlib\n"
         b"_LAZY_IMPORTS = {'run': ('capture_lazy_case.provider', 'run')}\n"
+        b"_PROVIDERS = {'auxiliary': 'capture_lazy_case.provider'}\n"
         b"def __getattr__(name):\n"
         b"    try:\n"
-        b"        module_name, attribute = _LAZY_IMPORTS[name]\n"
+        b"        if name in _PROVIDERS:\n"
+        b"            module_name, attribute = _PROVIDERS[name], name\n"
+        b"        else:\n"
+        b"            module_name, attribute = _LAZY_IMPORTS[name]\n"
         b"    except KeyError:\n"
         b"        raise AttributeError(name) from None\n"
         b"    value = getattr(importlib.import_module(module_name), attribute)\n"
@@ -262,6 +280,16 @@ facade = sys.modules["capture_lazy_case.facade"]
 provider = sys.modules["capture_lazy_case.provider"]
 required = frozenset(sources)
 assert consumer.run is provider.run and facade.run is provider.run
+assert facade.auxiliary is provider.auxiliary
+capture.assert_completed_state(required)
+facade._PROVIDERS["auxiliary"] = ("capture_lazy_case.provider", "auxiliary")
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("a changed route representation was accepted")
+facade._PROVIDERS["auxiliary"] = "capture_lazy_case.provider"
 capture.assert_completed_state(required)
 
 facade.run = consumer.replacement

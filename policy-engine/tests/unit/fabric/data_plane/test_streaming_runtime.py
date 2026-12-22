@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -66,6 +66,28 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
+
+
+async def _shutdown_singleton_registry_at_test_boundary() -> None:
+    """Drain the singleton and fail on any resource the test did not close."""
+    registry = ConnectorRegistry._instance
+    if registry is None:
+        return
+
+    await registry.shutdown_async()
+    assert not registry._connection_pools
+    assert not registry._pending_startup_cleanup
+    assert not registry._stream_owner_leases
+    ConnectorRegistry.reset_instance()
+    assert ConnectorRegistry._instance is None
+
+
+@pytest.fixture(autouse=True)
+async def _isolate_singleton_registry() -> AsyncIterator[None]:
+    """Clean before and after every test without hiding failed pool cleanup."""
+    await _shutdown_singleton_registry_at_test_boundary()
+    yield
+    await _shutdown_singleton_registry_at_test_boundary()
 
 
 class _Net01StreamingConnector(EventStreamConnector):

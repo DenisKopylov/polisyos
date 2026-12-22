@@ -6538,7 +6538,7 @@ class _ClosureDirectoryEntries(dict[Path, frozenset[str]]):
         self.modules: dict[tuple[Path, str], Path | None] = {}
         self.package_roots: dict[Path, Path] = {}
         self.facades: dict[
-            tuple[Path, str, Path, bytes],
+            tuple[Path, str, Path, bytes, bool],
             tuple[_LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]],
         ] = {}
         self.initializer_effects: dict[bytes, bool] = {}
@@ -6579,7 +6579,8 @@ class _AuthorityImportClosureSourceIndex:
 
     parsed_by_content: dict[bytes, ast.Module]
     providers_by_content: dict[
-        tuple[Path, str, Path | None, bytes, bytes], _LiteralModuleGetattrProviderIndex
+        tuple[Path, str, Path | None, bytes, bytes, bool],
+        _LiteralModuleGetattrProviderIndex,
     ]
     diagnostic_unqualified_direct_bindings: set[tuple[str, str]] | None = None
     n5_recorded_optional_imports: _N5LockedOptionalImports | None = None
@@ -11134,6 +11135,7 @@ def _literal_module_getattr_provider(
     source_index: _AuthorityImportClosureSourceIndex | None = None,
     callable_facade: _CallableFacadeEffectView | None = None,
     source_candidate_tree: ast.Module | None = None,
+    source_candidate_only: bool = False,
     resolved_view: list[tuple[str, Path, ast.Module, _LiteralModuleGetattrProviderIndex]]
     | None = None,
 ) -> str | None:
@@ -11148,7 +11150,7 @@ def _literal_module_getattr_provider(
         return None
     if source_index is None:
         source_index = _AuthorityImportClosureSourceIndex({}, {})
-    cache_key: tuple[Path, str, Path, bytes] | None = None
+    cache_key: tuple[Path, str, Path, bytes, bool] | None = None
     tables = (
         directory_entries.facades
         if isinstance(directory_entries, _ClosureDirectoryEntries)
@@ -11168,7 +11170,13 @@ def _literal_module_getattr_provider(
                 # Only ordinary byte-derived trees are shared. Live callable
                 # facades, transformed ASTs and every N5 reconciliation still
                 # run independently for each selected route.
-                cache_key = (repo_root, module_name, relative, source_bytes)
+                cache_key = (
+                    repo_root,
+                    module_name,
+                    relative,
+                    source_bytes,
+                    source_candidate_only,
+                )
             else:
                 source_bytes = (repo_root / relative).read_bytes()
             tree = source_index.parse(source_bytes, filename=relative.as_posix())
@@ -11188,6 +11196,7 @@ def _literal_module_getattr_provider(
             tree,
             directory_entries=directory_entries,
             source_index=source_index,
+            source_candidate_only=source_candidate_only,
         )
 
         if provider_index.mapping_names:
@@ -13898,8 +13907,15 @@ def _source_module_provider_index(
     *,
     directory_entries: dict[Path, frozenset[str]],
     source_index: _AuthorityImportClosureSourceIndex,
+    source_candidate_only: bool = False,
 ) -> _LiteralModuleGetattrProviderIndex:
-    """Index a facade using exact source-owned finite maps, including direct imports."""
+    """Index a facade using source-owned finite maps and direct imports.
+
+    ``source_candidate_only`` permits one exact relative lazy-import grammar to
+    yield a route while package initializer effects remain unresolved. It does
+    not establish a stable package namespace; callers must keep that limitation
+    attached to the resulting candidate.
+    """
 
     relative = _repository_module_source(
         repo_root,
@@ -13932,7 +13948,14 @@ def _source_module_provider_index(
         )
     ):
         tree_hash = hashlib.sha256(ast.dump(tree, include_attributes=True).encode()).digest()
-        cache_key = (repo_root.absolute(), module_name, relative, content, tree_hash)
+        cache_key = (
+            repo_root.absolute(),
+            module_name,
+            relative,
+            content,
+            tree_hash,
+            source_candidate_only,
+        )
         cached = source_index.providers_by_content.get(cache_key)
         if cached is not None:
             return cached
@@ -13943,6 +13966,7 @@ def _source_module_provider_index(
         package_module_name=(
             module_name if relative is not None and relative.name == "__init__.py" else None
         ),
+        source_candidate_only=source_candidate_only,
     )
     if cache_key is not None:
         source_index.providers_by_content[cache_key] = provider_index
@@ -14762,13 +14786,17 @@ def _literal_module_getattr_direct_providers(
     parameter_name: str,
     *,
     package_module_name: str | None,
+    source_candidate_only: bool = False,
 ) -> dict[str, tuple[str, str]] | None:
     """Resolve a complete finite-name ``import_module``/``getattr`` dispatch.
 
     This grammar admits only top-level branches whose literal name domain loads
     one source module and returns the attribute with the same selected name.
     Any other executable statement, rebinding, dynamic target, or branch shape
-    leaves the whole dispatcher outside this source-only index.
+    leaves the whole dispatcher outside this source-only index. Candidate-only
+    mode can name a package-relative route despite unresolved initializer
+    effects, but it still requires the lexical package bindings and leaves the
+    caller responsible for carrying that uncertainty.
     """
 
     if function.decorator_list or isinstance(function, ast.AsyncFunctionDef):
@@ -14872,9 +14900,13 @@ def _literal_module_getattr_direct_providers(
             ):
                 return None
             if implicit_package_binding is None:
-                implicit_package_binding = not _source_package_initializer_effect_is_unknown(
-                    tree
-                ) and _source_has_implicit_package_binding(tree, function)
+                implicit_package_binding = _source_has_implicit_package_binding(tree, function)
+                if (
+                    implicit_package_binding
+                    and not source_candidate_only
+                    and _source_package_initializer_effect_is_unknown(tree)
+                ):
+                    implicit_package_binding = False
             if not implicit_package_binding:
                 return None
             try:
@@ -15025,6 +15057,7 @@ def _literal_module_getattr_provider_index(
     external_mappings: Mapping[str, dict[str, object]] | None = None,
     package_module_name: str | None = None,
     source_module_name: str | None = None,
+    source_candidate_only: bool = False,
 ) -> _LiteralModuleGetattrProviderIndex:
     """Index PEP 562 providers through one bounded source-value transfer."""
 
@@ -15067,6 +15100,7 @@ def _literal_module_getattr_provider_index(
             function,
             parameter,
             package_module_name=package_module_name,
+            source_candidate_only=source_candidate_only,
         )
         if direct_providers is not None:
             for export_name, (provider_module, provider_symbol) in direct_providers.items():
@@ -17969,6 +18003,8 @@ def _source_loader_child_candidate(
     child_relative = _repository_module_source(
         repo_root, child_name, directory_entries=directory_entries
     )
+    if child_relative is None:
+        return None
     child_import_kind = _source_getattr_child_import(
         tree,
         repo_root=repo_root,
@@ -17980,8 +18016,7 @@ def _source_loader_child_candidate(
     lazy_child_import = child_import_kind is not None
     parent, child = sys.modules.get(module_name), sys.modules.get(child_name)
     if not (
-        child_relative is not None
-        and type(parent) is types.ModuleType
+        type(parent) is types.ModuleType
         and type(child) is types.ModuleType
         and vars(parent).get(export_name) is child
         and vars(child).get("__name__") == child_name
@@ -18004,6 +18039,7 @@ def _source_loader_child_candidate(
         tree,
         directory_entries=directory_entries,
         source_index=source_index,
+        source_candidate_only=True,
     )
     if (
         export_name in index.invalid_exports
@@ -18306,6 +18342,12 @@ def _source_module_import_route_candidate_body(
         discovery_only
         and initializer_tree is not None
         and module_source is not None
+        and _repository_module_source(
+            repo_root,
+            f"{module_name}.{export_name}",
+            directory_entries=directory_entries,
+        )
+        is not None
         and _source_getattr_child_import(
             initializer_tree,
             repo_root=repo_root,
@@ -18314,12 +18356,6 @@ def _source_module_import_route_candidate_body(
             directory_entries=directory_entries,
             source_index=source_index,
         )
-        and _repository_module_source(
-            repo_root,
-            f"{module_name}.{export_name}",
-            directory_entries=directory_entries,
-        )
-        is not None
     ):
         if source_index.diagnostic_unqualified_direct_bindings is not None:
             source_index.diagnostic_unqualified_direct_bindings.add((module_name, export_name))
@@ -18385,6 +18421,7 @@ def _source_module_import_route_candidate_body(
         source_index=source_index,
         callable_facade=callable_facade,
         source_candidate_tree=source_candidate_tree,
+        source_candidate_only=True,
         resolved_view=resolved_view,
     )
     if provider is not None:

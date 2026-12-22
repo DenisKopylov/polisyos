@@ -1446,6 +1446,97 @@ def test_loader_published_child_is_not_a_missing_lazy_export(loader_child_case):
     assert _candidate(root, package, "Remote").binding_basis == "literal_getattr"
 
 
+def test_unknown_initializer_keeps_exact_lazy_candidate_separate_from_strict_index(
+    loader_child_case,
+):
+    root, package, child = loader_child_case
+    directory_entries = ledger._ClosureDirectoryEntries()
+    source_index = ledger._AuthorityImportClosureSourceIndex({}, {})
+    relative = Path(package.__file__).relative_to(root)
+    content = Path(package.__file__).read_bytes()
+    tree = source_index.parse(content, filename=relative.as_posix())
+
+    strict_before = ledger._source_module_provider_index(
+        root,
+        package.__name__,
+        tree,
+        directory_entries=directory_entries,
+        source_index=source_index,
+    )
+    assert {"*", "Remote"}.issubset(strict_before.invalid_exports)
+    assert "Remote" not in strict_before.providers_by_export
+
+    candidate = ledger._source_module_import_route_candidate(
+        root,
+        package.__name__,
+        "Remote",
+        directory_entries=directory_entries,
+        source_index=source_index,
+    )
+    assert candidate.route == ("symbol", package.__name__ + ".remote", "Remote")
+    assert candidate.binding_basis == "literal_getattr"
+    assert candidate.package_initializer_effect_unknown is True
+
+    strict_after = ledger._source_module_provider_index(
+        root,
+        package.__name__,
+        tree,
+        directory_entries=directory_entries,
+        source_index=source_index,
+    )
+    assert {"*", "Remote"}.issubset(strict_after.invalid_exports)
+    assert "Remote" not in strict_after.providers_by_export
+    with pytest.raises(ledger.ConfidenceLedgerError, match="non-literal repository re-export"):
+        ledger._literal_module_getattr_provider(
+            root,
+            package.__name__,
+            "Remote",
+            directory_entries=directory_entries,
+            source_index=source_index,
+        )
+
+    child_candidate = ledger._source_module_import_route_candidate(
+        root,
+        package.__name__,
+        "child",
+        directory_entries=directory_entries,
+        source_index=source_index,
+    )
+    assert child_candidate.route == ("module", child.__name__, None)
+    assert child_candidate.binding_basis == "loader_child"
+    assert child_candidate.package_initializer_effect_unknown is True
+
+
+def test_candidate_only_direct_getattr_still_rejects_competing_name_dispatch():
+    source = _LOADER_PACKAGE_SOURCE.replace(
+        "    raise AttributeError(name)\n",
+        "    if name in {\"Remote\"}:\n"
+        "        other = import_module(\".other\", __name__)\n"
+        "        return getattr(other, name)\n"
+        "    raise AttributeError(name)\n",
+    )
+    tree = ast.parse(source)
+    getter = next(item for item in tree.body if isinstance(item, ast.FunctionDef))
+    assert (
+        ledger._literal_module_getattr_direct_providers(
+            tree,
+            getter,
+            "name",
+            package_module_name="polisyos.natural_child_fixture",
+            source_candidate_only=True,
+        )
+        is None
+    )
+    index = ledger._literal_module_getattr_provider_index(
+        tree,
+        package_module_name="polisyos.natural_child_fixture",
+        source_module_name="polisyos.natural_child_fixture",
+        source_candidate_only=True,
+    )
+    assert {"*", "Remote"}.issubset(index.invalid_exports)
+    assert "Remote" not in index.providers_by_export
+
+
 def test_lazy_imported_child_has_source_candidate_but_needs_loaded_binding(
     loader_child_case,
 ):
@@ -2509,6 +2600,29 @@ def __getattr__(name):
     return root, facade, facade_path, facade_source, provider
 
 
+@pytest.mark.parametrize("discovery_only", [False, True])
+def test_absent_child_does_not_reparse_fallback_but_keeps_mapped_owner(
+    tmp_path, monkeypatch, discovery_only
+):
+    root, facade, path, _source, provider = _guarded_lazy_fixture(tmp_path, monkeypatch)
+    assert not (path.parent / "Mapped.py").exists()
+
+    def unexpected_child_lookup(*args, **kwargs):
+        raise AssertionError("a missing child cannot provide a fallback binding")
+
+    monkeypatch.setattr(ledger, "_source_getattr_child_import", unexpected_child_lookup)
+    candidate = ledger._source_module_import_route_candidate(
+        root,
+        facade.__name__,
+        "Mapped",
+        directory_entries=ledger._ClosureDirectoryEntries(),
+        source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+        discovery_only=discovery_only,
+    )
+    assert candidate.route == ("symbol", provider.__name__, "Mapped")
+    assert candidate.binding_basis == "literal_getattr"
+
+
 def test_guarded_lazy_child_requires_valid_map_absence_and_preserves_mapped_owner(
     tmp_path, monkeypatch
 ):
@@ -2743,6 +2857,7 @@ def test_loader_published_child_does_not_override_competing_lazy_source(loader_c
     candidate = _candidate(root, package, "child")
     assert candidate.binding_basis == "literal_getattr"
     assert candidate.route == ("symbol", package.__name__ + ".remote", "child")
+    assert candidate.package_initializer_effect_unknown is True
 
 
 _DATACLASS_BASE_SOURCE = """from __future__ import annotations

@@ -218,6 +218,8 @@ from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_by
 from polisyos.foundry.methods.catalog import dependency_authority
 from polisyos.runtime.quality.design_axes import value_choice_provenance
 from polisyos.runtime.quality import generation_cycle
+from polisyos.runtime.quality import construct_registry
+from polisyos.runtime.quality.design_axes import substrate_acquisition
 from polisyos.runtime.quality.generation_cycle import (
     GenerationCycleRun,
     validate_generation_cycle_run,
@@ -228,6 +230,9 @@ product_root = Path(os.environ["R2_PRODUCT_ROOT"]).resolve()
 site_packages = Path(os.environ["R2_SITE_PACKAGES"]).resolve()
 package_root = (site_packages / "polisyos").resolve()
 assert Path(polisyos.__file__).resolve().parent == package_root
+for module in (construct_registry, substrate_acquisition):
+    relative = Path(*module.__name__.split(".")).with_suffix(".py")
+    assert Path(module.__file__).resolve() == site_packages / relative
 assert GenerationCycleRun.__module__ == "polisyos.runtime.quality.generation_cycle"
 registry_path = Path(dependency_authority._DIGEST_REGISTRY_PATH).resolve()
 expected_registry_path = (
@@ -392,8 +397,8 @@ print(
     )
 
     # Remove the import-boundary property while retaining every exported symbol.
-    # Both former module-scope GX reads must make an otherwise valid wheel import
-    # fail when the repository's pinned-case fixture is absent.
+    # Load the mutated owner explicitly. A generation-cycle import alone can
+    # leave the lazy owner unexecuted even when it contains a forbidden read.
     eager_reads = (
         (
             "runtime/quality/construct_registry.py",
@@ -421,7 +426,12 @@ print(
                     sys.executable,
                     "-S",
                     "-c",
-                    "from polisyos.runtime.quality import generation_cycle",
+                    (
+                        "import importlib, sys\n"
+                        "from polisyos.runtime.quality import generation_cycle\n"
+                        "importlib.import_module(sys.argv[1])"
+                    ),
+                    "polisyos." + relative_path.removesuffix(".py").replace("/", "."),
                 ],
                 cwd=outside,
                 env=environment,

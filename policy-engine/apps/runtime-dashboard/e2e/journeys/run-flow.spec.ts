@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
@@ -58,32 +60,6 @@ test.describe("runtime-dashboard run flow", () => {
           status: "accepted",
         },
       },
-      {
-        matcher: /^\/api\/v1\/artifacts\/[^/]+\/content$/,
-        method: "GET",
-        body: ({ url }) => ({
-          artifact: {
-            artifact_id: decodeURIComponent(
-              url.pathname.split("/").at(-2) ?? "artifact",
-            ),
-            kind: "runtime.fixture_artifact",
-            max_bytes: 262144,
-            media_type: "application/json",
-            mode: "json",
-            preview: {
-              fixture: "run-flow-artifact-content",
-              run_id: metadata.core_run_id,
-            },
-            size_bytes: 76,
-            truncated: false,
-          },
-          meta: {
-            generated_at: new Date().toISOString(),
-            request_id: "playwright-artifact-content",
-            source_kinds: ["core_run"],
-          },
-        }),
-      },
     ]);
 
     await page.goto("/compose");
@@ -130,6 +106,7 @@ test.describe("runtime-dashboard run flow", () => {
     await page.getByTestId("run-tab-link-artifacts").click();
     await waitForDashboardSurface(page, "run-artifacts");
 
+    // Read the selected artifact from the fixture API with its original kind and manifest profile.
     const artifactCard = page.getByTestId(/^artifact-card-/).first();
     await expect(artifactCard).toBeVisible();
     await artifactCard.click();
@@ -144,12 +121,28 @@ test.describe("runtime-dashboard run flow", () => {
     await page.goBack();
     await waitForDashboardSurface(page, "run-artifacts");
 
-    await page.goto(`/runs/${launchedRunId}/report`);
+    const [report] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+          `/api/v1/runs/${launchedRunId}/paper`,
+      ),
+      page.goto(`/runs/${launchedRunId}/report`),
+    ]);
+    expect(report.status()).toBe(200);
     await waitForDashboardSurface(page, "run-report");
-    await expect(
-      page.getByRole("button", { name: /Export JSON/i }),
-    ).toBeVisible();
+    await expect(page.getByTestId("run-paper-identity")).toContainText(
+      launchedRunId,
+    );
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export MACHINE packet" }).click();
+    const packetPath = await (await download).path();
+    if (!packetPath) throw new Error("Missing downloaded run packet");
+    expect(await readFile(packetPath)).toEqual(await report.body());
 
+    // The deck is a sibling of the report in the run inspector.
+    await page.goBack();
+    await waitForDashboardSurface(page, "run-artifacts");
     const openDeckLink = page.getByRole("link", { name: /Open deck/i });
     await expect(openDeckLink).toBeVisible();
     await openDeckLink.evaluate((element) => {

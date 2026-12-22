@@ -84,11 +84,11 @@ export function AmbientTelemetryHud({
   return (
     <aside
       aria-label={t("phase32.telemetry.title")}
-      className="border-line bg-panel/95 shadow-panel fixed right-4 bottom-4 z-40 hidden max-w-[22rem] rounded-2xl border p-3 backdrop-blur md:block"
+      className="border-line bg-panel/95 shadow-panel mt-5 hidden min-w-0 rounded-2xl border p-3 [overflow-wrap:anywhere] md:block xl:sticky xl:top-4"
       data-testid="ambient-telemetry-hud"
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div className="flex min-w-0 items-center gap-2">
           <span className="bg-accent/15 text-accent rounded-full p-1.5">
             <Activity className="size-4" />
           </span>
@@ -107,14 +107,14 @@ export function AmbientTelemetryHud({
       </div>
 
       <div className="mt-3 grid gap-2 text-xs">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="text-muted inline-flex items-center gap-1">
             <Radio className="size-3" />
             {t("phase32.telemetry.transport")}
           </span>
           <strong>{summary.transportStatus}</strong>
         </div>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="text-muted inline-flex items-center gap-1">
             <TimerReset className="size-3" />
             {t("phase32.telemetry.scope")}
@@ -125,7 +125,7 @@ export function AmbientTelemetryHud({
               : t("phase32.telemetry.now")}
           </strong>
         </div>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="text-muted">{t("phase32.telemetry.flags")}</span>
           <strong>
             {t("phase32.telemetry.flagCount", {
@@ -135,7 +135,7 @@ export function AmbientTelemetryHud({
             })}
           </strong>
         </div>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <span className="text-muted">{t("phase32.telemetry.surface")}</span>
           <strong>{activeTab}</strong>
         </div>
@@ -143,7 +143,7 @@ export function AmbientTelemetryHud({
           className="border-line bg-background/55 mt-1 rounded-xl border p-2"
           data-testid="ambient-trust-threshold"
         >
-          <div className="mb-2 flex items-center justify-between gap-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <span className="text-muted inline-flex items-center gap-1">
               <SlidersHorizontal className="size-3" />
               {t("phase36.threshold.short")}

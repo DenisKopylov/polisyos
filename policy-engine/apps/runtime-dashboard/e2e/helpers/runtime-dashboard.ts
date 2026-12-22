@@ -447,7 +447,19 @@ export async function installDashboardTestState(
   // Headless Chromium may report offline in an isolated runner even though the
   // local fixture API is reachable. Normal journeys start online; offline cases
   // opt in explicitly with BrowserContext.setOffline(true).
-  await page.context().setOffline(false);
+  const context = page.context();
+  await context.setOffline(false);
+  if (
+    page.url() === "about:blank" &&
+    context.pages().length === 1 &&
+    !(await page.evaluate(() => navigator.onLine))
+  ) {
+    // Chromium can ignore the initial no-op when only loopback is available.
+    // Apply a real transition before navigation and check the browser's signal.
+    await context.setOffline(true);
+    await context.setOffline(false);
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  }
   await page.addInitScript(
     ({
       interfaceModeStorageKey,

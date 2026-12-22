@@ -602,94 +602,98 @@ function RunInspectorContent() {
         data-run-detail-screen-only="true"
         data-testid="run-detail-page"
       >
-        <AmbientTelemetryHud
-          activeTab={activeTab}
-          packet={signedPacket}
-          runId={runId}
-          summary={summary}
-        />
         <DetailLayout
           sidebar={
-            <section
-              data-testid="run-detail-summary"
-              className="border-line bg-panel rounded-[28px] border p-5"
-              aria-label={t("pages.runs.detailTitle", { runId })}
-              data-authored-exempt="true"
-              data-authored-exempt-reason="Run summary rail labels are structural inspector chrome, not authored prose."
-            >
-              <RunBreadcrumbs runId={runId} />
-              <p className="eyebrow mt-4">{t("pages.runs.decisionArtifact")}</p>
-              <h2>{summary.decisionHeadline}</h2>
-              <div className="score-ring" style={summary.decisionScoreStyle}>
-                <Quantity
-                  value={summary.decisionScore}
-                  precision={2}
-                  variant="hero"
-                />
-              </div>
-              <div className="space-y-3">
-                <div className="bg-surface/80 border-line rounded-2xl border p-3">
-                  <span className="text-muted text-xs tracking-wide uppercase">
-                    {t("pages.runs.evaluator")}
-                  </span>
-                  <strong className="mt-2 block">
-                    <span
-                      data-testid="run-evaluator-grade"
-                      data-owner-verdict-diagnostic={
-                        evaluatorVerdict ?? undefined
-                      }
-                    >
-                      {evaluatorVerdict?.trim()
-                        ? evaluatorVerdict
-                        : t("common.unknown")}
-                    </span>
-                  </strong>
-                </div>
-                <div className="bg-surface/80 border-line rounded-2xl border p-3">
-                  <span className="text-muted text-xs tracking-wide uppercase">
-                    {t("pages.runs.governance")}
-                  </span>
-                  <strong className="mt-2 block">
-                    <Quantity value={blockerCountQuantity} variant="dense" />
-                  </strong>
-                  <GovernanceBlockerStatus
-                    className="mt-2"
-                    projection={summary.governanceBlockerProjection}
+            <>
+              <section
+                data-testid="run-detail-summary"
+                className="border-line bg-panel rounded-[28px] border p-5"
+                aria-label={t("pages.runs.detailTitle", { runId })}
+                data-authored-exempt="true"
+                data-authored-exempt-reason="Run summary rail labels are structural inspector chrome, not authored prose."
+              >
+                <RunBreadcrumbs runId={runId} />
+                <p className="eyebrow mt-4">
+                  {t("pages.runs.decisionArtifact")}
+                </p>
+                <h2>{summary.decisionHeadline}</h2>
+                <div className="score-ring" style={summary.decisionScoreStyle}>
+                  <Quantity
+                    value={summary.decisionScore}
+                    precision={2}
+                    variant="hero"
                   />
                 </div>
-                <details className="bg-surface/80 border-line rounded-2xl border p-3">
-                  <summary className="text-muted cursor-pointer list-none text-xs tracking-wide uppercase">
-                    {t("pages.runs.diagnostics")}
-                  </summary>
-                  <div className="mt-3 space-y-3">
-                    <div>
-                      <span className="text-muted text-xs tracking-wide uppercase">
-                        {t("pages.runs.evidence")}
+                <div className="space-y-3">
+                  <div className="bg-surface/80 border-line rounded-2xl border p-3">
+                    <span className="text-muted text-xs tracking-wide uppercase">
+                      {t("pages.runs.evaluator")}
+                    </span>
+                    <strong className="mt-2 block">
+                      <span
+                        data-testid="run-evaluator-grade"
+                        data-owner-verdict-diagnostic={
+                          evaluatorVerdict ?? undefined
+                        }
+                      >
+                        {evaluatorVerdict?.trim()
+                          ? evaluatorVerdict
+                          : t("common.unknown")}
                       </span>
-                      <strong className="mt-2 block">
-                        {t("pages.runs.evidenceSummary", {
-                          plans: formatNumber(
-                            summary.evidenceContext?.fetchPlans.length ?? 0,
-                          ),
-                          promotions: formatNumber(
-                            summary.evidenceContext?.promotionCandidates
-                              .length ?? 0,
-                          ),
-                        })}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-muted text-xs tracking-wide uppercase">
-                        {t("pages.runs.transport")}
-                      </span>
-                      <strong className="mt-2 block">
-                        {summary.transportStatus}
-                      </strong>
-                    </div>
+                    </strong>
                   </div>
-                </details>
-              </div>
-            </section>
+                  <div className="bg-surface/80 border-line rounded-2xl border p-3">
+                    <span className="text-muted text-xs tracking-wide uppercase">
+                      {t("pages.runs.governance")}
+                    </span>
+                    <strong className="mt-2 block">
+                      <Quantity value={blockerCountQuantity} variant="dense" />
+                    </strong>
+                    <GovernanceBlockerStatus
+                      className="mt-2"
+                      projection={summary.governanceBlockerProjection}
+                    />
+                  </div>
+                  <details className="bg-surface/80 border-line rounded-2xl border p-3">
+                    <summary className="text-muted cursor-pointer list-none text-xs tracking-wide uppercase">
+                      {t("pages.runs.diagnostics")}
+                    </summary>
+                    <div className="mt-3 space-y-3">
+                      <div>
+                        <span className="text-muted text-xs tracking-wide uppercase">
+                          {t("pages.runs.evidence")}
+                        </span>
+                        <strong className="mt-2 block">
+                          {t("pages.runs.evidenceSummary", {
+                            plans: formatNumber(
+                              summary.evidenceContext?.fetchPlans.length ?? 0,
+                            ),
+                            promotions: formatNumber(
+                              summary.evidenceContext?.promotionCandidates
+                                .length ?? 0,
+                            ),
+                          })}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-muted text-xs tracking-wide uppercase">
+                          {t("pages.runs.transport")}
+                        </span>
+                        <strong className="mt-2 block">
+                          {summary.transportStatus}
+                        </strong>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              </section>
+              <AmbientTelemetryHud
+                activeTab={activeTab}
+                packet={signedPacket}
+                runId={runId}
+                summary={summary}
+              />
+            </>
           }
           content={
             <div className="space-y-5">

@@ -61,6 +61,7 @@ def _route_closure() -> SimpleNamespace:
         run_id="run-acquisition",
         route_id="sha256:" + "1" * 64,
         prior_paid_input_admission=None,
+        ordinary_offer=None,
         design_problem_basis=SimpleNamespace(
             jurisdiction_time=SimpleNamespace(region="UKR", data_time="2024")
         ),

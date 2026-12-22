@@ -239,6 +239,9 @@ async def test_historical_original_scope_reopens_legacy_job_and_requires_creatio
             def get_job_created_outbox_event(self, job_id):
                 return store.get_job_created_outbox_event(job_id)
 
+            def _read_control_job_creation_envelope(self, job, **kwargs):
+                return ControlPlaneStore._read_control_job_creation_envelope(self, job, **kwargs)
+
             def _reconcile_control_job_creation_envelope(self, job):
                 return ControlPlaneStore._reconcile_control_job_creation_envelope(self, job)
 

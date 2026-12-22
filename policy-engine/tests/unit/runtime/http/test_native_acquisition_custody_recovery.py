@@ -1237,7 +1237,14 @@ def test_native_retained_result_custody_keeps_the_real_execution_attempt(
 
     def snapshot() -> dict[str, list[sqlite3.Row]]:
         return {
-            table: _rows(path, f"SELECT * FROM {table} WHERE job_id = ?", (job.job_id,))  # noqa: S608
+            # The event prefix and terminal pair are assertions about append order.
+            table: _rows(
+                path,
+                "SELECT * FROM control_job_events WHERE job_id = ? ORDER BY event_id ASC"
+                if table == "control_job_events"
+                else f"SELECT * FROM {table} WHERE job_id = ?",  # noqa: S608
+                (job.job_id,),
+            )
             for table in (
                 "control_jobs",
                 "control_job_progress",

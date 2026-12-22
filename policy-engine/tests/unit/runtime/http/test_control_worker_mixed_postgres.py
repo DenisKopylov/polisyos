@@ -8,6 +8,7 @@ import os
 import queue
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ RUNTIME_MANIFEST_DIGEST_ENV = "POLISYOS_TEST_1011_RUNTIME_MANIFEST_DIGEST"
 _SCHEMA_PROFILE = "rehearsal10"
 _RUN_IDENTITY = "block10-local-profile"
 _SEED = 1015
+_RESTART_LOCK_ENV = "POLISYOS_TEST_1011_RESTART_LOCK_PID"
 
 pytestmark = pytest.mark.skipif(
     not os.getenv(DISPOSABLE_POSTGRES_DSN_ENV),
@@ -87,6 +89,60 @@ def _job_publication_snapshot(store: Any, job_id: str) -> dict[str, Any]:
         "outbox_event_keys": [row["event_key"] for row in outbox_rows],
         "outbox_payloads": [json.loads(str(row["payload_json"])) for row in outbox_rows],
     }
+
+
+def _interrupt_cancelled_readback(store: Any, job_id: str, blocker_pid: int) -> None:
+    """Hold a real cancelled-job read at the disposable cluster's restart barrier."""
+    import psycopg
+
+    before = store._fetchone(
+        """
+        SELECT pg_postmaster_start_time() AS started, current_database() AS db
+        FROM pg_locks
+        WHERE locktype = 'advisory' AND granted AND mode = 'ExclusiveLock'
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND classid = 0 AND objid = 101101 AND objsubid = 1 AND pid = ?
+        """,
+        (blocker_pid,),
+    )
+    assert before is not None, "restart barrier is absent from the selected database"
+    blocked_connection = None
+    try:
+        with store._postgres_cursor() as cursor:
+            cursor.execute("SET LOCAL statement_timeout = '60s'")
+            cursor.execute("SET LOCAL application_name = 'mixed-cancelled-readback'")
+            blocked_connection = cursor.connection
+            cursor.execute(
+                """
+                SELECT job_id, state, pg_advisory_xact_lock(101101)
+                FROM control_jobs
+                WHERE job_id = %s AND state = 'cancelled' AND lease_owner IS NULL
+                """,
+                (job_id,),
+            )
+    except psycopg.OperationalError:
+        if blocked_connection is None or not blocked_connection.broken:
+            raise
+    else:
+        pytest.fail("cancelled-job read returned without a database interruption")
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            after = store._fetchone(
+                """
+                SELECT pg_postmaster_start_time() AS started, current_database() AS db, state
+                FROM control_jobs WHERE job_id = ?
+                """,
+                (job_id,),
+            )
+        except psycopg.OperationalError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+            continue
+        assert after is not None and after["state"] == "cancelled"
+        assert after["db"] == before["db"] and after["started"] > before["started"]
+        return
 
 
 def test_mixed_postgres_worker_profile_refuses_cancelled_late_attempt(
@@ -451,6 +507,8 @@ def test_mixed_postgres_worker_profile_refuses_cancelled_late_attempt(
         late_attempt_refusal = handler_outcomes.get(timeout=15)
         assert late_attempt_refusal["kind"] == "late_attempt_refused", late_attempt_refusal
         assert late_attempt_refusal["error_type"] == ControlJobLeaseLostError.__name__
+        if blocker := os.environ.get(_RESTART_LOCK_ENV):
+            _interrupt_cancelled_readback(sql_observer, target_job_id, int(blocker))
         assert worker.stop(timeout=10)
 
         sql_after_late_attempt = _job_publication_snapshot(

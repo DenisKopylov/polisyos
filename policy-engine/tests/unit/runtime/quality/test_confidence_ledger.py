@@ -5806,7 +5806,14 @@ def test_fork_contenders_share_one_durable_owner_invocation_claim(
     tmp_path: Path,
 ) -> None:
     _require_posix_fork()
+    if ledger_module._OBSERVED_LEDGER_EXECUTION is None:
+        pytest.fail(
+            "fork owner-invocation race requires an independently observed execution host",
+            pytrace=False,
+        )
     calls_path = tmp_path / "owner-calls.log"
+    resolver_entered = threading.Event()
+    release_resolver = threading.Event()
 
     def resolver(check: ConfidenceLedgerCheck) -> OwnerCertificateEvidence:
         fd = os.open(calls_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -5814,7 +5821,9 @@ def test_fork_contenders_share_one_durable_owner_invocation_claim(
             os.write(fd, b"called\n")
         finally:
             os.close(fd)
-        time.sleep(0.2)
+        resolver_entered.set()
+        if not release_resolver.wait(5.0):
+            raise RuntimeError("test resolver release timed out")
         return _deterministic_evidence(check.claim_execution_binding_hash)
 
     factory = _SessionFactory(tmp_path / "fork-ledger")
@@ -5829,36 +5838,112 @@ def test_fork_contenders_share_one_durable_owner_invocation_claim(
             claim=_claim(role="refusal", polarity="confident_wrong_refusal"),
         )
     )
+    receipt_before_forks = session.receipt()
     gate_read, gate_write = os.pipe()
+    results_read, results_write = os.pipe()
     pids: list[int] = []
     for _ in range(2):
         pid = os.fork()
         if pid == 0:
+            os.close(results_read)
             os.close(gate_write)
             try:
                 readable, _, _ = select.select([gate_read], [], [], 5.0)
                 if not readable:
-                    os._exit(3)
-                os.read(gate_read, 1)
-                try:
-                    session.execute_check(started)
-                except ConfidenceLedgerError as exc:
-                    if exc.code != "duplicate_execution_conflict":
-                        os._exit(4)
-            except BaseException:
-                os._exit(2)
-            os._exit(0)
+                    result = {"kind": "gate_timeout"}
+                else:
+                    os.read(gate_read, 1)
+                    try:
+                        returned = session.execute_check(started)
+                    except ConfidenceLedgerError as exc:
+                        result = {
+                            "kind": "refused",
+                            "code": exc.code,
+                            "detail": str(exc),
+                        }
+                    else:
+                        result = {"kind": "returned", "outcome": returned.outcome}
+            except BaseException as exc:
+                result = {
+                    "kind": "unexpected_error",
+                    "error_type": type(exc).__name__,
+                    "detail": str(exc),
+                }
+            try:
+                os.write(results_write, (json.dumps(result) + "\n").encode("utf-8"))
+            finally:
+                os._exit(0)
         pids.append(pid)
     os.close(gate_read)
+    os.close(results_write)
     os.write(gate_write, b"12")
     os.close(gate_write)
     _wait_for_children(tuple(pids))
 
-    assert calls_path.read_text(encoding="utf-8").splitlines() == ["called"]
-    assert (
-        factory(resolver=resolver, verifier=_deterministic_verification).receipt().checks[0].outcome
-        == "supported"
+    with os.fdopen(results_read, "rb") as result_stream:
+        inherited_child_results = [
+            json.loads(line) for line in result_stream.read().splitlines()
+        ]
+    assert len(inherited_child_results) == 2
+    assert all(
+        result
+        == {
+            "kind": "refused",
+            "code": "canonical_loaded_runtime_mismatch",
+            "detail": "canonical_loaded_runtime_mismatch: execution_snapshot_changed",
+        }
+        for result in inherited_child_results
     )
+    assert session.receipt() == receipt_before_forks
+    assert not calls_path.exists()
+
+    contender_barrier = threading.Barrier(2)
+    both_contenders_attempting = threading.Event()
+    attempt_count_lock = threading.Lock()
+    attempt_count = 0
+    contender_results: list[ConfidenceLedgerCheck | BaseException] = []
+
+    def contend() -> None:
+        nonlocal attempt_count
+        try:
+            contender_barrier.wait(timeout=5.0)
+            with attempt_count_lock:
+                attempt_count += 1
+                if attempt_count == 2:
+                    both_contenders_attempting.set()
+            contender_results.append(session.execute_check(started))
+        except BaseException as exc:  # pragma: no cover - asserted below.
+            contender_results.append(exc)
+
+    contenders = [threading.Thread(target=contend, daemon=True) for _ in range(2)]
+    for contender in contenders:
+        contender.start()
+    try:
+        assert both_contenders_attempting.wait(5.0), "both owner contenders did not start"
+        assert resolver_entered.wait(5.0), "owner resolver did not start"
+    finally:
+        release_resolver.set()
+        for contender in contenders:
+            contender.join(5.0)
+    assert all(not contender.is_alive() for contender in contenders)
+    assert len(contender_results) == 2
+
+    terminal_receipt = factory(
+        resolver=resolver,
+        verifier=_deterministic_verification,
+    ).receipt()
+    terminal_check = terminal_receipt.checks[0]
+    assert terminal_check.outcome == "supported"
+    assert calls_path.read_text(encoding="utf-8").splitlines() == ["called"]
+    started_events = [event for event in terminal_receipt.events if event.event_type == "started"]
+    assert sum(event.check.owner_invocation_claim_id is not None for event in started_events) == 1
+    assert terminal_check in contender_results
+    for result in contender_results:
+        if isinstance(result, ConfidenceLedgerCheck):
+            assert result == terminal_check
+        else:
+            assert isinstance(result, ConfidenceLedgerError)
+            assert result.code == "duplicate_execution_conflict"
 
 
 def test_restarted_session_cannot_execute_a_durable_started_check(

@@ -14,11 +14,12 @@ import hashlib
 import json
 import os
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -201,6 +202,17 @@ class OwnerEvidenceBundle:
     projection_sha256: str
 
 
+type _BundleKey = tuple[str, str, str, str, str | None]
+
+# The owner environment is process-wide. Keep a candidate private until its
+# second source/input observation agrees, including on the first cold run.
+_OWNER_BUNDLE_LOCK = threading.RLock()
+_OWNER_BUNDLE_LIMIT = 4
+_OWNER_BUNDLES: OrderedDict[_BundleKey, OwnerEvidenceBundle] = OrderedDict()
+_OWNER_CACHE_HITS = 0
+_OWNER_CACHE_MISSES = 0
+
+
 def _resolve_retained_scratch_root(path: Path | None) -> Path | None:
     """Resolve an existing absolute root used only by explicit retained runs."""
 
@@ -255,7 +267,7 @@ def load_owner_bundle(
     controlled_environment = _declared_owner_environment()
     token = _OWNER_PROGRESS_CALLBACK.set(objective_progress)
     try:
-        with _temporary_owner_environment(controlled_environment):
+        with _OWNER_BUNDLE_LOCK, _temporary_owner_environment(controlled_environment):
             _report_owner_progress("owner_pre_derivation_fence_started")
             consumed_inputs = _owner_consumed_input_set(
                 root,
@@ -263,13 +275,14 @@ def load_owner_bundle(
                 l5_path=l5,
             )
             _report_owner_progress("owner_pre_derivation_fence_complete")
-            bundle = _load_owner_bundle_cached(
+            key: _BundleKey = (
                 root.as_posix(),
                 catalog.as_posix(),
                 l5.as_posix(),
                 _consumed_input_cache_key(consumed_inputs),
                 retained_root.as_posix() if retained_root is not None else None,
             )
+            bundle = _load_owner_bundle_cached(*key)
             _report_owner_progress("owner_post_derivation_fence_started")
             post_derivation_inputs = _owner_consumed_input_set(
                 root,
@@ -289,6 +302,10 @@ def load_owner_bundle(
             if bundle.consumed_inputs != consumed_inputs:
                 raise OwnerProjectionError("owner_cached_consumed_input_binding_mismatch")
             _report_owner_progress("owner_bundle_fence_validated")
+            _OWNER_BUNDLES[key] = bundle
+            _OWNER_BUNDLES.move_to_end(key)
+            while len(_OWNER_BUNDLES) > _OWNER_BUNDLE_LIMIT:
+                _OWNER_BUNDLES.popitem(last=False)
             return bundle
     finally:
         _OWNER_PROGRESS_CALLBACK.reset(token)
@@ -297,22 +314,25 @@ def load_owner_bundle(
 def clear_owner_bundle_cache() -> None:
     """Clear the warm owner bundle cache used by focused tests and writers."""
 
-    _load_owner_bundle_cached.cache_clear()
+    global _OWNER_CACHE_HITS, _OWNER_CACHE_MISSES
+
+    with _OWNER_BUNDLE_LOCK:
+        _OWNER_BUNDLES.clear()
+        _OWNER_CACHE_HITS = _OWNER_CACHE_MISSES = 0
 
 
 def owner_bundle_cache_stats() -> dict[str, int]:
     """Return deterministic counters for the process-local owner cache."""
 
-    info = _load_owner_bundle_cached.cache_info()
-    return {
-        "hits": info.hits,
-        "misses": info.misses,
-        "maxsize": info.maxsize or 0,
-        "currsize": info.currsize,
-    }
+    with _OWNER_BUNDLE_LOCK:
+        return {
+            "hits": _OWNER_CACHE_HITS,
+            "misses": _OWNER_CACHE_MISSES,
+            "maxsize": _OWNER_BUNDLE_LIMIT,
+            "currsize": len(_OWNER_BUNDLES),
+        }
 
 
-@lru_cache(maxsize=4)
 def _load_owner_bundle_cached(
     repo_root: str,
     catalog_path: str,
@@ -320,6 +340,14 @@ def _load_owner_bundle_cached(
     consumed_input_cache_key: str,
     retained_scratch_root: str | None = None,
 ) -> OwnerEvidenceBundle:
+    global _OWNER_CACHE_HITS, _OWNER_CACHE_MISSES
+
+    key = (repo_root, catalog_path, l5_path, consumed_input_cache_key, retained_scratch_root)
+    cached = _OWNER_BUNDLES.get(key)
+    if cached is not None:
+        _OWNER_CACHE_HITS += 1
+        return cached
+    _OWNER_CACHE_MISSES += 1
     root = Path(repo_root)
     catalog = Path(catalog_path)
     l5 = Path(l5_path)

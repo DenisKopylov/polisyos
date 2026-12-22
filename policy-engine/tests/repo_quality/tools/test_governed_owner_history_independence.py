@@ -282,7 +282,38 @@ def _run_n9_owner(product_root: Path) -> tuple[bytes, int, int, int]:
 def _run_n6_owner(product_root: Path) -> tuple[bytes, int, int, int]:
     from tools.quality.validation import check_layer3_gy_generation_cycle_contract as owner
 
-    output = owner.build_contract_json_for_write(product_root).encode("utf-8")
+    try:
+        output = owner.build_contract_json_for_write(product_root).encode("utf-8")
+    except owner._N6VerificationReplayUnavailableError as exc:
+        measurement = exc.measurement
+        gate = measurement.get("n6_gate_observation")
+        selector = measurement.get("selector_denominator")
+        detail = {
+            "code": exc.code,
+            "measurement_status": measurement.get("status"),
+            "predicate": measurement.get("predicate"),
+            "n6_gate_observation": gate if type(gate) is dict else None,
+            "selector_denominator": (
+                {
+                    key: selector.get(key)
+                    for key in (
+                        "n6_cycles",
+                        "n6_candidate_summaries",
+                        "n9_callback_attempt_count",
+                        "n9_session_open_count",
+                        "run_promotion_receipts",
+                        "receipt_selection_complete",
+                    )
+                    if key in selector
+                }
+                if type(selector) is dict
+                else None
+            ),
+        }
+        rendered = json.dumps(detail, sort_keys=True, separators=(",", ":"))
+        if len(rendered) > 2800:
+            rendered = rendered[:2800] + "…"
+        raise AssertionError(f"n6_replay_unavailable:{rendered}") from exc
     payload = json.loads(output)
     assert owner.validate_payload(payload) == {"status": "pass", "issues": []}
     receipts = tuple(payload["generation_cycle_run"]["promotion_port"]["receipts"])

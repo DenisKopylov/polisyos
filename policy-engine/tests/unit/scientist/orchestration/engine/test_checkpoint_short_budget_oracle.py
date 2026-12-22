@@ -124,13 +124,26 @@ async def test_original_budget_refuses_new_phases_and_retains_entered_io(
         if not release.wait(15):
             raise TimeoutError("Independent fixture watchdog expired before release")
 
-    def observed_put(obj: object, opts: object, **kwargs: object):
+    # Selected-profile capability checks require this keyword in the wrapped
+    # writer's signature; a catch-all **kwargs alone does not establish it.
+    def observed_put(
+        obj: object,
+        opts: object,
+        *,
+        return_selected_profile: bool = False,
+        **kwargs: object,
+    ) -> object:
         if opts.kind == "scientist.checkpoint":
             counts["checkpoint_put"] += 1
             if stage == "artifact":
                 barrier()
         try:
-            return original_put(obj, opts, **kwargs)
+            return original_put(
+                obj,
+                opts,
+                return_selected_profile=return_selected_profile,
+                **kwargs,
+            )
         finally:
             if stage == "artifact" and opts.kind == "scientist.checkpoint":
                 completed.set()
@@ -185,8 +198,28 @@ async def test_original_budget_refuses_new_phases_and_retains_entered_io(
     task = asyncio.create_task(executor.execute(workflow, ExperimentState(run_id="R_budget")))
     error: BaseException | None = None
     result = None
+
+    async def wait_for_gate_or_task_completion() -> None:
+        try:
+            async with asyncio.timeout(10):
+                while not entered.is_set():
+                    if task.done():
+                        try:
+                            task.result()
+                        except BaseException as task_error:
+                            raise AssertionError(
+                                f"workflow ended before entering {stage} gate: "
+                                f"{type(task_error).__name__}: {task_error}"
+                            ) from task_error
+                        raise AssertionError(f"workflow returned before entering {stage} gate")
+                    await asyncio.sleep(0.001)
+        except TimeoutError as wait_error:
+            raise AssertionError(
+                f"workflow did not enter {stage} gate before watchdog; task_done={task.done()}"
+            ) from wait_error
+
     try:
-        await _wait_event(entered)
+        await wait_for_gate_or_task_completion()
         if stop == "cancel":
             task.cancel()
         try:
@@ -211,7 +244,8 @@ async def test_original_budget_refuses_new_phases_and_retains_entered_io(
         }
     finally:
         release.set()
-        await _wait_event(completed)
+        if entered.is_set():
+            await _wait_event(completed)
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)

@@ -106,6 +106,30 @@ def test_installed_n6_uv_cache_metadata_requires_record_bound_uv(
             )
 
 
+@pytest.mark.parametrize("owner", ["canonical", "controller"])
+@pytest.mark.parametrize("name", ["N6SourceCensusGateResult", "_inspect_n6_source_member_census"])
+def test_stock_census_rejects_independent_alias_drift(monkeypatch, owner, name):
+    from polisyos.runtime.quality import _n6_source_census as census
+
+    ledger._require_stock_n6_census_bindings(cycle)
+    module = census if owner == "canonical" else cycle
+    monkeypatch.setattr(module, name, object())
+    with pytest.raises(ValueError, match="n6_build_stock_consumer_binding_mismatch"):
+        ledger._require_stock_n6_census_bindings(cycle)
+
+
+def test_stock_census_cannot_be_replaced_with_a_module_copy(monkeypatch):
+    from types import ModuleType
+
+    from polisyos.runtime.quality import _n6_source_census as census
+
+    replacement = ModuleType(census.__name__)
+    vars(replacement).update(vars(census))
+    monkeypatch.setitem(sys.modules, census.__name__, replacement)
+    with pytest.raises(ValueError, match="n6_build_stock_consumer_binding_mismatch"):
+        ledger._require_stock_n6_census_bindings(cycle)
+
+
 @pytest.mark.parametrize("false_report", [False, True], ids=("valid-census", "false-empty-census"))
 def test_installed_n6_readiness_reconciles_members_and_stock_census(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, false_report: bool
@@ -274,12 +298,18 @@ def test_installed_n6_readiness_reconciles_members_and_stock_census(
                 source_census=census,
                 input_bytes=inputs,
                 input_key=("selected",),
-                bindings=(),
+                bindings=(cycle._inspect_n6_source_member_census,),
             )
         return
 
+    with pytest.raises(ValueError, match="n6_build_stock_consumer_binding_mismatch"):
+        installed_profile._recompute_installed_direct_source_census(
+            install, census_members, census, reader=lambda _members: census
+        )
     assert (
-        installed_profile._recompute_installed_direct_source_census(install, census_members, census)
+        installed_profile._recompute_installed_direct_source_census(
+            install, census_members, census, reader=cycle._inspect_n6_source_member_census
+        )
         == census
     )
     without_archived_python = json.loads(inventory)

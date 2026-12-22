@@ -51,6 +51,11 @@ from polisyos.core import artifacts, canon
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.fabric import atomic_write_json
 from polisyos.pdc import PromotionObligationClass
+from polisyos.runtime.quality import _n6_source_census
+from polisyos.runtime.quality._n6_source_census import (
+    N6SourceCensusGateResult,
+    _inspect_n6_source_member_census,
+)
 
 if TYPE_CHECKING:
     from polisyos.runtime.quality._installed_n6_build_profile import (
@@ -5937,8 +5942,6 @@ def _inspect_selected_build_identity(
         ):
             raise ValueError("build_evidence_loaded_baseline_mismatch")
         # Reuse the canonical census decoder; no second AST/census framework.
-        from polisyos.runtime.quality.generation_cycle import N6SourceCensusGateResult
-
         census = N6SourceCensusGateResult.model_validate(evidence.census)
         census.verify_content_binding()
         source_bytes_digest = census.inputs.get("source_bytes_sha256")
@@ -5998,6 +6001,25 @@ _INSTALLED_N6_STATE_LOCK = threading.Lock()
 _INSTALLED_N6_SNAPSHOT: _InstalledN6Snapshot | None = None
 
 
+def _require_stock_n6_census_bindings(controller: types.ModuleType) -> None:
+    """Bind both public controller aliases to the census owner seen at ledger import."""
+    name = "polisyos.runtime.quality._n6_source_census"
+    if (
+        type(_n6_source_census) is not types.ModuleType
+        or sys.modules.get(name) is not _n6_source_census
+        or type(controller) is not types.ModuleType
+        or any(
+            vars(module).get(attr) is not expected
+            for module in (_n6_source_census, controller)
+            for attr, expected in (
+                ("N6SourceCensusGateResult", N6SourceCensusGateResult),
+                ("_inspect_n6_source_member_census", _inspect_n6_source_member_census),
+            )
+        )
+    ):
+        raise ValueError("n6_build_stock_consumer_binding_mismatch")
+
+
 def _observe_installed_n6_build(
     *,
     root: Path,
@@ -6036,6 +6058,7 @@ def _observe_installed_n6_build(
     generation_cycle = sys.modules.get(cycle_module)
     if type(generation_cycle) is not types.ModuleType:
         raise ValueError("n6_build_stock_consumer_not_loaded")
+    _require_stock_n6_census_bindings(generation_cycle)
     bindings = (
         inspect_packaged_deployment_identity,
         observe_n6_deployment_currentness,
@@ -6052,7 +6075,7 @@ def _observe_installed_n6_build(
         (cycle_module, "GenerationCycleController._finish_run_after_loop"),
         (cycle_module, "currentness_for_generation_cycle_run"),
         (cycle_module, "inspect_generation_cycle_run"),
-        (cycle_module, "_inspect_n6_source_member_census"),
+        ("polisyos.runtime.quality._n6_source_census", "_inspect_n6_source_member_census"),
     )
     if (
         any(
@@ -6070,7 +6093,7 @@ def _observe_installed_n6_build(
     with _INSTALLED_N6_STATE_LOCK:
         held = _INSTALLED_N6_SNAPSHOT
         if held is None:
-            source_census = generation_cycle.N6SourceCensusGateResult.model_validate_json(
+            source_census = N6SourceCensusGateResult.model_validate_json(
                 input_bytes["source_census"]
             )
             held = verify_installed_n6_profile(
@@ -6081,11 +6104,13 @@ def _observe_installed_n6_build(
                 input_key=key,
                 bindings=bindings,
             )
+            _require_stock_n6_census_bindings(generation_cycle)
             _INSTALLED_N6_SNAPSHOT = held
         else:
             if not held.remains_bound(root=root, input_key=key, bindings=bindings):
                 raise ValueError("n6_build_installed_snapshot_drift")
             verify_loaded_origins(root, held.members)
+            _require_stock_n6_census_bindings(generation_cycle)
         return held
 
 
@@ -11868,10 +11893,10 @@ def _static_facade_mapping_values(
 _SOURCE_FACADE_NAMESPACE_EFFECT_GUARD = "__polisyos_static_namespace_effect_guard__"
 
 
-def _source_callable_facade_installation(
+def _source_module_subclass_installation(
     tree: ast.Module,
-) -> tuple[ast.Assign, str, str, str] | None:
-    """Find a direct self-install of one local call-only ModuleType subclass."""
+) -> tuple[ast.Assign, str, str, ast.ClassDef] | None:
+    """Find the source shape of one local ModuleType subclass self-install."""
 
     installs = []
     for statement in tree.body:
@@ -11909,12 +11934,25 @@ def _source_callable_facade_installation(
             pass
         case _:
             return None
+    if declaration.lineno >= statement.lineno:
+        return None
+    return statement, sys_name, types_name, declaration
+
+
+def _source_callable_facade_installation(
+    tree: ast.Module,
+) -> tuple[ast.Assign, str, str, str] | None:
+    """Find a direct self-install of one local call-only ModuleType subclass."""
+
+    candidate = _source_module_subclass_installation(tree)
+    if candidate is None:
+        return None
+    statement, sys_name, types_name, declaration = candidate
     members = declaration.body
     if ast.get_docstring(declaration, clean=False) is not None:
         members = members[1:]
     if (
-        declaration.lineno >= statement.lineno
-        or len(members) != 1
+        len(members) != 1
         or not isinstance(members[0], ast.FunctionDef)
         or members[0].name != "__call__"
         or members[0].decorator_list
@@ -11935,7 +11973,7 @@ def _source_callable_facade_installation(
             or imported.lineno >= position
         ):
             return None
-    return statement, sys_name, types_name, class_name
+    return statement, sys_name, types_name, declaration.name
 
 
 def _source_callable_facade_effect_tree(tree: ast.Module, installation: ast.Assign) -> ast.Module:
@@ -12406,6 +12444,262 @@ def _literal_ir_lazy_child_fallback_guard(
     )
 
 
+def _literal_direct_module_import_before(
+    tree: ast.Module, name: str, module: str, lineno: int
+) -> bool:
+    """Bind one unshadowed direct module import before its first use."""
+
+    sites = _module_scope_direct_binding_sites(tree, name)
+    if len(sites) != 1:
+        return False
+    kind, declaration, alias = sites[0]
+    return bool(
+        kind == "import"
+        and declaration in tree.body
+        and declaration.lineno < lineno
+        and alias is not None
+        and alias.name == module
+    )
+
+
+def _source_locked_facade_installation(tree: ast.Module) -> ast.Assign | None:
+    """Recognize a module subclass that delegates its fallback to the exact locked helper."""
+
+    candidate = _source_module_subclass_installation(tree)
+    if candidate is None:
+        return None
+    installation, sys_name, types_name, declaration = candidate
+    if not (
+        declaration in tree.body
+        and _literal_direct_module_import_before(tree, sys_name, "sys", installation.lineno)
+        and _literal_direct_module_import_before(tree, types_name, "types", declaration.lineno)
+    ):
+        return None
+    members = (
+        declaration.body[1:]
+        if ast.get_docstring(declaration, clean=False) is not None
+        else declaration.body
+    )
+    match members:
+        case [
+            ast.FunctionDef(
+                name="__getattribute__",
+                decorator_list=[],
+                type_params=[],
+                args=ast.arguments(
+                    posonlyargs=[],
+                    args=[ast.arg(arg=receiver), ast.arg(arg=requested)],
+                    defaults=[],
+                    kwonlyargs=[],
+                    vararg=None,
+                    kwarg=None,
+                ),
+            ) as method
+        ]:
+            pass
+        case _:
+            return None
+    body = method.body[1:] if ast.get_docstring(method, clean=False) is not None else method.body
+    match body:
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=lazy_name)],
+                value=ast.Call(args=[_, ast.Constant(value=str(mapping_name))]),
+            ),
+            ast.If(
+                body=[
+                    ast.Assign(targets=[ast.Name(id=namespace)]),
+                    ast.Assign(targets=[ast.Name(id=current)]),
+                    ast.If(body=[ast.Return(value=ast.Call(func=ast.Name(id=helper_name)))]),
+                ]
+            ),
+            ast.Return(),
+        ]:
+            pass
+        case _:
+            return None
+    if len({receiver, requested, lazy_name, namespace, current, types_name, helper_name}) != 7:
+        return None
+    root_attribute = f"{types_name}.ModuleType.__getattribute__"
+    expected = ast.parse(
+        f"{lazy_name} = {root_attribute}({receiver}, {mapping_name!r})\n"
+        f"if {requested} in {lazy_name}:\n"
+        f"    {namespace} = {root_attribute}({receiver}, '__dict__')\n"
+        f"    {current} = {namespace}.get({requested})\n"
+        f"    if {current} is None:\n"
+        f"        return {helper_name}({requested})\n"
+        f"return {root_attribute}({receiver}, {requested})\n"
+    )
+    if not ast.compare(ast.Module(body=body, type_ignores=[]), expected):
+        return None
+    for getter in tree.body:
+        if not isinstance(getter, ast.FunctionDef) or getter.name != "__getattr__":
+            continue
+        for call in _source_scope_nodes(getter.body):
+            if (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == helper_name
+                and _literal_resolve_lazy_export_map_name(
+                    tree, getter, call, helper_aliases=frozenset()
+                )
+                == mapping_name
+            ):
+                return installation
+    return None
+
+
+def _literal_locked_lazy_export_map_name(
+    tree: ast.Module, function: ast.FunctionDef, call: ast.Call, statements: list[ast.stmt]
+) -> str | None:
+    """Recognize a local exact-key, locked-cache route for source discovery."""
+
+    if (
+        function.name != "__getattr__"
+        or function.args.defaults
+        or function.type_params
+        or not statements
+    ):
+        return None
+    parameter = (function.args.posonlyargs + function.args.args)[0].arg
+    match statements[0]:
+        case ast.If(
+            test=ast.Compare(
+                left=ast.Name(id=selected_name),
+                ops=[ast.In()],
+                comparators=[ast.Name(id=mapping_name)],
+            ),
+            body=[ast.Return(value=returned)],
+            orelse=[],
+        ) if selected_name == parameter and returned is call:
+            pass
+        case _:
+            return None
+    match call:
+        case ast.Call(func=ast.Name(id=helper_name), args=[ast.Name(id=arg)], keywords=[]):
+            if arg != parameter:
+                return None
+        case _:
+            return None
+    local_bindings = _source_scope_bound_names(function.body, include_type_checking=True)
+    if {helper_name, mapping_name} & (local_bindings | {parameter}):
+        return None
+    sites = _module_scope_direct_binding_sites(tree, helper_name)
+    if not (len(sites) == 1 and sites[0][0] == "local"):
+        return None
+    helper = sites[0][1]
+    if not (
+        isinstance(helper, ast.FunctionDef)
+        and not helper.decorator_list
+        and not helper.type_params
+        and len(helper.args.posonlyargs + helper.args.args) == 1
+        and not helper.args.defaults
+        and not helper.args.kwonlyargs
+        and helper.args.vararg is None
+        and helper.args.kwarg is None
+        and _literal_builtin_name_unshadowed(tree, helper, "getattr")
+    ):
+        return None
+    key = (helper.args.posonlyargs + helper.args.args)[0].arg
+    body = helper.body[1:] if ast.get_docstring(helper, clean=False) is not None else helper.body
+    match body:
+        case [
+            ast.With(
+                items=[ast.withitem(context_expr=ast.Name(id=lock_name))],
+                body=[
+                    ast.Assign(
+                        targets=[ast.Name(id=cached_name)],
+                        value=ast.Call(func=ast.Attribute(value=ast.Name(id=cache_name))),
+                    ),
+                    _,
+                    ast.Assign(
+                        targets=[
+                            ast.Tuple(elts=[ast.Name(id=module_key), ast.Name(id=symbol_key)])
+                        ],
+                    ),
+                    ast.Assign(
+                        targets=[ast.Name(id=module_value)],
+                        value=ast.Call(func=ast.Attribute(value=ast.Name(id=importlib_name))),
+                    ),
+                    ast.Assign(targets=[ast.Name(id=resolved_name)]),
+                    _,
+                    _,
+                ],
+            )
+        ]:
+            pass
+        case _:
+            return None
+    local_names = {key, cached_name, module_key, symbol_key, module_value, resolved_name}
+    if len(local_names) != 6 or local_names & {lock_name, cache_name, mapping_name, importlib_name}:
+        return None
+    expected_body = ast.parse(
+        f"with {lock_name}:\n"
+        f"    {cached_name} = {cache_name}.get({key})\n"
+        f"    if {cached_name} is not None:\n"
+        f"        return {cached_name}\n"
+        f"    {module_key}, {symbol_key} = {mapping_name}[{key}]\n"
+        f"    {module_value} = {importlib_name}.import_module({module_key})\n"
+        f"    {resolved_name} = getattr({module_value}, {symbol_key})\n"
+        f"    {cache_name}[{key}] = {resolved_name}\n"
+        f"    return {resolved_name}\n"
+    ).body
+    if not ast.compare(body[0], expected_body[0]):
+        return None
+
+    initializers: dict[str, tuple[ast.Assign | ast.AnnAssign, ast.Name]] = {}
+    for name in (lock_name, cache_name):
+        bindings = _module_scope_direct_binding_sites(tree, name)
+        if len(bindings) != 1 or bindings[0][0] != "assignment":
+            return None
+        initializer = bindings[0][1]
+        if not isinstance(initializer, (ast.Assign, ast.AnnAssign)):
+            return None
+        targets = (
+            initializer.targets if isinstance(initializer, ast.Assign) else [initializer.target]
+        )
+        if (
+            len(targets) != 1
+            or not isinstance(targets[0], ast.Name)
+            or initializer not in tree.body
+        ):
+            return None
+        initializers[name] = initializer, targets[0]
+    cache = initializers[cache_name][0].value
+    lock = initializers[lock_name][0].value
+    if not (isinstance(cache, ast.Dict) and not cache.keys):
+        return None
+    match lock:
+        case ast.Call(
+            func=ast.Attribute(value=ast.Name(id=threading_name), attr="RLock"),
+            args=[],
+            keywords=[],
+        ):
+            pass
+        case _:
+            return None
+    _, imported_modules = _literal_import_helper_bindings(tree, helper)
+    if importlib_name not in imported_modules:
+        return None
+    if not _literal_direct_module_import_before(
+        tree, threading_name, "threading", initializers[lock_name][0].lineno
+    ):
+        return None
+    allowed_names = set(ast.walk(helper)) | {target for _, target in initializers.values()}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in initializers and node not in allowed_names:
+            return None
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            and isinstance(node.value, ast.Name)
+            and (node.value.id, node.attr)
+            in {(importlib_name, "import_module"), (threading_name, "RLock")}
+        ):
+            return None
+    return mapping_name
+
+
 def _literal_resolve_lazy_export_map_name(
     tree: ast.Module,
     function: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -12515,6 +12809,8 @@ def _literal_resolve_lazy_export_map_name(
         and type(statements[0].value.value) is str
     ):
         statements.pop(0)
+    if locked_map := _literal_locked_lazy_export_map_name(tree, function, call, statements):
+        return locked_map
     keywords = {keyword.arg: keyword.value for keyword in call.keywords}
     exports = keywords.get("exports")
     guarded_map_read = bool(
@@ -13108,6 +13404,15 @@ def _literal_module_getattr_mapping_providers(
             lazy_map_name = lazy_map_name_for_call(node)
             if lazy_map_name is not None and lazy_map_name in tables:
                 raw_target = tables[lazy_map_name].get(export_name, _STATIC_FACADE_UNKNOWN)
+                # The local locked helper unpacks an absolute module/attribute pair.
+                if not node.keywords and not (
+                    package_module_name is not None
+                    and type(raw_target) is tuple
+                    and len(raw_target) == 2
+                    and all(type(item) is str and item for item in raw_target)
+                    and not raw_target[0].startswith(".")
+                ):
+                    return _UNKNOWN_SOURCE_LITERAL
                 target = _literal_facade_provider_target(export_name, raw_target)
                 if target is not None:
                     module_name, symbol_name = target
@@ -16986,11 +17291,16 @@ def _source_module_import_route_candidate_body(
             )
         elif discovery_only and source_index.source_closure_candidate and recorded is None:
             installation = _source_callable_facade_installation(initializer_tree)
-            if installation is not None:
+            selected_install = (
+                _source_locked_facade_installation(initializer_tree)
+                if installation is None
+                else installation[0]
+            )
+            if selected_install is not None:
                 # Only name the finite declaration. The original initializer
                 # remains unknown until the recorded worker checks the installation.
                 source_candidate_tree = _source_callable_facade_effect_tree(
-                    initializer_tree, installation[0]
+                    initializer_tree, selected_install
                 )
     provider = _literal_module_getattr_provider(
         repo_root,

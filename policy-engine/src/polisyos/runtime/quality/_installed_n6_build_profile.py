@@ -24,11 +24,12 @@ from urllib.parse import unquote, urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.core import artifacts
+from polisyos.runtime.quality._n6_source_census import _inspect_n6_source_member_census
 
 if TYPE_CHECKING:
     from types import CodeType, FunctionType
 
-    from polisyos.runtime.quality.generation_cycle import N6SourceCensusGateResult
+    from polisyos.runtime.quality._n6_source_census import N6SourceCensusGateResult
 
 
 PROFILE = "noneditable_wheel_loaded_n6_v1"
@@ -348,10 +349,12 @@ def _recompute_installed_direct_source_census(
     root: Path,
     members: tuple[tuple[str, str], ...],
     reported: N6SourceCensusGateResult,
+    *,
+    reader: FunctionType,
 ) -> N6SourceCensusGateResult:
-    from polisyos.runtime.quality.generation_cycle import _inspect_n6_source_member_census
-
-    observed = _inspect_n6_source_member_census(
+    if reader is not _inspect_n6_source_member_census:
+        raise ValueError("n6_build_stock_consumer_binding_mismatch")
+    observed = reader(
         tuple((relative, root / installed) for relative, installed in members)
     )
     if observed.observed_direct_calls:
@@ -622,7 +625,11 @@ def verify_installed_n6_profile(
     direct_url_path = root / owner / "direct_url.json"
     if direct_url_path.is_file():
         fence += _direct_wheel_fence(direct_url_path.read_bytes(), input_bytes["wheel"])
-    source_census = _recompute_installed_direct_source_census(root, source_members, source_census)
+    if not bindings:
+        raise ValueError("n6_build_stock_consumer_binding_mismatch")
+    source_census = _recompute_installed_direct_source_census(
+        root, source_members, source_census, reader=bindings[-1]
+    )
     members = frozenset(expected)
     verify_loaded_origins(root, members)
     observed_bindings = []

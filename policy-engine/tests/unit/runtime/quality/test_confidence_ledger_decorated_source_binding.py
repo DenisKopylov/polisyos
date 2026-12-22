@@ -9352,6 +9352,178 @@ def test_source_discovery_distinguishes_overload_stubs_from_rebinding(tmp_path, 
         )
 
 
+def _write_locked_facade_sources(tmp_path):
+    root = tmp_path / "policy-engine"
+    module_name = "polisyos.locked_fixture"
+    package = root / "src/polisyos/locked_fixture"
+    package.mkdir(parents=True)
+    (package.parent / "locked_fixture_owner.py").write_text(
+        "def Owner(): ...\ndef Other(): ...\n", encoding="utf-8"
+    )
+    source = (
+        "import importlib as loader\n"
+        "import threading as locks\n"
+        "ROUTES = {'Export': ('polisyos.locked_fixture_owner', 'Owner'),\n"
+        "          'Other': ('polisyos.locked_fixture_owner', 'Other')}\n"
+        "CACHE = {}\n"
+        "LOCK = locks.RLock()\n"
+        "def resolve(key):\n"
+        "    with LOCK:\n"
+        "        hits = CACHE.get(key)\n"
+        "        if hits is not None:\n"
+        "            return hits\n"
+        "        module_path, member = ROUTES[key]\n"
+        "        provider = loader.import_module(module_path)\n"
+        "        answer = getattr(provider, member)\n"
+        "        CACHE[key] = answer\n"
+        "        return answer\n"
+        "def __getattr__(alias):\n"
+        "    if alias in ROUTES:\n"
+        "        return resolve(alias)\n"
+        "    raise AttributeError(alias)\n"
+    )
+    source_path = package / "__init__.py"
+    source_path.write_text(source, encoding="utf-8")
+    return root, module_name, source_path, source
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("def __getattr__(alias):", "async def __getattr__(alias):"),
+        ("def __getattr__(alias):", "def __getattr__():"),
+        ("def __getattr__(alias):", "def __getattr__(alias=None):"),
+        ("if hits is not None:", "if hits is None:"),
+        ("return hits", "return other_value"),
+        ("module_path, member = ROUTES[key]", "module_path, member = ROUTES['Other']"),
+        ("return resolve(alias)", "return resolve('Other')"),
+        ("import importlib as loader", "from . import loader"),
+        ("import threading as locks", "from . import locks"),
+        ("CACHE = {}", "CACHE = {'Export': 'forged'}"),
+        ("CACHE = {}", "CACHE = {}\nCACHE['Export'] = 'forged'"),
+        ("LOCK = locks.RLock()", "LOCK = locks.Lock()"),
+        ("'polisyos.locked_fixture_owner', 'Owner'", "'polisyos.locked_fixture_owner'"),
+    ],
+)
+def test_source_discovery_rejects_changed_locked_facade_route(tmp_path, before, after):
+    root, module_name, source_path, source = _write_locked_facade_sources(tmp_path)
+    index = ledger._AuthorityImportClosureSourceIndex({}, {})
+
+    def discover():
+        return ledger._source_module_import_route_candidate(
+            root,
+            module_name,
+            "Export",
+            directory_entries={},
+            source_index=index,
+            discovery_only=True,
+        )
+
+    initial = discover()
+    assert initial.route == ("symbol", "polisyos.locked_fixture_owner", "Owner")
+    assert initial.package_initializer_effect_unknown
+    assert source.count(before) == 1
+    source_path.write_text(source.replace(before, after), encoding="utf-8")
+    with pytest.raises(ledger.ConfidenceLedgerError, match="repository re-export binding"):
+        discover()
+
+
+def test_source_discovery_locked_facade_is_candidate_only(tmp_path):
+    root, module_name, _, _ = _write_locked_facade_sources(tmp_path)
+    index = ledger._AuthorityImportClosureSourceIndex({}, {})
+    directory_entries = {}
+    candidate = ledger._source_module_import_route_candidate(
+        root,
+        module_name,
+        "Export",
+        directory_entries=directory_entries,
+        source_index=index,
+        discovery_only=True,
+    )
+    assert candidate.route == ("symbol", "polisyos.locked_fixture_owner", "Owner")
+    assert candidate.package_initializer_effect_unknown
+    with pytest.raises(
+        ledger.ConfidenceLedgerError, match="initializer namespace effect is unresolved"
+    ):
+        ledger._source_module_import_route(
+            root, module_name, "Export", directory_entries=directory_entries, source_index=index
+        )
+    with pytest.raises(ledger.ConfidenceLedgerError, match="missing repository re-export binding"):
+        ledger._source_module_import_route_candidate(
+            root,
+            module_name,
+            "Unknown",
+            directory_entries=directory_entries,
+            source_index=index,
+            discovery_only=True,
+        )
+    assert module_name not in sys.modules
+
+
+def test_source_discovery_finds_locked_foundry_owners():
+    root = ledger._loaded_policy_engine_root()
+    index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+    expected = {
+        "compile": "polisyos.foundry.api",
+        "compile_program": "polisyos.foundry.api",
+        "execute": "polisyos.foundry.api",
+        "read_legal_correspondence_result": "polisyos.foundry.validation.legal_correspondence",
+        "validate_mechanism_params": "polisyos.foundry.contracts.specs",
+        "SocialWeightProvenance": "polisyos.foundry.welfare.social_weight_provenance",
+    }
+    for export_name, owner in expected.items():
+        candidate = ledger._source_module_import_route_candidate(
+            root,
+            "polisyos.foundry",
+            export_name,
+            directory_entries={},
+            source_index=index,
+            discovery_only=True,
+        )
+        assert candidate.route == ("symbol", owner, export_name)
+        assert candidate.package_initializer_effect_unknown
+
+
+def test_source_discovery_refuses_changed_locked_module_class(tmp_path):
+    root, module_name, source_path, source = _write_locked_facade_sources(tmp_path)
+    source += (
+        "import sys\n"
+        "import types\n"
+        "class Facade(types.ModuleType):\n"
+        "    def __getattribute__(self, name):\n"
+        "        rows = types.ModuleType.__getattribute__(self, 'ROUTES')\n"
+        "        if name in rows:\n"
+        "            namespace = types.ModuleType.__getattribute__(self, '__dict__')\n"
+        "            current = namespace.get(name)\n"
+        "            if current is None:\n"
+        "                return resolve(name)\n"
+        "        return types.ModuleType.__getattribute__(self, name)\n"
+        "sys.modules[__name__].__class__ = Facade\n"
+    )
+    source_path.write_text(source, encoding="utf-8")
+    index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+
+    def discover():
+        return ledger._source_module_import_route_candidate(
+            root,
+            module_name,
+            "Export",
+            directory_entries={},
+            source_index=index,
+            discovery_only=True,
+        )
+
+    assert discover().route == ("symbol", "polisyos.locked_fixture_owner", "Owner")
+    assert discover().package_initializer_effect_unknown
+    with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported source facade map"):
+        ledger._source_module_import_route(
+            root, module_name, "Export", directory_entries={}, source_index=index
+        )
+    source_path.write_text(source.replace("return resolve(name)", "return resolve('Other')"))
+    with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported source facade map"):
+        discover()
+
+
 def test_actual_optional_observability_class_uses_source_owned_provider():
     from polisyos.core import observability
     from polisyos.core.observability import metrics, metrics_parts

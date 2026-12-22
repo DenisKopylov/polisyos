@@ -10475,9 +10475,12 @@ def _literal_module_getattr_provider(
 
 
 def _source_scope_nodes(
-    nodes: Iterable[ast.AST], *, descend_into_ifs: bool = True
+    nodes: Iterable[ast.AST],
+    *,
+    descend_into_ifs: bool = True,
+    include_type_checking: bool = False,
 ) -> Iterable[ast.AST]:
-    """Walk one executable scope while excluding nested declarations."""
+    """Walk an executable or lexical scope, excluding nested declarations."""
 
     pending = list(reversed(tuple(nodes)))
     while pending:
@@ -10485,7 +10488,11 @@ def _source_scope_nodes(
         yield node
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             continue
-        if isinstance(node, ast.If) and _is_type_checking_test(node.test):
+        if (
+            not include_type_checking
+            and isinstance(node, ast.If)
+            and _is_type_checking_test(node.test)
+        ):
             children = node.orelse
         elif isinstance(node, ast.If) and not descend_into_ifs:
             children = ()
@@ -10498,11 +10505,12 @@ def _source_scope_bound_names(
     nodes: Iterable[ast.AST],
     *,
     include_imports: bool = True,
+    include_type_checking: bool = False,
 ) -> frozenset[str]:
     """Return names bound in one source scope, excluding nested definition bodies."""
 
     bound: set[str] = set()
-    for node in _source_scope_nodes(nodes):
+    for node in _source_scope_nodes(nodes, include_type_checking=include_type_checking):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             bound.add(node.id)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -10514,6 +10522,8 @@ def _source_scope_bound_names(
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
             if node.name is not None:
                 bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+            bound.add(node.rest)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             bound.update(node.names)
     return frozenset(bound)
@@ -10540,7 +10550,7 @@ def _literal_builtin_name_unshadowed(
         parameters.add(function.args.kwarg.arg)
     return bool(
         name not in _source_scope_bound_names(tree.body)
-        and name not in _source_scope_bound_names(function.body)
+        and name not in _source_scope_bound_names(function.body, include_type_checking=True)
         and name not in parameters
     )
 
@@ -10751,9 +10761,8 @@ def _literal_import_helper_bindings(
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 bound_name = alias.asname or alias.name
-                imported_bindings.setdefault(bound_name, set()).add(
-                    f"{node.module}.{alias.name}" if node.module else alias.name
-                )
+                source = "." * node.level + (f"{node.module}." if node.module else "")
+                imported_bindings.setdefault(bound_name, set()).add(source + alias.name)
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 bound_name = alias.asname or alias.name.partition(".")[0]
@@ -10762,7 +10771,7 @@ def _literal_import_helper_bindings(
                 )
 
     for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "importlib":
             functions.update(
                 alias.asname or alias.name for alias in node.names if alias.name == "import_module"
             )
@@ -10774,20 +10783,10 @@ def _literal_import_helper_bindings(
                 if not alias.asname or alias.name == "importlib"
             )
 
-    # Imports are inventoried separately above; every other binding form in
-    # this executable scope can replace the imported helper at runtime.
+    # Module imports are inventoried separately above. A function-local
+    # assignment or import binds the name even in an unexecuted branch.
     module_stores = _source_scope_bound_names(tree.body, include_imports=False)
-    local_stores = _source_scope_bound_names(function.body, include_imports=False)
-    local_imports: set[str] = set()
-    for node in _source_scope_nodes(function.body):
-        if isinstance(node, ast.Import):
-            local_imports.update(
-                alias.asname or alias.name.partition(".")[0] for alias in node.names
-            )
-        elif isinstance(node, ast.ImportFrom):
-            local_imports.update(
-                alias.asname or alias.name for alias in node.names if alias.name != "*"
-            )
+    local_bindings = _source_scope_bound_names(function.body, include_type_checking=True)
     parameters = {
         arg.arg
         for arg in (
@@ -10800,7 +10799,7 @@ def _literal_import_helper_bindings(
         parameters.add(function.args.vararg.arg)
     if function.args.kwarg is not None:
         parameters.add(function.args.kwarg.arg)
-    shadows = module_stores | local_stores | local_imports | parameters
+    shadows = module_stores | local_bindings | parameters
     for alias in functions | modules:
         expected_binding = "importlib.import_module" if alias in functions else "importlib"
         if imported_bindings.get(alias) != {expected_binding} or alias in shadows:
@@ -10819,6 +10818,36 @@ def _dynamic_getattr_name(node: ast.AST, parameter_name: str) -> bool:
         and len(node.args) >= 2
         and isinstance(node.args[1], ast.Name)
         and node.args[1].id == parameter_name
+    )
+
+
+def _literal_import_helper_call(
+    call: ast.Call,
+    imported_functions: frozenset[str],
+    imported_modules: frozenset[str],
+) -> bool:
+    """Match a call to a lexically bound importlib helper."""
+
+    callee = call.func
+    return bool(
+        (isinstance(callee, ast.Name) and callee.id in imported_functions)
+        or (
+            isinstance(callee, ast.Attribute)
+            and callee.attr == "import_module"
+            and isinstance(callee.value, ast.Name)
+            and callee.value.id in imported_modules
+        )
+    )
+
+
+def _source_has_implicit_package_binding(
+    tree: ast.Module, function: ast.FunctionDef | ast.AsyncFunctionDef
+) -> bool:
+    """Check both lexical bindings used to qualify a package-relative route."""
+
+    return all(
+        _literal_builtin_name_unshadowed(tree, function, name)
+        for name in ("__name__", "__package__")
     )
 
 
@@ -11115,9 +11144,11 @@ def _static_facade_mapping_values(
     """
 
     values: dict[str, object] = {}
+    local_functions: dict[str, ast.FunctionDef] = {}
     invalid: set[str] = set()
     supported_mapping_stores: set[int] = set()
     supported_readonly_mapping_calls: set[int] = set()
+    package_context_reads: set[int] = set()
     type_checking_names: set[str] = set()
     typing_module_names: set[str] = set()
     future_annotations = any(
@@ -11138,13 +11169,14 @@ def _static_facade_mapping_values(
             return target_root_names(target.value)
         return ()
 
-    def clear_import_identity(name: str) -> None:
+    def clear_tracked_binding(name: str) -> None:
         type_checking_names.discard(name)
         typing_module_names.discard(name)
+        local_functions.pop(name, None)
 
     def assign_target(target: ast.AST, value: object) -> bool:
         if isinstance(target, ast.Name):
-            clear_import_identity(target.id)
+            clear_tracked_binding(target.id)
             values[target.id] = value
             if target.id in mapping_names:
                 supported_mapping_stores.add(id(target))
@@ -11217,15 +11249,40 @@ def _static_facade_mapping_values(
                 names.add(child.func.value.id)
         return names
 
-    def poison_name(name: str) -> None:
-        """Invalidate a written name and aliases to its mutable literal value."""
+    def mutable_referents(value: object) -> set[int]:
+        """Collect the mutable containers that an initializer value can reach."""
 
-        clear_import_identity(name)
-        value = values.get(name, _UNKNOWN_SOURCE_LITERAL)
+        pending = [value]
+        seen: set[int] = set()
+        mutable: set[int] = set()
+        while pending:
+            current = pending.pop()
+            identity = id(current)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            if type(current) is dict:
+                mutable.add(identity)
+                pending.extend(current.values())
+            elif type(current) in {tuple, list, set, frozenset}:
+                if type(current) in {list, set}:
+                    mutable.add(identity)
+                pending.extend(current)
+        return mutable
+
+    def poison_name(name: str) -> None:
+        """Invalidate literal state and every alias that reaches the same storage."""
+
+        referents = mutable_referents(values.get(name))
         affected = {name}
-        if isinstance(value, (dict, list, set)):
-            affected.update(alias for alias, candidate in values.items() if candidate is value)
+        if referents:
+            affected.update(
+                alias
+                for alias, candidate in values.items()
+                if referents & mutable_referents(candidate)
+            )
         for affected_name in affected:
+            clear_tracked_binding(affected_name)
             values[affected_name] = _UNKNOWN_SOURCE_LITERAL
             if affected_name in mapping_names:
                 invalid.add(affected_name)
@@ -11482,6 +11539,29 @@ def _static_facade_mapping_values(
         """Fail closed when unmodeled execution can affect module-level map state."""
 
         scoped_nodes = tuple(_source_scope_nodes((node,)))
+        # An executed local function can mutate module literals through their
+        # aliases. Retain no literal state reached by its body or call operands.
+        # Deferred declarations alone do not execute their bodies.
+        calls = [child for child in scoped_nodes if isinstance(child, ast.Call)]
+        seen_functions: set[str] = set()
+        while calls:
+            call = calls.pop()
+            read_nodes = tuple(_source_scope_nodes((call,)))
+            if isinstance(call.func, ast.Name) and call.func.id not in seen_functions:
+                name = call.func.id
+                seen_functions.add(name)
+                function = local_functions.get(name)
+                if function is not None:
+                    body = tuple(_source_scope_nodes(function.body))
+                    read_nodes += body
+                    calls.extend(child for child in body if isinstance(child, ast.Call))
+            for operand in read_nodes:
+                if (
+                    isinstance(operand, ast.Name)
+                    and isinstance(operand.ctx, ast.Load)
+                    and mutable_referents(values.get(operand.id))
+                ):
+                    poison_name(operand.id)
         for name in written_names(node):
             poison_name(name)
         for child in scoped_nodes:
@@ -11503,7 +11583,7 @@ def _static_facade_mapping_values(
                     if (
                         isinstance(value_node, ast.Name)
                         and isinstance(value_node.ctx, ast.Load)
-                        and isinstance(values.get(value_node.id), (dict, list, set))
+                        and mutable_referents(values.get(value_node.id))
                     ):
                         poison_name(value_node.id)
         if any(
@@ -11526,7 +11606,7 @@ def _static_facade_mapping_values(
         if isinstance(statement, ast.Import):
             for alias in statement.names:
                 bound = alias.asname or alias.name.partition(".")[0]
-                clear_import_identity(bound)
+                clear_tracked_binding(bound)
                 values[bound] = _UNKNOWN_SOURCE_LITERAL
                 imported = alias.name if alias.asname else alias.name.partition(".")[0]
                 if imported == "typing":
@@ -11534,7 +11614,7 @@ def _static_facade_mapping_values(
         else:
             for alias in statement.names:
                 bound = alias.asname or alias.name
-                clear_import_identity(bound)
+                clear_tracked_binding(bound)
                 if alias.name == "*":
                     poison_all_maps()
                     continue
@@ -11559,11 +11639,18 @@ def _static_facade_mapping_values(
             if isinstance(statement, ast.Assign):
                 inspect_runtime_expression(statement.value)
                 value = _literal_source_expression(statement.value, values)
+                function = (
+                    local_functions.get(statement.value.id)
+                    if isinstance(statement.value, ast.Name)
+                    else None
+                )
                 for target in statement.targets:
                     inspect_target_effects(target)
                     if not assign_target(target, value):
                         for name in _source_target_names(target):
                             poison_name(name)
+                    elif isinstance(target, ast.Name) and function is not None:
+                        local_functions[target.id] = function
             elif isinstance(statement, ast.AnnAssign):
                 if not lazy_annotations:
                     inspect_runtime_expression(statement.annotation)
@@ -11624,7 +11711,9 @@ def _static_facade_mapping_values(
                     if id(expression) not in decorator_ids:
                         inspect_runtime_expression(expression)
                 values[statement.name] = _UNKNOWN_SOURCE_LITERAL
-                clear_import_identity(statement.name)
+                clear_tracked_binding(statement.name)
+                if isinstance(statement, ast.FunctionDef) and not statement.decorator_list:
+                    local_functions[statement.name] = statement
                 if statement.name in mapping_names:
                     invalid.add(statement.name)
             elif isinstance(statement, ast.ClassDef):
@@ -11635,7 +11724,7 @@ def _static_facade_mapping_values(
                 # Class body execution and metaclass hooks are outside this finite transfer.
                 poison_all_maps()
                 values[statement.name] = _UNKNOWN_SOURCE_LITERAL
-                clear_import_identity(statement.name)
+                clear_tracked_binding(statement.name)
                 if statement.name in mapping_names:
                     invalid.add(statement.name)
             elif isinstance(statement, (ast.Import, ast.ImportFrom)):
@@ -11670,11 +11759,25 @@ def _static_facade_mapping_values(
         for statement in tree.body:
             if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
+            import_helpers = None
             for node in _source_scope_nodes(statement.body):
                 if not isinstance(node, ast.Call):
                     continue
                 map_name = None
                 if statement.name == "__getattr__":
+                    if (
+                        separate_namespace_effects
+                        and len(node.args) == 2
+                        and not node.keywords
+                        and isinstance(node.args[1], ast.Name)
+                        and node.args[1].id == "__name__"
+                    ):
+                        if import_helpers is None:
+                            import_helpers = _literal_import_helper_bindings(tree, statement)
+                        if _literal_import_helper_call(node, *import_helpers):
+                            # This argument reads the implicit package name. The
+                            # provider resolver still has to prove it is stable.
+                            package_context_reads.add(id(node.args[1]))
                     if resolve_aliases is None:
                         resolve_aliases = _literal_resolve_lazy_export_aliases(tree)
                     map_name = _literal_resolve_lazy_export_map_name(
@@ -11731,7 +11834,11 @@ def _static_facade_mapping_values(
                 if id(node) in supported_readonly_mapping_calls:
                     continue
                 for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
-                    if isinstance(argument, ast.Name) and argument.id in mapping_names:
+                    if (
+                        isinstance(argument, ast.Name)
+                        and argument.id in mapping_names
+                        and id(argument) not in package_context_reads
+                    ):
                         invalid.add(argument.id)
                 if (
                     isinstance(node.func, ast.Attribute)
@@ -12610,7 +12717,7 @@ def _literal_module_getattr_mapping_providers(
     """Bind source-map exports through bounded, provenance-preserving getter flow."""
 
     scope = tuple(_source_scope_nodes(function.body))
-    function_bound_names = _source_scope_bound_names(function.body)
+    function_bound_names = _source_scope_bound_names(function.body, include_type_checking=True)
     module_bound_names = _source_scope_bound_names(tree.body)
     builtin_getattr_unshadowed = _literal_builtin_name_unshadowed(tree, function, "getattr")
     builtin_globals_unshadowed = _literal_builtin_name_unshadowed(tree, function, "globals")
@@ -12636,20 +12743,6 @@ def _literal_module_getattr_mapping_providers(
             )
         return lazy_map_names_by_call[call]
 
-    def is_import_call(node: ast.AST) -> bool:
-        if not isinstance(node, ast.Call):
-            return False
-        callee = node.func
-        if isinstance(callee, ast.Name):
-            return callee.id in imported_functions and callee.id not in function_bound_names
-        return bool(
-            isinstance(callee, ast.Attribute)
-            and callee.attr == "import_module"
-            and isinstance(callee.value, ast.Name)
-            and callee.value.id in imported_modules
-            and callee.value.id not in function_bound_names
-        )
-
     referenced_map_names = {
         node.value.id
         for node in scope
@@ -12672,6 +12765,9 @@ def _literal_module_getattr_mapping_providers(
         mapping_names,
         external_mappings=external_mappings,
         source_module_name=source_module_name,
+    )
+    implicit_package_binding = (
+        not namespace_effect_unknown and _source_has_implicit_package_binding(tree, function)
     )
     tables: dict[str, dict[str, object]] = {}
     invalid: set[str] = set()
@@ -12784,11 +12880,7 @@ def _literal_module_getattr_mapping_providers(
                 len(node.args) == 2
                 and isinstance(node.args[1], ast.Name)
                 and node.args[1].id == "__name__"
-                and "__name__" not in module_bound_names
-                and "__package__" not in module_bound_names
-                and "__name__" not in function_bound_names
-                and "__package__" not in function_bound_names
-                and not namespace_effect_unknown
+                and implicit_package_binding
             ):
                 return _UNKNOWN_SOURCE_LITERAL
         elif len(node.args) != 1:
@@ -12803,7 +12895,11 @@ def _literal_module_getattr_mapping_providers(
     ) -> object:
         """Resolve one map-backed or explicit literal import in this flow state."""
 
-        if not isinstance(node, ast.Call) or not is_import_call(node) or node.keywords:
+        if (
+            not isinstance(node, ast.Call)
+            or not _literal_import_helper_call(node, imported_functions, imported_modules)
+            or node.keywords
+        ):
             return _UNKNOWN_SOURCE_LITERAL
         if len(node.args) not in {1, 2}:
             return _UNKNOWN_SOURCE_LITERAL
@@ -13428,6 +13524,7 @@ def _literal_module_getattr_direct_providers(
     ):
         statements.pop(0)
     providers: dict[str, tuple[str, str]] = {}
+    implicit_package_binding = None
     for statement in statements:
         if isinstance(statement, ast.Raise):
             exception = statement.exc
@@ -13467,17 +13564,10 @@ def _literal_module_getattr_direct_providers(
         ):
             return None
         load_call = assignment.value
-        callee = load_call.func
-        uses_import_module = bool(
-            (isinstance(callee, ast.Name) and callee.id in imported_functions)
-            or (
-                isinstance(callee, ast.Attribute)
-                and callee.attr == "import_module"
-                and isinstance(callee.value, ast.Name)
-                and callee.value.id in imported_modules
-            )
-        )
-        if not uses_import_module or not load_call.args:
+        if (
+            not _literal_import_helper_call(load_call, imported_functions, imported_modules)
+            or not load_call.args
+        ):
             return None
         try:
             target_module = ast.literal_eval(load_call.args[0])
@@ -13492,6 +13582,12 @@ def _literal_module_getattr_direct_providers(
                 or load_call.args[1].id != "__name__"
                 or package_module_name is None
             ):
+                return None
+            if implicit_package_binding is None:
+                implicit_package_binding = not _source_package_initializer_effect_is_unknown(
+                    tree
+                ) and _source_has_implicit_package_binding(tree, function)
+            if not implicit_package_binding:
                 return None
             try:
                 target_module = importlib.util.resolve_name(target_module, package_module_name)
@@ -14744,40 +14840,40 @@ def _source_facade_runtime_projection(
                                 str(statement.lineno),
                             )
                             resolved_owners = set(state_owners.get(value.value.id, set()))
-                        elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-                            route_rows = function_import_routes.get(
-                                (module_name, value.func.id),
-                                [],
+                        elif (
+                            isinstance(value, ast.Call)
+                            and isinstance(value.func, ast.Name)
+                            and (
+                                route_rows := function_import_routes.get(
+                                    (module_name, value.func.id)
+                                )
                             )
+                        ):
                             source_owner = callable_state.get(value.func.id)
-                            if route_rows:
-                                proven_rows = [
-                                    row
-                                    for row in route_rows
-                                    if source_owner is not None
-                                    and _source_function_returns_imported_binding(
-                                        source_owner,
-                                        local_name=row[0],
-                                        import_node=row[1],
-                                    )
-                                ]
-                                if not value.args and not value.keywords and len(proven_rows) == 1:
-                                    _local, _import_node, base, export, provider, symbol = (
-                                        proven_rows[0]
-                                    )
-                                    resolved = (
-                                        "module" if symbol is None else "symbol",
-                                        provider,
-                                        symbol,
-                                        str(statement.lineno),
-                                    )
-                                    resolved_owners = {(base, export)}
-                                else:
-                                    raise ConfidenceLedgerError(
-                                        "canonical_loaded_runtime_mismatch",
-                                        "unsupported selected consumer call result: "
-                                        f"{module_name}.{local_name}",
-                                    )
+                            proven_rows = [
+                                row
+                                for row in route_rows
+                                if source_owner is not None
+                                and _source_function_returns_imported_binding(
+                                    source_owner,
+                                    local_name=row[0],
+                                    import_node=row[1],
+                                )
+                            ]
+                            if value.args or value.keywords or len(proven_rows) != 1:
+                                raise ConfidenceLedgerError(
+                                    "canonical_loaded_runtime_mismatch",
+                                    "unsupported selected consumer call result: "
+                                    f"{module_name}.{local_name}",
+                                )
+                            _local, _import_node, base, export, provider, symbol = proven_rows[0]
+                            resolved = (
+                                "module" if symbol is None else "symbol",
+                                provider,
+                                symbol,
+                                str(statement.lineno),
+                            )
+                            resolved_owners = {(base, export)}
                         elif selected_calls:
                             raise ConfidenceLedgerError(
                                 "canonical_loaded_runtime_mismatch",

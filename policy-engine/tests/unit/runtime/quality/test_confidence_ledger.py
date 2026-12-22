@@ -1710,54 +1710,37 @@ def test_authority_import_closure_tracks_nested_runtime_but_not_type_only_import
     """Executable nested edges enter closure while type-only edges stay outside."""
 
     repo_root = tmp_path / "closure-repo"
-    shutil.copytree(REPO_ROOT / "src", repo_root / "src")
-    modules: dict[str, Path] = {}
-    for source_path in sorted(
-        (repo_root / "src/polisyos").rglob("*.py"),
-        key=lambda candidate: candidate.as_posix(),
-    ):
-        parts = list(source_path.relative_to(repo_root / "src").parts)
-        if parts[-1] == "__init__.py":
-            parts.pop()
-        else:
-            parts[-1] = source_path.stem
-        modules[".".join(parts)] = source_path.relative_to(repo_root)
+    package = repo_root / "src/polisyos"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    for target in ("runtime_owner", "type_only_owner"):
+        (package / f"{target}.py").write_text("VALUE = 1\n", encoding="utf-8")
+    entry_path = package / "entry.py"
+    before = "from typing import TYPE_CHECKING\n"
+    entry_path.write_text(before, encoding="utf-8")
+    baseline = dict(ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry"))
+    assert baseline == {"polisyos.entry": "src/polisyos/entry.py"}
 
-    baseline = dict(
-        ledger_module._resolve_authority_import_closure(
-            repo_root,
-            ledger_module.__name__,
-        )
-    )
-    runtime_target = next(
-        module_name for module_name in sorted(modules) if module_name not in baseline
-    )
-    entry_path = repo_root / baseline[ledger_module.__name__]
-    entry_path.write_bytes(
-        entry_path.read_bytes()
-        + (f"\ndef _nested_runtime_import_probe() -> None:\n    import {runtime_target}\n").encode()
-    )
+    nested = "\ndef build():\n    from polisyos.runtime_owner import VALUE\n    return VALUE\n"
+    entry_path.write_text(before + nested, encoding="utf-8")
     with_runtime = dict(
-        ledger_module._resolve_authority_import_closure(
-            repo_root,
-            ledger_module.__name__,
-        )
+        ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry")
     )
-    assert with_runtime[runtime_target] == modules[runtime_target].as_posix()
+    assert with_runtime["polisyos.runtime_owner"] == "src/polisyos/runtime_owner.py"
 
-    type_only_target = next(
-        module_name for module_name in sorted(modules) if module_name not in with_runtime
-    )
-    entry_path.write_bytes(
-        entry_path.read_bytes() + (f"\nif TYPE_CHECKING:\n    import {type_only_target}\n").encode()
-    )
+    type_only = "\nif TYPE_CHECKING:\n    import polisyos.type_only_owner\n"
+    entry_path.write_text(before + nested + type_only, encoding="utf-8")
     with_type_only = dict(
-        ledger_module._resolve_authority_import_closure(
-            repo_root,
-            ledger_module.__name__,
-        )
+        ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry")
     )
-    assert type_only_target not in with_type_only
+    assert with_type_only == with_runtime
+    entry_path.write_text(
+        before + nested + type_only.replace("TYPE_CHECKING", "True"), encoding="utf-8"
+    )
+    with_activated = dict(
+        ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry")
+    )
+    assert with_activated["polisyos.type_only_owner"] == "src/polisyos/type_only_owner.py"
 
 
 def _write_literal_pep562_closure_repo(
@@ -1830,9 +1813,11 @@ def test_authority_import_closure_indexes_all_literal_pep562_aliases_once(
     original_indexer = ledger_module._literal_module_getattr_provider_index
     indexed_trees: list[ast.Module] = []
 
-    def recording_indexer(tree: ast.Module) -> ledger_module._LiteralModuleGetattrProviderIndex:
+    def recording_indexer(
+        tree: ast.Module, **kwargs: object
+    ) -> ledger_module._LiteralModuleGetattrProviderIndex:
         indexed_trees.append(tree)
-        return original_indexer(tree)
+        return original_indexer(tree, **kwargs)
 
     monkeypatch.setattr(ledger_module.ast, "parse", recording_parse)
     monkeypatch.setattr(
@@ -1874,7 +1859,7 @@ def test_authority_import_closure_provider_removal_probe_keeps_source_markers(
     index_calls = 0
 
     def index_without_providers(
-        tree: ast.Module,
+        tree: ast.Module, **_kwargs: object
     ) -> ledger_module._LiteralModuleGetattrProviderIndex:
         nonlocal index_calls
         assert tree.body
@@ -1906,7 +1891,7 @@ def test_authority_import_closure_rereads_same_path_after_equal_metadata_change(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each provider query sees changed bytes even when path metadata is unchanged."""
+    """Refuse mid-analysis drift and read its bytes in a fresh closure discovery."""
 
     repo_root, facade_path = _write_literal_pep562_closure_repo(
         tmp_path / "literal-pep562-fresh-read-repo"
@@ -1944,6 +1929,7 @@ def test_authority_import_closure_rereads_same_path_after_equal_metadata_change(
         *,
         directory_entries: dict[Path, frozenset[str]],
         source_index: ledger_module._AuthorityImportClosureSourceIndex | None = None,
+        **kwargs: object,
     ) -> str | None:
         nonlocal provider_queries
         result = original_provider(
@@ -1952,6 +1938,7 @@ def test_authority_import_closure_rereads_same_path_after_equal_metadata_change(
             export_name,
             directory_entries=directory_entries,
             source_index=source_index,
+            **kwargs,
         )
         provider_queries += 1
         if provider_queries == 1:
@@ -1967,11 +1954,18 @@ def test_authority_import_closure_rereads_same_path_after_equal_metadata_change(
         return result
 
     monkeypatch.setattr(ledger_module.ast, "parse", recording_parse)
-    monkeypatch.setattr(
-        ledger_module,
-        "_literal_module_getattr_provider",
-        mutate_after_first_provider_query,
-    )
+    with monkeypatch.context() as mutation:
+        mutation.setattr(
+            ledger_module,
+            "_literal_module_getattr_provider",
+            mutate_after_first_provider_query,
+        )
+        with pytest.raises(
+            ConfidenceLedgerError, match=r"repository source changed during integrity analysis"
+        ) as refusal:
+            ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry")
+    assert refusal.value.code == "canonical_loaded_runtime_mismatch"
+    assert provider_queries == 1
 
     closure = dict(
         ledger_module._resolve_authority_import_closure(
@@ -1980,7 +1974,6 @@ def test_authority_import_closure_rereads_same_path_after_equal_metadata_change(
         )
     )
 
-    assert provider_queries == 2
     assert facade_path.read_bytes() == changed_bytes
     assert facade_parse_inputs == [original_bytes, changed_bytes]
     assert closure["polisyos.provider_one"] == "src/polisyos/provider_one.py"
@@ -2005,7 +1998,7 @@ def test_authority_import_closure_fails_closed_on_dynamic_pep562_provider(
 
     with pytest.raises(
         ConfidenceLedgerError,
-        match="non-literal repository re-export",
+        match=r"^canonical_loaded_runtime_mismatch: unsupported source facade map: polisyos\.facade$",
     ):
         ledger_module._resolve_authority_import_closure(
             repo_root,
@@ -3015,9 +3008,11 @@ def test_authority_import_closure_provider_removal_keeps_markers_but_loses_edges
     assert removed != source and removed.count("return getattr(module, name)") == 0
     facade.write_text(removed, encoding="utf-8")
     assert all(marker in facade.read_text(encoding="utf-8") for marker in markers)
-    without_dispatch = dict(ledger_module._resolve_authority_import_closure(repo, "polisyos.entry"))
-    assert "polisyos.facade.provider_one" not in without_dispatch
-    assert "polisyos.facade.provider_two" not in without_dispatch
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: non-literal repository re-export: polisyos\.facade\.One$",
+    ):
+        ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
 def test_authority_import_closure_recomputes_dynamic_provider_after_equal_metadata_change(
@@ -3170,9 +3165,11 @@ def test_authority_import_closure_actual_core_dispatch_removal_keeps_markers(
     assert without_dispatch != source
     assert all(marker in without_dispatch for marker in markers)
     facade.write_text(without_dispatch, encoding="utf-8")
-    without_edges = dict(ledger_module._resolve_authority_import_closure(repo, "polisyos.entry"))
-    assert "polisyos.core.artifacts.canonical_profile" not in without_edges
-    assert "polisyos.common.canonical_profile" not in without_edges
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: non-literal repository re-export: polisyos\.core\.artifacts\.load_core_json_artifact$",
+    ):
+        ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
 def test_authority_import_closure_hashes_core_and_common_profile_bytes_after_equal_metadata_change(
@@ -3300,6 +3297,90 @@ def test_authority_import_closure_fails_closed_when_importlib_alias_is_shadowed(
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
+@pytest.mark.parametrize("mapped", [False, True], ids=["direct", "mapped"])
+@pytest.mark.parametrize(
+    ("import_source", "signature", "module_statements", "getter_statements", "helper"),
+    [
+        pytest.param(
+            "from importlib import import_module as load",
+            "name, load=None",
+            "",
+            "",
+            "load",
+            id="function-parameter",
+        ),
+        pytest.param(
+            "import importlib as loader",
+            "name, *, loader=None",
+            "",
+            "",
+            "loader.import_module",
+            id="module-parameter",
+        ),
+        pytest.param(
+            "from importlib import import_module as load",
+            "name",
+            "",
+            "    load = None\n",
+            "load",
+            id="local-assignment",
+        ),
+        pytest.param(
+            "from importlib import import_module as load",
+            "name",
+            "from typing import TYPE_CHECKING\n",
+            "    if TYPE_CHECKING:\n        load = None\n",
+            "load",
+            id="lexically-local-in-type-checking-arm",
+        ),
+        pytest.param(
+            "from importlib import import_module as load",
+            "name",
+            "match {}:\n    case {**load}:\n        pass\n",
+            "",
+            "load",
+            id="mapping-pattern-capture",
+        ),
+    ],
+)
+def test_authority_import_closure_requires_lexical_import_helper(
+    tmp_path: Path,
+    mapped: bool,
+    import_source: str,
+    signature: str,
+    module_statements: str,
+    getter_statements: str,
+    helper: str,
+) -> None:
+    """The finite getter can use only an unshadowed importlib binding."""
+
+    repo, facade = _write_literal_pep562_closure_repo(tmp_path)
+    (repo / "src/polisyos/entry.py").write_text("from polisyos.facade import One\n")
+    table = '_EXPORTS = {"One": "polisyos.provider_one"}\n' if mapped else ""
+    target = "_EXPORTS[name]" if mapped else '"polisyos.provider_one"'
+    getter = (
+        '    if name == "One":\n'
+        f"        module = {helper}({target})\n"
+        "        return getattr(module, name)\n"
+        "    raise AttributeError(name)\n"
+    )
+    facade.write_text(f"{import_source}\n{table}def __getattr__(name):\n{getter}")
+    closure = dict(ledger_module._resolve_authority_import_closure(repo, "polisyos.entry"))
+    assert closure["polisyos.provider_one"] == "src/polisyos/provider_one.py"
+
+    facade.write_text(
+        f"{import_source}\n{table}{module_statements}"
+        f"def __getattr__({signature}):\n{getter_statements}{getter}"
+    )
+    with pytest.raises(ConfidenceLedgerError) as refusal:
+        ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
+    assert refusal.value.code == "canonical_loaded_runtime_mismatch"
+    expected = (
+        "missing repository re-export binding" if mapped else "non-literal repository re-export"
+    )
+    assert refusal.value.detail == f"{expected}: polisyos.facade.One"
+
+
 @pytest.mark.parametrize("route", ["map-free", "map-backed"])
 @pytest.mark.parametrize(
     ("binding_kind", "module_binding"),
@@ -3351,7 +3432,15 @@ def test_authority_import_closure_rejects_module_scope_helper_rebinding(
     assert "def __getattr__(name):" in changed
     facade.write_text(changed, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    failure = (
+        "non-literal repository re-export"
+        if route == "map-free"
+        else "missing repository re-export binding"
+    )
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=rf"^canonical_loaded_runtime_mismatch: {failure}: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -3418,7 +3507,10 @@ def test_authority_import_closure_fails_closed_when_literal_map_dispatcher_is_sh
     )
     assert changed != source
     facade.write_text(changed, encoding="utf-8")
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: missing repository re-export binding: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -3456,7 +3548,15 @@ def test_literal_map_rows_do_not_authorize_unproven_getter_loader(
     assert all(marker in changed for marker in ("_EXPORTS", "_ALIASES", "def __getattr__"))
     facade.write_text(changed, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    failure = (
+        "relative repository re-export is not package-bound"
+        if replacement == "module = _load(module_name, __name__)"
+        else "missing repository re-export binding"
+    )
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=rf"^canonical_loaded_runtime_mismatch: {failure}: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -3486,27 +3586,90 @@ def test_literal_map_rows_do_not_seed_provider_without_getter_binding(
     )
     facade.write_text(source, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: missing repository re-export binding: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(
+            "from importlib import import_module\n",
+            'from importlib import import_module\n__name__ = "polisyos.counterfeit"\n',
+            id="module-binding",
+        ),
+        pytest.param(
+            "def __getattr__(name: str) -> Any:",
+            'def __getattr__(name: str, __name__="polisyos.counterfeit") -> Any:',
+            id="getter-parameter",
+        ),
+    ],
+)
 def test_relative_direct_getter_requires_implicit_package_name_binding(
     tmp_path: Path,
+    before: str,
+    after: str,
 ) -> None:
-    """A spelling named ``__name__`` is not trusted if the module rebinds it."""
+    """Refuse source-relative imports whose package name has a separate binding."""
 
     repo, facade, _providers = _write_core_profile_provider_closure_repo(
         tmp_path / "relative-getter-rebound-package-name"
     )
     source = facade.read_text(encoding="utf-8")
-    marker = "from importlib import import_module\n"
-    changed = source.replace(marker, marker + '__name__ = "polisyos.counterfeit"\n', 1)
+    changed = source.replace(before, after, 1)
     assert changed != source
     assert 'import_module(".canonical_profile", __name__)' in changed
     facade.write_text(changed, encoding="utf-8")
 
     with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
+
+
+def test_relative_direct_getter_keeps_inert_initializer_class(tmp_path: Path) -> None:
+    """A plain class with no executable body preserves the package context."""
+
+    repo, facade, _providers = _write_core_profile_provider_closure_repo(tmp_path)
+    source = facade.read_text(encoding="utf-8")
+    anchor = "def __getattr__(name: str) -> Any:"
+    assert source.count(anchor) == 1
+    facade.write_text(
+        source.replace(anchor, "class Marker:\n    pass\n\n" + anchor),
+        encoding="utf-8",
+    )
+
+    closure = dict(ledger_module._resolve_authority_import_closure(repo, "polisyos.entry"))
+    assert closure["polisyos.core.artifacts.canonical_profile"] == (
+        "src/polisyos/core/artifacts/canonical_profile.py"
+    )
+
+
+@pytest.mark.parametrize("absolute_present", [False, True], ids=["relative", "rebound"])
+def test_relative_direct_getter_refuses_nonstdlib_importlib(
+    tmp_path: Path,
+    absolute_present: bool,
+) -> None:
+    """A relative module with the same helper names does not prove importlib routing."""
+
+    repo, facade, _providers = _write_core_profile_provider_closure_repo(tmp_path)
+    source = facade.read_text(encoding="utf-8")
+    anchor = "from importlib import import_module\n"
+    assert source.count(anchor) == 1
+    prefix = anchor if absolute_present else ""
+    facade.write_text(
+        source.replace(anchor, prefix + "from .importlib import import_module\n"),
+        encoding="utf-8",
+    )
+    (facade.parent / "importlib.py").write_text(
+        "def import_module(name, package):\n    return None\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export") as refusal:
+        ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
+    assert refusal.value.code == "canonical_loaded_runtime_mismatch"
 
 
 @pytest.mark.parametrize(
@@ -7791,7 +7954,9 @@ def test_source_facade_projection_binds_selected_export_across_unrelated_initial
     (package_root / "opaque_entry.py").write_text(
         selected_loader
         + "def wrap(value):\n"
-        + "    return value\n"
+        + "    if value is not None:\n"
+        + "        return value\n"
+        + "    return object()\n"
         + "selected = wrap(load_selected())\n",
         encoding="utf-8",
     )
@@ -7849,10 +8014,12 @@ assert any(row["module"] == facade_name for row in json.loads(projection)["facad
 opaque_entry_name = f"polisyos.{package_name}.opaque_entry"
 opaque_closure = ledger._resolve_authority_import_closure(repo_root, opaque_entry_name)
 ledger._import_authority_closure_modules(opaque_closure)
+assert sys.modules[opaque_entry_name].selected is provider.One
 try:
     ledger._source_facade_runtime_projection(repo_root, opaque_closure)
 except ledger.ConfidenceLedgerError as exc:
     opaque_consumer = exc.code
+    assert exc.detail == f"unsupported selected consumer value flow: {opaque_entry_name}.selected"
 else:
     raise AssertionError("opaque selected wrapper result was treated as source-bound")
 original_map = dict(facade._LAZY_EXPORTS)
@@ -8273,7 +8440,10 @@ def test_authority_import_closure_propagates_unknown_module_branch_intermediarie
     assert "_LAZY_IMPORTS" in source and "getattr(module, name)" in source
     facade.write_text(source, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: unsupported source facade map: polisyos\.facade$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -8281,6 +8451,14 @@ def test_authority_import_closure_propagates_unknown_module_branch_intermediarie
     "initializer",
     [
         pytest.param("_result = _mutate_provider_map()\n", id="assignment-rhs"),
+        pytest.param(
+            "_alias_function = _mutate_provider_map\n_result = _alias_function()\n",
+            id="alias-call",
+        ),
+        pytest.param(
+            "def _relay():\n    return _mutate_provider_map()\n_result = _relay()\n",
+            id="transitive-call",
+        ),
         pytest.param("_result: object = _mutate_provider_map()\n", id="annotated-assignment-rhs"),
         pytest.param("if _mutate_provider_map():\n    pass\n", id="branch-test"),
         pytest.param("for _item in _mutate_provider_map():\n    pass\n", id="loop-iterable"),
@@ -8340,7 +8518,10 @@ def test_authority_import_closure_refuses_opaque_effect_in_evaluated_initializer
     )
     facade.write_text(source, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: unsupported source facade map: polisyos\.facade$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -8381,7 +8562,10 @@ def test_authority_import_closure_rejects_alternate_normal_return_for_mapped_exp
     assert "_LAZY_IMPORTS" in changed and "getattr(module, name)" in changed
     facade.write_text(changed, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: missing repository re-export binding: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -8405,7 +8589,10 @@ def test_authority_import_closure_rejects_reassigned_selected_name_alias(
     assert "_LAZY_IMPORTS[selected]" in source
     facade.write_text(source, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: missing repository re-export binding: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -8685,7 +8872,10 @@ def test_authority_import_closure_resolves_tuple_unpacked_map_import_flow(
     )
     assert removed != source and all(marker in removed for marker in markers)
     facade.write_text(removed, encoding="utf-8")
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: missing repository re-export binding: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 
@@ -8734,7 +8924,10 @@ def test_authority_import_closure_refuses_unproven_tuple_unpacked_map_flow(
     )
     facade.write_text(changed, encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError,
+        match=r"^canonical_loaded_runtime_mismatch: missing repository re-export binding: polisyos\.facade\.One$",
+    ):
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
 
 

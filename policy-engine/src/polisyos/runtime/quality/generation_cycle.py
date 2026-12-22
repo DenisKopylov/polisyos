@@ -3318,6 +3318,142 @@ class CandidateSummary(_StrictModel):
         return self
 
 
+_VERIFICATION_N9_NON_CONSUMER_REASON = "verification_n9_sequence_non_consumer"
+_VERIFICATION_N9_POSTFLIGHT_REFUSAL_REASON = (
+    "verification_n9_postflight_currentness_not_established"
+)
+_VERIFICATION_N9_NON_SOURCE_REASONS = frozenset(
+    {
+        _VERIFICATION_N9_NON_CONSUMER_REASON,
+        _VERIFICATION_N9_POSTFLIGHT_REFUSAL_REASON,
+    }
+)
+
+
+def _verification_n9_currentness_is_exactly_unappointed(
+    observation: N6DeploymentCurrentnessObservation | None,
+    *,
+    recorded_identity_status: Literal["established", "not_established"] | None,
+    recorded_deployment_identity: str | None,
+    expected_loaded_deployment_identity: str | None,
+) -> bool:
+    """Require the exact unresolved census cause and one stable loaded identity."""
+
+    return bool(
+        observation is not None
+        and observation.status == "not_established"
+        and observation.census_verdict == "UNRUN"
+        and observation.reason_code == "n6_census_issuer_not_appointed"
+        and observation.recorded_identity_status == recorded_identity_status
+        and observation.recorded_deployment_identity == recorded_deployment_identity
+        and observation.loaded_identity_status == "established"
+        and observation.loaded_deployment_identity == expected_loaded_deployment_identity
+        and observation.loaded_identity_reason_code is None
+        and "n6_strangle_census_not_established" in observation.unresolved_by_construction
+    )
+
+
+def _verification_n9_replay_is_permitted(
+    *,
+    authority_scope: str,
+    promotion_runtime: object | None,
+    promotion_port: object,
+    candidate_source_only: bool,
+    source_refusal: tuple[str, str] | None,
+    n6_currentness: N6DeploymentCurrentnessObservation | None,
+    post_loop_currentness: N6DeploymentCurrentnessObservation | None,
+    deployment_identity_status: Literal["established", "not_established"],
+    deployment_identity: str | None,
+    candidate_summaries: tuple[CandidateSummary, ...],
+) -> bool:
+    """Allow only isolated N9 verification over an exact, stable N6 identity."""
+
+    from polisyos.runtime.quality.promotion_sequence import _VerificationN9PromotionPort
+
+    return bool(
+        authority_scope == "contract_testing"
+        and promotion_runtime is None
+        and type(promotion_port) is _VerificationN9PromotionPort
+        and not candidate_source_only
+        and source_refusal is None
+        and deployment_identity_status == "established"
+        and deployment_identity is not None
+        and candidate_summaries
+        and _verification_n9_currentness_is_exactly_unappointed(
+            n6_currentness,
+            recorded_identity_status=None,
+            recorded_deployment_identity=None,
+            expected_loaded_deployment_identity=deployment_identity,
+        )
+        and _verification_n9_currentness_is_exactly_unappointed(
+            post_loop_currentness,
+            recorded_identity_status="established",
+            recorded_deployment_identity=deployment_identity,
+            expected_loaded_deployment_identity=deployment_identity,
+        )
+    )
+
+
+def _verification_n9_observation_is_nonconsumer(
+    observation: PromotionPortObservation,
+    *,
+    expected_candidate_ids: tuple[str, ...],
+) -> bool:
+    """Validate the exact N9 verifier receipts before they enter an N6 run."""
+
+    if (
+        observation.status != "not_promoted"
+        or observation.reason != _VERIFICATION_N9_NON_CONSUMER_REASON
+        or observation.certified_candidate_ids
+        or not expected_candidate_ids
+        or len(set(expected_candidate_ids)) != len(expected_candidate_ids)
+        or len(observation.receipts) != len(expected_candidate_ids)
+    ):
+        return False
+
+    from polisyos.runtime.quality.promotion_sequence import CanonicalPromotionReceipt
+
+    try:
+        parsed_receipts = [
+            CanonicalPromotionReceipt.model_validate(payload) for payload in observation.receipts
+        ]
+    except (TypeError, ValueError):
+        return False
+    receipts = tuple(parsed_receipts)
+    return tuple(receipt.candidate_id for receipt in receipts) == expected_candidate_ids and all(
+        receipt.status == "shadow"
+        and receipt.promoted is False
+        and receipt.consumer_promotable is False
+        and receipt.authority_derivation_trace is None
+        and receipt.trace_content_hash is None
+        and receipt.promotion_lane == "contract_testing"
+        and receipt.non_promotable_reason == "verification_only_replay"
+        and receipt.confidence_ledger_projection.authority_provenance == "verification"
+        and receipt.confidence_ledger_semantic_projection is not None
+        and receipt.confidence_ledger_semantic_projection.authority_provenance == "verification"
+        for receipt in receipts
+    )
+
+
+def _canonical_n9_receipt_has_verification_provenance(payload: object) -> bool:
+    """Resolve both N9 ledger projections before candidate-source admission."""
+
+    from polisyos.runtime.quality.promotion_sequence import CanonicalPromotionReceipt
+
+    try:
+        receipt = CanonicalPromotionReceipt.model_validate(payload)
+    except (TypeError, ValueError) as exc:
+        raise GenerationCycleError("generation_cycle_n9_promotion_receipt_invalid") from exc
+    certificate_provenance = receipt.confidence_ledger_projection.authority_provenance
+    semantic_projection = receipt.confidence_ledger_semantic_projection
+    if (
+        semantic_projection is not None
+        and semantic_projection.authority_provenance != certificate_provenance
+    ):
+        raise GenerationCycleError("generation_cycle_n9_receipt_authority_projection_mismatch")
+    return certificate_provenance == "verification"
+
+
 def _generation_cycle_run_schema_version(
     *,
     cycles: Sequence[object],
@@ -5430,6 +5566,11 @@ def eligible_n9_source_for_run(run: GenerationCycleRun) -> N9EligibleRunSource |
             run.schema_version,
         )
     if n9_terminal_disposition(run.terminal_status) is (N9TerminalDisposition.TERMINAL_BLOCKED):
+        return None
+    if run.promotion_port.reason in _VERIFICATION_N9_NON_SOURCE_REASONS or any(
+        _canonical_n9_receipt_has_verification_provenance(receipt)
+        for receipt in run.promotion_port.receipts
+    ):
         return None
     source_refusal = _source_custody_authority_refusal(
         run.source_custody_limitation,
@@ -13032,15 +13173,64 @@ class GenerationCycleController:
                 post_loop_currentness.status != "current"
                 or post_loop_currentness.census_verdict != "PASS"
             ):
-                reason = (
-                    n6_currentness.reason_code
-                    if deployment_identity_status != "established" and n6_currentness is not None
-                    else post_loop_currentness.reason_code
-                )
-                promotion = PromotionPortObservation(
-                    status="not_promoted",
-                    reason=f"generation_cycle_n6_census_not_established:{reason}",
-                )
+                if _verification_n9_replay_is_permitted(
+                    authority_scope=self._authority_scope,
+                    promotion_runtime=self._promotion_runtime,
+                    promotion_port=self._promotion_port,
+                    candidate_source_only=candidate_source_only,
+                    source_refusal=source_refusal,
+                    n6_currentness=n6_currentness,
+                    post_loop_currentness=post_loop_currentness,
+                    deployment_identity_status=deployment_identity_status,
+                    deployment_identity=deployment_identity,
+                    candidate_summaries=promotion_summaries,
+                ):
+                    verification_promotion = self._promote_completed_generation(
+                        summaries=promotion_summaries,
+                        problem=last_cycle_problem,
+                        design_problem_basis_ref=promotion_basis_ref,
+                        deployment_identity=deployment_identity,
+                    )
+                    expected_candidate_ids = tuple(
+                        summary.candidate_id for summary in promotion_summaries
+                    )
+                    if not _verification_n9_observation_is_nonconsumer(
+                        verification_promotion,
+                        expected_candidate_ids=expected_candidate_ids,
+                    ):
+                        raise GenerationCycleError(
+                            "generation_cycle_verification_n9_result_not_nonconsumer"
+                        )
+                    try:
+                        post_verification_currentness = observe_n6_deployment_currentness(
+                            recorded_identity_status=deployment_identity_status,
+                            recorded_deployment_identity=deployment_identity,
+                        )
+                    except Exception:
+                        post_verification_currentness = None
+                    if _verification_n9_currentness_is_exactly_unappointed(
+                        post_verification_currentness,
+                        recorded_identity_status="established",
+                        recorded_deployment_identity=deployment_identity,
+                        expected_loaded_deployment_identity=deployment_identity,
+                    ):
+                        promotion = verification_promotion
+                    else:
+                        promotion = PromotionPortObservation(
+                            status="not_promoted",
+                            reason=_VERIFICATION_N9_POSTFLIGHT_REFUSAL_REASON,
+                        )
+                else:
+                    reason = (
+                        n6_currentness.reason_code
+                        if deployment_identity_status != "established"
+                        and n6_currentness is not None
+                        else post_loop_currentness.reason_code
+                    )
+                    promotion = PromotionPortObservation(
+                        status="not_promoted",
+                        reason=f"generation_cycle_n6_census_not_established:{reason}",
+                    )
             elif source_refusal is not None:
                 promotion = PromotionPortObservation(
                     status="not_promoted",

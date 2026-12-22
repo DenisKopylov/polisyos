@@ -8182,6 +8182,195 @@ async def test_nonblocked_latest_occurrence_reaches_runtime_or_types_currentness
         assert observed == {}
 
 
+@pytest.mark.asyncio
+async def test_unappointed_n6_replays_exact_isolated_n9_without_consumer_eligibility(
+    tmp_path: Path,
+) -> None:
+    """N6 may replay N9 only in an isolated ledger while its census stays unresolved."""
+
+    generator = _SameCandidateNewBasisGenerator()
+    initial_currentness = confidence_ledger_module.observe_n6_deployment_currentness(
+        recorded_identity_status=None,
+        recorded_deployment_identity=None,
+    )
+    assert initial_currentness.status == "not_established"
+
+    class _CurrentValidOnSecondCycleGrounding:
+        def __init__(self) -> None:
+            self._initial_gap = _AlwaysLowGrounding()
+            self._current_grounding = _CurrentValidGrounding()
+
+        def __call__(
+            self,
+            *,
+            candidate: Any,
+            problem: DesignProblem,
+            cycle_index: int,
+            generation_result: Any | None = None,
+        ) -> CandidateGroundingObservation:
+            grounding = self._initial_gap if cycle_index == 0 else self._current_grounding
+            return grounding(
+                candidate=candidate,
+                problem=problem,
+                cycle_index=cycle_index,
+                generation_result=generation_result,
+            )
+
+    factory = contract._OneShotVerificationSessionFactory(REPO_ROOT, tmp_path / "n9-verification")
+    verification_port = CanonicalN9PromotionPort._for_verification(
+        repo_root=REPO_ROOT,
+        confidence_ledger_session_factory=factory,
+    )
+    source_store = FileSystemCAS(tmp_path / "n6-source-cas")
+    controller = GenerationCycleController(
+        generation_port=generator,
+        grounding_port=_CurrentValidOnSecondCycleGrounding(),
+        value_port=_ReadyValuePort(),
+        promotion_port=verification_port,
+        artifact_store=source_store,
+        repo_root=REPO_ROOT,
+        authority_scope="contract_testing",
+    )
+    run = await controller.run(
+        _problem("n6_verification_only_n9_replay"),
+        budget_state=_budget(),
+        min_cycles=2,
+        max_cycles=3,
+    )
+
+    assert run.terminal_status == "completed"
+    assert len(run.cycles) == 2
+    currentness = generation_cycle_module.currentness_for_generation_cycle_run(run)
+    exact_unappointed_identity = (
+        initial_currentness.reason_code == "n6_census_issuer_not_appointed"
+        and initial_currentness.census_verdict == "UNRUN"
+        and initial_currentness.loaded_identity_status == "established"
+        and initial_currentness.loaded_deployment_identity is not None
+    )
+    host = sys.modules.get("_polisyos_early_host")
+    session = vars(host).get("_HOST_SESSION") if host is not None else None
+    locked = isinstance(session, dict) and session.get("native_capture_profile") == (
+        "locked_wheel_providers"
+    )
+    if locked or initial_currentness.loaded_identity_status == "established":
+        assert exact_unappointed_identity, initial_currentness
+    else:
+        assert initial_currentness.reason_code == "loaded_deployment_identity_not_established"
+    if not exact_unappointed_identity:
+        assert factory.callback_attempt_count == 0
+        assert factory.session_open_count == 0
+        assert run.promotion_port.status == "not_promoted"
+        assert run.promotion_port.reason == (
+            "generation_cycle_n6_census_not_established:"
+            + (
+                initial_currentness.reason_code
+                if run.deployment_identity_status != "established"
+                else currentness.reason_code
+            )
+        )
+        assert run.promotion_port.receipts == ()
+        assert run.strangle_receipt.status == "not_established"
+        return
+
+    assert run.promotion_port.status == "not_promoted"
+    assert run.promotion_port.reason == "verification_n9_sequence_non_consumer"
+    assert run.promotion_port.certified_candidate_ids == ()
+    assert factory.callback_attempt_count == 1
+    assert factory.session_open_count == 1
+    assert factory.problem == generator.problems[-1]
+    assert factory.session is not None
+    assert factory.session.is_authority_session is False
+    assert factory.session.authority_provenance == "verification"
+
+    expected_candidate_ids = tuple(
+        summary.candidate_id
+        for summary in generation_cycle_module._current_candidate_summaries(run.candidate_summaries)
+    )
+    assert factory.candidate_ids == expected_candidate_ids == ("candidate_same_subject",)
+    receipts = tuple(
+        CanonicalPromotionReceipt.model_validate(payload) for payload in run.promotion_port.receipts
+    )
+    assert tuple(receipt.candidate_id for receipt in receipts) == expected_candidate_ids
+    assert len(receipts) == len(expected_candidate_ids)
+    assert all(
+        receipt.status == "shadow"
+        and receipt.promoted is False
+        and receipt.consumer_promotable is False
+        and receipt.authority_derivation_trace is None
+        and receipt.trace_content_hash is None
+        and receipt.promotion_lane == "contract_testing"
+        and receipt.non_promotable_reason == "verification_only_replay"
+        and receipt.confidence_ledger_projection.authority_provenance == "verification"
+        and receipt.confidence_ledger_semantic_projection is not None
+        and receipt.confidence_ledger_semantic_projection.authority_provenance == "verification"
+        for receipt in receipts
+    )
+
+    assert currentness.status == "not_established"
+    assert currentness.census_verdict == "UNRUN"
+    assert currentness.reason_code == "n6_census_issuer_not_appointed"
+    assert currentness.loaded_identity_status == "established"
+    assert currentness.loaded_deployment_identity == run.deployment_identity
+    assert run.strangle_receipt.status == "not_established"
+    assert "n6_census_issuer_not_appointed" in run.strangle_receipt.limitation_refs
+    assert all(summary.certified_by_n9 is False for summary in run.candidate_summaries)
+    assert generation_cycle_module.eligible_n9_source_for_run(run) is None
+
+    source_refusal = generation_cycle_module._source_custody_authority_refusal(
+        run.source_custody_limitation,
+        run.source_preservation_receipt,
+    )
+    assert source_refusal is None
+    assert generation_cycle_module._verification_n9_replay_is_permitted(
+        authority_scope="contract_testing",
+        promotion_runtime=None,
+        promotion_port=verification_port,
+        candidate_source_only=False,
+        source_refusal=source_refusal,
+        n6_currentness=initial_currentness,
+        post_loop_currentness=currentness,
+        deployment_identity_status=run.deployment_identity_status,
+        deployment_identity=run.deployment_identity,
+        candidate_summaries=generation_cycle_module._current_candidate_summaries(
+            run.candidate_summaries
+        ),
+    )
+
+    class _PortWrapper:
+        def __call__(self, **kwargs: Any) -> PromotionPortObservation:
+            del kwargs
+            raise AssertionError("a wrapper must not enter isolated N9 verification")
+
+    assert not generation_cycle_module._verification_n9_replay_is_permitted(
+        authority_scope="contract_testing",
+        promotion_runtime=None,
+        promotion_port=_PortWrapper(),
+        candidate_source_only=False,
+        source_refusal=source_refusal,
+        n6_currentness=initial_currentness,
+        post_loop_currentness=currentness,
+        deployment_identity_status=run.deployment_identity_status,
+        deployment_identity=run.deployment_identity,
+        candidate_summaries=generation_cycle_module._current_candidate_summaries(
+            run.candidate_summaries
+        ),
+    )
+    assert not generation_cycle_module._verification_n9_replay_is_permitted(
+        authority_scope="contract_testing",
+        promotion_runtime=object(),
+        promotion_port=verification_port,
+        candidate_source_only=False,
+        source_refusal=source_refusal,
+        n6_currentness=initial_currentness,
+        post_loop_currentness=currentness,
+        deployment_identity_status=run.deployment_identity_status,
+        deployment_identity=run.deployment_identity,
+        candidate_summaries=generation_cycle_module._current_candidate_summaries(
+            run.candidate_summaries
+        ),
+    )
+
+
 def test_changed_population_and_model_rebind_owner_basis_and_occurrence(
     tmp_path: Path,
 ) -> None:

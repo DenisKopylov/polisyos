@@ -2072,20 +2072,25 @@ def test_data_requirement_grouped_getter_binds_actual_imported_objects():
         assert candidate.binding_basis == "literal_getattr"
 
 
-def test_catalog_export_list_keeps_the_selected_source_route() -> None:
-    """The actual catalog expands its import-owned keys alongside local names."""
+@pytest.mark.parametrize(
+    ("surface", "export", "owner"),
+    [
+        ("catalog", "normalize_country_code", "catalog.knowledge.country_codes"),
+        ("legal", "LEGAL_SOURCE_RELATION_REFUSAL", "legal.source_relation"),
+    ],
+)
+def test_catalog_export_list_keeps_the_selected_source_route(
+    surface: str, export: str, owner: str
+) -> None:
+    """List and tuple expansion both keep selected Data Forge routes intact."""
     candidate = ledger._source_module_import_route_candidate(
         ledger._loaded_policy_engine_root(),
-        "polisyos.data_forge.read_api.catalog",
-        "normalize_country_code",
+        f"polisyos.data_forge.read_api.{surface}",
+        export,
         directory_entries={},
         source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
     )
-    assert candidate.route == (
-        "symbol",
-        "polisyos.data_forge.domains.catalog.knowledge.country_codes",
-        "normalize_country_code",
-    )
+    assert candidate.route == ("symbol", f"polisyos.data_forge.domains.{owner}", export)
     assert candidate.binding_basis == "literal_getattr"
 
 
@@ -2094,6 +2099,8 @@ def test_catalog_export_list_keeps_the_selected_source_route() -> None:
     [
         "sorted = lambda names: names\n__all__ = sorted([*EXPORTS, 'local'])",
         "__all__ = sorted([*EXPORTS, 'local'], key=str)",
+        "__all__ = sorted((*EXPORTS, 'local'), key=str)",
+        "__all__ = sorted((*EXPORTS, 42))",
         "__all__ = sorted([*EXPORTS, 'local'])\nEXPORTS.clear()",
     ],
 )
@@ -2117,6 +2124,25 @@ def test_starred_literal_projection_never_invokes_custom_mapping_iteration() -> 
     assert project(expr, {"EXPORTS": {"b": 1, "a": 2}}) == ["b", "a", "local"]
     for mapping in (CustomMap(b=1), {1: "non-string"}, dict.fromkeys(map(str, range(10001)))):
         assert project(expr, {"EXPORTS": mapping}) is ledger._UNKNOWN_SOURCE_LITERAL
+
+
+def test_ir_version_discovery_keeps_its_owner_and_unresolved_initializer() -> None:
+    """A direct import identifies the source without attesting package execution."""
+    from polisyos.ir import migrations
+    from polisyos.ir.migrations import policy_ir
+
+    for name in ("IR_CURRENT_VERSION", "POLICY_IR_CURRENT_VERSION"):
+        candidate = ledger._source_module_import_route_candidate(
+            ledger._loaded_policy_engine_root(),
+            "polisyos.ir.migrations",
+            name,
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+            discovery_only=True,
+        )
+        assert candidate.route == ("symbol", policy_ir.__name__, "POLICY_IR_CURRENT_VERSION")
+        assert candidate.package_initializer_effect_unknown is True
+        assert getattr(migrations, name) is policy_ir.POLICY_IR_CURRENT_VERSION
 
 
 def test_imported_literal_map_survives_only_exact_builtin_sorted_read():

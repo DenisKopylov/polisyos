@@ -11339,9 +11339,7 @@ def _static_facade_mapping_values(
             and not call.keywords
         ):
             source = _literal_source_expression(call.args[0], values)
-            if (type(source) is dict and all(type(key) is str for key in source)) or (
-                type(source) is list and all(type(key) is str for key in source)
-            ):
+            if type(source) in {dict, list, tuple} and all(type(key) is str for key in source):
                 supported_readonly_mapping_calls.add(id(call))
                 return True
             return False

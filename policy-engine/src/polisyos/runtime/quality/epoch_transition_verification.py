@@ -11,6 +11,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+import polisyos.runtime.quality.epoch_validity_cascade as cascade
 from polisyos.core import artifacts, canon, contracts
 from polisyos.core.contracts import (
     DecisionValidityEpochImpactSnapshotHandle,
@@ -21,7 +22,6 @@ from polisyos.core.contracts import (
     PersistedDecisionValidityEpochImpactSnapshot,
     PersistedEpochTransitionDenominatorReconciliation,
 )
-from polisyos.runtime.quality import epoch_validity_cascade as cascade
 from polisyos.runtime.quality.epoch_denominator_reconciliation import (
     EpochDenominatorReconciliationNonReceipt,
     EpochTransitionDenominatorReconciliationProducer,

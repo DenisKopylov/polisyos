@@ -57,7 +57,7 @@ class ReplayWorld:
 @contextmanager
 def current_replay_world(repo_root: Path) -> Iterator[ReplayWorld]:
     """Retain native snapshots and bindings until all replay consumers have returned."""
-    from polisyos.runtime.quality import intervention_substrate as model
+    import polisyos.runtime.quality.intervention_substrate as model
     from polisyos.runtime.quality.world_model_record import (
         WorldModelRecord,
         world_model_record_content_hash,

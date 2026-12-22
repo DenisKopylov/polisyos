@@ -16,7 +16,8 @@ from polisyos.ir.migrations.base import (
     register_schema_version,
 )
 from polisyos.ir.migrations.base import register_migration as _register_migration
-from polisyos.ir.migrations.policy_ir import POLICY_IR_CURRENT_VERSION
+from polisyos.ir.migrations.policy_ir import POLICY_IR_CURRENT_VERSION as IR_CURRENT_VERSION
+from polisyos.ir.migrations.policy_ir import POLICY_IR_CURRENT_VERSION as POLICY_IR_CURRENT_VERSION
 from polisyos.ir.trinity import TrinityBundle
 
 # Install the compatibility rules after the Policy IR baseline is registered.
@@ -27,7 +28,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 IR_ARTIFACT = "policy_ir"
-IR_CURRENT_VERSION = POLICY_IR_CURRENT_VERSION
 
 _VERSION_RE = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)$")
 

@@ -18,8 +18,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Final
 
+import polisyos.foundry.methods.causal._worker_process as _worker_process
 from polisyos.core import artifacts
-from polisyos.foundry.methods.causal import _worker_process
 
 _MAX_BYTES = 8 * 1024 * 1024
 _TIMEOUT_S = 60.0

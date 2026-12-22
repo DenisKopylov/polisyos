@@ -806,8 +806,13 @@ def test_native_entry_rejects_same_basename_foreign_classes(
 ) -> None:
     """Matching a module path and class name cannot substitute for exact classes."""
     import sys
-    from pathlib import Path
     from types import ModuleType
+
+    from polisyos.foundry.methods.catalog.causal import hte_v2
+
+    # Control for the adjacent source check so this test distinguishes class identity.
+    monkeypatch.setattr(hte_v2, "_source_module_matches", lambda *_: True)
+    profile = hte_v2._ECONML_PLATFORM_PROFILE_PINS["cp314-macosx_11_0_arm64"]
 
     module_names = (
         "econml",
@@ -835,7 +840,16 @@ def test_native_entry_rejects_same_basename_foreign_classes(
     ):
         setattr(modules[parent_name], child_name, modules[f"{parent_name}.{child_name}"])
 
-    expected_estimator = type("CausalForestDML", (), {"__module__": "econml.dml.causal_forest"})
+    def ate_inference(self) -> None:
+        pass
+
+    ate_inference.__module__ = "econml._cate_estimator"
+    ate_inference.__qualname__ = "TreatmentExpansionMixin.ate_inference"
+    expected_estimator = type(
+        "CausalForestDML",
+        (),
+        {"__module__": "econml.dml.causal_forest", "ate_inference": ate_inference},
+    )
     expected_inference = type(
         "_GenericSingleOutcomeModelFinalWithCovInference",
         (),
@@ -867,26 +881,21 @@ def test_native_entry_rejects_same_basename_foreign_classes(
     assert foreign_estimator.__qualname__ == expected_estimator.__qualname__
     assert foreign_inference.__qualname__ == expected_inference.__qualname__
 
-    assert (
-        _native_extraction_entry(
-            foreign_estimator(),
-            expected_inference(),
+    def extract(estimator: object, inference: object) -> tuple[str, str, str] | None:
+        return _native_extraction_entry(
+            estimator,
+            inference,
             None,
             profile_kind="causal_forest",
-            distribution_root=Path("/untrusted/econml"),
+            distribution_root="/fixture/econml",
+            distribution_profile=profile,
         )
-        is None
-    )
-    assert (
-        _native_extraction_entry(
-            expected_estimator(),
-            foreign_inference(),
-            None,
-            profile_kind="causal_forest",
-            distribution_root=Path("/untrusted/econml"),
-        )
-        is None
-    )
+
+    result = extract(expected_estimator(), expected_inference())
+    assert result is not None
+    assert result[0] == "econml._cate_estimator.TreatmentExpansionMixin.ate_inference"
+    assert extract(foreign_estimator(), expected_inference()) is None
+    assert extract(expected_estimator(), foreign_inference()) is None
 
 
 def test_estimator_n_jobs_receipt_requires_live_deep_config() -> None:

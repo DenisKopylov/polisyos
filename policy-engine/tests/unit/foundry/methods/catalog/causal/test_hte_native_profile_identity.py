@@ -156,6 +156,10 @@ def test_real_native_profile_identity_emits_limited_conditional_interval(
 
     assert isinstance(writer, HTEWriterReadyIntervalV1)
     assert writer.native_capture.estimator_class == expected_class
+    platform = hte_v2._active_econml_distribution_profile()
+    assert platform is not None
+    for field in ("platform_tag", "wheel_filename", "wheel_sha256", "payload_inventory_sha256"):
+        assert getattr(writer.native_capture, f"econml_{field}") == platform[field]
     assert writer.resource_receipt.estimator_before_class_fqn == expected_class
     assert writer.resource_receipt.estimator_after_class_fqn == expected_class
     assert writer.resource_receipt.execution_status == "returned"

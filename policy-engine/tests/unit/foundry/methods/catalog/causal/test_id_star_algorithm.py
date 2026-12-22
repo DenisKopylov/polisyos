@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 
 import numpy as np
 
@@ -24,7 +25,7 @@ from polisyos.foundry.methods.catalog.causal.protocols import SCMFitData
 from polisyos.foundry.methods.registry import MethodRegistry
 from polisyos.ir.analytics.causal import load_proof_bundle
 from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
-from polisyos.ir.analytics.estimand import CrossWorldNode, NestedCounterfactualNode, RatioNode
+from polisyos.ir.analytics.estimand import CrossWorldNode, DistributionRef, NestedCounterfactualNode
 from polisyos.ir.analytics.evidence_bundle import load_causal_evidence_bundle
 from polisyos.ir.analytics.structural_causal_model import (
     MechanismFamily,
@@ -156,7 +157,7 @@ def test_id_star_nested_ctf() -> None:
     assert isinstance(result.estimand_ast.root, NestedCounterfactualNode)
 
 
-def test_idc_star_ratio_of_two_calls() -> None:
+def test_idc_star_same_world_uses_observed_conditional_with_assignment() -> None:
     graph = _graph(["X", "Y", "Z"], [_edge("Z", "X"), _edge("Z", "Y"), _edge("X", "Y")])
     query = CtfQuery(
         outcome="Y",
@@ -168,7 +169,13 @@ def test_idc_star_ratio_of_two_calls() -> None:
     result = idc_star_algorithm(query, graph)
     assert result.status is IdentificationStatus.IDENTIFIED
     assert result.estimand_ast is not None
-    assert isinstance(result.estimand_ast.root, RatioNode)
+    root = result.estimand_ast.root
+    assert isinstance(root, DistributionRef)
+    assert [step.rule_name for step in result.proof_steps] == ["CTF_CONSISTENCY"]
+    assert root.variables == ("Y",)
+    assert root.conditioning == ("X", "Z")
+    assert root.conditioning_values == (("X", 1.0),)
+    assert result.required_distributions == [root]
     assert result.query_str == "P(Y_{X=1} | X=1, Z)"
 
 
@@ -265,14 +272,32 @@ def test_counterfactual_run_persists_and_reads_typed_twin_network_result(tmp_pat
     query = CtfQuery(
         outcome="Y",
         intervention=(("X", 1.0),),
-        evidence=(("X", 0.0),),
-        kind="ett",
+        kind="single_world",
     )
+    factual_index = int(np.flatnonzero(x == 0.0)[0])
+    data = {
+        "X": x,
+        "Y": y,
+        "scm_spec": scm_spec,
+        "n_samples": 128,
+        "factual_condition": {"X": 0.0, "Y": float(y[factual_index])},
+    }
+    refused, refused_bundle, _ = engine.run(
+        "X",
+        "Y",
+        graph,
+        data_dict=data,
+        counterfactual_query=replace(query, kind="ett", evidence=(("X", 0.0),)),
+        run_id="ctf-joint-event-unavailable",
+    )
+    assert refused is None
+    assert refused_bundle.twin_network_result_ref is None
+
     report, bundle, cert = engine.run(
         "X",
         "Y",
         graph,
-        data_dict={"X": x, "Y": y, "scm_spec": scm_spec, "n_samples": 128},
+        data_dict=data,
         counterfactual_query=query,
         run_id="ctf-run",
     )

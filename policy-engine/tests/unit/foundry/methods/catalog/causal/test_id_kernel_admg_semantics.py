@@ -95,14 +95,35 @@ def _conditional(variable: str, conditioning: tuple[str, ...], *, dataset: str) 
     )
 
 
+def _truncated_factor(
+    variable: str, conditioning: tuple[str, ...], *, dataset: str
+) -> DistributionRef:
+    return DistributionRef(
+        domain=DistributionDomain.SOURCE,
+        variables=(variable,),
+        conditioning=conditioning,
+        dataset_ref=dataset,
+        side_conditions=(
+            SideCondition(
+                kind=SideConditionKind.POSITIVITY,
+                variables=conditioning,
+                description=(
+                    "Observed support is required for the intervention assignment and "
+                    "every parent configuration used by the truncated factorization."
+                ),
+            ),
+        ),
+    )
+
+
 def _expected_step4(kind: str, *, dataset: str) -> EstimandAST:
     mediator_one = (
-        _conditional("M1", ("X",), dataset=dataset)
+        _truncated_factor("M1", ("X",), dataset=dataset)
         if kind == "confounding_on_m2"
         else _conditional("M1", (), dataset=dataset)
     )
     mediator_two = (
-        _conditional("M2", ("X",), dataset=dataset)
+        _truncated_factor("M2", ("X",), dataset=dataset)
         if kind == "confounding_on_m1"
         else _conditional("M2", (), dataset=dataset)
     )
@@ -823,11 +844,8 @@ def test_native_id_fails_closed_for_excluded_outcome_mechanism() -> None:
     )
     assert treatment_shift_result.status is IdentificationStatus.IDENTIFIED
     assert treatment_shift_result.estimand_ast is not None
-    assert treatment_shift_result.estimand_ast.root == DistributionRef(
-        domain=DistributionDomain.SOURCE,
-        variables=("Y",),
-        conditioning=("X",),
-        dataset_ref="source-outcome-mechanism",
+    assert treatment_shift_result.estimand_ast.root == _truncated_factor(
+        "Y", ("X",), dataset="source-outcome-mechanism"
     )
 
 

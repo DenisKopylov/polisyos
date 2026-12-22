@@ -6,11 +6,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from polisyos.core.artifacts import PutOptions
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
 from polisyos.scientist.orchestration.engine.condition import NodeCondition
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+from polisyos.scientist.orchestration.engine.finalization import (
+    FINAL_WORKFLOW_REPORT_STATE_PATH,
+    WorkflowStateFinalization,
+)
 from polisyos.scientist.orchestration.engine.protocol import NodeOutcome, NodeSpec
 from polisyos.scientist.orchestration.engine.registry import NodeRegistry
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -19,21 +24,66 @@ from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation
 _FAKE_SHA = "sha256:" + "ab" * 32
 
 
-def _make_ctx():
+def _make_ctx(*, run_id: str | None = None):
     store = MagicMock()
-    store.put_json.return_value = ArtifactRef(
-        artifact_id=_FAKE_SHA,
-        kind="test",
-        media_type="application/json",
-    )
+
+    def put_json(
+        _payload: object,
+        options: PutOptions,
+        *_args: object,
+        return_selected_profile: bool = False,
+        **_kwargs: object,
+    ) -> ArtifactRef:
+        return ArtifactRef(
+            artifact_id=_FAKE_SHA,
+            kind=options.kind,
+            media_type=options.media_type,
+            manifest_profile_sha256=(
+                "sha256:" + "cd" * 32 if return_selected_profile else None
+            ),
+        )
+
+    store.put_json = put_json
     run = MagicMock()
     run.trace_path = None
+    run.artifact_tenant_context.return_value = None
+    if run_id is not None:
+        run.run_manifest.run_id = run_id
     run.finalize.return_value = ArtifactRef(
         artifact_id=_FAKE_SHA,
         kind="run",
         media_type="application/json",
     )
     return ExecutionContext(store=store, run=run, logger=MagicMock())
+
+
+def test_workflow_finalization_rejects_wrong_report_kind() -> None:
+    """A content-shaped ref cannot substitute for the registered report kind."""
+    workflow_ref = ArtifactRef(
+        artifact_id=_FAKE_SHA,
+        kind="scientist.workflow_spec",
+        media_type="application/json",
+    )
+    state_ref = ArtifactRef(
+        artifact_id=_FAKE_SHA,
+        kind="scientist.experiment_state",
+        media_type="application/json",
+    )
+    wrong_report_ref = ArtifactRef(
+        artifact_id=_FAKE_SHA,
+        kind="test",
+        media_type="application/json",
+    )
+
+    with pytest.raises(ValueError, match="workflow_finalization_output_kind_mismatch"):
+        WorkflowStateFinalization.create(
+            run_id="r1",
+            workflow_id="conditional-kind-check",
+            workflow_spec_ref=workflow_ref,
+            prior_state_ref=state_ref,
+            final_state_ref=state_ref,
+            output_refs={FINAL_WORKFLOW_REPORT_STATE_PATH: wrong_report_ref},
+        )
 
 
 def _make_mock_node(*, node_id="test.node@1.0.0", state_writes=None):
@@ -299,7 +349,7 @@ class TestSyncConditionalNodes:
             ],
         )
 
-        ctx = _make_ctx()
+        ctx = _make_ctx(run_id=state.run_id)
         result = WorkflowExecutor(ctx, registry).execute(workflow, state)
         assert result.report.nodes[0].status == "ok"
 

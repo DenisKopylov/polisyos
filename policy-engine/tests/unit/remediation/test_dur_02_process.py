@@ -47,6 +47,7 @@ from polisyos.runtime.http.services.control_plane_store import (
     ControlPlaneStore,
 )
 from polisyos.runtime.http.services.control_worker import ControlWorker
+from polisyos.scientist.nodes.builtins.state_keys import INPUT_REGISTRY_BUNDLE_REF
 from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
@@ -877,6 +878,7 @@ def test_actual_checkpoint_handover_preserves_operation_budget_and_deadline(
     ctx = ExecutionContext(store=cas, run=run, logger=logging.getLogger("dur02-handover"))
     state = ExperimentState(
         run_id=run_id,
+        inputs={INPUT_REGISTRY_BUNDLE_REF: bundle.bundle_ref},
         control_job_id=job_id,
         params={"backend": "primary", "lose_remaining_reply": continuation == "ambiguous"},
         budgets={"run_spent_usd": Decimal(5), "run_max_usd": limit},
@@ -1368,7 +1370,11 @@ def test_actual_unbudgeted_checkpoint_handover_reconciles_fresh_residual_definit
                 asyncio.run(
                     runner.execute_workflow(
                         workflow,
-                        ExperimentState(run_id=run_id, params={"backend": "primary"}),
+                        ExperimentState(
+                            run_id=run_id,
+                            inputs={INPUT_REGISTRY_BUNDLE_REF: bundle.bundle_ref},
+                            params={"backend": "primary"},
+                        ),
                         ctx,
                         registry,
                     )

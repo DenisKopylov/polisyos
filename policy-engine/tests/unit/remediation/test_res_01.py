@@ -18,6 +18,7 @@ from polisyos.core.artifacts import (
     artifact_ref_for_manifest,
 )
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.canon import CanonSpec
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
@@ -322,7 +323,12 @@ def test_cache_seed_does_not_mix_different_content_under_same_key(
     monkeypatch.setattr(store, "get_bytes", counted_get_bytes)
     replay = NodeResultCache(store, run_id=run_id)
     assert replay.seed_from_entry_refs([first, second]) == 1
-    assert reads == [first, second]
+    expected_selected_refs = [
+        artifact_ref_for_manifest(store.get_manifest(ref)) for ref in (first, second)
+    ]
+    assert reads == expected_selected_refs
+    assert [ref.artifact_id for ref in reads] == [first.artifact_id, second.artifact_id]
+    assert all(ref.manifest_profile_sha256 is not None for ref in reads)
     loaded = replay.get(key)
     assert loaded is not None
     assert loaded.state.params["marker"] == "first"
@@ -353,14 +359,15 @@ def test_cache_load_rejects_altered_ref_identity_without_admission_or_eviction(
             component="tests.res_01.foreign_cache_epoch",
             version="1.0.0",
         )
-        altered_ref = store.put_bytes(
-            entry_bytes,
+        altered_ref = store.put_json(
+            json.loads(entry_bytes),
             PutOptions(
                 kind=entry_ref.kind,
                 media_type=entry_ref.media_type,
                 schema=entry_manifest.artifact_schema,
                 producer=foreign_producer,
             ),
+            canon_spec=CanonSpec(forbid_floats=False),
             return_selected_profile=True,
         )
         assert altered_ref.artifact_id == entry_ref.artifact_id

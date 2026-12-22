@@ -1,0 +1,206 @@
+"""Focused controls for bounded initializer-time state retention."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+_PRODUCT_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _run_state_probe(tmp_path: Path, program: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", program, str(_PRODUCT_ROOT), str(tmp_path)],
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+
+
+def test_completed_state_binds_callable_slots_and_mutable_model_data(tmp_path: Path) -> None:
+    result = _run_state_probe(
+        tmp_path,
+        r"""
+import hashlib
+import importlib
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1] + "/tools")
+from loaded_execution_capture import CaptureError, ExpectedSource, SourceExecutionCapture
+
+root = pathlib.Path(sys.argv[2])
+package = root / "capture_state_case"
+package.mkdir()
+sources = {
+    "capture_state_case": ("capture_state_case/__init__.py", b""),
+    "capture_state_case.provider": (
+        "capture_state_case/provider.py",
+        b"class NoCompare:\n"
+        b"    def __eq__(self, other):\n"
+        b"        raise AssertionError('application equality was invoked')\n"
+        b"\n"
+        b"class Descriptor:\n"
+        b"    model_config = {'notes': ['class setting']}\n"
+        b"    def __init__(self):\n"
+        b"        self.notes = ['first', NoCompare()]\n"
+        b"\n"
+        b"def choose(value={'notes': ['default']}, *, options={'rows': ['kwdefault']}):\n"
+        b"    return value, options\n"
+        b"\n"
+        b"class Worker:\n"
+        b"    def run(self, fallback=None):\n"
+        b"        return fallback\n"
+        b"\n"
+        b"def make_runner():\n"
+        b"    state = {'items': ['captured']}\n"
+        b"    def runner():\n"
+        b"        return state\n"
+        b"    return runner\n"
+        b"\n"
+        b"OBSERVATION_STREAM_TRANSPORT = Descriptor()\n"
+        b"RUNNER = make_runner()\n",
+    ),
+    "capture_state_case.consumer": (
+        "capture_state_case/consumer.py",
+        b"from .provider import OBSERVATION_STREAM_TRANSPORT, RUNNER, Worker, choose\n"
+        b"def replacement():\n    return 'different source slot'\n",
+    ),
+}
+expected = {
+    name: ExpectedSource(relative, hashlib.sha256(content).hexdigest())
+    for name, (relative, content) in sources.items()
+}
+for relative, content in sources.values():
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+capture = SourceExecutionCapture(root, expected)
+capture.install()
+sys.path.insert(0, str(root))
+consumer = importlib.import_module("capture_state_case.consumer")
+provider = importlib.import_module("capture_state_case.provider")
+required = frozenset(sources)
+capture.assert_completed_state(required)
+
+original = consumer.choose
+consumer.choose = consumer.replacement
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("sibling function substitution was accepted")
+assert not capture.failed
+consumer.choose = original
+capture.assert_completed_state(required)
+
+original_method = provider.Worker.run
+provider.Worker.run = consumer.replacement
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("class method substitution was accepted")
+assert not capture.failed
+provider.Worker.run = original_method
+capture.assert_completed_state(required)
+
+default_rows = provider.choose.__defaults__[0]["notes"]
+default_rows.append("changed")
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("mutable positional default was accepted")
+assert not capture.failed
+default_rows.pop()
+capture.assert_completed_state(required)
+
+keyword_rows = provider.choose.__kwdefaults__["options"]["rows"]
+keyword_rows.append("changed")
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("mutable keyword default was accepted")
+assert not capture.failed
+keyword_rows.pop()
+capture.assert_completed_state(required)
+
+provider.RUNNER.__closure__[0].cell_contents["items"].append("changed")
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("mutable closure data was accepted")
+assert not capture.failed
+provider.RUNNER.__closure__[0].cell_contents["items"].pop()
+capture.assert_completed_state(required)
+
+provider.OBSERVATION_STREAM_TRANSPORT.notes.append("changed")
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("mutable model data was accepted")
+assert not capture.failed
+provider.OBSERVATION_STREAM_TRANSPORT.notes.pop()
+provider.Descriptor.model_config["notes"].append("changed")
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("mutable class configuration was accepted")
+assert not capture.failed
+provider.Descriptor.model_config["notes"].pop()
+capture.assert_completed_state(required)
+""",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_completed_state_does_not_evaluate_lazy_annotations(tmp_path: Path) -> None:
+    result = _run_state_probe(
+        tmp_path,
+        r"""
+import builtins
+import hashlib
+import importlib
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1] + "/tools")
+from loaded_execution_capture import ExpectedSource, SourceExecutionCapture
+
+root = pathlib.Path(sys.argv[2])
+package = root / "capture_annotation_case"
+package.mkdir()
+source = (
+    b"def fail_annotation():\n"
+    b"    raise AssertionError('lazy annotation was evaluated')\n"
+    b"\n"
+    b"def selected(value: fail_annotation()):\n"
+    b"    return value\n"
+)
+path = package / "__init__.py"
+path.write_bytes(source)
+expected = {"capture_annotation_case": ExpectedSource(
+    "capture_annotation_case/__init__.py", hashlib.sha256(source).hexdigest()
+)}
+capture = SourceExecutionCapture(root, expected)
+capture.install()
+sys.path.insert(0, str(root))
+importlib.import_module("capture_annotation_case")
+capture.assert_completed_state(frozenset({"capture_annotation_case"}))
+""",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

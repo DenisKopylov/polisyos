@@ -1131,77 +1131,164 @@ def _resolved_consumed_member(
 def _owner_source_runtime_projection(
     repo_root: Path,
 ) -> tuple[str, tuple[tuple[str, str], ...], dict[str, str]]:
-    """Reconcile every N11 source input with its loaded routes, code, and runtime."""
+    """Bind the complete source census to captured live code or the strict cold path."""
 
     import polisyos.runtime.quality.confidence_ledger as confidence_ledger
 
     analysis = confidence_ledger._IntegrityAnalysisContext()
     token = confidence_ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     try:
+        deferred_host_capture = confidence_ledger._IMPORT_TIME_HOST_CAPTURE_DEFERRED
+        if deferred_host_capture:
+            confidence_ledger._require_import_time_identity_snapshot()
+            confidence_ledger._handoff_completed_owner()
         closure = _owner_source_closure(repo_root)
-        confidence_ledger._import_authority_closure_modules(closure)
         n5_optional_imports = confidence_ledger._n5_locked_optional_imports(
             repo_root,
             analysis,
         )
+        if deferred_host_capture and n5_optional_imports is None:
+            raise OwnerProjectionError("owner_source_execution_capture_unavailable")
         closure, optional_import_rows = _reconcile_n11_optional_import_closure(
             repo_root,
             analysis,
             closure,
             n5_optional_imports=n5_optional_imports,
         )
-        facade_projection, supplemental = confidence_ledger._source_facade_runtime_projection(
-            repo_root,
-            closure,
-            n5_recorded_optional_imports=n5_optional_imports,
-        )
         closure_by_name = dict(closure)
-        for module_name, relative_path in supplemental:
-            if closure_by_name.get(module_name) != relative_path:
-                raise OwnerProjectionError(
-                    "owner_source_runtime_provider_outside_closure",
-                    module_name,
-                )
-        runtime_closure = confidence_ledger._combined_runtime_code_closure(
-            closure,
-            supplemental,
-        )
-        loaded_code_manifest, consistent = confidence_ledger._loaded_code_manifest(
-            repo_root,
-            runtime_closure,
-        )
-        if not consistent:
-            raise OwnerProjectionError("owner_source_runtime_code_mismatch")
-        analysis.assert_sources_unchanged()
-        loaded_rows = json.loads(loaded_code_manifest)
-        if type(loaded_rows) is not dict or set(loaded_rows) != set(closure_by_name):
-            raise OwnerProjectionError("owner_source_runtime_manifest_incomplete")
         source_hashes: dict[str, str] = {}
         for module_name, relative_path in closure:
-            row = loaded_rows.get(module_name)
-            if type(row) is not dict or row.get("relative_path") != relative_path:
+            source_bytes = analysis.source_bytes(repo_root / relative_path)
+            source_hashes[module_name] = f"sha256:{hashlib.sha256(source_bytes).hexdigest()}"
+
+        facade_projection_payload: object | None = None
+        observed_execution_projection: dict[str, object] | None = None
+        loaded_rows: dict[str, object] | None = None
+        observed_code_rows: dict[str, object] | None = None
+        if n5_optional_imports is None:
+            # Preserve the existing fail-closed cold path: import the full source
+            # census, then reconcile loaded facades and every loaded code member.
+            confidence_ledger._import_authority_closure_modules(closure)
+            facade_projection, supplemental = confidence_ledger._source_facade_runtime_projection(
+                repo_root,
+                closure,
+                n5_recorded_optional_imports=n5_optional_imports,
+            )
+            for module_name, relative_path in supplemental:
+                if closure_by_name.get(module_name) != relative_path:
+                    raise OwnerProjectionError(
+                        "owner_source_runtime_provider_outside_closure",
+                        module_name,
+                    )
+            runtime_closure = confidence_ledger._combined_runtime_code_closure(
+                closure,
+                supplemental,
+            )
+            facade_projection_payload = json.loads(facade_projection)
+            loaded_code_manifest, consistent = confidence_ledger._loaded_code_manifest(
+                repo_root,
+                runtime_closure,
+            )
+            if not consistent:
+                raise OwnerProjectionError("owner_source_runtime_code_mismatch")
+            try:
+                loaded_rows = json.loads(loaded_code_manifest)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise OwnerProjectionError("owner_source_runtime_manifest_invalid") from exc
+            if type(loaded_rows) is not dict:
+                raise OwnerProjectionError("owner_source_runtime_manifest_invalid")
+        else:
+            observed_projection, selected_live_closure = (
+                confidence_ledger._observed_source_execution_projection(
+                    repo_root,
+                    closure,
+                    n5_recorded_optional_imports=n5_optional_imports,
+                )
+            )
+            if type(observed_projection) is not str:
+                raise OwnerProjectionError("owner_source_execution_projection_invalid")
+            try:
+                observed_execution_projection = json.loads(observed_projection)
+            except json.JSONDecodeError as exc:
+                raise OwnerProjectionError("owner_source_execution_projection_invalid") from exc
+            if type(observed_execution_projection) is not dict:
+                raise OwnerProjectionError("owner_source_execution_projection_invalid")
+            if (
+                type(selected_live_closure) is not tuple
+                or not selected_live_closure
+                or any(
+                    type(member) is not tuple
+                    or len(member) != 2
+                    or type(member[0]) is not str
+                    or type(member[1]) is not str
+                    for member in selected_live_closure
+                )
+            ):
+                raise OwnerProjectionError("owner_source_execution_closure_invalid")
+            if selected_live_closure != tuple(sorted(set(selected_live_closure))):
+                raise OwnerProjectionError("owner_source_execution_closure_invalid")
+            for module_name, relative_path in selected_live_closure:
+                if closure_by_name.get(module_name) != relative_path:
+                    raise OwnerProjectionError(
+                        "owner_source_execution_member_outside_census",
+                        module_name,
+                    )
+            runtime_closure = selected_live_closure
+            try:
+                observed_code_manifest, observed_code_consistent = (
+                    confidence_ledger._observed_code_manifest(
+                        repo_root,
+                        runtime_closure,
+                        analysis,
+                    )
+                )
+            except confidence_ledger.ConfidenceLedgerError as exc:
+                raise OwnerProjectionError(
+                    "owner_source_runtime_code_mismatch",
+                    f"{exc.code}: {exc.detail}",
+                ) from exc
+            if not observed_code_consistent:
+                raise OwnerProjectionError("owner_source_runtime_code_mismatch")
+            try:
+                observed_code_rows = json.loads(observed_code_manifest)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise OwnerProjectionError("owner_source_runtime_manifest_invalid") from exc
+            if type(observed_code_rows) is not dict:
+                raise OwnerProjectionError("owner_source_runtime_manifest_invalid")
+
+        analysis.assert_sources_unchanged()
+        runtime_manifest_rows = loaded_rows if loaded_rows is not None else observed_code_rows
+        if runtime_manifest_rows is None:
+            raise OwnerProjectionError("owner_source_runtime_manifest_missing")
+        expected_loaded_names = {module_name for module_name, _path in runtime_closure}
+        if set(runtime_manifest_rows) != expected_loaded_names:
+            raise OwnerProjectionError("owner_source_runtime_manifest_incomplete")
+        for module_name, relative_path in runtime_closure:
+            row = runtime_manifest_rows.get(module_name)
+            if (
+                type(row) is not dict
+                or row.get("relative_path") != relative_path
+                or row.get("source_hash") != source_hashes.get(module_name)
+            ):
                 raise OwnerProjectionError(
                     "owner_source_runtime_manifest_mismatch",
                     module_name,
                 )
-            source_hash = row.get("source_hash")
-            if not isinstance(source_hash, str) or not source_hash.startswith("sha256:"):
-                raise OwnerProjectionError(
-                    "owner_source_runtime_source_hash_missing",
-                    module_name,
-                )
-            source_hashes[module_name] = source_hash
         runtime_projection_sha256 = _content_sha256(
             {
                 "source_closure": closure,
+                "source_hashes": tuple(sorted(source_hashes.items())),
                 "locked_optional_import_rows": optional_import_rows,
                 "first_party_direct_import_rows": (
                     n5_optional_imports.canonical_first_party_direct_rows()
                     if n5_optional_imports is not None
                     else ()
                 ),
-                "facade_runtime_projection": json.loads(facade_projection),
+                "facade_runtime_projection": facade_projection_payload,
+                "observed_source_execution_projection": observed_execution_projection,
+                "selected_live_runtime_closure": runtime_closure,
                 "loaded_code_manifest": loaded_rows,
+                "observed_code_manifest": observed_code_rows,
                 "python_runtime_manifest": confidence_ledger._python_runtime_manifest(),
             }
         )

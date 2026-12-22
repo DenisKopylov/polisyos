@@ -20,6 +20,7 @@ from itertools import pairwise
 from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -2789,32 +2790,52 @@ def test_n11_owner_closure_uses_cold_first_party_optional_candidates(
 
 
 def test_n11_consumed_inputs_reconcile_complete_loaded_tools_closure(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The N11 pre-fence binds exact source and loaded code for its whole owner closure."""
+    """The real N11 owner keeps the full census and rejects rebound code before cache."""
 
     from polisyos.runtime.quality import confidence_ledger
 
-    catalog_path = tmp_path / "catalog.duckdb"
-    l5_path = tmp_path / "measurement_registry.json"
-    monkeypatch.setattr(adapter, "_owner_cache_fence_records", lambda *_args, **_kwargs: ())
-    original_runtime_projection = adapter._owner_source_runtime_projection
+    assert _LOCKED_CAPTURED_HOST_AVAILABLE, "run this integration case in the locked early host"
+
+    projection_function = adapter._owner_source_runtime_projection
+    monitoring = sys.monitoring
+    event = monitoring.events.PY_RETURN
+    tool_id = next(
+        (candidate for candidate in range(6) if monitoring.get_tool(candidate) is None), None
+    )
+    if tool_id is None:
+        raise AssertionError("no free sys.monitoring tool ID for local result observation")
     witnessed: list[tuple[str, tuple[tuple[str, str], ...], dict[str, str]]] = []
 
-    def capture_runtime_projection(
-        root: Path,
-    ) -> tuple[str, tuple[tuple[str, str], ...], dict[str, str]]:
-        result = original_runtime_projection(root)
-        witnessed.append(result)
-        return result
+    def observe_return(
+        code: types.CodeType,
+        _instruction_offset: int,
+        value: object,
+    ) -> None:
+        if code is projection_function.__code__:
+            witnessed.append(
+                cast(
+                    "tuple[str, tuple[tuple[str, str], ...], dict[str, str]]",
+                    value,
+                )
+            )
 
-    monkeypatch.setattr(adapter, "_owner_source_runtime_projection", capture_runtime_projection)
-    positive = adapter._owner_consumed_input_set(
-        POLICY_ENGINE_ROOT,
-        catalog_path=catalog_path,
-        l5_path=l5_path,
-    )
+    monitoring.use_tool_id(tool_id, "n11-owner-projection-test")
+    try:
+        monitoring.register_callback(tool_id, event, observe_return)
+        monitoring.set_local_events(tool_id, projection_function.__code__, event)
+        positive = adapter._owner_consumed_input_set(
+            POLICY_ENGINE_ROOT,
+            catalog_path=CATALOG_PATH,
+            l5_path=L5_PATH,
+        )
+    finally:
+        try:
+            monitoring.set_local_events(tool_id, projection_function.__code__, 0)
+        finally:
+            monitoring.free_tool_id(tool_id)
+
     assert len(witnessed) == 1
     runtime_projection_sha256, closure, source_hashes = witnessed[0]
     closure_by_name = dict(closure)
@@ -2874,21 +2895,15 @@ def test_n11_consumed_inputs_reconcile_complete_loaded_tools_closure(
         confidence_ledger._policy_engine_deployment_identity(POLICY_ENGINE_ROOT) == ledger_identity
     )
 
-    cache_calls: list[tuple[object, ...]] = []
-
-    def forbidden_projection_cache(*args: object) -> object:
-        cache_calls.append(args)
-        raise AssertionError("rebound loaded consumer reached N11 projection derivation")
-
-    monkeypatch.setattr(adapter, "_load_owner_bundle_cached", forbidden_projection_cache)
+    cache_before = adapter.owner_bundle_cache_stats()
     with pytest.raises(adapter.OwnerProjectionError) as exc_info:
         adapter.load_owner_bundle(
             POLICY_ENGINE_ROOT,
-            catalog_path=catalog_path,
-            l5_path=l5_path,
+            catalog_path=CATALOG_PATH,
+            l5_path=L5_PATH,
         )
     assert exc_info.value.code == "owner_source_runtime_code_mismatch"
-    assert cache_calls == []
+    assert adapter.owner_bundle_cache_stats() == cache_before
 
 
 def test_explicit_retained_scratch_contexts_survive_and_default_contexts_clean(

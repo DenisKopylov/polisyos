@@ -87,6 +87,7 @@ from polisyos.runtime.quality.confidence_ledger import (
     N9PromotionSemanticLedgerProjection,
     PredictableClaimSpec,
     PromotionCertificateOffer,
+    _require_protected_execution_current,
     capture_loaded_deployment_identity,
     load_confidence_ledger_registry,
     project_n9_promotion_certificate,
@@ -4138,6 +4139,12 @@ class CanonicalN9PromotionPort:
                 raise ProtectedPromotionRefusalError(
                     "protected_promotion_canonical_source_not_current"
                 )
+            try:
+                _require_protected_execution_current()
+            except ConfidenceLedgerError as exc:
+                raise ProtectedPromotionRefusalError(
+                    f"confidence_ledger_refused:{exc.code}"
+                ) from exc
         return _sign_n9_permit(request=request, head=head, signer=signer, now=datetime.now(UTC))
 
     @property

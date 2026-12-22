@@ -3423,9 +3423,25 @@ class ControlPlaneStore:
             raise ProtectedPromotionRefusalError("protected_promotion_permit_request_mismatch")
         wrote_effect = False
 
+        def require_current_protected_execution() -> None:
+            if request.scope.purpose != "internal_policy_status_promotion":
+                return
+            from polisyos.runtime.quality.confidence_ledger import (
+                ConfidenceLedgerError,
+                _require_protected_execution_current,
+            )
+
+            try:
+                _require_protected_execution_current()
+            except ConfidenceLedgerError as exc:
+                raise ProtectedPromotionRefusalError(
+                    f"confidence_ledger_refused:{exc.code}"
+                ) from exc
+
         def check_expiry_at_commit() -> None:
             if wrote_effect:
                 permit.require_current_window(now=_protected_promotion_now())
+                require_current_protected_execution()
 
         with self._job_transaction(commit_admission=check_expiry_at_commit):
             head = self._read_protected_promotion_head(request.scope, lock=True)
@@ -3437,6 +3453,7 @@ class ControlPlaneStore:
                     status="replayed", reason="protected_promotion_replayed", receipt=past
                 )
             permit.verify_live(request, head=head, now=_protected_promotion_now())
+            require_current_protected_execution()
             read_promotion_selection(source_store, request)
             receipt = ProtectedPromotionEffectReceipt(
                 request=request,

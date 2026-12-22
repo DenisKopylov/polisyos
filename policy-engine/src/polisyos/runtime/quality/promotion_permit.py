@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
+import sys
+from contextlib import suppress
 from datetime import datetime, timedelta
+from pathlib import Path
+from tempfile import gettempdir
 from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -28,6 +35,13 @@ _PERMIT_SIGNING_DOMAIN = _PERMIT_SCHEMA.encode()
 _PERMIT_TTL = timedelta(minutes=5)
 SANDBOX_PROMOTION_SELECTION_KIND = "runtime.n9.sandbox_promotion_selection"
 CANONICAL_PROMOTION_SELECTION_KIND = "runtime.eval_safety.canonical_promotion_replay"
+_CONTROLLED_PROMOTION_MAX_REQUEST_BYTES = 1024 * 1024
+_CONTROLLED_PROMOTION_MAX_RESULT_BYTES = 64 * 1024
+_CONTROLLED_PROMOTION_CHILD_TIMEOUT_SECONDS = 300
+_CONTROLLED_PROMOTION_CHILD_TERMINATE_SECONDS = 5
+_AUTHORITY_HOST_SESSION_SLOT = "_polisyos_loaded_host_v1"
+_AUTHORITY_WHEEL_DIRECTORY_ENV = "POLISYOS_AUTHORITY_WHEEL_DIRECTORY"
+_AUTHORITY_LOCAL_READ_LIMIT_MIB = 400
 
 
 class _PromotionModel(BaseModel):
@@ -241,6 +255,90 @@ def read_promotion_selection(
     return payload
 
 
+def _controlled_authority_configuration() -> tuple[Path, Path, int]:
+    """Resolve only the existing local authority host and wheel depot."""
+    repo_root = Path(__file__).resolve().parents[4]
+    authority_tool = repo_root / "tools/authority"
+    try:
+        if (
+            authority_tool.resolve(strict=True) != authority_tool
+            or not authority_tool.is_file()
+            or not os.access(authority_tool, os.X_OK)
+        ):
+            raise OSError("authority_tool_unavailable")
+    except (OSError, RuntimeError) as exc:
+        raise ProtectedPromotionRefusalError(
+            "protected_promotion_authority_host_unavailable"
+        ) from exc
+
+    wheel_directory: Path | None = None
+    read_limit_mib = _AUTHORITY_LOCAL_READ_LIMIT_MIB
+    session = sys.__dict__.get(_AUTHORITY_HOST_SESSION_SLOT)
+    if (
+        type(session) is dict
+        and session.get("phase") == "collecting"
+        and session.get("pid") == os.getpid()
+    ):
+        selector = session.get("external_source_selector")
+        selected_directory = getattr(selector, "_wheel_directory", None)
+        selected_limit = getattr(selector, "_read_limit_bytes", None)
+        if selected_directory is not None:
+            if not isinstance(selected_directory, Path) or type(selected_limit) is not int:
+                raise ProtectedPromotionRefusalError(
+                    "protected_promotion_authority_wheel_directory_invalid"
+                )
+            mib_bytes = 1024 * 1024
+            if (
+                selected_limit <= 0
+                or selected_limit % mib_bytes != 0
+                or selected_limit // mib_bytes > _AUTHORITY_LOCAL_READ_LIMIT_MIB
+            ):
+                raise ProtectedPromotionRefusalError(
+                    "protected_promotion_authority_wheel_read_limit_invalid"
+                )
+            wheel_directory = selected_directory
+            read_limit_mib = selected_limit // mib_bytes
+
+    if wheel_directory is None:
+        configured_directory = os.environ.get(_AUTHORITY_WHEEL_DIRECTORY_ENV)
+        if not configured_directory:
+            raise ProtectedPromotionRefusalError(
+                "protected_promotion_authority_wheel_directory_unavailable"
+            )
+        wheel_directory = Path(configured_directory)
+        if not wheel_directory.is_absolute():
+            raise ProtectedPromotionRefusalError(
+                "protected_promotion_authority_wheel_directory_invalid"
+            )
+    try:
+        if wheel_directory.resolve(strict=True) != wheel_directory or not wheel_directory.is_dir():
+            raise OSError("authority_wheel_directory_unavailable")
+    except (OSError, RuntimeError) as exc:
+        raise ProtectedPromotionRefusalError(
+            "protected_promotion_authority_wheel_directory_unavailable"
+        ) from exc
+    return authority_tool, wheel_directory, read_limit_mib
+
+
+def _controlled_authority_environment() -> dict[str, str]:
+    """Pass only the ordinary paths required by the fixed authority launcher."""
+    home = os.environ.get("HOME", "/")
+    temporary = os.environ.get("TMPDIR", gettempdir())
+    return {"PATH": "/usr/bin:/bin", "HOME": home, "TMPDIR": temporary}
+
+
+def _stop_controlled_authority_process(process: subprocess.Popen[bytes]) -> None:
+    """Stop the complete fresh authority process group after a timeout."""
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.communicate(timeout=_CONTROLLED_PROMOTION_CHILD_TERMINATE_SECONDS)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.communicate(timeout=_CONTROLLED_PROMOTION_CHILD_TERMINATE_SECONDS)
+
+
 class RuntimeProtectedPromotion:
     """Runtime's default consumer of a prepared action from the L6 adapter."""
 
@@ -293,25 +391,207 @@ class RuntimeProtectedPromotion:
         )
 
     def __call__(self, request: ProtectedPromotionRequest) -> ProtectedPromotionResult:
-        """Use one N9-issued permit or report an exact blocked or replayed outcome."""
+        """Use a fresh controlled child for internal status or the sandbox test path."""
+        return self._commit_prepared_request(request)
+
+    def _commit_prepared_request(
+        self, request: ProtectedPromotionRequest
+    ) -> ProtectedPromotionResult:
+        """Resolve exact retries and dispatch through the applicable shared writer path."""
         try:
             receipt = self.get_receipt(request)
             if receipt is not None:
                 return ProtectedPromotionResult(
                     status="replayed", reason="protected_promotion_replayed", receipt=receipt
                 )
-            head = self._store.get_protected_promotion_head(request.scope)
-            if head is None:
-                raise ProtectedPromotionRefusalError("protected_promotion_appointment_unavailable")
-            permit = self._n9.issue_protected_promotion_permit(request, head=head)
-            return self._store.commit_protected_promotion(
-                request, permit=permit, source_store=self._n9.protected_promotion_artifacts
-            )
+            if request.scope.purpose == "internal_policy_status_promotion":
+                if (
+                    request.selected_source_ref.kind != CANONICAL_PROMOTION_SELECTION_KIND
+                    or request.selected_source_ref.media_type != "application/json"
+                ):
+                    raise ProtectedPromotionRefusalError("protected_promotion_source_kind_mismatch")
+                return self._commit_internal_request_in_child(request)
+            return self._commit_sandbox_request(request)
         except ProtectedPromotionRefusalError as exc:
             return ProtectedPromotionResult(status="blocked", reason=str(exc))
+
+    def _commit_internal_request_in_child(
+        self, request: ProtectedPromotionRequest
+    ) -> ProtectedPromotionResult:
+        """Dispatch one exact internal request to a new locked authority child."""
+        try:
+            authority_tool, wheel_directory, read_limit_mib = _controlled_authority_configuration()
+        except ProtectedPromotionRefusalError as exc:
+            return ProtectedPromotionResult(status="blocked", reason=str(exc))
+        request_bytes = request.model_dump_json().encode("utf-8")
+        command = [
+            str(authority_tool),
+            "--wheel-dir",
+            str(wheel_directory),
+            "--native-profile",
+            "locked-wheel-providers",
+            "--local-wheel-read-mib",
+            str(read_limit_mib),
+            "protected-promotion",
+        ]
+        try:
+            process = subprocess.Popen(  # noqa: S603
+                command,
+                cwd=str(authority_tool.parent.parent),
+                env=_controlled_authority_environment(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                close_fds=True,
+            )
+            try:
+                output, _stderr = process.communicate(
+                    input=request_bytes,
+                    timeout=_CONTROLLED_PROMOTION_CHILD_TIMEOUT_SECONDS,
+                )
+            except subprocess.TimeoutExpired:
+                _stop_controlled_authority_process(process)
+                return self._confirmed_child_outcome(request, process_return_code=None, output=None)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return self._confirmed_child_outcome(request, process_return_code=None, output=None)
+        return self._confirmed_child_outcome(
+            request,
+            process_return_code=process.returncode,
+            output=output,
+        )
+
+    def _confirmed_child_outcome(
+        self,
+        request: ProtectedPromotionRequest,
+        *,
+        process_return_code: int | None,
+        output: bytes | None,
+    ) -> ProtectedPromotionResult:
+        """Accept a child success only after the actual store confirms its receipt."""
+        child_result: ProtectedPromotionResult | None = None
+        if output is not None and len(output) <= _CONTROLLED_PROMOTION_MAX_RESULT_BYTES:
+            try:
+                child_result = ProtectedPromotionResult.model_validate_json(output)
+            except (TypeError, ValueError):
+                child_result = None
+        receipt = self.get_receipt(request)
+        if receipt is not None:
+            if (
+                child_result is not None
+                and child_result.status != "blocked"
+                and child_result.receipt == receipt
+                and process_return_code == 0
+            ):
+                return child_result
+            return ProtectedPromotionResult(
+                status="replayed",
+                reason="protected_promotion_replayed",
+                receipt=receipt,
+            )
+        if child_result is not None and child_result.status == "blocked":
+            return child_result
+        if process_return_code is None:
+            reason = "protected_promotion_child_completion_uncertain"
+        elif child_result is None:
+            reason = "protected_promotion_child_response_invalid"
+        else:
+            reason = "protected_promotion_child_receipt_not_confirmed"
+        return ProtectedPromotionResult(status="blocked", reason=reason)
+
+    def _commit_sandbox_request(
+        self, request: ProtectedPromotionRequest
+    ) -> ProtectedPromotionResult:
+        """Keep isolated sandbox promotions on their existing genuine owner path."""
+        head = self._store.get_protected_promotion_head(request.scope)
+        if head is None:
+            raise ProtectedPromotionRefusalError("protected_promotion_appointment_unavailable")
+        permit = self._n9.issue_protected_promotion_permit(request, head=head)
+        return self._store.commit_protected_promotion(
+            request, permit=permit, source_store=self._n9.protected_promotion_artifacts
+        )
 
     def get_receipt(
         self, request: ProtectedPromotionRequest
     ) -> ProtectedPromotionEffectReceipt | None:
         """Read an exact historical receipt without invoking the issuer or writer."""
         return self._store.get_protected_promotion_receipt(request)
+
+
+def _emit_controlled_promotion_result(result: ProtectedPromotionResult) -> None:
+    """Emit one typed result without forwarding process configuration or secrets."""
+    sys.stdout.write(result.model_dump_json() + "\n")
+    sys.stdout.flush()
+
+
+def controlled_promotion_main(argv: list[str]) -> int:
+    """Run one internal promotion request in a fresh controlled child.
+
+    The request is the only transported payload. This entrypoint does not create
+    a control database, N9 signer, or appointment; without an existing owner it
+    returns a typed blocked result.
+    """
+    if type(argv) is not list or argv:
+        sys.stderr.write("protected_promotion_arguments_invalid\n")
+        return 64
+    try:
+        request_bytes = sys.stdin.buffer.read(_CONTROLLED_PROMOTION_MAX_REQUEST_BYTES + 1)
+    except (AttributeError, OSError, RuntimeError):
+        sys.stderr.write("protected_promotion_request_transport_unavailable\n")
+        return 65
+    if not request_bytes or len(request_bytes) > _CONTROLLED_PROMOTION_MAX_REQUEST_BYTES:
+        sys.stderr.write("protected_promotion_request_size_invalid\n")
+        return 65
+    try:
+        request = ProtectedPromotionRequest.model_validate_json(request_bytes)
+    except (TypeError, ValueError):
+        sys.stderr.write("protected_promotion_request_invalid\n")
+        return 65
+    if request.scope.purpose != "internal_policy_status_promotion":
+        _emit_controlled_promotion_result(
+            ProtectedPromotionResult(
+                status="blocked",
+                reason="protected_promotion_internal_purpose_required",
+            )
+        )
+        return 0
+
+    try:
+        from polisyos.runtime.quality.confidence_ledger import (
+            ConfidenceLedgerError,
+            _require_protected_execution_current,
+        )
+    except (ImportError, OSError, RuntimeError):
+        _emit_controlled_promotion_result(
+            ProtectedPromotionResult(
+                status="blocked",
+                reason="protected_execution_capture_unavailable",
+            )
+        )
+        return 78
+    try:
+        _require_protected_execution_current()
+    except ConfidenceLedgerError as exc:
+        _emit_controlled_promotion_result(
+            ProtectedPromotionResult(
+                status="blocked",
+                reason=f"confidence_ledger_refused:{exc.code}",
+            )
+        )
+        return 78
+    except (OSError, RuntimeError, TypeError, ValueError):
+        _emit_controlled_promotion_result(
+            ProtectedPromotionResult(
+                status="blocked",
+                reason="protected_execution_capture_unavailable",
+            )
+        )
+        return 78
+
+    _emit_controlled_promotion_result(
+        ProtectedPromotionResult(
+            status="blocked",
+            reason="protected_promotion_runtime_owner_not_established",
+        )
+    )
+    return 0

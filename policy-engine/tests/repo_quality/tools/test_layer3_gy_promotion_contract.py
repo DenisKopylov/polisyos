@@ -203,11 +203,32 @@ def test_n9_reissue_leaf_census_distinguishes_absent_null_and_empty(before, afte
     assert result["changed_leaf_count"] == result["independent_changed_leaf_count"]
 
 
-def test_n9_reissue_translation_refuses_missing_defaulted_custody_field():
+@pytest.mark.parametrize(
+    "section",
+    ["contract_lane_anytime_refusal", "non_promotable_contract_stamp", "production_honest_shadow"],
+)
+def test_n9_reissue_translation_refuses_missing_defaulted_custody_field(section: str) -> None:
     frozen = json.loads(_historical_credal_v2_contract_bytes())
-    receipt = frozen["contract_lane_anytime_refusal"]
-    assert receipt["owner_projection"]["certificate_offers"] == []
-    del receipt["owner_projection"]["certificate_offers"]
+    receipt = frozen[section]
+    projection = receipt["owner_projection"]
+    assert projection["certificate_offers"] == []
+    translated, _ = checker._translate_n9_v6_receipt_epoch(receipt)
+    assert translated["promoted"] is False
+    assert translated["consumer_promotable"] is False
+
+    del projection["certificate_offers"]
+    with pytest.raises(ValueError, match="n9_owner_projection_hash_mismatch"):
+        checker._translate_n9_v6_receipt_epoch(receipt)
+    projection["projection_hash"] = checker.gy_content_hash(
+        {key: item for key, item in projection.items() if key != "projection_hash"}
+    )
+    with pytest.raises(ValueError, match="promotion_reissue_historical_receipt_incomplete"):
+        checker._translate_n9_v6_receipt_epoch(receipt)
+
+
+def test_n9_reissue_does_not_infer_consumer_authority_from_a_default() -> None:
+    receipt = json.loads(_historical_credal_v2_contract_bytes())["production_honest_shadow"]
+    assert receipt.pop("consumer_promotable") is False
     with pytest.raises(ValueError, match="promotion_reissue_historical_receipt_incomplete"):
         checker._translate_n9_v6_receipt_epoch(receipt)
 

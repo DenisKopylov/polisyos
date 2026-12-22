@@ -584,11 +584,17 @@ def _translate_n9_v6_receipt_epoch(
     import polisyos.runtime.quality.promotion_sequence as owner
 
     previous = owner.parse_canonical_promotion_history_receipt(value)
-    if previous.historical_projection() != value:
-        raise ValueError("promotion_reissue_historical_receipt_incomplete")
     if previous.schema_version != _N9_V6_EPOCH or previous.promoted or previous.consumer_promotable:
         raise ValueError("promotion_reissue_receipt_epoch_or_authority_invalid")
     historical_owner = previous.owner_projection
+    # Lossless history preserves omitted fields. Reissue must not fill custody
+    # fields from defaults. Nested historical values retain their own wire rules.
+    if (
+        previous.historical_projection() != value
+        or type(previous).model_fields.keys() != previous.model_fields_set
+        or type(historical_owner).model_fields.keys() != historical_owner.model_fields_set
+    ):
+        raise ValueError("promotion_reissue_historical_receipt_incomplete")
     historical_summary = historical_owner.candidate_summary.model_dump(mode="json")
     current_summary = owner.CandidateSummary.model_validate(
         {

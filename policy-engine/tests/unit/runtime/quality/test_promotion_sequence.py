@@ -683,7 +683,9 @@ def test_historical_receipt_corpus_replays_without_current_authority() -> None:
     v1_schema = promotion_sequence_module._LEGACY_PROMOTION_SEQUENCE_V1_SCHEMA_VERSION
     v3_schema = promotion_sequence_module.GY_PROMOTION_SEQUENCE_SCHEMA_VERSION
     v6_schema = promotion_sequence_module._LEGACY_PROMOTION_SEQUENCE_V6_SCHEMA_VERSION
-    expected_marker_counts = {v1_schema: 7, v3_schema: 17, v6_schema: 20}
+    v8_schema = schema_prefix + "v8"
+    assert v8_schema == promotion_sequence_module.CANONICAL_PROMOTION_SEQUENCE_SCHEMA_VERSION
+    expected_marker_counts = {v1_schema: 7, v3_schema: 17, v6_schema: 17, v8_schema: 3}
     marker_counts: dict[str, int] = {}
     receipt_counts: dict[str, int] = {}
     comparison_counts = {"envelope": 0, "projection_excerpt": 0}
@@ -806,7 +808,7 @@ def test_historical_receipt_corpus_replays_without_current_authority() -> None:
     assert marker_counts == expected_marker_counts, (
         f"tracked N9 schema-marker denominator changed: {marker_counts}"
     )
-    assert receipt_counts == {v1_schema: 7, v3_schema: 14, v6_schema: 14}
+    assert receipt_counts == {v1_schema: 7, v3_schema: 14, v6_schema: 11, v8_schema: 3}
     assert comparison_counts == {"envelope": 3, "projection_excerpt": 6}
     assert len(complete_receipts) == 35
     assert not unclassified_markers, "unclassified N9 schema-marker objects: " + "; ".join(
@@ -832,6 +834,18 @@ def test_historical_receipt_corpus_replays_without_current_authority() -> None:
         v1_schema: promotion_sequence_module._LegacyCanonicalPromotionReceiptV1Captured,
         v3_schema: promotion_sequence_module._LegacyCanonicalPromotionReceiptV3,
         v6_schema: promotion_sequence_module._LegacyCanonicalPromotionReceiptV6,
+        v8_schema: CanonicalPromotionReceipt,
+    }
+    current_contract = (
+        "policy-engine/architecture/policy_design_case/layer3_gy_promotion_contract.json"
+    )
+    assert {identity for identity, schema, _ in complete_receipts if schema == v8_schema} == {
+        f"{current_contract}#/{section}"
+        for section in (
+            "contract_lane_anytime_refusal",
+            "non_promotable_contract_stamp",
+            "production_honest_shadow",
+        )
     }
     v3_example: dict[str, Any] | None = None
     for identity, schema, payload in sorted(complete_receipts):
@@ -841,6 +855,11 @@ def test_historical_receipt_corpus_replays_without_current_authority() -> None:
         assert _historical_json_bytes(replayed) == _historical_json_bytes(payload), identity
 
         refusal_code = promotion_sequence_module._historical_promotion_non_admission_code(schema)
+        if schema == v8_schema:
+            assert refusal_code is None, identity
+            assert parsed.status == "shadow", identity
+            assert parsed.promoted is False and parsed.consumer_promotable is False, identity
+            continue
         assert refusal_code is not None, identity
         assert validate_canonical_promotion_receipt(payload) == ({"code": refusal_code},), identity
         with pytest.raises(ValueError):

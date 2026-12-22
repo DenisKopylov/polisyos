@@ -86,6 +86,11 @@ def compute_calibration_curve(
     )
 
 
+# Publish the historical pickle name before any importer observes the
+# completed function. Re-exporting it must not mutate a sealed owner.
+compute_calibration_curve.__module__ = __package__
+
+
 __all__ = [
     "CalibrationPoint",
     "CalibrationResult",

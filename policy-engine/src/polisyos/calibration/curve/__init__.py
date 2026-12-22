@@ -30,7 +30,4 @@ class CalibrationResult:
 # Import after the public models to break the implementation/type cycle.
 from polisyos.calibration.curve._compute import compute_calibration_curve  # noqa: E402
 
-# Preserve the historical callable FQN for serialized references.
-compute_calibration_curve.__module__ = __name__
-
 __all__ = ["CalibrationPoint", "CalibrationResult", "compute_calibration_curve"]

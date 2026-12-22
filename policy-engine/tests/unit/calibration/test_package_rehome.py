@@ -28,6 +28,11 @@ from polisyos.foundry.methods.artifacts import (
 
 def test_root_facade_resolves_to_semantic_packages() -> None:
     assert calibration.__all__ == [
+        "EMPIRICAL_CALIBRATION_EVIDENCE_KIND",
+        "EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION",
+        "EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION",
+        "EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION",
+        "EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS",
         "PREDICTIVE_ESTIMAND",
         "REFERENCE_PROFILES",
         "CalibrationPoint",
@@ -50,6 +55,17 @@ def test_root_facade_resolves_to_semantic_packages() -> None:
         "produce_empirical_calibration_evidence",
         "to_validation_report",
     ]
+    from polisyos.calibration import forecast_bridge
+
+    owner_names = (
+        "EVIDENCE_KIND",
+        "EVIDENCE_SCHEMA_VERSION",
+        "LEGACY_EVIDENCE_SCHEMA_VERSION",
+        "PREVIOUS_EVIDENCE_SCHEMA_VERSION",
+        "PROFILED_EVIDENCE_SCHEMA_VERSIONS",
+    )
+    for public_name, owner_name in zip(calibration.__all__[:5], owner_names, strict=True):
+        assert getattr(calibration, public_name) is getattr(forecast_bridge, owner_name)
     assert calibration.evaluate_continuous is continuous.evaluate_continuous
     assert calibration.persist_continuous_evaluation is continuous.persist_continuous_evaluation
     assert calibration.load_continuous_evaluation is continuous.load_continuous_evaluation
@@ -78,6 +94,7 @@ def test_curve_public_fqns_and_pickle_round_trip_are_preserved() -> None:
     assert CalibrationPoint.__module__ == "polisyos.calibration.curve"
     assert CalibrationResult.__module__ == "polisyos.calibration.curve"
     assert compute_calibration_curve.__module__ == "polisyos.calibration.curve"
+    assert pickle.loads(pickle.dumps(compute_calibration_curve)) is compute_calibration_curve  # noqa: S301
 
     result = compute_calibration_curve(
         [0.0, 1.0, 2.0, 3.0],

@@ -171,12 +171,12 @@ class _DebugLogger(Protocol):
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from polisyos.core.artifacts import ArtifactStore
-    from polisyos.core.run.context import (
+    from polisyos.core import (
         AuditSinkCallObservation,
         AuditSinkObservationSnapshot,
         AuditSinkSelectionObservation,
     )
+    from polisyos.core.artifacts import ArtifactStore
     from polisyos.runtime.quality.agent_action_authority import AgentActionPermissionSnapshot
 
     from ..control_plane_store import ControlPlaneStore
@@ -1073,7 +1073,7 @@ class _ControlJobAuditSinkAttemptObserver:
         ):
             raise ValueError("control_job_audit_sink_config_fingerprint_invalid")
         if observation.enabled:
-            from polisyos.core.security.audit_sink import (
+            from polisyos.core.security import (
                 ChainedAuditSink,
                 build_default_audit_backends_from_env,
             )
@@ -1148,7 +1148,7 @@ class _ControlJobAuditSinkAttemptObserver:
 
     def snapshot(self) -> AuditSinkObservationSnapshot:
         """Return an attempt-bound, read-only observation profile."""
-        from polisyos.core.run.context import AuditSinkObservationSnapshot
+        from polisyos.core import AuditSinkObservationSnapshot
 
         with self._lock:
             selection = self._selection

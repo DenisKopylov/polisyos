@@ -1147,8 +1147,8 @@
         "polisyos.core.run.worker_lifecycle"
       ],
       "major_subsystem": true,
-      "export_count": 137,
-      "known_export_count": 137,
+      "export_count": 140,
+      "known_export_count": 140,
       "exports": [
         "FULL_PREFIX_EVALUATION_TABLE",
         "FULL_PREFIX_FAILURE_DESCRIPTORS",
@@ -1162,6 +1162,9 @@
         "AnchorRetentionPackage",
         "ApplicablePredicateDenominatorArtifactFailure",
         "ApplicablePredicateDenominatorStatement",
+        "AuditSinkCallObservation",
+        "AuditSinkObservationSnapshot",
+        "AuditSinkSelectionObservation",
         "ChronologyApplicablePredicateDenominatorArtifacts",
         "ChronologyBundleHeader",
         "ChronologyBundleRequest",
@@ -1297,8 +1300,8 @@
         {
           "module": "polisyos.core",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 137,
-          "known_export_count": 137,
+          "export_count": 140,
+          "known_export_count": 140,
           "exports": [
             "FULL_PREFIX_EVALUATION_TABLE",
             "FULL_PREFIX_FAILURE_DESCRIPTORS",
@@ -1312,6 +1315,9 @@
             "AnchorRetentionPackage",
             "ApplicablePredicateDenominatorArtifactFailure",
             "ApplicablePredicateDenominatorStatement",
+            "AuditSinkCallObservation",
+            "AuditSinkObservationSnapshot",
+            "AuditSinkSelectionObservation",
             "ChronologyApplicablePredicateDenominatorArtifacts",
             "ChronologyBundleHeader",
             "ChronologyBundleRequest",
@@ -1462,8 +1468,8 @@
                 "path": "src/polisyos/core/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 12123,
-                "sha256": "558829a8fd5396e7815b44d76fe0f56f3110268711b638734a4714a9d4275596"
+                "bytes": 12729,
+                "sha256": "38ad6a26c681a38182a063a3f941e7f9fdb83316992c9d3bda3fa50baaffc2c5"
               },
               {
                 "path": "src/polisyos/core",
@@ -8694,11 +8700,12 @@
         {
           "module": "polisyos.ir.connectors",
           "facade_mode_observed": "eager_exports",
-          "export_count": 52,
-          "known_export_count": 52,
+          "export_count": 53,
+          "known_export_count": 53,
           "exports": [
             "UTC",
             "Any",
+            "AnyFetchResult",
             "BaseModel",
             "CapabilitySet",
             "ClassVar",
@@ -8774,8 +8781,8 @@
                 "path": "src/polisyos/ir/connectors.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 36970,
-                "sha256": "23c98454aa822dabb903e68de82372fce3aeb57b3cf195d9100cf3d8abc8a5d4"
+                "bytes": 37177,
+                "sha256": "be81aa68144ee8a6cc8ecf88c2e8e0ee7e3ad9ca608da2bdf4c98adc73e2247f"
               }
             ],
             "unresolved_by_construction": [

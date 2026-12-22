@@ -168,6 +168,15 @@ _LAZY_EXPORTS.update(
             "polisyos.core.security.full_prefix",
             "build_full_prefix_bundle",
         ),
+        "AuditSinkCallObservation": ("polisyos.core.run.context", "AuditSinkCallObservation"),
+        "AuditSinkObservationSnapshot": (
+            "polisyos.core.run.context",
+            "AuditSinkObservationSnapshot",
+        ),
+        "AuditSinkSelectionObservation": (
+            "polisyos.core.run.context",
+            "AuditSinkSelectionObservation",
+        ),
         "RunManifest": ("polisyos.core.run.manifest", "RunManifest"),
         "recover_pending_run_finalize": (
             "polisyos.core.run.context",
@@ -178,7 +187,12 @@ _LAZY_EXPORTS.update(
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.signed_evidence import FileSystemSignedArtifactEvidenceRepository
-    from polisyos.core.run.context import recover_pending_run_finalize
+    from polisyos.core.run.context import (
+        AuditSinkCallObservation,
+        AuditSinkObservationSnapshot,
+        AuditSinkSelectionObservation,
+        recover_pending_run_finalize,
+    )
     from polisyos.core.run.manifest import RunManifest
     from polisyos.core.security.full_prefix import (
         FullPrefixVerifier,
@@ -198,6 +212,9 @@ __all__ = [
     "AnchorRetentionPackage",
     "ApplicablePredicateDenominatorArtifactFailure",
     "ApplicablePredicateDenominatorStatement",
+    "AuditSinkCallObservation",
+    "AuditSinkObservationSnapshot",
+    "AuditSinkSelectionObservation",
     "ChronologyApplicablePredicateDenominatorArtifacts",
     "ChronologyBundleHeader",
     "ChronologyBundleRequest",

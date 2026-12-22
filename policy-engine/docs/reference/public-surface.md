@@ -87,7 +87,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | Package | Classification | Facade | Exports | Owner | README |
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
-| `polisyos.core` | `public_stable` | `lazy_facade` | 137 | `team-polisyos` | `src/polisyos/core/README.md` |
+| `polisyos.core` | `public_stable` | `lazy_facade` | 140 | `team-polisyos` | `src/polisyos/core/README.md` |
 | `polisyos.ir` | `public_stable` | `lazy_facade` | 550 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
@@ -390,7 +390,7 @@ timestamps
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 137 |
+| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 140 |
 | `polisyos.core.artifacts` | `src/polisyos/core/artifacts/__init__.py` | `lazy_facade` | 148 |
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
@@ -417,7 +417,7 @@ timestamps
 - Facade: `lazy_facade`
 - Summary: Expose the stable Core platform surface with lazy package imports.
 
-<details><summary>Entrypoint exports (137)</summary>
+<details><summary>Entrypoint exports (140)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -432,6 +432,9 @@ AnchorCustodyVerification
 AnchorRetentionPackage
 ApplicablePredicateDenominatorArtifactFailure
 ApplicablePredicateDenominatorStatement
+AuditSinkCallObservation
+AuditSinkObservationSnapshot
+AuditSinkSelectionObservation
 ChronologyApplicablePredicateDenominatorArtifacts
 ChronologyBundleHeader
 ChronologyBundleRequest
@@ -2441,7 +2444,7 @@ WorkerRunView
 
 </details>
 
-<details><summary>Supported exports (137)</summary>
+<details><summary>Supported exports (140)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -2456,6 +2459,9 @@ AnchorCustodyVerification
 AnchorRetentionPackage
 ApplicablePredicateDenominatorArtifactFailure
 ApplicablePredicateDenominatorStatement
+AuditSinkCallObservation
+AuditSinkObservationSnapshot
+AuditSinkSelectionObservation
 ChronologyApplicablePredicateDenominatorArtifacts
 ChronologyBundleHeader
 ChronologyBundleRequest
@@ -2608,7 +2614,7 @@ security
 | `polisyos.ir.artifacts` | `src/polisyos/ir/artifacts/__init__.py` | `eager_exports` | 34 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 107 |
 | `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 171 |
-| `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 52 |
+| `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 53 |
 | `polisyos.ir.kernel` | `src/polisyos/ir/kernel/__init__.py` | `lazy_facade` | 81 |
 | `polisyos.ir.loading` | `src/polisyos/ir/loading/__init__.py` | `lazy_facade` | 13 |
 | `polisyos.ir.model_layer` | `src/polisyos/ir/model_layer/__init__.py` | `lazy_facade` | 6 |
@@ -3954,11 +3960,12 @@ write_parquet_rows
 - Facade: `eager_exports`
 - Summary: Canonical connector contracts for the data fabric layer.
 
-<details><summary>Entrypoint exports (52)</summary>
+<details><summary>Entrypoint exports (53)</summary>
 
 ```text
 UTC
 Any
+AnyFetchResult
 BaseModel
 CapabilitySet
 ClassVar

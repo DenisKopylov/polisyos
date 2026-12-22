@@ -23239,14 +23239,14 @@ def _source_native_typing_alias_matches(
 def _source_retained_abc_typevar_origin(
     module: types.ModuleType,
     tree: ast.Module,
-    declaration: ast.Assign,
+    declaration: ast.Assign | ast.Name,
     local: str,
-    export: Literal["Hashable", "Mapping"],
+    export: Literal["Hashable", "Mapping", "Iterable"],
     recorded: _N5LockedOptionalImports,
     *,
     metadata: _NativeTypeMetadataProvider | None = None,
 ) -> object:
-    """Bind a TypeVar bound's exact stdlib ABC owner through its retained import."""
+    """Bind an exact stdlib ABC used in a bound or a callable parameter."""
 
     provider_name = "collections.abc"
     match _module_scope_direct_binding_sites(tree, local):
@@ -23280,15 +23280,23 @@ def _source_retained_abc_typevar_origin(
         is bound
     ):
         return _NO_EXECUTION_BINDING
-    if export == "Hashable":
+    if export in {"Hashable", "Iterable"}:
         subclasshook = _passive_capture_lookup(klass, "__subclasshook__")
         if not (
             _source_native_class_bases_match(bound, object) and type(subclasshook) is classmethod
         ):
             return _NO_EXECUTION_BINDING
+        if export == "Iterable":
+            subscription = _passive_capture_lookup(klass, "__class_getitem__")
+            if (
+                type(subscription) is not classmethod
+                or subscription.__func__ is not metadata.generic_type
+            ):
+                return _NO_EXECUTION_BINDING
+        method = "__iter__" if export == "Iterable" else "__hash__"
         methods = (
-            ("Hashable.__hash__", _passive_capture_lookup(klass, "__hash__")),
-            ("Hashable.__subclasshook__", subclasshook.__func__),
+            (f"{export}.{method}", _passive_capture_lookup(klass, method)),
+            (f"{export}.__subclasshook__", subclasshook.__func__),
         )
     else:
         bases = tuple(
@@ -31355,6 +31363,15 @@ def _source_type_expression_projection(
         source_index.n5_recorded_optional_imports if source_index is not None else None
     )
 
+    retained_callable = (
+        recorded_imports is not None
+        and isinstance(node, ast.Subscript)
+        and isinstance(node.value, ast.Name)
+        and isinstance(node.slice, ast.Tuple)
+        and len(node.slice.elts) == 2
+        and isinstance(node.slice.elts[0], ast.List)
+    )
+
     @functools.cache
     def context(name: str) -> tuple[types.ModuleType, Path, ast.Module] | None:
         owner = sys.modules.get(name)
@@ -31493,6 +31510,13 @@ def _source_type_expression_projection(
         if kind == "assignment" and isinstance(declaration, (ast.Assign, ast.AnnAssign)):
             if declaration.value is None:
                 return _SOURCE_DERIVATION_FAILED
+            if retained_callable and isinstance(declaration.value, ast.Call):
+                parameter = _source_retained_legacy_typevar(
+                    repo_root, owner, relative, owner_tree, name, declaration, recorded_imports
+                )
+                if parameter is not _NO_EXECUTION_BINDING and parameter is value:
+                    return _SourceTypeState("typevar", parameter)
+                return _SOURCE_DERIVATION_FAILED
             expected = read(declaration.value, owner_name, seen | {key}, depth + 1)
             if type(expected) is _SourceTypeState and _source_type_state_matches(
                 value, expected, provider, recorded_imports=recorded_imports
@@ -31519,7 +31543,14 @@ def _source_type_expression_projection(
             )
         if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.BitOr):
             left = read(expression.left, owner_name, seen, depth + 1)
-            right = read(expression.right, owner_name, seen, depth + 1)
+            if (
+                retained_callable
+                and isinstance(expression.right, ast.Constant)
+                and expression.right.value is None
+            ):
+                right = _SourceTypeState("class", type(None))
+            else:
+                right = read(expression.right, owner_name, seen, depth + 1)
             if type(left) is not _SourceTypeState or type(right) is not _SourceTypeState:
                 return _SOURCE_DERIVATION_FAILED
             members = []
@@ -31614,6 +31645,26 @@ def _source_type_expression_projection(
                     _SourceAnnotatedField(field_provider.field_type, call.keywords[0].value.value),
                     (inner,),
                 )
+            if (
+                retained_callable
+                and recorded_imports is not None
+                and isinstance(expression.slice, ast.Name)
+                and (source := context(owner_name)) is not None
+            ):
+                iterable = _source_retained_abc_typevar_origin(
+                    source[0],
+                    source[2],
+                    expression.value,
+                    expression.value.id,
+                    "Iterable",
+                    recorded_imports,
+                    metadata=provider,
+                )
+                if iterable is not _NO_EXECUTION_BINDING:
+                    item = read(expression.slice, owner_name, seen, depth + 1)
+                    if type(item) is not _SourceTypeState:
+                        return _SOURCE_DERIVATION_FAILED
+                    return _SourceTypeState("builtin_generic", iterable, (item,))
             origin = read(expression.value, owner_name, seen, depth + 1)
             if type(origin) is not _SourceTypeState or origin.kind != "class":
                 return _SOURCE_DERIVATION_FAILED
@@ -31632,6 +31683,18 @@ def _source_type_expression_projection(
                 and len(arguments) == 2
                 and isinstance(arguments[0], ast.List)
             ):
+                if retained_callable and recorded_imports is not None:
+                    source = context(owner_name)
+                    if source is None or not _source_retained_type_import_matches(
+                        expression.value,
+                        owner_name,
+                        source[2],
+                        provider="collections.abc",
+                        export="Callable",
+                        resolved=provider.callable_type,
+                        recorded=recorded_imports,
+                    ):
+                        return _SOURCE_DERIVATION_FAILED
                 states = tuple(
                     read(item, owner_name, seen, depth + 1)
                     for item in (*arguments[0].elts, arguments[1])
@@ -31695,6 +31758,8 @@ def _source_type_state_matches(
     ):
         return False
     remaining[0] -= 1
+    if expected.kind == "typevar":
+        return recorded_imports is not None and actual is expected.reference
     if expected.kind == "class":
         return actual is expected.reference
     if expected.kind == "annotated":
@@ -32509,7 +32574,7 @@ def _source_resolved_annotation_matches(
         if (
             recorded_imports is None
             or selected_export is None
-            or expected.type_state.kind != "annotated"
+            or expected.type_state.kind not in {"annotated", "callable"}
         ):
             return True
         module, name = selected_export

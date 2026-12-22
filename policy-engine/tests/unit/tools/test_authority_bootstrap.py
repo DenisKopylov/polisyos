@@ -221,7 +221,9 @@ class ReassignedBound(Base[K]): pass
     registry = "polisyos.core.registry.generic"
     relative = "src/polisyos/core/registry/generic.py"
     selected = _source_export_candidates(registry, relative, (_PRODUCT / relative).read_bytes())
-    assert selected[registry] == {"K", "T"}
+    assert selected[registry] == {"K", "T", "IndexKey"}
+    unused = (_PRODUCT / relative).read_bytes().replace(b"Indexer = Callable", b"Indexer = Other")
+    assert _source_export_candidates(registry, relative, unused)[registry] == {"K", "T"}
 
 
 def test_source_candidates_hold_canonical_protocol_parameters_from_the_existing_owner() -> None:

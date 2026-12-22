@@ -9475,6 +9475,70 @@ def test_retained_protocol_context_managers_bind_each_original_stub(monkeypatch)
 
 
 @pytest.mark.integration
+def test_retained_callable_alias_reconciles_input_and_optional_iterable_result(monkeypatch):
+    """Verify the registry's callable expression and real secondary-index use."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos.core.registry import generic
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, analysis)
+    assert recorded is not None
+    name = generic.__name__
+
+    def route():
+        return ledger._source_module_import_route(
+            root,
+            name,
+            "Indexer",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected = ("symbol", name, "Indexer")
+        assert route() == expected
+        registry = generic.GenericRegistry(
+            key_fn=str,
+            indexers={"labels": lambda value: ["even", "positive"] if value == 2 else None},
+        )
+        registry.register(2)
+        registry.register(3)
+        assert registry.find("labels", "even") == [2]
+        variants = (
+            generic.Callable[
+                [generic.K], generic.IndexKey | generic.Iterable[generic.IndexKey] | None
+            ],
+            generic.Callable[[generic.T], generic.IndexKey | generic.Iterable[generic.K] | None],
+            generic.Callable[[generic.T], generic.IndexKey | generic.Iterable[generic.IndexKey]],
+            generic.Callable[
+                [generic.T], generic.IndexKey | generic.Iterable[generic.IndexKey] | None
+            ],
+        )
+        for replacement in variants:
+            assert replacement is not generic.Indexer
+            with monkeypatch.context() as changed:
+                changed.setattr(generic, "Indexer", replacement)
+                with pytest.raises(ledger.ConfidenceLedgerError):
+                    route()
+            assert route() == expected
+        with monkeypatch.context() as changed:
+            changed.delitem(recorded.events, (name, "collections.abc"))
+            with pytest.raises(ledger.ConfidenceLedgerError):
+                route()
+        assert route() == expected
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
 def test_retained_frozen_slotted_registry_snapshot_binds_key_and_value(monkeypatch):
     """Read the real snapshot and require both its recorded TypeVars in order."""
     host = sys.modules.get("_polisyos_early_host")

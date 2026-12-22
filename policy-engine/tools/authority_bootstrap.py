@@ -286,7 +286,7 @@ def _source_callable_facade_class_candidate(tree: ast.Module) -> str | None:
 def _source_generic_typevar_candidates(
     tree: ast.Module, direct_import_names: Counter[str]
 ) -> set[str]:
-    """Nominate local TypeVars used by an explicit stdlib Generic or Protocol base."""
+    """Nominate local TypeVars used by stdlib generic classes or callable aliases."""
     typing_names = {
         alias.asname or alias.name: (alias.name, statement.lineno)
         for statement in tree.body
@@ -307,7 +307,7 @@ def _source_generic_typevar_candidates(
         and statement.level == 0
         and statement.module == "collections.abc"
         for alias in statement.names
-        if alias.name in {"Hashable", "Mapping"}
+        if alias.name in {"Callable", "Hashable", "Mapping"}
         and direct_import_names[alias.asname or alias.name] == 1
     }
     assignments: dict[str, list[ast.Assign | ast.AnnAssign | ast.AugAssign]] = {}
@@ -462,6 +462,41 @@ def _source_generic_typevar_candidates(
             parameters.add(parameter)
         else:
             result.update(parameters)
+
+    # A further parameter may appear only in the result of a generic
+    # callable. Nominate the spelling at source time, then let the owner
+    # verify its value, bound, import event and position in the live alias.
+    for statement in tree.body:
+        match statement:
+            case ast.Assign(
+                targets=[ast.Name()],
+                value=ast.Subscript(
+                    value=ast.Name(id=origin), slice=ast.Tuple(elts=[ast.List(), _]) as signature
+                ),
+            ) if imported(abc_imports, origin, "Callable", statement.lineno):
+                pass
+            case _:
+                continue
+        for name in {node.id for node in ast.walk(signature) if isinstance(node, ast.Name)}:
+            if direct_import_names[name] or name in definitions:
+                continue
+            match assignments.get(name):
+                case [
+                    ast.Assign(
+                        targets=[ast.Name()],
+                        value=ast.Call(
+                            func=ast.Name(id=constructor),
+                            args=[ast.Constant(value=str(literal))],
+                            keywords=options,
+                        ),
+                    ) as owner
+                ] if (
+                    name == literal
+                    and owner.lineno < statement.lineno
+                    and imported(typing_names, constructor, "TypeVar", owner.lineno)
+                    and protocol_options(options, owner.lineno)
+                ):
+                    result.add(name)
     return result
 
 

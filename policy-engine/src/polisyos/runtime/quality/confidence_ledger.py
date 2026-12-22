@@ -6284,11 +6284,9 @@ def _verify_loaded_code_manifest(
     if not closure:
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
     observed, consistent = _loaded_code_manifest(repo_root, closure)
-    if (
-        not consistent
-        or _loaded_code_evidence_projection(observed)
-        != _loaded_code_evidence_projection(expected_manifest)
-    ):
+    if not consistent or _loaded_code_evidence_projection(
+        observed
+    ) != _loaded_code_evidence_projection(expected_manifest):
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
 
 
@@ -8977,7 +8975,69 @@ class _N5LockedOptionalImports:
             provider, symbol = target, binding.name
         raise ValueError("n5_optional_first_party_source_not_established")
 
-    def reconcile_relative_import_arm(
+    def _guarded_repository_imports(
+        self, importer: str, tree: ast.Module, statement: ast.If
+    ) -> tuple[ast.ImportFrom, ...]:
+        """Select an observed import group, without certifying its availability probe.
+
+        Only the body may import. Inert declarations can accompany it but
+        cannot bind the flag or any imported slot. The recorded flag alone
+        never proves execution. Every sibling still needs its own event.
+        """
+
+        if not isinstance(statement.test, ast.Name) or _is_type_checking_test(statement.test):
+            return ()
+        guard = statement.test.id
+        sites = _module_scope_direct_binding_sites(tree, guard)
+        if (
+            len(sites) != 1
+            or sites[0][0] != "assignment"
+            or sites[0][1] not in tree.body
+            or sites[0][1].lineno >= statement.lineno
+        ):
+            return ()
+        imports: list[ast.ImportFrom] = []
+        metadata = {guard}
+        for arm in (statement.body, statement.orelse):
+            for item in arm:
+                if isinstance(item, ast.ImportFrom) and arm is statement.body:
+                    imports.append(item)
+                    continue
+                match item:
+                    case ast.Assign(targets=[ast.Name(id=name)], value=value):
+                        pass
+                    case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as value):
+                        if not _source_future_annotations_enabled(tree):
+                            return ()
+                    case _:
+                        return ()
+                if (
+                    name == guard
+                    or _source_immutable_constant_expression(value) is _SOURCE_DERIVATION_FAILED
+                ):
+                    return ()
+                metadata.add(name)
+        outside = ast.Module(
+            body=[item for item in tree.body if item is not statement], type_ignores=[]
+        )
+        for item in imports:
+            if not item.module or not (
+                item.level or _repository_module_root(item.module) in {"polisyos", "tools"}
+            ):
+                return ()
+            for alias in item.names:
+                local = alias.asname or alias.name
+                if (
+                    alias.name == "*"
+                    or local in metadata
+                    or _module_scope_direct_binding_sites(outside, local)
+                ):
+                    return ()
+        if self.capture.completed_binding(importer, guard) is not True:
+            return ()
+        return tuple(imports)
+
+    def reconcile_selected_import_arm(
         self,
         importer: str,
         relative: Path,
@@ -8989,33 +9049,45 @@ class _N5LockedOptionalImports:
     ) -> bool:
         """Bind a selected module-level optional import to the original provider.
 
-        Only a unique, import-only success arm can contribute a row. The
+        Only a unique, fully observed import group can contribute a row. The
         fallback, partial imports and missing events cannot attest a slot.
         Reconcile the complete re-export chain for the selected symbol.
         """
         local = alias.asname or alias.name
-        sites = _module_scope_direct_binding_sites(tree, local)
-        if len(sites) != 1 or sites[0][0] != "unsupported":
-            return False
-        statement = sites[0][1]
-        if (
-            not isinstance(statement, ast.Try)
-            or statement.orelse
-            or statement.finalbody
-            or len(statement.handlers) != 1
-            or not isinstance(statement.handlers[0].type, ast.Name)
-            or statement.handlers[0].type.id not in {"ImportError", "ModuleNotFoundError"}
-            or node not in statement.body
-            or alias not in node.names
-            or not all(
-                isinstance(item, ast.ImportFrom)
-                and item.level
-                and item.module
-                and all(binding.name != "*" for binding in item.names)
-                for item in statement.body
-            )
-        ):
-            return False
+        guard = next(
+            (item for item in tree.body if isinstance(item, ast.If) and node in item.body), None
+        )
+        if guard is not None:
+            try:
+                imports = self._guarded_repository_imports(importer, tree, guard)
+            except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+                return False
+            if node not in imports or alias not in node.names:
+                return False
+        else:
+            sites = _module_scope_direct_binding_sites(tree, local)
+            if len(sites) != 1 or sites[0][0] != "unsupported":
+                return False
+            statement = sites[0][1]
+            if (
+                not isinstance(statement, ast.Try)
+                or statement.orelse
+                or statement.finalbody
+                or len(statement.handlers) != 1
+                or not isinstance(statement.handlers[0].type, ast.Name)
+                or statement.handlers[0].type.id not in {"ImportError", "ModuleNotFoundError"}
+                or node not in statement.body
+                or alias not in node.names
+                or not all(
+                    isinstance(item, ast.ImportFrom)
+                    and item.level
+                    and item.module
+                    and all(binding.name != "*" for binding in item.names)
+                    for item in statement.body
+                )
+            ):
+                return False
+            imports = tuple(item for item in statement.body if isinstance(item, ast.ImportFrom))
         package = importer if relative.name == "__init__.py" else importer.rpartition(".")[0]
         if _resolve_import_from_base(node, package) != provider:
             return False
@@ -9025,9 +9097,7 @@ class _N5LockedOptionalImports:
                 _passive_capture_lookup(sys.modules, importer), importer, relative
             ):
                 return False
-            for item in statement.body:
-                if not isinstance(item, ast.ImportFrom):
-                    return False
+            for item in imports:
                 base = _resolve_import_from_base(item, package)
                 if base is None or base == importer:
                     return False
@@ -9038,8 +9108,10 @@ class _N5LockedOptionalImports:
                     return False
                 for binding in item.names:
                     name = binding.asname or binding.name
-                    if name in seen or _module_scope_direct_binding_sites(tree, name) != (
-                        ("unsupported", statement, None),
+                    if name in seen or (
+                        guard is None
+                        and _module_scope_direct_binding_sites(tree, name)
+                        != (("unsupported", statement, None),)
                     ):
                         return False
                     selected = self.capture.completed_binding(importer, name)
@@ -15324,7 +15396,7 @@ def _source_facade_runtime_projection(
                         scope_kind == "module_controlled"
                         and scope_owner == "<module>"
                         and n5_recorded_optional_imports is not None
-                        and n5_recorded_optional_imports.reconcile_relative_import_arm(
+                        and n5_recorded_optional_imports.reconcile_selected_import_arm(
                             module_name,
                             Path(closure_by_name[module_name]),
                             tree,
@@ -22725,7 +22797,8 @@ def _source_python_dataclass_binding_supported_body(
                 return False
         elif isinstance(first_base, ast.Subscript):
             if (
-                options not in (
+                options
+                not in (
                     {},
                     {"slots": True},
                     {"frozen": True},

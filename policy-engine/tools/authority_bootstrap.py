@@ -233,6 +233,21 @@ def _source_optional_arm_import_aliases(tree: ast.Module) -> set[str]:
             arms.extend(branch.orelse)
     for node in arms:
         if (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id != "TYPE_CHECKING"
+        ):
+            # Keep both ends of possible first-party imports. The ledger
+            # independently identifies the complete arm and its actual events.
+            for item in node.body:
+                if isinstance(item, ast.ImportFrom) and (
+                    item.level or (item.module or "").partition(".")[0] in {"polisyos", "tools"}
+                ):
+                    aliases.add(node.test.id)
+                    aliases.update(
+                        alias.asname or alias.name for alias in item.names if alias.name != "*"
+                    )
+        if (
             isinstance(node, ast.Try)
             and not node.orelse
             and not node.finalbody

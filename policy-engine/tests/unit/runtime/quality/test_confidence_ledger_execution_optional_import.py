@@ -690,6 +690,59 @@ def test_retained_import_arm_binds_telemetry_exports_as_one_group(
     analysis.assert_sources_unchanged()
 
 
+def test_guarded_repository_imports_require_every_recorded_world_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify each actual provider and refuse an incomplete or ambiguous sibling set."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos.fabric import world
+    from polisyos.fabric.world import materialize
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, analysis)
+    assert recorded is not None
+    name = world.__name__
+    provider = materialize.__name__
+    relative = Path(world.__file__).relative_to(root)
+    tree = analysis.source_tree(root / relative)
+    imports = {
+        alias.asname or alias.name: (node, alias)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == provider
+        for alias in node.names
+    }
+    assert len(imports) == 18
+    assert tuple(imports) == vars(world)["_MATERIALIZE_EXPORTS"]
+
+    def observe(symbol: str) -> bool:
+        node, alias = imports[symbol]
+        terminal = vars(materialize)[symbol].__module__
+        return recorded.reconcile_selected_import_arm(
+            name, relative, tree, node, alias, provider, (terminal, symbol)
+        )
+
+    key = (name, provider)
+    events = recorded.events[key]
+    assert len(events) == len(imports)
+    for incomplete in (events[:-1], (*events, events[-1])):
+        with monkeypatch.context() as changed:
+            changed.setitem(recorded.events, key, incomplete)
+            assert not observe("MergeStrategy")
+            assert (name, "MergeStrategy") not in recorded.first_party_direct_rows
+    for symbol in imports:
+        assert observe(symbol)
+        edges = recorded.first_party_direct_rows[name, symbol]
+        assert edges[0][3:] == (provider, symbol, symbol)
+        assert edges[-1][3] == vars(materialize)[symbol].__module__
+        assert vars(world)[symbol] is vars(materialize)[symbol]
+    assert ledger.capture_loaded_deployment_identity().status == "not_established"
+    analysis.assert_sources_unchanged()
+
+
 def test_n11_observability_reexport_has_a_provisional_source_route() -> None:
     """Discover the real nested owner while leaving the unrecorded route unqualified."""
     root = ledger._loaded_policy_engine_root()

@@ -215,6 +215,26 @@ except ImportError:
     assert _source_export_candidates(name, relative, code)[name] == {"selected"}
 
 
+def test_source_candidates_retain_guard_and_first_party_imports_only_at_module_scope() -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    name = "polisyos.example.consumer"
+    code = b"""
+if TYPE_CHECKING:
+    from .spec import declared_only
+if available:
+    from .provider import first as selected
+    from polisyos.other import second
+if extra:
+    from outside import third
+def caller():
+    if local:
+        from .provider import first as deferred
+"""
+    retained = _source_export_candidates(name, "src/polisyos/example/consumer.py", code)
+    assert retained[name] == {"available", "selected", "second"}
+
+
 def test_source_candidates_hold_unique_top_level_external_module_aliases() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

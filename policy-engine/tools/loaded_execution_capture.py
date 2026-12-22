@@ -11,6 +11,7 @@ protection through a later decision.
 from __future__ import annotations
 
 import _imp
+import ast
 import builtins
 import gc
 import hashlib
@@ -865,11 +866,11 @@ def _retained_lazy_slot_matches(
         if code is not getter.__code__:
             return False
         if held.literal_forward is not None:
-            public, provider = held.literal_forward
+            guard_name, public, provider = held.literal_forward
             if (
                 event.importer is not held.module
                 or name not in public
-                or not _passive_binding_matches(held.namespace, "__all__", public)
+                or not _passive_binding_matches(held.namespace, guard_name, public)
             ):
                 return False
             symbol = name
@@ -1302,12 +1303,50 @@ class _CompletedModuleState:
     class_states: tuple[_CompletedClassState, ...]
     structural_slots: tuple[tuple[str, object, tuple[object, ...]], ...]
     lazy_routes: tuple[tuple[str, str, str, str, bool], ...]
-    literal_forward: tuple[tuple[str, ...], str] | None
+    literal_forward: tuple[str, tuple[str, ...] | frozenset[str], str] | None
+
+
+def _literal_forward_guard(source: bytes, getter: CodeType) -> str | None:
+    """Identify the immutable membership guard from the exact initializer bytes.
+
+    Only a leading rejection of out-of-set names qualifies. Incidental string
+    collections referenced elsewhere in the getter are not routing evidence.
+    """
+    tree = _COMPILE(source, getter.co_filename, "exec", flags=ast.PyCF_ONLY_AST, dont_inherit=True)
+    for node in tree.body:
+        if not (
+            isinstance(node, ast.FunctionDef)
+            and node.name == "__getattr__"
+            and node.lineno == getter.co_firstlineno
+            and not node.decorator_list
+            and getter.co_argcount == 1
+        ):
+            continue
+        body = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
+        if not body or not isinstance(body[0], ast.If):
+            return None
+        guard = body[0]
+        test = guard.test
+        if (
+            not guard.orelse
+            and len(guard.body) == 1
+            and isinstance(guard.body[0], ast.Raise)
+            and isinstance(test, ast.Compare)
+            and isinstance(test.left, ast.Name)
+            and test.left.id == getter.co_varnames[0]
+            and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.NotIn)
+            and isinstance(test.comparators[0], ast.Name)
+            and test.comparators[0].id in getter.co_names
+        ):
+            return test.comparators[0].id
+    return None
 
 
 def _completed_module_state(
     record: ModuleExecution,
     capture: SourceExecutionCapture,
+    source: bytes,
 ) -> _CompletedModuleState:
     """Hold source-owned callable slots and small semantic data at init end."""
 
@@ -1402,21 +1441,24 @@ def _completed_module_state(
                     routes.append((slot, key, pair, key, True))
     literal_forward = None
     if type(getter) is FunctionType and getter.__globals__ is namespace:
-        public = _passive_lookup(namespace, "__all__")[1]
         literals = tuple(
             item
             for item in getter.__code__.co_consts
             if type(item) is str and item in capture._initial_source_names
         )
         if (
-            type(public) is tuple
-            and all(type(key) is str for key in public)
-            and len(set(public)) == len(public)
-            and "__all__" in getter.__code__.co_names
-            and len(literals) == 1
+            len(literals) == 1
             and not routes
+            and any(item is getter.__code__ for item in record.code.co_consts)
+            and (guard := _literal_forward_guard(source, getter.__code__)) is not None
         ):
-            literal_forward = public, literals[0]
+            public = _passive_lookup(namespace, guard)[1]
+            if (
+                (type(public) is tuple or type(public) is frozenset)
+                and all(type(key) is str for key in public)
+                and len(set(public)) == len(public)
+            ):
+                literal_forward = guard, public, literals[0]
     return _CompletedModuleState(
         lazy_routes=tuple(routes),
         literal_forward=literal_forward,
@@ -1567,7 +1609,7 @@ class _CapturedSourceLoader(_SOURCE_LOADER):
             capture._module_fail(name, "module_initialization_failed")
             raise
         try:
-            capture._complete(name, module, self, source_sha256, code)
+            capture._complete(name, module, self, source_sha256, code, source)
         except Exception:
             # The initializer already ran normally. Do not run it twice or
             # turn an evidence failure into a candidate-import failure.
@@ -3796,6 +3838,7 @@ class SourceExecutionCapture:
         loader: _CapturedSourceLoader,
         source_sha256: str,
         code: CodeType,
+        source: bytes,
     ) -> None:
         if (
             self._phase != "collecting"
@@ -3885,7 +3928,7 @@ class SourceExecutionCapture:
         self._completed[name] = record
         if name in self._initial_source_names:
             try:
-                self._completed_state_anchors[name] = _completed_module_state(record, self)
+                self._completed_state_anchors[name] = _completed_module_state(record, self, source)
             except CaptureError as exc:
                 self._completed_state_failures[name] = str(exc) or "completed_state_not_established"
         del self._pending[name]

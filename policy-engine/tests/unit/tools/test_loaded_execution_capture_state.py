@@ -258,13 +258,34 @@ sources = {
         b"    globals()[name] = value\n"
         b"    return value\n",
     ),
+    "capture_lazy_case.decoy": (
+        "capture_lazy_case/decoy.py",
+        b"import importlib\n"
+        b"__all__ = ('run', 'auxiliary')\n"
+        b"def __getattr__(name):\n"
+        b"    if not __all__:\n        raise AttributeError(name)\n"
+        b"    value = getattr(importlib.import_module('capture_lazy_case.provider'), name)\n"
+        b"    globals()[name] = value\n"
+        b"    return value\n",
+    ),
+    "capture_lazy_case.guarded": (
+        "capture_lazy_case/guarded.py",
+        b"import importlib\n"
+        b"_PUBLIC = frozenset({'run', 'auxiliary'})\n"
+        b"def __getattr__(name):\n"
+        b"    if name not in _PUBLIC:\n        raise AttributeError(name)\n"
+        b"    child = importlib.import_module('capture_lazy_case.facade')\n"
+        b"    value = getattr(child, name)\n"
+        b"    globals()[name] = value\n"
+        b"    return value\n",
+    ),
     "capture_lazy_case.public": (
         "capture_lazy_case/public.py",
         b"import importlib\n"
         b"__all__ = ('run', 'auxiliary')\n"
         b"def __getattr__(name):\n"
         b"    if name not in __all__:\n        raise AttributeError(name)\n"
-        b"    value = getattr(importlib.import_module('capture_lazy_case.facade'), name)\n"
+        b"    value = getattr(importlib.import_module('capture_lazy_case.guarded'), name)\n"
         b"    globals()[name] = value\n"
         b"    return value\n",
     ),
@@ -288,6 +309,7 @@ sys.path.insert(0, str(root))
 consumer = importlib.import_module("capture_lazy_case.consumer")
 facade = sys.modules["capture_lazy_case.facade"]
 provider = sys.modules["capture_lazy_case.provider"]
+decoy = importlib.import_module("capture_lazy_case.decoy")
 required = frozenset(sources)
 assert consumer.run is provider.run and facade.run is provider.run
 assert facade.auxiliary is provider.auxiliary
@@ -303,6 +325,12 @@ def reject_outer():
     else:
         raise AssertionError("unproven lazy chain was accepted")
 
+capture.assert_completed_state(outer)
+guarded = sys.modules["capture_lazy_case.guarded"]
+original_guard = guarded._PUBLIC
+guarded._PUBLIC = frozenset(list(original_guard))
+reject_outer()  # Equal names in a different guard must not count as the original.
+guarded._PUBLIC = original_guard
 capture.assert_completed_state(outer)
 facade.__getattr__.__defaults__ = ("run",)
 reject_outer()  # Same getter and code, different retained call state.
@@ -361,6 +389,13 @@ else:
 assert not capture.failed
 del facade.unrelated
 capture.assert_completed_state(required)
+assert decoy.run is provider.run
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("incidental export names counted as an actual membership guard")
 """,
     )
     assert result.returncode == 0, result.stdout + result.stderr

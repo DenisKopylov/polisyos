@@ -325,8 +325,10 @@ def test_progress_update_before_cas_write_blocks_closeout_as_orphan_runtime_ref(
     )
 
 
+@pytest.mark.parametrize("changed_input", [False, True])
 def test_diagnostic_event_before_cas_payload_blocks_then_reconciles_after_recovery(
     tmp_path: Path,
+    changed_input: bool,
 ) -> None:
     artifact_store, _, event_log = _stores(tmp_path)
     source_ref = artifact_store.put_json(
@@ -335,13 +337,39 @@ def test_diagnostic_event_before_cas_payload_blocks_then_reconciles_after_recove
     )
     payload = {"status": "pass", "claims": [{"claim_id": "claim-1"}]}
     cas_ref = _cas_ref_for(payload)
-    event = _diagnostic_event(event_id="evt-before-cas", cas_ref=cas_ref)
-
+    # The durable event can arrive from the producing store before its artifact
+    # is available to the receiving store. Retain every producer-owned field.
+    producer = FileSystemCAS(tmp_path / "producer").for_tenant("tenant-1", cell_id="cell-a")
+    producer_source = producer.put_json(
+        {"source": "runtime-input"},
+        PutOptions(kind="runtime.input", media_type="application/json"),
+    )
+    assert producer_source.artifact_id == source_ref.artifact_id
+    context = _authority_context(str(source_ref.artifact_id), event_id="evt-before-cas")
+    emitted = write_authority_artifact(
+        producer, payload, _opts(str(producer_source.artifact_id)), **context
+    )
+    event = DiagnosticEvent.model_validate(
+        from_canonical_bytes(producer.get_bytes(emitted.diagnostic_event_ref))
+    )
+    assert event.payload_ref == cas_ref
+    if changed_input:
+        event = event.model_copy(update={"input_refs": ("same-input-closure:changed",)})
     event_log.append(event)
+
+    # A tenant without ownership evidence cannot distinguish a missing payload
+    # from an inaccessible one. Probe absence only through the underlying CAS.
+    with pytest.raises(AuthorityReconciliationError) as denied:
+        reconcile_authority_event(
+            artifact_store=artifact_store,
+            event_log=event_log,
+            event_id="evt-before-cas",
+        )
+    assert denied.value.code == "authority_payload_mismatch"
 
     with pytest.raises(AuthorityReconciliationError) as missing:
         reconcile_authority_event(
-            artifact_store=artifact_store,
+            artifact_store=FileSystemCAS(tmp_path / "cas"),
             event_log=event_log,
             event_id="evt-before-cas",
         )
@@ -351,11 +379,18 @@ def test_diagnostic_event_before_cas_payload_blocks_then_reconciles_after_recove
         artifact_store,
         payload,
         _opts(str(source_ref.artifact_id)),
-        **_authority_context(
-            str(source_ref.artifact_id),
-            event_id="evt-before-cas",
-        ),
+        **context,
     )
+    assert str(result.cas_ref.artifact_id) == cas_ref
+    if changed_input:
+        with pytest.raises(
+            AuthorityReconciliationError, match="differs from its linked CAS event"
+        ) as refused:
+            reconcile_authority_event(
+                artifact_store=artifact_store, event_log=event_log, event_id="evt-before-cas"
+            )
+        assert refused.value.code == "authority_payload_mismatch"
+        return
 
     report = reconcile_authority_event(
         artifact_store=artifact_store,

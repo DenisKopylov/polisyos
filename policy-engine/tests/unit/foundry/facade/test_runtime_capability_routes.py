@@ -88,7 +88,7 @@ _ROUTE_BINDINGS: tuple[tuple[str, str, str, int], ...] = (
         "polisyos/runtime/quality/data_state_substrate.py",
         "polisyos.foundry.data_plane",
         "load_input_bindings",
-        2,
+        3,
     ),
     (
         "polisyos/runtime/quality/generation_cycle.py",
@@ -130,7 +130,7 @@ _ROUTE_BINDINGS: tuple[tuple[str, str, str, int], ...] = (
         "polisyos/runtime/quality/generation_cycle.py",
         "polisyos.foundry.methods.causal",
         "HTEObservationalData",
-        1,
+        2,
     ),
     (
         "polisyos/runtime/quality/generation_cycle.py",

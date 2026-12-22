@@ -509,7 +509,9 @@ def _rows(path: Path, job_id: str) -> dict[str, list[tuple[object, ...]]]:
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
         return {
             table: connection.execute(
-                f"SELECT * FROM {table} WHERE job_id = ?",  # noqa: S608 (fixed tables below)
+                "SELECT * FROM control_job_events WHERE job_id = ? ORDER BY event_id"
+                if table == "control_job_events"
+                else f"SELECT * FROM {table} WHERE job_id = ?",  # noqa: S608 (fixed tables below)
                 (job_id,),
             ).fetchall()
             for table in (

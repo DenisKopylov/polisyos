@@ -53,6 +53,18 @@ releases its live execution holds, and restores its own import hooks. A closed o
 failed capture cannot support a later authority decision or be restarted in the
 same process. An in-progress initializer prevents closing.
 
+### Local archive read allowance
+
+For an explicitly supplied wheel directory, the host reads at most 224 MiB
+of compressed archives per process by default. When a larger local inventory
+is needed, pass `--local-wheel-read-mib N` alongside `--wheel-dir`, before
+the entry name. The range is 1 to 400 MiB. The N11 child receives the same
+limit and accounts for its own reads. The diagnostic output reports both the
+limit and the bytes charged. This is an I/O allowance only. The in-memory
+archive cache remains capped at 224 MiB, the network profile at 128 MiB in
+total, and the per-archive limits at 32 MiB for native extensions and 96 MiB
+for local Python sources. An unavailable member still fails its own checks.
+
 ### Callable Foundry package check
 
 To check the selected compile and execute packages, start a fresh process from

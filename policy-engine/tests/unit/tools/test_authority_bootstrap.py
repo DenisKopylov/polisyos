@@ -13,6 +13,50 @@ import pytest
 _PRODUCT = Path(__file__).resolve().parents[3]
 
 
+@pytest.mark.parametrize("invalid", ["0", "-1", "401", "3.2", " 5", "True", "0007"])
+def test_local_wheel_read_limit_rejects_invalid_options(tmp_path: Path, invalid: str) -> None:
+    """An explicit aggregate must be bounded and apply only to a local directory."""
+    from tools import authority_bootstrap as host
+
+    with pytest.raises(SystemExit, match="local_wheel_read_limit_invalid"):
+        host.main(["--wheel-dir", str(tmp_path), "--local-wheel-read-mib", invalid, "diagnose"])
+
+
+def test_local_wheel_read_limit_reaches_launch_without_changing_the_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A larger local read allowance never changes the native provider profile."""
+    from tools import authority_bootstrap as host
+
+    calls = []
+    monkeypatch.setattr(host, "_launch", lambda *a, **kw: calls.append((a, kw)) or 0)
+    args = ["--local-wheel-read-mib", "400", "--wheel-dir", str(tmp_path)]
+    assert host.main([*args, "test", "-q"]) == 0
+    assert calls == [
+        (
+            ("test", ["-q"]),
+            {
+                "wheel_directory": tmp_path,
+                "native_profile": "selected_modules",
+                "local_read_mib": 400,
+            },
+        )
+    ]
+    with pytest.raises(SystemExit, match="authority_host_option_invalid"):
+        host.main([*args, "--local-wheel-read-mib", "10", "diagnose"])
+    with pytest.raises(SystemExit, match="local_wheel_read_limit_invalid"):
+        host.main(["--local-wheel-read-mib", "400", "test"])
+    with pytest.raises(ValueError, match="local_wheel_read_limit_invalid"):
+        host._provider_read_limit(local=True, local_read_mib=True)
+    assert len(calls) == 1
+    assert host._provider_read_limit(local=False) == 128 * 1024 * 1024
+    assert host._provider_read_limit(local=True) == 224 * 1024 * 1024
+    with pytest.raises(ValueError, match="local_wheel_read_limit_invalid"):
+        host._provider_read_limit(local=False, local_read_mib=400)
+    with pytest.raises(ValueError, match="local_wheel_read_limit_invalid"):
+        host._provider_read_limit(local=True, local_read_mib=401)
+
+
 @pytest.mark.parametrize("native_first", [False, True])
 def test_local_platform_wheel_is_measured_once_for_python_and_native(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_first: bool
@@ -44,6 +88,20 @@ def test_local_platform_wheel_is_measured_once_for_python_and_native(
         f'wheels = [{{url="https://fixtures.invalid/{wheel_path.name}", '
         f'hash="sha256:{digest}", size={size}}}]\n'
     ).encode()
+    # The optional larger disk read allowance does not expand the archive cache.
+    monkeypatch.setattr(host, "_MAX_LOCAL_PROVIDER_TOTAL_BYTES", size - 1)
+    limited = host._LockedWheelSourceSelector(tmp_path, site, lock, wheel_directory=tmp_path)
+    assert limited.select("mixed", str(site / "mixed.py")) is None
+    assert limited.failure_for("mixed") == "provider_wheel_budget_unavailable"
+    expanded = host._LockedWheelSourceSelector(
+        tmp_path, site, lock, wheel_directory=tmp_path, local_read_mib=400
+    )
+    assert expanded.select("mixed", str(site / "mixed.py")) is not None
+    assert expanded._remaining_bytes == 400 * 1024 * 1024 - size
+    assert expanded._native_wheel_archives == {}
+    assert expanded.select_native("native_part", str(site / "native_part.so")) is not None
+    assert expanded._remaining_bytes == 400 * 1024 * 1024 - 2 * size
+    assert expanded._native_wheel_archives == {}
     monkeypatch.setattr(host, "_MAX_LOCAL_PROVIDER_TOTAL_BYTES", size)
     reader = host._LockedWheelSourceSelector(tmp_path, site, lock, wheel_directory=tmp_path)
     roles = [

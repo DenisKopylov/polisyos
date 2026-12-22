@@ -66,6 +66,7 @@ _MAX_PROVIDER_WHEEL_BYTES = 32 * 1024 * 1024
 _MAX_LOCAL_PYTHON_WHEEL_BYTES = 96 * 1024 * 1024
 _MAX_PROVIDER_TOTAL_BYTES = 128 * 1024 * 1024
 _MAX_LOCAL_PROVIDER_TOTAL_BYTES = 224 * 1024 * 1024
+_MAX_EXPLICIT_LOCAL_READ_MIB = 400
 _WHEEL_STREAM_CHUNK_BYTES = 1024 * 1024
 _LOCKED_NATIVE_MODULES = frozenset({"pydantic_core._pydantic_core"})
 _OWNER_CAPTURE_EXPORTS = frozenset(
@@ -974,6 +975,19 @@ def _selected_snapshot(
     )
 
 
+def _provider_read_limit(*, local: bool, local_read_mib: object = None) -> int:
+    """Bound compressed reads per process independently of member eligibility."""
+    if local_read_mib is None:
+        return _MAX_LOCAL_PROVIDER_TOTAL_BYTES if local else _MAX_PROVIDER_TOTAL_BYTES
+    if (
+        not local
+        or type(local_read_mib) is not int
+        or not 1 <= local_read_mib <= _MAX_EXPLICIT_LOCAL_READ_MIB
+    ):
+        raise ValueError("local_wheel_read_limit_invalid")
+    return local_read_mib * 1024 * 1024
+
+
 class _LockedWheelSourceSelector:
     """Select installed Python and native members from independently locked wheels.
 
@@ -989,6 +1003,7 @@ class _LockedWheelSourceSelector:
         lock_bytes: bytes,
         *,
         wheel_directory: Path | None = None,
+        local_read_mib: int | None = None,
     ) -> None:
         self._root = root.resolve(strict=True)
         self._site_alias = site.absolute()
@@ -1011,11 +1026,10 @@ class _LockedWheelSourceSelector:
         self._wheel_failures: dict[Path, str] = {}
         self._selected: dict[str, tuple[str, str, str]] = {}
         self._refused: dict[str, str] = {}
-        self._remaining_bytes = (
-            _MAX_PROVIDER_TOTAL_BYTES
-            if wheel_directory is None
-            else _MAX_LOCAL_PROVIDER_TOTAL_BYTES
+        self._read_limit_bytes = _provider_read_limit(
+            local=wheel_directory is not None, local_read_mib=local_read_mib
         )
+        self._remaining_bytes = self._read_limit_bytes
         self._network_unavailable = False
 
     @staticmethod
@@ -1100,6 +1114,18 @@ class _LockedWheelSourceSelector:
             raise ValueError("provider_wheel_size_mismatch")
         return content
 
+    def _remember_platform_archive(self, info: Path, content: bytes) -> None:
+        """Keep the existing in-memory ceiling even with more local disk reads."""
+        if info in self._native_wheel_archives:
+            return
+        limit = (
+            _MAX_LOCAL_PROVIDER_TOTAL_BYTES
+            if self._wheel_directory is not None
+            else _MAX_PROVIDER_TOTAL_BYTES
+        )
+        if sum(map(len, self._native_wheel_archives.values())) + len(content) <= limit:
+            self._native_wheel_archives[info] = content
+
     @contextmanager
     def _verified_wheel_stream(
         self,
@@ -1169,7 +1195,7 @@ class _LockedWheelSourceSelector:
         if wheel_hash != expected_hash:
             raise ValueError("provider_wheel_digest_mismatch")
         if native_member is not None:
-            self._native_wheel_archives[info] = content
+            self._remember_platform_archive(info, content)
         with io.BytesIO(content) as verified:
             yield wheel_hash, verified
 
@@ -1293,7 +1319,7 @@ class _LockedWheelSourceSelector:
                 ):
                     # Only small platform archives are in memory. A streamed
                     # Python wheel must never become a native candidate.
-                    self._native_wheel_archives[info] = source.getvalue()
+                    self._remember_platform_archive(info, source.getvalue())
                 result = wheel_hash, source_hashes
         except (
             OSError,
@@ -1590,7 +1616,9 @@ def _launch(
     *,
     wheel_directory: Path | None = None,
     native_profile: str = "selected_modules",
+    local_read_mib: int | None = None,
 ) -> int:
+    _provider_read_limit(local=wheel_directory is not None, local_read_mib=local_read_mib)
     if type(native_profile) is not str or native_profile not in {
         "selected_modules",
         "locked_wheel_providers",
@@ -1640,6 +1668,7 @@ def _launch(
         "mode": mode,
         "argv": list(argv),
         "wheel_directory": None if wheel_directory is None else str(wheel_directory),
+        "local_read_mib": local_read_mib,
         "native_capture_profile": native_profile,
         "root": str(_PRODUCT),
         "source_frame": source_frame,
@@ -1761,6 +1790,7 @@ def _launch_n11_worker(
         "recorder_sha256": source_snapshot["recorder_sha256"],
         "parent_startup_isolated": source_snapshot["parent_startup_isolated"],
         "wheel_directory": source_snapshot["wheel_directory"],
+        "local_read_mib": source_snapshot.get("local_read_mib"),
     }
     if worker_kwargs.get("authority_scenario") == "missing_wheel_refusal_probe":
         test_path = worker_kwargs.get("_missing_wheel_directory")
@@ -2109,6 +2139,10 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
     global _HOST_SESSION
     if not (sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode):
         raise RuntimeError("child_startup_flags_invalid")
+    local_read_mib = request.get("local_read_mib")
+    _provider_read_limit(
+        local=type(request.get("wheel_directory")) is str, local_read_mib=local_read_mib
+    )
     native_profile = request.get("native_capture_profile", "selected_modules")
     if type(native_profile) is not str or native_profile not in {
         "selected_modules",
@@ -2159,6 +2193,7 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
             site,
             lock_bytes,
             wheel_directory=None if wheel_directory is None else Path(wheel_directory),
+            local_read_mib=cast("int | None", local_read_mib),
         )
         selected_lock_sha256 = lock_sha256
     except (KeyError, OSError, TypeError, UnicodeError, ValueError) as exc:
@@ -2352,6 +2387,7 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
             "recorder_sha256": request["recorder_sha256"],
             "parent_startup_isolated": request["parent_startup_isolated"],
             "wheel_directory": request["wheel_directory"],
+            "local_read_mib": local_read_mib,
         }
     )
     session = {
@@ -2642,6 +2678,8 @@ def _invoke_entry(mode: str, arguments: list[str], *, candidate_reason: str | No
                 report["external_provider_sources"] = {
                     "selected_modules": len(selector._selected),
                     "refused_modules": len(selector._refused),
+                    "archive_read_limit_bytes": selector._read_limit_bytes,
+                    "archive_bytes_charged": selector._read_limit_bytes - selector._remaining_bytes,
                     "archive_transport": (
                         "network" if selector._wheel_directory is None else "retained_directory"
                     ),
@@ -2950,7 +2988,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     wheel_directory = None
     native_profile = "selected_modules"
     seen = set()
-    while args and args[0] in {"--wheel-dir", "--native-profile"}:
+    local_read_mib = None
+    while args and args[0] in {"--wheel-dir", "--native-profile", "--local-wheel-read-mib"}:
         option = args[0]
         if len(args) < 3 or not args[1] or option in seen:
             raise SystemExit("authority_host_option_invalid")
@@ -2962,6 +3001,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise ValueError("provider_wheel_directory_unavailable")
             except (OSError, RuntimeError, ValueError) as exc:
                 raise SystemExit("provider_wheel_directory_unavailable") from exc
+        elif option == "--local-wheel-read-mib":
+            if not re.fullmatch(r"[1-9][0-9]{0,2}", args[1]):
+                raise SystemExit("local_wheel_read_limit_invalid")
+            local_read_mib = int(args[1])
         elif args[1] in {"selected-modules", "locked-wheel-providers"}:
             native_profile = args[1].replace("-", "_")
         else:
@@ -2969,7 +3012,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = args[2:]
     if not args or args[0] not in {*_ENTRY_TARGETS, "test", "diagnose"}:
         raise SystemExit(
-            "usage: authority_bootstrap.py [--wheel-dir DIRECTORY] "
+            "usage: authority_bootstrap.py [--wheel-dir DIRECTORY [--local-wheel-read-mib N]] "
             "[--native-profile selected-modules|locked-wheel-providers] "
             "{tools|confidence-ledger|promotion-contract-replay|"
             "runtime|foundry|server|polisy|causal-capabilities|"
@@ -2979,6 +3022,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         wheel_directory is None or native_profile != "locked_wheel_providers"
     ):
         raise SystemExit("confidence_ledger_requires_locked_wheel_profile")
+    if local_read_mib is not None:
+        try:
+            _provider_read_limit(local=wheel_directory is not None, local_read_mib=local_read_mib)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        return _launch(
+            args[0],
+            args[1:],
+            wheel_directory=wheel_directory,
+            native_profile=native_profile,
+            local_read_mib=local_read_mib,
+        )
     return _launch(
         args[0], args[1:], wheel_directory=wheel_directory, native_profile=native_profile
     )

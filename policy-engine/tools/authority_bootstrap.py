@@ -780,6 +780,23 @@ def _source_export_candidates(
                 exports.setdefault(module_name, set()).update(
                     {callable_class, "__getattr__", targets[0].id}
                 )
+                # A child may publish itself under multiple parent slots.
+                # Keep the parent it actually used at initialization, before
+                # the owner checks both the explicit writes and live aliases.
+                for candidate in tree.body:
+                    match candidate:
+                        case ast.Assign(
+                            targets=[ast.Name(id=owner)],
+                            value=ast.Call(
+                                func=ast.Attribute(
+                                    value=ast.Attribute(value=ast.Name(), attr="modules"),
+                                    attr="get",
+                                ),
+                                args=[ast.Constant(value=str(parent))],
+                                keywords=[],
+                            ),
+                        ) if parent and parent == module_name.rpartition(".")[0]:
+                            exports[module_name].add(owner)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

@@ -347,6 +347,13 @@ def test_source_candidates_nominate_actual_callable_facade_protocol(
     relative = f"src/polisyos/foundry/{package}/__init__.py"
     candidates = _source_export_candidates(module, relative, (_PRODUCT / relative).read_bytes())
     assert {"__getattr__", "_LAZY_IMPORTS", class_name} <= candidates[module]
+    if package == "compile":
+        assert "parent" in candidates[module]
+        source = (_PRODUCT / relative).read_bytes()
+        wrong_parent = source.replace(
+            b'sys.modules.get("polisyos.foundry")', b'sys.modules.get("polisyos.other")'
+        )
+        assert "parent" not in _source_export_candidates(module, relative, wrong_parent)[module]
 
 
 @pytest.mark.parametrize("effect", ["missing_install", "duplicate_install", "opaque_map"])

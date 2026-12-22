@@ -16,7 +16,12 @@ import {
 import { runtimeApiClient } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
 import { TEST_AUTH_ME } from "@/test/fixtures/authMe";
-import { createAppRenderHarness, waitForObservedAuthMe } from "@/test/render";
+import {
+  createAppRenderHarness,
+  renderWithProviders,
+  waitForObservedAuthMe,
+} from "@/test/render";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import {
   readAuthSessionCredentialGeneration,
   readAuthSessionGeneration,
@@ -122,6 +127,61 @@ afterEach(() => {
 });
 
 describe("governance debug reader binding", () => {
+  it("keeps the verified workspace mounted until its owner revalidates the reader", async () => {
+    setAuthAccessToken("governance-workspace-token");
+    const identity = currentIdentity();
+    const recheck = deferred<Response>();
+    const fetchMe = stubAuthMe(identity)
+      .mockImplementationOnce(async () => jsonResponse(identity))
+      .mockImplementation(() => recheck.promise);
+    const getSpy = vi
+      .spyOn(runtimeApiClient, "GET")
+      .mockResolvedValue(apiSuccess(["bound workspace summary"]));
+
+    function Probe() {
+      const query = useSuspenseGovernanceDebug(RUN_ID);
+      return <output>{query.data.debug.notes?.[0]}</output>;
+    }
+    const view = renderWithProviders(
+      <WorkspaceBoundary workspaceKey="runsDecisions">
+        <Probe />
+      </WorkspaceBoundary>,
+      { initialEntries: [`/runs/${RUN_ID}/overview`] },
+    );
+    try {
+      expect(
+        await screen.findByText("bound workspace summary"),
+      ).toBeInTheDocument();
+      await waitForObservedAuthMe(view.queryClient);
+      expect(fetchMe).toHaveBeenCalledTimes(1);
+      const verifiedReads = getSpy.mock.calls.length;
+      expect(verifiedReads).toBeGreaterThan(0);
+
+      act(() => {
+        void view.queryClient.invalidateQueries({
+          queryKey: queryKeys.authMe(),
+          exact: true,
+        });
+      });
+      await waitFor(() => expect(fetchMe).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(screen.queryByText("bound workspace summary")).toBeNull(),
+      );
+      expect(getSpy).toHaveBeenCalledTimes(verifiedReads);
+      await act(async () => {
+        recheck.resolve(jsonResponse(identity));
+      });
+      expect(
+        await screen.findByText("bound workspace summary"),
+      ).toBeInTheDocument();
+      await waitForObservedAuthMe(view.queryClient);
+      expect(fetchMe).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+      recheck.resolve(jsonResponse(identity));
+    }
+  });
+
   it("requires exact server reader headers and partitions the cache by verified authority", async () => {
     setAuthAccessToken("governance-reader-token");
     const identity = currentIdentity();

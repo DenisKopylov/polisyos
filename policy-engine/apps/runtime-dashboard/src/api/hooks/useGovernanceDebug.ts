@@ -19,7 +19,10 @@ import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
 import { governanceDebugSchema } from "../validators";
-import { readAuthMeCredentialGeneration, useAuthMe } from "./useAuthMe";
+import {
+  authMeQueryOptions,
+  readAuthMeCredentialGeneration,
+} from "./useAuthMe";
 import {
   readInArtifactScope,
   useArtifactReadScope,
@@ -263,12 +266,15 @@ export function useGovernanceDebug(runId: string | undefined, enabled = true) {
 }
 
 export function useSuspenseGovernanceDebug(runId: string) {
-  const authMe = useAuthMe();
+  // The workspace already revalidates the reader. Starting a second check
+  // on every child mount would withdraw the workspace and remount this hook.
+  const authz = useMaybeAuthz();
+  const queryClient = useQueryClient();
   const owner = useGovernanceDebugReaderScope();
   useWithdrawPreviousGovernanceScope(runId, owner);
   if (!owner) {
-    if (authMe.isFetching || authMe.isPending) {
-      throw authMe.refetch({ cancelRefetch: false });
+    if (authz?.status === "loading") {
+      throw queryClient.fetchQuery(authMeQueryOptions());
     }
     throw new GovernanceDebugReaderUnavailableError();
   }

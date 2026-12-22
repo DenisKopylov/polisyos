@@ -662,6 +662,15 @@ def _source_named_dataclass_default_candidates(
             or decorators[name.id] >= decorator.lineno
         ):
             continue
+        # A previously defined local record may itself be the factory.
+        # The ledger still proves its transform, defaults and exact binding.
+        if (
+            len(statement.decorator_list) == 1
+            and not (statement.bases or statement.keywords or statement.type_params)
+            and direct_import_names[statement.name] == 0
+            and definition_counts[statement.name] == 0
+        ):
+            factories[statement.name] = statement.lineno
         for member in statement.body:
             if not isinstance(member, ast.AnnAssign):
                 continue

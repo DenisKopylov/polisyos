@@ -2976,6 +2976,30 @@ class HookedStep:
 def hooked_step():
     return HookedStep(label="unexpected")
 
+@dataclass(frozen=True)
+class SimplePlan:
+    entries: tuple[str, ...] = ()
+    def explain(self) -> tuple[str, ...]:
+        return self.entries
+
+@dataclass(frozen=True)
+class CallbackPlan:
+    entries: tuple[str, ...] = ()
+    def __post_init__(self):
+        opaque_calls.append("unexpected callback")
+
+@dataclass
+class WithDirectPlan:
+    plan: SimplePlan = field(default_factory=SimplePlan)
+
+@dataclass
+class WithRequiredArgument:
+    step: LocalStep = field(default_factory=LocalStep)
+
+@dataclass
+class WithCallbackPlan:
+    plan: CallbackPlan = field(default_factory=CallbackPlan)
+
 @dataclass
 class LocalConstructor:
     step: LocalStep = field(default_factory=local_step)
@@ -3098,6 +3122,7 @@ capture = recorder.SourceExecutionCapture(
                              "DefaultRebound", "ExtraBase", "OpaqueGeneric", "LocalStep",
                              "local_step", "dynamic_step", "HookedStep", "hooked_step",
                              "RestoredAliasStep", "restored_alias_step",
+                             "SimplePlan", "CallbackPlan",
                              "InlineParameters", "BoundedInline", "DefaultedInline",
                              "InlineWithBase", "InlineWithMethod"}},
 )
@@ -3150,6 +3175,27 @@ assert route(provider_name, "LocalConstructor", observed) == (
     "symbol", provider_name, "LocalConstructor"
 )
 assert fields(provider.LocalConstructor)[0].default_factory is provider.local_step
+assert route(provider_name, "WithDirectPlan", observed) == (
+    "symbol", provider_name, "WithDirectPlan"
+)
+assert fields(provider.WithDirectPlan)[0].default_factory is provider.SimplePlan
+refuse(provider_name, "WithDirectPlan", None)
+refuse(provider_name, "WithRequiredArgument", observed)
+refuse(provider_name, "WithCallbackPlan", observed)
+selected_plan = fields(provider.WithDirectPlan)[0]
+selected_plan.default_factory = provider.CallbackPlan
+try:
+    refuse(provider_name, "WithDirectPlan", retained())
+finally:
+    selected_plan.default_factory = provider.SimplePlan
+def unexpected_allocate(cls):
+    raise AssertionError("a factory must not run during identity reconciliation")
+provider.SimplePlan.__new__ = staticmethod(unexpected_allocate)
+try:
+    refuse(provider_name, "WithDirectPlan", retained())
+finally:
+    del provider.SimplePlan.__new__
+assert route(provider_name, "WithDirectPlan", retained())[2] == "WithDirectPlan"
 assert provider.opaque_calls == [provider.P]
 assert provider.restored_field is provider.field
 assert provider.class_field_calls == ["initializer", "initializer"]

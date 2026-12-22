@@ -421,8 +421,13 @@ def ambiguous(): return None
 def ambiguous(): return None
 def foreign(): return None
 
+@record(frozen=True)
+class Plan:
+    entries: tuple[str, ...] = ()
+
 @record
 class Owner:
+    plan: Plan = default_field(default_factory=Plan)
     exact: object = default_field(default_factory=selected)
     foreign: object = foreign_field(default_factory=foreign)
     shadowed: object = shadowed(default_factory=foreign)
@@ -434,7 +439,7 @@ class Undecorated:
     omitted: object = default_field(default_factory=used_elsewhere)
 """,
     )
-    assert candidates[module] == {"selected"}
+    assert candidates[module] == {"selected", "Plan"}
 
     audit = "polisyos.core.audit.models"
     relative = "src/polisyos/core/audit/models.py"

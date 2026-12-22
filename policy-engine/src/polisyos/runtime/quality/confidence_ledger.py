@@ -21004,7 +21004,7 @@ def _source_retained_qualified_threading_factory(
 
 
 def _source_retained_dataclass_call_import_matches(
-    call: ast.Call,
+    call: ast.Call | ast.Name,
     *,
     tree: ast.Module,
     module_name: str,
@@ -21012,9 +21012,10 @@ def _source_retained_dataclass_call_import_matches(
     export: Literal["dataclass", "field"],
 ) -> bool:
     """Bind a selected dataclass call to its sole preceding stdlib import."""
-    if not isinstance(call.func, ast.Name):
+    target = call.func if isinstance(call, ast.Call) else call
+    if not isinstance(target, ast.Name):
         return False
-    bindings = _module_scope_direct_binding_sites(tree, call.func.id)
+    bindings = _module_scope_direct_binding_sites(tree, target.id)
     if len(bindings) != 1:
         return False
     kind, statement, alias = bindings[0]
@@ -21033,7 +21034,7 @@ def _source_retained_dataclass_call_import_matches(
         importer = recorded_imports.capture.completed(module_name).module
         if type(importer) is not types.ModuleType:
             return False
-        expected_export = _passive_capture_lookup(vars(importer), call.func.id)
+        expected_export = _passive_capture_lookup(vars(importer), target.id)
         if export == "dataclass":
             if expected_export is not _dataclasses.dataclass:
                 return False
@@ -21162,6 +21163,54 @@ def _source_retained_dataclass_factory(
             return _SOURCE_DERIVATION_FAILED
         provider, provider_name, provider_tree, export = module, module_name, tree, node.id
         function = _passive_capture_lookup(vars(module), node.id)
+        if kind == "local" and isinstance(statement, ast.ClassDef) and type(function) is type:
+            # A class used directly as a field factory must be constructible
+            # without arguments. Do not execute it to discover that fact.
+            if (
+                statement.bases
+                or statement.keywords
+                or statement.type_params
+                or len(statement.decorator_list) != 1
+                or not isinstance(decorator := statement.decorator_list[0], (ast.Name, ast.Call))
+                or not _source_retained_dataclass_call_import_matches(
+                    decorator,
+                    tree=tree,
+                    module_name=module_name,
+                    recorded_imports=recorded_imports,
+                    export="dataclass",
+                )
+            ):
+                return _SOURCE_DERIVATION_FAILED
+            for i, member in enumerate(statement.body):
+                if (
+                    i == 0
+                    and isinstance(member, ast.Expr)
+                    and isinstance(member.value, ast.Constant)
+                    and type(member.value.value) is str
+                ):
+                    continue
+                if (
+                    isinstance(member, ast.FunctionDef)
+                    and not member.name.startswith("__")
+                    and not member.decorator_list
+                ):
+                    continue
+                if (
+                    not isinstance(member, ast.AnnAssign)
+                    or not isinstance(member.target, ast.Name)
+                    or member.target.id.startswith("__")
+                    or member.value is None
+                    or _source_immutable_constant_expression(member.value)
+                    is _SOURCE_DERIVATION_FAILED
+                ):
+                    return _SOURCE_DERIVATION_FAILED
+            if recorded_imports.capture.completed_binding(
+                module_name, node.id
+            ) is function and _source_python_dataclass_binding_supported(
+                repo_root, module_name, node.id, relative, tree, statement
+            ):
+                return function
+            return _SOURCE_DERIVATION_FAILED
         if type(function) is not types.FunctionType:
             return _SOURCE_DERIVATION_FAILED
         if kind == "import_from" and isinstance(statement, ast.ImportFrom) and alias is not None:

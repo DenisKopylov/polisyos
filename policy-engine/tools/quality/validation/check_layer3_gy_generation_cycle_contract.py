@@ -168,6 +168,7 @@ class _Atom:
     target_world_slots: tuple[str, ...] = ("industrial_resilience",)
     world_model_record_ref: str = "world_model_record_industrial_resilience"
     status: str = "candidate_unverified"
+    problem_frame_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -229,6 +230,7 @@ class _GenerationResult:
     candidates: tuple[_Candidate, ...]
     surrogate_rankings: tuple[_Ranking, ...]
     grounding_dispositions: tuple[_GroundingDisposition, ...]
+    design_problem_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -491,6 +493,7 @@ class _Lane0GenerationPort:
     """Scripted proposer over real N6 controller semantics, with CGF-shaped records."""
 
     async def __call__(self, problem: DesignProblem, *, cycle_index: int) -> _GenerationResult:
+        problem_ref = gy_content_hash(problem.model_dump(mode="json"))
         grammar = tuple(problem.runtime_hints.get("generation_cycle_grammar", ()))
         if cycle_index > 0 and any(
             "repair:search_ceiling_repair_required" in item or "adversarial_validate" in item
@@ -498,13 +501,17 @@ class _Lane0GenerationPort:
         ):
             candidate = _Candidate(
                 candidate_id="candidate_lane0_cycle_002",
-                atom=_Atom("cycle_002", "sha256:" + "b" * 64),
+                atom=_Atom(
+                    "cycle_002",
+                    "sha256:" + "b" * 64,
+                    problem_frame_ref=problem_ref,
+                ),
                 diversity_key=("grant", "industrial", "repair", "cycle2"),
             )
             disposition = _GroundingDisposition(
-                proposal_id="n6_lane0.cycle_002",
+                proposal_id=candidate.candidate_id,
                 candidate_id=candidate.candidate_id,
-                raw_candidate_hash="sha256:" + "c" * 64,
+                raw_candidate_hash=candidate.atom.content_hash,
                 disposition="novel_cg3",
                 selected_relation="novel-candidate",
                 shadow_atom_content_hash=candidate.atom.content_hash,
@@ -517,7 +524,11 @@ class _Lane0GenerationPort:
         else:
             candidate = _Candidate(
                 candidate_id="candidate_lane0_cycle_001",
-                atom=_Atom("cycle_001", "sha256:" + "a" * 64),
+                atom=_Atom(
+                    "cycle_001",
+                    "sha256:" + "a" * 64,
+                    problem_frame_ref=problem_ref,
+                ),
                 diversity_key=("grant", "industrial", "proxy_gap", "cycle1"),
             )
             chain = _CertificateChain(
@@ -552,6 +563,7 @@ class _Lane0GenerationPort:
             candidates=(candidate,),
             surrogate_rankings=(ranking,),
             grounding_dispositions=(disposition,),
+            design_problem_ref=problem_ref,
         )
 
 

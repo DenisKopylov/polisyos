@@ -57,6 +57,38 @@ def test_generation_cycle_payload_rejects_empty_promotion_receipt_denominator() 
     assert "embedded_promotion_receipt_denominator_mismatch" in _issue_codes(report)
 
 
+def test_lane0_generation_port_binds_each_result_to_its_current_problem() -> None:
+    """The scripted Lane-0 candidate stays tied to each exact N6 problem revision."""
+
+    generation_port = checker._Lane0GenerationPort()
+    initial_problem = checker._design_problem()
+    revised_problem = initial_problem.model_copy(
+        update={
+            "runtime_hints": {
+                **initial_problem.runtime_hints,
+                "generation_cycle_grammar": (
+                    "seed",
+                    "repair:search_ceiling_repair_required",
+                ),
+            }
+        }
+    )
+
+    initial_result = asyncio.run(generation_port(initial_problem, cycle_index=0))
+    revised_result = asyncio.run(generation_port(revised_problem, cycle_index=1))
+
+    for problem, result in (
+        (initial_problem, initial_result),
+        (revised_problem, revised_result),
+    ):
+        problem_ref = checker.gy_content_hash(problem.model_dump(mode="json"))
+        assert result.design_problem_ref == problem_ref
+        assert len(result.candidates) == 1
+        assert result.candidates[0].atom.problem_frame_ref == problem_ref
+    assert initial_result.candidates[0].candidate_id == "candidate_lane0_cycle_001"
+    assert revised_result.candidates[0].candidate_id == "candidate_lane0_cycle_002"
+
+
 def test_generation_cycle_writer_reissues_exact_history_with_actual_current_owners(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -88,6 +120,27 @@ def test_generation_cycle_writer_reissues_exact_history_with_actual_current_owne
     assert emitted["generation_cycle_run"]["source_handoff_refs"] == []
     assert "synthetic" in emitted, "standalone_report_synthetic_ancestry_absent"
     assert emitted["synthetic"] is emitted["generation_cycle_run"]["synthetic"] is True
+    run = emitted["generation_cycle_run"]
+    assert len(run["cycles"]) == 2
+    assert run["cycles"][0]["grounding"]["status"] == "grounded_shadow"
+    assert run["cycles"][0]["terminal_kind"] == "search_ceiling_repair_required"
+    assert run["cycles"][1]["grounding"]["status"] == "grounding_gap"
+    assert run["cycles"][1]["terminal_kind"] == "acquisition_required"
+    assert "novel_cg3" in run["cycles"][1]["grounding"]["issue_codes"]
+    assert "candidate_cgf_proposal_id_mismatch" not in run["cycles"][1]["grounding"]["issue_codes"]
+    assert "candidate_cgf_raw_hash_mismatch" not in run["cycles"][1]["grounding"]["issue_codes"]
+    assert [summary["candidate_id"] for summary in run["candidate_summaries"]] == [
+        "candidate_lane0_cycle_001",
+        "candidate_lane0_cycle_002",
+    ]
+    assert [receipt["candidate_id"] for receipt in run["promotion_port"]["receipts"]] == [
+        "candidate_lane0_cycle_001",
+        "candidate_lane0_cycle_002",
+    ]
+    assert all(
+        receipt["promoted"] is False and receipt["consumer_promotable"] is False
+        for receipt in run["promotion_port"]["receipts"]
+    )
 
 
 def test_generation_cycle_check_reports_historical_reissue_without_traceback() -> None:

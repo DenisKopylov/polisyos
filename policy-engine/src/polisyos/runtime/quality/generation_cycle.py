@@ -3353,6 +3353,53 @@ def _verification_n9_currentness_is_exactly_unappointed(
     )
 
 
+def _verification_n9_empty_synthetic_source_is_exact(
+    *,
+    authority_scope: str,
+    source_refusal: tuple[str, str] | None,
+    source_receipt: GenerationSourcePreservationReceipt | None,
+    source_run_id: str | None,
+    source_synthetic: Literal[True] | None,
+    source_custody_limitation: GenerationSourceCustodyLimitation | None,
+    source_handoff_refs: tuple[str, ...],
+    source_handoff_selected_refs: tuple[object, ...],
+    source_handoff_read_refs: tuple[object, ...],
+    source_expected_identities: tuple[tuple[str, str, str], ...],
+    source_issues: tuple[str, ...],
+    source_organs: tuple[object, ...],
+) -> bool:
+    """Recognize only the exact empty synthetic contract-testing source case."""
+
+    empty_identity_digest = gy_content_hash([])
+    return bool(
+        authority_scope == "contract_testing"
+        and source_refusal
+        == (
+            "generation_cycle_source_preservation_not_established",
+            "not_established",
+        )
+        and source_receipt is not None
+        and source_run_id is not None
+        and source_receipt.run_id == source_run_id
+        and source_receipt.status == "not_established"
+        and source_receipt.synthetic is True
+        and source_receipt.source_refs == ()
+        and source_receipt.expected_identity_count == 0
+        and source_receipt.expected_identity_digest == empty_identity_digest
+        and source_receipt.retained_identity_count == 0
+        and source_receipt.retained_identity_digest == empty_identity_digest
+        and source_receipt.issues == ()
+        and source_synthetic is True
+        and source_custody_limitation is None
+        and source_handoff_refs == ()
+        and source_handoff_selected_refs == ()
+        and source_handoff_read_refs == ()
+        and source_expected_identities == ()
+        and source_issues == ()
+        and source_organs == ()
+    )
+
+
 def _verification_n9_replay_is_permitted(
     *,
     authority_scope: str,
@@ -3360,6 +3407,16 @@ def _verification_n9_replay_is_permitted(
     promotion_port: object,
     candidate_source_only: bool,
     source_refusal: tuple[str, str] | None,
+    source_receipt: GenerationSourcePreservationReceipt | None,
+    source_run_id: str | None,
+    source_synthetic: Literal[True] | None,
+    source_custody_limitation: GenerationSourceCustodyLimitation | None,
+    source_handoff_refs: tuple[str, ...],
+    source_handoff_selected_refs: tuple[object, ...],
+    source_handoff_read_refs: tuple[object, ...],
+    source_expected_identities: tuple[tuple[str, str, str], ...],
+    source_issues: tuple[str, ...],
+    source_organs: tuple[object, ...],
     n6_currentness: N6DeploymentCurrentnessObservation | None,
     post_loop_currentness: N6DeploymentCurrentnessObservation | None,
     deployment_identity_status: Literal["established", "not_established"],
@@ -3375,7 +3432,23 @@ def _verification_n9_replay_is_permitted(
         and promotion_runtime is None
         and type(promotion_port) is _VerificationN9PromotionPort
         and not candidate_source_only
-        and source_refusal is None
+        and (
+            source_refusal is None
+            or _verification_n9_empty_synthetic_source_is_exact(
+                authority_scope=authority_scope,
+                source_refusal=source_refusal,
+                source_receipt=source_receipt,
+                source_run_id=source_run_id,
+                source_synthetic=source_synthetic,
+                source_custody_limitation=source_custody_limitation,
+                source_handoff_refs=source_handoff_refs,
+                source_handoff_selected_refs=source_handoff_selected_refs,
+                source_handoff_read_refs=source_handoff_read_refs,
+                source_expected_identities=source_expected_identities,
+                source_issues=source_issues,
+                source_organs=source_organs,
+            )
+        )
         and deployment_identity_status == "established"
         and deployment_identity is not None
         and candidate_summaries
@@ -13179,6 +13252,16 @@ class GenerationCycleController:
                     promotion_port=self._promotion_port,
                     candidate_source_only=candidate_source_only,
                     source_refusal=source_refusal,
+                    source_receipt=source_receipt,
+                    source_run_id=self._source_run_id,
+                    source_synthetic=self._source_synthetic,
+                    source_custody_limitation=self._source_custody_limitation,
+                    source_handoff_refs=tuple(self._source_handoff_refs),
+                    source_handoff_selected_refs=tuple(self._source_handoff_selected_refs),
+                    source_handoff_read_refs=tuple(self._source_handoff_read_refs),
+                    source_expected_identities=tuple(self._source_expected_identities),
+                    source_issues=tuple(self._source_issues),
+                    source_organs=tuple(self._source_organs),
                     n6_currentness=n6_currentness,
                     post_loop_currentness=post_loop_currentness,
                     deployment_identity_status=deployment_identity_status,

@@ -507,7 +507,8 @@ def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow(
     assert receipt.status == "shadow"
     assert receipt.promotion_lane == "contract_testing"
     assert receipt.consumer_promotable is False
-    assert receipt.non_promotable_reason == "synthetic_input_cannot_grant_authority"
+    assert receipt.confidence_ledger_projection.authority_provenance == "verification"
+    assert receipt.non_promotable_reason == "verification_only_replay"
     assert receipt.authority_derivation_trace is None
     assert receipt.risk_spend.total_declared_delta == 0.0
     assert receipt.risk_spend.within_budget is True

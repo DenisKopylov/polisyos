@@ -328,15 +328,21 @@ def _controlled_authority_environment() -> dict[str, str]:
 
 
 def _stop_controlled_authority_process(process: subprocess.Popen[bytes]) -> None:
-    """Stop the complete fresh authority process group after a timeout."""
+    """Stop and reap the complete fresh authority process group."""
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGTERM)
     try:
-        process.communicate(timeout=_CONTROLLED_PROMOTION_CHILD_TERMINATE_SECONDS)
+        process.wait(timeout=_CONTROLLED_PROMOTION_CHILD_TERMINATE_SECONDS)
     except subprocess.TimeoutExpired:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
-        process.communicate(timeout=_CONTROLLED_PROMOTION_CHILD_TERMINATE_SECONDS)
+        process.wait()
+    finally:
+        for name in ("stdin", "stdout", "stderr"):
+            pipe = getattr(process, name, None)
+            if pipe is not None:
+                with suppress(OSError):
+                    pipe.close()
 
 
 class RuntimeProtectedPromotion:
@@ -419,11 +425,15 @@ class RuntimeProtectedPromotion:
         self, request: ProtectedPromotionRequest
     ) -> ProtectedPromotionResult:
         """Dispatch one exact internal request to a new locked authority child."""
+        request_bytes = request.model_dump_json().encode("utf-8")
+        if len(request_bytes) > _CONTROLLED_PROMOTION_MAX_REQUEST_BYTES:
+            return ProtectedPromotionResult(
+                status="blocked", reason="protected_promotion_request_size_invalid"
+            )
         try:
             authority_tool, wheel_directory, read_limit_mib = _controlled_authority_configuration()
         except ProtectedPromotionRefusalError as exc:
             return ProtectedPromotionResult(status="blocked", reason=str(exc))
-        request_bytes = request.model_dump_json().encode("utf-8")
         command = [
             str(authority_tool),
             "--wheel-dir",
@@ -434,6 +444,7 @@ class RuntimeProtectedPromotion:
             str(read_limit_mib),
             "protected-promotion",
         ]
+        process: subprocess.Popen[bytes] | None = None
         try:
             process = subprocess.Popen(  # noqa: S603
                 command,
@@ -441,19 +452,27 @@ class RuntimeProtectedPromotion:
                 env=_controlled_authority_environment(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 start_new_session=True,
                 close_fds=True,
             )
-            try:
-                output, _stderr = process.communicate(
-                    input=request_bytes,
-                    timeout=_CONTROLLED_PROMOTION_CHILD_TIMEOUT_SECONDS,
-                )
-            except subprocess.TimeoutExpired:
+            output, _stderr = process.communicate(
+                input=request_bytes,
+                timeout=_CONTROLLED_PROMOTION_CHILD_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            if process is not None:
                 _stop_controlled_authority_process(process)
-                return self._confirmed_child_outcome(request, process_return_code=None, output=None)
+            return self._confirmed_child_outcome(request, process_return_code=None, output=None)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            if process is not None:
+                _stop_controlled_authority_process(process)
+            return self._confirmed_child_outcome(request, process_return_code=None, output=None)
+        except BaseException:
+            if process is not None:
+                _stop_controlled_authority_process(process)
+            raise
+        if process is None:
             return self._confirmed_child_outcome(request, process_return_code=None, output=None)
         return self._confirmed_child_outcome(
             request,

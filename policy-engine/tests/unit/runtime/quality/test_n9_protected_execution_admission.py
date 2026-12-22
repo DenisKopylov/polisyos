@@ -381,6 +381,7 @@ def test_internal_runtime_dispatches_to_child_without_local_issuer_fallback(
     ]
     assert raw_request == request.model_dump_json().encode("utf-8")
     assert options["stdin"] is promotion_permit_module.subprocess.PIPE
+    assert options["stderr"] is promotion_permit_module.subprocess.DEVNULL
     assert options["start_new_session"] is True
     assert "control.sqlite3" not in raw_request.decode("utf-8")
 
@@ -480,3 +481,110 @@ def test_internal_runtime_rejects_child_success_without_exact_store_receipt(
     assert result.status == "blocked"
     assert result.reason == "protected_promotion_child_receipt_not_confirmed"
     assert result.receipt is None
+
+
+def test_internal_runtime_reaps_child_after_communication_oserror_before_receipt_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, cas, appointed, sandbox_request = _make_sandbox(tmp_path)
+    head, request = _internal_request(store, appointed, sandbox_request)
+    monkeypatch.setattr(
+        promotion_permit_module,
+        "_controlled_authority_configuration",
+        lambda: (tmp_path / "tools/authority", tmp_path / "local-wheels", 400),
+    )
+    monkeypatch.setattr(
+        confidence_ledger_module, "_require_protected_execution_current", lambda: None
+    )
+    monkeypatch.setattr(
+        control_plane_store_module,
+        "read_promotion_selection",
+        lambda *_args: {"valid_for_transaction_seam": True},
+    )
+    events: list[str] = []
+    kill_signals: list[int] = []
+
+    class _BrokenPipeChild:
+        pid = 43210
+        returncode: int | None = None
+        reaped = False
+
+        def communicate(
+            self, *, input: bytes | None = None, timeout: float | None = None
+        ) -> tuple[bytes, bytes]:
+            assert input == request.model_dump_json().encode("utf-8")
+            assert timeout is not None
+            permit = _signed_internal_permit(appointed, head, request)
+            committed = store.commit_protected_promotion(request, permit=permit, source_store=cas)
+            assert committed.status == "committed"
+            raise BrokenPipeError("authority child closed its response pipe")
+
+        def wait(self, *, timeout: float | None = None) -> int:
+            assert timeout is not None
+            self.reaped = True
+            self.returncode = 78
+            events.append("reaped")
+            return self.returncode
+
+    process = _BrokenPipeChild()
+    monkeypatch.setattr(
+        promotion_permit_module.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    monkeypatch.setattr(
+        promotion_permit_module.os,
+        "killpg",
+        lambda _pid, signum: (events.append("stopped"), kill_signals.append(signum)),
+    )
+    original_get_receipt = appointed.port.get_receipt
+
+    def observe_receipt(request_to_check: ProtectedPromotionRequest):
+        events.append("receipt_read")
+        return original_get_receipt(request_to_check)
+
+    monkeypatch.setattr(appointed.port, "get_receipt", observe_receipt)
+
+    result = appointed.port(request)
+
+    assert process.reaped is True
+    assert kill_signals == [promotion_permit_module.signal.SIGTERM]
+    assert events == ["receipt_read", "stopped", "reaped", "receipt_read"]
+    assert result.status == "replayed"
+    assert result.receipt is not None and result.receipt.request == request
+
+
+def test_internal_request_too_large_for_fixed_stdin_is_rejected_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _cas, appointed, sandbox_request = _make_sandbox(tmp_path)
+    _head, request = _internal_request(store, appointed, sandbox_request)
+    monkeypatch.setattr(
+        ProtectedPromotionRequest,
+        "model_dump_json",
+        lambda _self: "x" * (promotion_permit_module._CONTROLLED_PROMOTION_MAX_REQUEST_BYTES + 1),
+    )
+    configuration_calls = 0
+    process_launches = 0
+
+    def no_configuration() -> tuple[Path, Path, int]:
+        nonlocal configuration_calls
+        configuration_calls += 1
+        raise AssertionError("oversized input must be rejected before host setup")
+
+    def no_launch(*_args: object, **_kwargs: object) -> None:
+        nonlocal process_launches
+        process_launches += 1
+        raise AssertionError("oversized input must be rejected before launch")
+
+    monkeypatch.setattr(
+        promotion_permit_module, "_controlled_authority_configuration", no_configuration
+    )
+    monkeypatch.setattr(promotion_permit_module.subprocess, "Popen", no_launch)
+
+    result = appointed.port(request)
+
+    assert result.status == "blocked"
+    assert result.reason == "protected_promotion_request_size_invalid"
+    assert configuration_calls == 0
+    assert process_launches == 0

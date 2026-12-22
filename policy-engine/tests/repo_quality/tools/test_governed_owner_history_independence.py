@@ -18,6 +18,11 @@ POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
 REPOSITORY_ROOT = POLICY_ENGINE_ROOT.parent
 _WORKER_RESULT_PREFIX = "POLISYOS_GOVERNED_HISTORY_WITNESS="
 _WORKER_MODULE = "tests.repo_quality.tools.test_governed_owner_history_independence"
+_LOCAL_SUBSTRATE_PRODUCERS = frozenset({"n10a-second-domain", "depth-n", "n11-confidence-ledger"})
+
+
+class _HistoryCopyOnWriteUnavailableError(RuntimeError):
+    """Raised when a large protected input cannot be cloned without a full copy."""
 
 
 @dataclass(frozen=True)
@@ -558,7 +563,7 @@ def _worker_main(producer_id: str, history_kind: str, product_root: Path) -> int
     return 0
 
 
-def _clone_for_history(clone_root: Path, head: str) -> Path:
+def _clone_for_history(clone_root: Path, head: str, *, producer_id: str) -> Path:
     clone = subprocess.run(
         (
             "git",
@@ -584,12 +589,23 @@ def _clone_for_history(clone_root: Path, head: str) -> Path:
     )
     assert checkout.returncode == 0, checkout.stderr
     product_root = clone_root / "policy-engine"
-    _link_history_production_data(product_root)
+    _link_producer_history_data(product_root, producer_id)
     (product_root / ".venv").symlink_to(
         (POLICY_ENGINE_ROOT / ".venv").resolve(),
         target_is_directory=True,
     )
     return product_root
+
+
+def _link_producer_history_data(product_root: Path, producer_id: str) -> None:
+    """Give only substrate consumers the isolated protected-data fixture."""
+
+    destination = product_root / "production_data"
+    if producer_id in _LOCAL_SUBSTRATE_PRODUCERS:
+        _link_history_production_data(product_root)
+        return
+    production_data = POLICY_ENGINE_ROOT / "production_data"
+    destination.symlink_to(production_data.resolve(), target_is_directory=True)
 
 
 def _copy_verified_read_only(
@@ -599,48 +615,105 @@ def _copy_verified_read_only(
     source_owner_root: Path,
     max_bytes: int,
 ) -> None:
-    """Copy one small L6 input without following bytes outside its source owner."""
+    """Materialize one protected input as a verified copy or copy-on-write clone."""
 
     owner_root = source_owner_root.resolve(strict=True)
     source = source_path.resolve(strict=True)
     if not source.is_relative_to(owner_root):
         raise ValueError(f"L6 fixture source escaped its owner root: {source_path}")
     before = source.stat()
-    if not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes:
-        raise ValueError(f"L6 fixture source is not a small regular file: {source_path}")
-    with source.open("rb") as stream:
-        raw = stream.read(max_bytes + 1)
-    after = source.stat()
-    if (
-        len(raw) > max_bytes
-        or len(raw) != before.st_size
-        or before.st_ino != after.st_ino
-        or before.st_size != after.st_size
-    ):
-        raise ValueError(f"L6 fixture source changed while reading: {source_path}")
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"protected fixture source is not a regular file: {source_path}")
+    if os.path.lexists(destination_path):
+        raise FileExistsError(destination_path)
 
-    digest = hashlib.sha256(raw).digest()
+    digest: bytes | None = None
+    if before.st_size > max_bytes:
+        _clone_file_copy_on_write(source, destination_path)
+        after = source.stat()
+        if _protected_file_identity(before) != _protected_file_identity(after):
+            raise ValueError(f"protected fixture source changed while cloning: {source_path}")
+    else:
+        with source.open("rb") as stream:
+            raw = stream.read(max_bytes + 1)
+        after = source.stat()
+        if (
+            len(raw) > max_bytes
+            or len(raw) != before.st_size
+            or _protected_file_identity(before) != _protected_file_identity(after)
+        ):
+            raise ValueError(f"protected fixture source changed while reading: {source_path}")
+        digest = hashlib.sha256(raw).digest()
+        with destination_path.open("xb") as stream:
+            stream.write(raw)
 
-    with destination_path.open("xb") as stream:
-        stream.write(raw)
     destination_path.chmod(0o444)
-    with destination_path.open("rb") as stream:
-        copied = stream.read(max_bytes + 1)
     copied_info = destination_path.stat()
     if (
-        len(copied) > max_bytes
-        or len(copied) != len(raw)
-        or hashlib.sha256(copied).digest() != digest
-        or not stat.S_ISREG(copied_info.st_mode)
+        not stat.S_ISREG(copied_info.st_mode)
         or copied_info.st_nlink != 1
         or copied_info.st_mode & 0o222
         or (after.st_dev, after.st_ino) == (copied_info.st_dev, copied_info.st_ino)
+        or copied_info.st_size != before.st_size
     ):
-        raise ValueError(f"L6 fixture copy was not an independent read-only file: {destination_path}")
+        raise ValueError(
+            f"protected fixture copy was not an independent read-only file: {destination_path}"
+        )
+    if digest is not None:
+        with destination_path.open("rb") as stream:
+            copied_digest = hashlib.sha256(stream.read(max_bytes + 1)).digest()
+        if copied_digest != digest:
+            raise ValueError(f"protected fixture copy bytes differ from source: {destination_path}")
 
 
-def _link_history_production_data(product_root: Path) -> None:
-    """Keep the selected data tree available while materializing only small L6 inputs."""
+def _clone_file_copy_on_write(source: Path, destination: Path) -> None:
+    """Clone one large protected file without falling back to a full byte copy."""
+
+    if sys.platform == "darwin":
+        import ctypes
+
+        clonefile = getattr(ctypes.CDLL(None, use_errno=True), "clonefile", None)
+        if clonefile is None:
+            raise _HistoryCopyOnWriteUnavailableError("copy_on_write_clone_unavailable")
+        clonefile.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        clonefile.restype = ctypes.c_int
+        if clonefile(os.fsencode(source), os.fsencode(destination), 0) != 0:
+            error_number = ctypes.get_errno()
+            raise _HistoryCopyOnWriteUnavailableError(
+                f"copy_on_write_clone_unavailable:{os.strerror(error_number)}"
+            )
+        return
+
+    if sys.platform.startswith("linux"):
+        import fcntl
+
+        created = False
+        try:
+            with source.open("rb") as source_stream, destination.open("xb") as target_stream:
+                created = True
+                fcntl.ioctl(target_stream.fileno(), 0x40049409, source_stream.fileno())
+        except OSError as exc:
+            if created:
+                destination.unlink(missing_ok=True)
+            raise _HistoryCopyOnWriteUnavailableError("copy_on_write_clone_unavailable") from exc
+        return
+
+    raise _HistoryCopyOnWriteUnavailableError("copy_on_write_clone_unavailable")
+
+
+def _protected_file_identity(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_nlink,
+    )
+
+
+def _protected_history_data_paths() -> tuple[frozenset[Path], int]:
+    """Derive the local owner-file denominator from registry and owner manifests."""
 
     from polisyos.runtime.quality.intervention_substrate import (
         DEFAULT_L6_BUNDLE_ROOT,
@@ -650,19 +723,82 @@ def _link_history_production_data(product_root: Path) -> None:
         L6_CONTROL_PATHS,
         L6_MAX_BYTES,
         L6_RELEASE_MANIFEST,
+        relative_input_path,
+    )
+    from polisyos.runtime.quality.substrate_registry import (
+        DEFAULT_L2_SCHOLAR_KG_PATH,
+        DEFAULT_L3_LEX_KG_PATH,
+        default_substrate_catalog_paths,
     )
 
     source_data_root = POLICY_ENGINE_ROOT / "production_data"
-    source_data_root.resolve(strict=True)
-    release_root = POLICY_ENGINE_ROOT / DEFAULT_L6_BUNDLE_ROOT.parent.parent
-    release_relative = release_root.relative_to(source_data_root)
+    source_data_owner = source_data_root.resolve(strict=True)
+    catalog_paths = default_substrate_catalog_paths(
+        POLICY_ENGINE_ROOT,
+        source_owner_root=POLICY_ENGINE_ROOT,
+    )
     selected_paths = {
         path.relative_to(source_data_root)
-        for name, path in default_l6_bundle_paths(POLICY_ENGINE_ROOT).items()
-        if name != "owner_authority_bindings"
+        for path in (
+            catalog_paths.root_manifest_path,
+            catalog_paths.measurement_registry_path,
+            catalog_paths.identification_mode_registry_path,
+            catalog_paths.schema_regime_registry_path,
+            catalog_paths.l1_dcat_path,
+            POLICY_ENGINE_ROOT / DEFAULT_L2_SCHOLAR_KG_PATH,
+            POLICY_ENGINE_ROOT / DEFAULT_L3_LEX_KG_PATH,
+        )
     }
-    selected_paths.add(release_relative / L6_RELEASE_MANIFEST)
-    selected_paths.update(release_relative / relative for relative in L6_CONTROL_PATHS.values())
+
+    root_manifest_path = catalog_paths.root_manifest_path
+    resolved_manifest = root_manifest_path.resolve(strict=True)
+    if not resolved_manifest.is_relative_to(source_data_owner) or not resolved_manifest.is_file():
+        raise ValueError("production-data owner manifest escaped its source root")
+    if resolved_manifest.stat().st_size > L6_MAX_BYTES:
+        raise ValueError("production-data owner manifest is oversized")
+    root_manifest = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+    bundles = root_manifest.get("bundles") if type(root_manifest) is dict else None
+    if type(bundles) is not dict:
+        raise ValueError("production-data owner manifest has no bundle map")
+    for bundle in bundles.values():
+        if type(bundle) is not dict:
+            continue
+        bundle_relative = relative_input_path(bundle.get("path"))
+        required_files = bundle.get("required_files") or []
+        if bundle_relative is None or not isinstance(required_files, list):
+            raise ValueError("production-data owner manifest has an invalid bundle path")
+        for raw_required_path in required_files:
+            required_relative = relative_input_path(raw_required_path)
+            if required_relative is None:
+                raise ValueError("production-data owner manifest has an invalid required path")
+            selected_paths.add(bundle_relative / required_relative)
+
+    ukraine_bundle = bundles.get("ukraine_simulation")
+    ukraine_relative = (
+        relative_input_path(ukraine_bundle.get("path")) if type(ukraine_bundle) is dict else None
+    )
+    default_l6_release = DEFAULT_L6_BUNDLE_ROOT.parent.parent.relative_to(Path("production_data"))
+    if ukraine_relative != default_l6_release:
+        raise ValueError("root manifest L6 release differs from the L6 loader default")
+    for name, path in default_l6_bundle_paths(POLICY_ENGINE_ROOT).items():
+        if name != "owner_authority_bindings":
+            selected_paths.add(path.relative_to(source_data_root))
+    selected_paths.add(ukraine_relative / L6_RELEASE_MANIFEST)
+    selected_paths.update(ukraine_relative / relative for relative in L6_CONTROL_PATHS.values())
+
+    for relative in selected_paths:
+        source = source_data_root / relative
+        resolved_source = source.resolve(strict=True)
+        if not resolved_source.is_relative_to(source_data_owner) or not resolved_source.is_file():
+            raise ValueError(f"protected fixture path escapes its source owner: {relative}")
+    return frozenset(selected_paths), L6_MAX_BYTES
+
+
+def _link_history_production_data(product_root: Path) -> None:
+    """Materialize the protected input denominator and link unrelated production data."""
+
+    source_data_root = POLICY_ENGINE_ROOT / "production_data"
+    selected_paths, max_bytes = _protected_history_data_paths()
 
     destination_root = product_root / "production_data"
     if os.path.lexists(destination_root):
@@ -675,7 +811,7 @@ def _link_history_production_data(product_root: Path) -> None:
                 source,
                 destination,
                 source_owner_root=source_data_root,
-                max_bytes=L6_MAX_BYTES,
+                max_bytes=max_bytes,
             )
             return
         if not any(selected.is_relative_to(relative) for selected in selected_paths):
@@ -778,9 +914,7 @@ def _run_history_case(
                         "cleaned worker output could not be collected"
                     ) from output_error
         except BaseException as cleanup_error:
-            cleanup_summary = (
-                f"failed:{type(cleanup_error).__name__}:{cleanup_error}"
-            )
+            cleanup_summary = f"failed:{type(cleanup_error).__name__}:{cleanup_error}"
         if not isinstance(exc, subprocess.TimeoutExpired):
             if hasattr(exc, "add_note"):
                 exc.add_note(f"governed history worker cleanup: {cleanup_summary}")
@@ -838,7 +972,11 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
         capture_output=True,
         text=True,
     ).stdout.strip()
-    product_root = _clone_for_history(tmp_path / "checkout", head)
+    product_root = _clone_for_history(
+        tmp_path / "checkout",
+        head,
+        producer_id=case.producer_id,
+    )
     fresh = _run_history_case(
         case,
         "fresh",

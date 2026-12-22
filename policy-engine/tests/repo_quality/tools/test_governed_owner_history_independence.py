@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -583,17 +584,111 @@ def _clone_for_history(clone_root: Path, head: str) -> Path:
     )
     assert checkout.returncode == 0, checkout.stderr
     product_root = clone_root / "policy-engine"
-    production_data = POLICY_ENGINE_ROOT / "production_data"
-    assert production_data.exists()
-    (product_root / "production_data").symlink_to(
-        production_data.resolve(),
-        target_is_directory=True,
-    )
+    _link_history_production_data(product_root)
     (product_root / ".venv").symlink_to(
         (POLICY_ENGINE_ROOT / ".venv").resolve(),
         target_is_directory=True,
     )
     return product_root
+
+
+def _copy_verified_read_only(
+    source_path: Path,
+    destination_path: Path,
+    *,
+    source_owner_root: Path,
+    max_bytes: int,
+) -> None:
+    """Copy one small L6 input without following bytes outside its source owner."""
+
+    owner_root = source_owner_root.resolve(strict=True)
+    source = source_path.resolve(strict=True)
+    if not source.is_relative_to(owner_root):
+        raise ValueError(f"L6 fixture source escaped its owner root: {source_path}")
+    before = source.stat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes:
+        raise ValueError(f"L6 fixture source is not a small regular file: {source_path}")
+    with source.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    after = source.stat()
+    if (
+        len(raw) > max_bytes
+        or len(raw) != before.st_size
+        or before.st_ino != after.st_ino
+        or before.st_size != after.st_size
+    ):
+        raise ValueError(f"L6 fixture source changed while reading: {source_path}")
+
+    digest = hashlib.sha256(raw).digest()
+
+    with destination_path.open("xb") as stream:
+        stream.write(raw)
+    destination_path.chmod(0o444)
+    with destination_path.open("rb") as stream:
+        copied = stream.read(max_bytes + 1)
+    copied_info = destination_path.stat()
+    if (
+        len(copied) > max_bytes
+        or len(copied) != len(raw)
+        or hashlib.sha256(copied).digest() != digest
+        or not stat.S_ISREG(copied_info.st_mode)
+        or copied_info.st_nlink != 1
+        or copied_info.st_mode & 0o222
+        or (after.st_dev, after.st_ino) == (copied_info.st_dev, copied_info.st_ino)
+    ):
+        raise ValueError(f"L6 fixture copy was not an independent read-only file: {destination_path}")
+
+
+def _link_history_production_data(product_root: Path) -> None:
+    """Keep the selected data tree available while materializing only small L6 inputs."""
+
+    from polisyos.runtime.quality.intervention_substrate import (
+        DEFAULT_L6_BUNDLE_ROOT,
+        default_l6_bundle_paths,
+    )
+    from polisyos.runtime.quality.production_data_paths import (
+        L6_CONTROL_PATHS,
+        L6_MAX_BYTES,
+        L6_RELEASE_MANIFEST,
+    )
+
+    source_data_root = POLICY_ENGINE_ROOT / "production_data"
+    source_data_root.resolve(strict=True)
+    release_root = POLICY_ENGINE_ROOT / DEFAULT_L6_BUNDLE_ROOT.parent.parent
+    release_relative = release_root.relative_to(source_data_root)
+    selected_paths = {
+        path.relative_to(source_data_root)
+        for name, path in default_l6_bundle_paths(POLICY_ENGINE_ROOT).items()
+        if name != "owner_authority_bindings"
+    }
+    selected_paths.add(release_relative / L6_RELEASE_MANIFEST)
+    selected_paths.update(release_relative / relative for relative in L6_CONTROL_PATHS.values())
+
+    destination_root = product_root / "production_data"
+    if os.path.lexists(destination_root):
+        raise FileExistsError(destination_root)
+    destination_root.mkdir()
+
+    def mirror(source: Path, destination: Path, relative: Path) -> None:
+        if relative in selected_paths:
+            _copy_verified_read_only(
+                source,
+                destination,
+                source_owner_root=source_data_root,
+                max_bytes=L6_MAX_BYTES,
+            )
+            return
+        if not any(selected.is_relative_to(relative) for selected in selected_paths):
+            destination.symlink_to(source.absolute(), target_is_directory=source.is_dir())
+            return
+        if not source.is_dir():
+            raise ValueError(f"L6 fixture path descends through a non-directory: {source}")
+        destination.mkdir()
+        for child in sorted(source.iterdir(), key=lambda item: item.name):
+            mirror(child, destination / child.name, relative / child.name)
+
+    for child in sorted(source_data_root.iterdir(), key=lambda item: item.name):
+        mirror(child, destination_root / child.name, Path(child.name))
 
 
 def _load_process_budget() -> Any:

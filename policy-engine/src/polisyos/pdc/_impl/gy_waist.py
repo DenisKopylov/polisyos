@@ -253,7 +253,8 @@ class GyComparisonAdmission:
     producer validated.  ``projector`` is owned by that producer and is applied
     to the aligned frozen block only after the live path has been derived from
     that exact binding.  A JSON declaration or a self-computed hash cannot mint
-    an admission.
+    an admission.  ``producer_proof`` is opaque owner evidence carried through
+    the plan without interpretation or serialization by this generic layer.
     """
 
     owner_rule: str
@@ -262,6 +263,7 @@ class GyComparisonAdmission:
     action: Literal["exclude", "project"] = "project"
     predicate_provenance: GyComparisonPredicateProvenance = "recomputed"
     legacy_migrator: GyComparisonLegacyMigrator | None = None
+    producer_proof: object | None = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +274,8 @@ class _GyComparisonPlanEntry:
     action: Literal["exclude", "project"]
     predicate_provenance: GyComparisonPredicateProvenance
     legacy_migrator: GyComparisonLegacyMigrator | None = None
+    source_content_hash: str | None = None
+    producer_proof: object | None = None
 
 
 @dataclass(frozen=True)
@@ -353,6 +357,8 @@ class GyComparisonProjectionPlan:
                 action=entry.action,
                 predicate_provenance=entry.predicate_provenance,
                 legacy_migrator=entry.legacy_migrator,
+                source_content_hash=entry.source_content_hash,
+                producer_proof=entry.producer_proof,
             )
             for entry in self.entries
             if entry.path[: len(prefix)] == prefix
@@ -945,6 +951,8 @@ def build_gy_comparison_projection_plan(
                         action=admission.action,
                         predicate_provenance=admission.predicate_provenance,
                         legacy_migrator=admission.legacy_migrator,
+                        source_content_hash=admission.source_content_hash,
+                        producer_proof=admission.producer_proof,
                     )
                 )
                 return
@@ -1001,6 +1009,8 @@ def build_gy_comparison_projection_plan_from_manifest(
                 action=registered.action,
                 predicate_provenance=registered.predicate_provenance,
                 legacy_migrator=None,
+                source_content_hash=None,
+                producer_proof=None,
             )
         )
     plan = GyComparisonProjectionPlan(entries=tuple(entries))

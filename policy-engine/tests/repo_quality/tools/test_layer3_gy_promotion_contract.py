@@ -5,6 +5,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,30 @@ def _historical_credal_v2_contract_bytes() -> bytes:
         check=True,
         capture_output=True,
     ).stdout
+
+
+def _historical_v6_cg2_v2_contract_bytes() -> bytes:
+    """Read the independently captured v6 receipt epoch with typed CG2 v2."""
+    data = subprocess.run(
+        ["git", "show", f"87908174d1:policy-engine/{checker.OUTPUT_PATH}"],
+        cwd=POLICY_ENGINE_ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout
+    payload = json.loads(data)
+    assert payload["contract_content_hash"] == (
+        "sha256:e7b4cc80e8958db0aa4dd6a6a1d8b299b43bd68edb1a755013e7e7b836068cd3"
+    )
+    assert {
+        payload[key]["owner_projection"]["grounding_decision_certificate"]["schema_version"]
+        for key in (
+            "contract_lane_anytime_refusal",
+            "production_honest_shadow",
+            "non_promotable_contract_stamp",
+        )
+        if payload[key]["owner_projection"]["grounding_decision_certificate"] is not None
+    } == {"policyos.runtime.grounding_decision_certificate.v2"}
+    return data
 
 
 def _synthetic_v6_v1_credal_contract_bytes() -> bytes:
@@ -277,100 +302,93 @@ def test_n9_writer_reissues_the_governed_v6_source_scope_epoch(
     assert written["comparison_admission_manifest"] == plan.manifest
 
 
-def test_n9_writer_composes_v6_manifest_with_v1_credal_reference_epoch(
+def test_n9_historical_v6_cg2_v2_is_in_the_exact_reissue_scope() -> None:
+    frozen = json.loads(_historical_v6_cg2_v2_contract_bytes())
+    assert frozen["contract_content_hash"] in checker._N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES
+
+
+def test_n9_v6_cg2_v2_reissue_requires_exact_live_owner_proofs(
+    live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
+) -> None:
+    frozen = json.loads(_historical_v6_cg2_v2_contract_bytes())
+    live, plan = live_credal_epoch_comparison
+
+    assert checker._is_authorized_v6_source_scope_epoch_reissue(frozen, live, plan)
+
+    manifest_only = checker.build_gy_comparison_projection_plan_from_manifest(
+        live,
+        manifest=plan.manifest,
+        owner_rule_registry=checker.canonical_promotion_verification_comparison_owner_rule_registry(),
+    )
+    assert manifest_only.manifest == plan.manifest
+    assert not checker._is_authorized_v6_source_scope_epoch_reissue(frozen, live, manifest_only)
+
+    def migration_stub(
+        previous: dict[str, object], current: dict[str, object]
+    ) -> dict[str, object]:
+        return current
+
+    stubbed_migration = type(plan)(
+        entries=(
+            replace(plan.entries[0], legacy_migrator=migration_stub),
+            *plan.entries[1:],
+        )
+    )
+    assert stubbed_migration.manifest == plan.manifest
+    assert not checker._is_authorized_v6_source_scope_epoch_reissue(frozen, live, stubbed_migration)
+
+    fake_proof = type(plan)(
+        entries=(
+            replace(plan.entries[0], producer_proof=object()),
+            *plan.entries[1:],
+        )
+    )
+    assert fake_proof.manifest == plan.manifest
+    assert not checker._is_authorized_v6_source_scope_epoch_reissue(frozen, live, fake_proof)
+
+
+def test_n9_corr_does_not_reissue_current_cg2_v3_to_current_cg2_v3(
+    live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
+) -> None:
+    live, plan = live_credal_epoch_comparison
+    frozen = copy.deepcopy(live)
+    frozen["schema_version"] = checker.GY_PROMOTION_SEQUENCE_SCHEMA_VERSION
+    frozen.pop("synthetic")
+    frozen.pop("proof_input_strangle")
+    frozen["source_modules"].remove(checker._CREDAL_REFERENCE_SOURCE)
+    checker._set_comparison_identity(frozen, plan)
+
+    assert not checker._is_authorized_corr_input_epoch_reissue(frozen, live, plan)
+
+
+def test_n9_writer_refuses_rehashed_synthetic_v6_source(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
 ) -> None:
-    """Exercise both registered transitions from a typed, controlled v6 source."""
     historical = _synthetic_v6_v1_credal_contract_bytes()
     frozen = json.loads(historical)
-    old_profiles = {
-        frozen[entry["json_pointer"].removeprefix("/")]["owner_projection"]["credal_reference"][
-            "schema_version"
-        ]
-        for entry in frozen["comparison_admission_manifest"]
-        if frozen[entry["json_pointer"].removeprefix("/")]["owner_projection"]["credal_reference"]
-        is not None
-    }
-    assert old_profiles == {"policyos.runtime.grounding_credal_reference.v1"}
-    seen: list[set[str]] = []
-    original = checker._is_authorized_credal_input_epoch_reissue
-
-    def observe(
-        prior: dict[str, Any], current: dict[str, Any], plan: checker.GyComparisonProjectionPlan
-    ) -> bool:
-        profiles = {
-            prior[item["json_pointer"].removeprefix("/")]["owner_projection"]["credal_reference"][
-                "schema_version"
-            ]
-            for item in prior["comparison_admission_manifest"]
-            if prior[item["json_pointer"].removeprefix("/")]["owner_projection"]["credal_reference"]
-            is not None
-        }
-        if "policyos.runtime.grounding_credal_reference.v1" in profiles:
-            seen.append(profiles)
-        return original(prior, current, plan)
-
-    monkeypatch.setattr(checker, "_is_authorized_credal_input_epoch_reissue", observe)
-    output = tmp_path / "controlled_v6_v1_reissue.json"
+    assert frozen["contract_content_hash"] not in (checker._N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES)
+    output = tmp_path / "controlled_synthetic_v6_source.json"
     output.write_bytes(historical)
-    monkeypatch.setattr(checker, "OUTPUT_PATH", str(output))
-    live, plan = live_credal_epoch_comparison
-    monkeypatch.setattr(
-        checker, "_build_payload_with_comparison_plan", lambda _: (copy.deepcopy(live), plan)
-    )
-    checker.write(POLICY_ENGINE_ROOT)
-    written = json.loads(output.read_bytes())
-    assert seen == [{"policyos.runtime.grounding_credal_reference.v1"}]
-    assert checker.validate_payload(written)["status"] == "pass"
-    assert written["comparison_admission_manifest"] == plan.manifest
-    assert (
-        json.loads(historical)["comparison_admission_manifest"]
-        == frozen["comparison_admission_manifest"]
-    )
-
-
-@pytest.mark.parametrize("mutation", ["reference_hash", "profile"])
-def test_n9_v6_v1_credal_source_mutation_fails_after_hashes_are_rebound(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    mutation: str,
-    live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
-) -> None:
-    frozen = json.loads(_synthetic_v6_v1_credal_contract_bytes())
-    selected = next(
-        frozen[item["json_pointer"].removeprefix("/")]["owner_projection"]["credal_reference"]
-        for item in frozen["comparison_admission_manifest"]
-        if frozen[item["json_pointer"].removeprefix("/")]["owner_projection"]["credal_reference"]
-        is not None
-    )
-    if mutation == "reference_hash":
-        selected["reference_hash"] = "sha256:" + "0" * 64
-    else:
-        selected["schema_version"] = "policyos.runtime.grounding_credal_reference.v0"
-    _rebind_synthetic_v6_contract(frozen)
-    output = tmp_path / "mutated_v6_v1_source.json"
-    output.write_text(json.dumps(frozen, sort_keys=True), encoding="utf-8")
-    before = output.read_bytes()
     monkeypatch.setattr(checker, "OUTPUT_PATH", str(output))
     live, plan = live_credal_epoch_comparison
     with pytest.raises(ValueError, match="promotion_comparison_admission_manifest_drift"):
         checker._reconcile_frozen_contract(POLICY_ENGINE_ROOT, copy.deepcopy(live), plan)
-    assert output.read_bytes() == before
+    assert output.read_bytes() == historical
 
 
 @pytest.mark.parametrize(
     "mutation",
     ["wrong_reason", "reference_hash", "profile", "source_module", "strangle", "comparison_hash"],
 )
-def test_n9_v6_v1_source_scope_reissue_refuses_one_unregistered_live_delta(
+def test_n9_v6_source_scope_reissue_refuses_one_unregistered_live_delta(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     mutation: str,
     live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
 ) -> None:
-    historical = _synthetic_v6_v1_credal_contract_bytes()
+    historical = _historical_credal_v2_contract_bytes()
     frozen = json.loads(historical)
     live, plan = live_credal_epoch_comparison
     candidate = copy.deepcopy(live)
@@ -399,12 +417,12 @@ def test_n9_v6_v1_source_scope_reissue_refuses_one_unregistered_live_delta(
     assert json.loads(path.read_bytes()) == frozen
 
 
-def test_n9_v6_v1_reissue_requires_corr_property_when_markers_remain(
+def test_n9_v6_reissue_requires_corr_property_when_markers_remain(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
 ) -> None:
-    historical = _synthetic_v6_v1_credal_contract_bytes()
+    historical = _historical_credal_v2_contract_bytes()
     path = tmp_path / "frozen_n9_contract.json"
     path.write_bytes(historical)
     monkeypatch.setattr(checker, "OUTPUT_PATH", str(path))
@@ -461,7 +479,7 @@ def test_n9_writer_reissues_only_the_governed_credal_input_epoch(
     assert report["status"] == "pass", report
     assert report["issues"] == []
     assert _historical_credal_v1_contract_bytes() == historical
-    # This generated-contract path uses the synthetic, profileless v2 helper.
+    # This generated-contract path uses the synthetic, profileless v3 helper.
     # Full K_ref v3 inputs are tested with content-bound catalog profiles.
     expected = {
         "contract_lane_anytime_refusal": "policyos.runtime.grounding_credal_reference.v2",
@@ -482,7 +500,7 @@ def test_n9_writer_reissues_only_the_governed_credal_input_epoch(
         if certificate is not None:
             assert (
                 certificate["schema_version"]
-                == "policyos.runtime.grounding_decision_certificate.v2"
+                == "policyos.runtime.grounding_decision_certificate.v3"
             )
             assert certificate["synthetic"] is True
     assert actual == expected

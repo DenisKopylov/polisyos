@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from polisyos.pdc import (
     build_gy_comparison_projection_plan_from_manifest,
     gy_comparison_content_hash,
     gy_content_hash,
+    gy_recorded_content_hash,
 )
 from polisyos.runtime.quality.grounding_bind import (
     GroundingDecisionCertificate,
@@ -35,8 +36,10 @@ from polisyos.runtime.quality.grounding_bind import (
 )
 from polisyos.runtime.quality.promotion_sequence import (
     CANONICAL_PROMOTION_VERIFICATION_COMPARISON_HISTORY_RULE,
+    CANONICAL_PROMOTION_VERIFICATION_COMPARISON_RULE,
     CANONICAL_PROMOTION_VERIFICATION_COMPARISON_V6_HISTORY_RULE,
     CanonicalPromotionReceipt,
+    canonical_promotion_comparison_admission_from_proof,
     canonical_promotion_verification_comparison_owner_rule_registry,
 )
 from tools.quality.validation.layer3_gy_n9_contract_inputs import (
@@ -59,6 +62,19 @@ _N9_V8_EPOCH = "policyos.policy_design_case.layer3_gy.n9_promotion.v8"
 _N9_V6_SCOPE_RULE = "polisyos.policy_design_case.layer3_gy.n9_obligation_scope.v3"
 _N9_V6_MEASUREMENT_OWNER = (
     "polisyos.runtime.quality.data_forge_binding.MeasurementRootProducer.produce_from_catalog"
+)
+_N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES = frozenset(
+    {
+        "sha256:395cc00e65ec805fcda6af69950de5bfa7a3a0c6a0459d05ab2f3e7af92b06c1",
+        "sha256:e7b4cc80e8958db0aa4dd6a6a1d8b299b43bd68edb1a755013e7e7b836068cd3",
+    }
+)
+_N9_COMPARISON_RECEIPT_PATHS = frozenset(
+    {
+        ("contract_lane_anytime_refusal",),
+        ("production_honest_shadow",),
+        ("non_promotable_contract_stamp",),
+    }
 )
 
 
@@ -280,10 +296,132 @@ def _frozen_comparison_identity_admissible(
     )
 
 
-def _is_authorized_corr_input_epoch_reissue(
+def _live_plan_has_exact_owner_proofs(
+    live: dict[str, Any],
+    plan: GyComparisonProjectionPlan,
+) -> bool:
+    """Require each comparison path to retain its exact canonical producer proof."""
+    if (
+        len(plan.entries) != len(_N9_COMPARISON_RECEIPT_PATHS)
+        or {entry.path for entry in plan.entries} != _N9_COMPARISON_RECEIPT_PATHS
+    ):
+        return False
+    try:
+        for entry in plan.entries:
+            if (
+                entry.owner_rule != CANONICAL_PROMOTION_VERIFICATION_COMPARISON_RULE
+                or entry.action != "project"
+                or entry.predicate_provenance != "recomputed"
+                or entry.producer_proof is None
+                or entry.source_content_hash is None
+                or entry.legacy_migrator is None
+            ):
+                return False
+            admission = canonical_promotion_comparison_admission_from_proof(entry.producer_proof)
+            if (
+                admission.owner_rule != entry.owner_rule
+                or admission.action != entry.action
+                or admission.predicate_provenance != entry.predicate_provenance
+                or admission.projector is not entry.projector
+                or admission.legacy_migrator is not entry.legacy_migrator
+                or admission.source_content_hash != entry.source_content_hash
+            ):
+                return False
+            block: Any = live
+            for segment in entry.path:
+                block = block[segment]
+            if (
+                not isinstance(block, Mapping)
+                or gy_recorded_content_hash(block) != admission.source_content_hash
+            ):
+                return False
+            entry.projector(block)
+            replayed = entry.legacy_migrator(block, block)
+            if not isinstance(replayed, Mapping) or dict(replayed) != dict(block):
+                return False
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _authorized_corr_certificate_transition(
+    old: dict[str, Any],
+    new: dict[str, Any],
+    old_record: dict[str, Any],
+    new_record: dict[str, Any],
+    live: dict[str, Any],
+) -> tuple[bool, bool]:
+    """Apply only the typed historical CG2 v1/v2 to freshly produced v3 transition."""
+    previous = old["owner_projection"]["grounding_decision_certificate"]
+    current = new["owner_projection"]["grounding_decision_certificate"]
+    if previous is None and current is None:
+        return old == new, False
+    if previous is None or current is None:
+        return False, False
+    old_input = GroundingDecisionCertificate.model_validate(
+        old_record["owner_projection"]["grounding_decision_certificate"]
+    )
+    new_input = GroundingDecisionCertificate.model_validate(
+        new_record["owner_projection"]["grounding_decision_certificate"]
+    )
+    old_reason_by_schema = {
+        "policyos.runtime.grounding_decision_certificate.v1": "non_production_anchor_scope",
+        "policyos.runtime.grounding_decision_certificate.v2": (
+            "synthetic_input_cannot_grant_authority"
+        ),
+    }
+    if (
+        old_input.schema_version not in old_reason_by_schema
+        or new_input.schema_version != "policyos.runtime.grounding_decision_certificate.v3"
+        or old_input.authority_scope != "contract_testing"
+        or new_input.authority_scope != "contract_testing"
+        or old_input.production_promotable
+        or new_input.production_promotable
+        or new_input.synthetic is not True
+        or old_input.content_hash != recompute_grounding_decision_content_hash(old_input)
+        or new_input.content_hash != recompute_grounding_decision_content_hash(new_input)
+        or old["cg2_resolution_reason"] != old_reason_by_schema[old_input.schema_version]
+        or new["cg2_resolution_reason"] != "synthetic_input_cannot_grant_authority"
+    ):
+        return False, False
+    packet = _proof_input_strangle(consumed=new_input, reference=_credal_reference())
+    if not packet["default_flipped"] or live.get("proof_input_strangle") != packet:
+        return False, False
+    old_reference = old["owner_projection"]["credal_reference"]
+    new_reference = new["owner_projection"]["credal_reference"]
+    if (
+        not isinstance(old_reference, Mapping)
+        or not isinstance(new_reference, Mapping)
+        or old_reference.get("schema_version")
+        not in {
+            "policyos.runtime.grounding_credal_reference.v1",
+            "policyos.runtime.grounding_credal_reference.v2",
+        }
+        or new_reference.get("schema_version") != "policyos.runtime.grounding_credal_reference.v2"
+        or old_reference.get("reference_hash") != old_input.reference_hash
+        or old_reference.get("reference_epoch") != old_input.reference_epoch
+        or new_reference.get("reference_hash") != new_input.reference_hash
+        or new_reference.get("reference_epoch") != new_input.reference_epoch
+    ):
+        return False, False
+    old["owner_projection"]["grounding_decision_certificate"] = current
+    for field in ("schema_version", "reference_hash", "reference_epoch"):
+        old_reference[field] = new_reference[field]
+    old["cg2_resolution_reason"] = new["cg2_resolution_reason"]
+    for obligation in old["obligations"]:
+        obligation["evidence_refs"] = [
+            new_input.certificate_id if ref == old_input.certificate_id else ref
+            for ref in obligation["evidence_refs"]
+        ]
+    return True, True
+
+
+def _check_authorized_corr_input_epoch_transition(
     frozen: dict[str, Any],
     live: dict[str, Any],
     plan: GyComparisonProjectionPlan,
+    *,
+    expected_schema_pair: tuple[str, str],
 ) -> bool:
     """Reissue only the governed CG2 input epoch and its measured dependencies.
 
@@ -291,8 +429,13 @@ def _is_authorized_corr_input_epoch_reissue(
     producer output. Every other governing field remains under its typed owner.
     """
     if (
-        frozen.get("schema_version") != GY_PROMOTION_SEQUENCE_SCHEMA_VERSION
-        or live.get("schema_version") != _CONTRACT_SCHEMA_VERSION
+        expected_schema_pair
+        not in {
+            (GY_PROMOTION_SEQUENCE_SCHEMA_VERSION, _CONTRACT_SCHEMA_VERSION),
+            (_CONTRACT_SCHEMA_VERSION, _CONTRACT_SCHEMA_VERSION),
+        }
+        or frozen.get("schema_version") != expected_schema_pair[0]
+        or live.get("schema_version") != expected_schema_pair[1]
         or frozen.get("comparison_admission_manifest") != plan.manifest
         or live.get("comparison_admission_manifest") != plan.manifest
         or any(
@@ -305,6 +448,7 @@ def _is_authorized_corr_input_epoch_reissue(
         or live.get("synthetic") is not True
         or live.get("source_modules")
         != [*frozen.get("source_modules", ()), _CREDAL_REFERENCE_SOURCE]
+        or not _live_plan_has_exact_owner_proofs(live, plan)
     ):
         return False
     excluded = _COMPARISON_IDENTITY_FIELDS | _CONTENT_HASH_EXCLUDED_TOP_LEVEL
@@ -318,60 +462,16 @@ def _is_authorized_corr_input_epoch_reissue(
             for segment in entry.path:
                 old, new = old[segment], new[segment]
                 old_record, new_record = old_record[segment], new_record[segment]
-            previous = old["owner_projection"]["grounding_decision_certificate"]
-            current = new["owner_projection"]["grounding_decision_certificate"]
-            if previous is None and current is None:
-                if old != new:
-                    return False
-                continue
-            old_input = GroundingDecisionCertificate.model_validate(
-                old_record["owner_projection"]["grounding_decision_certificate"]
+            admitted, changed = _authorized_corr_certificate_transition(
+                old,
+                new,
+                old_record,
+                new_record,
+                live,
             )
-            new_input = GroundingDecisionCertificate.model_validate(
-                new_record["owner_projection"]["grounding_decision_certificate"]
-            )
-            if (
-                old_input.schema_version != "policyos.runtime.grounding_decision_certificate.v1"
-                or new_input.schema_version != "policyos.runtime.grounding_decision_certificate.v2"
-                or old_input.authority_scope != "contract_testing"
-                or new_input.authority_scope != "contract_testing"
-                or old_input.production_promotable
-                or new_input.production_promotable
-                or old_input.content_hash != recompute_grounding_decision_content_hash(old_input)
-                or new_input.content_hash != recompute_grounding_decision_content_hash(new_input)
-                or old["cg2_resolution_reason"] != "non_production_anchor_scope"
-                or new["cg2_resolution_reason"] != "synthetic_input_cannot_grant_authority"
-            ):
+            if not admitted:
                 return False
-            packet = _proof_input_strangle(consumed=new_input, reference=_credal_reference())
-            if not packet["default_flipped"] or live["proof_input_strangle"] != packet:
-                return False
-            old_reference = old["owner_projection"]["credal_reference"]
-            new_reference = new["owner_projection"]["credal_reference"]
-            if (
-                old_reference["schema_version"]
-                not in {
-                    "policyos.runtime.grounding_credal_reference.v1",
-                    "policyos.runtime.grounding_credal_reference.v2",
-                }
-                or new_reference["schema_version"]
-                != "policyos.runtime.grounding_credal_reference.v2"
-                or old_reference["reference_hash"] != old_input.reference_hash
-                or old_reference["reference_epoch"] != old_input.reference_epoch
-                or new_reference["reference_hash"] != new_input.reference_hash
-                or new_reference["reference_epoch"] != new_input.reference_epoch
-            ):
-                return False
-            old["owner_projection"]["grounding_decision_certificate"] = current
-            for field in ("schema_version", "reference_hash", "reference_epoch"):
-                old_reference[field] = new_reference[field]
-            old["cg2_resolution_reason"] = new["cg2_resolution_reason"]
-            for obligation in old["obligations"]:
-                obligation["evidence_refs"] = [
-                    new_input.certificate_id if ref == old_input.certificate_id else ref
-                    for ref in obligation["evidence_refs"]
-                ]
-            transitioned = True
+            transitioned = transitioned or changed
         before["schema_version"] = after["schema_version"]
         before["synthetic"] = after["synthetic"]
         before["proof_input_strangle"] = after["proof_input_strangle"]
@@ -379,6 +479,20 @@ def _is_authorized_corr_input_epoch_reissue(
     except (AttributeError, KeyError, IndexError, TypeError, ValueError):
         return False
     return transitioned and before == after
+
+
+def _is_authorized_corr_input_epoch_reissue(
+    frozen: dict[str, Any],
+    live: dict[str, Any],
+    plan: GyComparisonProjectionPlan,
+) -> bool:
+    """Keep standalone CORR migration on the registered promotion.v3 pair."""
+    return _check_authorized_corr_input_epoch_transition(
+        frozen,
+        live,
+        plan,
+        expected_schema_pair=(GY_PROMOTION_SEQUENCE_SCHEMA_VERSION, _CONTRACT_SCHEMA_VERSION),
+    )
 
 
 def _is_authorized_credal_input_epoch_reissue(
@@ -725,7 +839,10 @@ def _is_authorized_v6_source_scope_epoch_reissue(
 ) -> bool:
     """Reconcile the entire admitted set through exact typed epoch derivations."""
     if (
-        "comparison_admission_manifest" not in frozen
+        frozen.get("contract_content_hash") not in _N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES
+        or frozen.get("contract_content_hash") != _contract_content_hash(frozen)
+        or not _live_plan_has_exact_owner_proofs(live, plan)
+        or "comparison_admission_manifest" not in frozen
         or not isinstance(frozen["comparison_admission_manifest"], list)
         or live.get("comparison_admission_manifest") != plan.manifest
     ):
@@ -835,7 +952,17 @@ def _is_authorized_v6_source_scope_epoch_reissue(
         intermediate.update(translated_body)
         _set_comparison_identity(intermediate, plan)
         intermediate["contract_content_hash"] = _contract_content_hash(intermediate)
-        return callbacks.is_authorized_corr_input_epoch_reissue(intermediate, live, plan)
+        if intermediate.get("schema_version") == GY_PROMOTION_SEQUENCE_SCHEMA_VERSION:
+            return callbacks.is_authorized_corr_input_epoch_reissue(intermediate, live, plan)
+        if intermediate.get("schema_version") == _CONTRACT_SCHEMA_VERSION:
+            schema_pair = (intermediate["schema_version"], live.get("schema_version"))
+            return _check_authorized_corr_input_epoch_transition(
+                intermediate,
+                live,
+                plan,
+                expected_schema_pair=schema_pair,
+            )
+        return False
     except (KeyError, IndexError, TypeError, ValueError):
         return False
 

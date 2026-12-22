@@ -804,6 +804,9 @@ _N9_V6_EPOCH = _comparison_owner._N9_V6_EPOCH
 _N9_V8_EPOCH = _comparison_owner._N9_V8_EPOCH
 _N9_V6_SCOPE_RULE = _comparison_owner._N9_V6_SCOPE_RULE
 _N9_V6_MEASUREMENT_OWNER = _comparison_owner._N9_V6_MEASUREMENT_OWNER
+_N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES = (
+    _comparison_owner._N9_V6_SOURCE_SCOPE_PRIOR_CONTENT_HASHES
+)
 
 
 _n9_v6_scope_hash = _comparison_owner._n9_v6_scope_hash

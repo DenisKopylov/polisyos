@@ -14,7 +14,7 @@ import ast
 import copy
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -5567,7 +5567,7 @@ def admit_canonical_promotion_receipt_for_comparison(
         except (TypeError, ValueError) as exc:
             raise ValueError("promotion_legacy_comparison_semantic_mismatch") from exc
 
-    return GyComparisonAdmission(
+    admission = GyComparisonAdmission(
         owner_rule=CANONICAL_PROMOTION_VERIFICATION_COMPARISON_RULE,
         source_content_hash=gy_recorded_content_hash(payload),
         projector=canonical_promotion_receipt_semantic_projection,
@@ -5577,6 +5577,8 @@ def admit_canonical_promotion_receipt_for_comparison(
         ),
         legacy_migrator=migrate_legacy,
     )
+    proof = _issue_canonical_promotion_comparison_proof(admission)
+    return replace(admission, producer_proof=proof)
 
 
 def prove_canonical_promotion_receipt_for_comparison(
@@ -5609,7 +5611,10 @@ def prove_canonical_promotion_receipt_for_comparison(
         epoch_validity_resolver=epoch_validity_resolver,
         promotion_evidence_resolver=promotion_evidence_resolver,
     )
-    return _issue_canonical_promotion_comparison_proof(admission)
+    proof = admission.producer_proof
+    if proof is None:  # pragma: no cover - owner admission always issues this capability
+        raise ValueError("canonical_promotion_comparison_proof_invalid")
+    return proof
 
 
 def canonical_promotion_comparison_admission_from_proof(

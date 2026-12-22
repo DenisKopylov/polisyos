@@ -643,8 +643,11 @@ def test_retained_import_arm_binds_telemetry_exports_as_one_group(
     assert recorded is not None
     name = observability.__name__
     closure = tuple(
-        (owner, Path(sys.modules[owner].__file__).relative_to(root).as_posix())
-        for owner in (name, f"{name}.decorators", f"{name}.metrics", f"{name}.metrics_parts")
+        (owner, source)
+        for owner, source in ledger._resolve_authority_import_closure(
+            root, name, _allow_unrecorded_optional_import_candidates=True
+        )
+        if owner == name or owner.startswith(f"{name}.")
     )
 
     def project() -> tuple[str, tuple[tuple[str, str], ...]]:

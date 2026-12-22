@@ -2061,6 +2061,7 @@ class RunContext:
         repr=False,
         compare=False,
     )
+    _audit_sink_recovery_required: bool = field(default=False, repr=False, compare=False)
     tenant_id: str | None = None
     cell_id: str | None = None
     access_scope: AccessScope | None = None
@@ -2107,6 +2108,11 @@ class RunContext:
             selection=selection,
             calls=tuple(self._audit_sink_calls),
         )
+
+    @property
+    def audit_sink_recovery_required(self) -> bool:
+        """Report whether durable trace/audit divergence requires an explicit resume."""
+        return self._audit_sink_recovery_required
 
     def _record_audit_sink_call(self, observation: AuditSinkCallObservation) -> None:
         self._audit_sink_calls.append(observation)
@@ -2361,6 +2367,11 @@ class RunContext:
     def _mark_worker_receipt_recovery_required(self, invocation_id: str) -> None:
         self._worker_receipt_recovery_required = True
         self._worker_receipt_recovery_invocation_id = invocation_id
+
+    def _require_audit_sink_recovery_clear(self) -> None:
+        """Refuse state mutation after canonical trace and audit delivery diverged."""
+        if self._audit_sink_recovery_required:
+            raise _FinalizeRecoveryError("run_audit_sink_failure_recovery_required")
 
     def _validate_run_owner_binding(self, *, require_store_binding: bool = False) -> None:
         """Prove the current run owner fields against the selected persisted snapshot."""
@@ -2857,6 +2868,7 @@ class RunContext:
     ) -> ArtifactRef:
         """Append one internal executor record through the selected-profile owner chain."""
         with self._parent_state_transition_lease():
+            self._require_audit_sink_recovery_clear()
             if (
                 self._closed
                 or self._suspended
@@ -3038,6 +3050,7 @@ class RunContext:
     def update_manifest(self, **changes: object) -> None:
         """Persist an allowlisted run-provenance update before execution continues."""
         with self._parent_state_transition_lease():
+            self._require_audit_sink_recovery_clear()
             allowed = {
                 "execution_profile",
                 "control_job_id",
@@ -3092,8 +3105,7 @@ class RunContext:
             self._suspended = True
             self._closed = True
             try:
-                if self._audit_sink is not None:
-                    self._close_audit_sink(suppress=False)
+                self._close_audit_sink(suppress=False)
             finally:
                 self._audit_sink = None
                 self._active_lease.release()
@@ -3322,6 +3334,7 @@ class RunContext:
         parent's canonical sink and optional audit sink. It does not grant
         worker lifecycle authority.
         """
+        self._require_audit_sink_recovery_clear()
         if (
             self._closed
             or self._suspended
@@ -3556,7 +3569,12 @@ class RunContext:
         )
 
         for record in records_to_emit:
-            self._emit_audit_record(record)
+            try:
+                self._emit_audit_record(record)
+            except BaseException:
+                if self._audit_sink_observer is not None:
+                    self._audit_sink_recovery_required = True
+                raise
 
     def _emit_record(
         self,
@@ -3570,6 +3588,7 @@ class RunContext:
         warnings: list[WarningRecord] | None = None,
         ts: datetime | None = None,
     ) -> None:
+        self._require_audit_sink_recovery_clear()
         self._require_worker_receipt_reconciled()
         if self._closed:
             raise _FinalizeRecoveryError("run_context_writer_closed")
@@ -3594,7 +3613,12 @@ class RunContext:
         )
         self._require_stable_audit_sink_selection()
         self.trace.emit(rec)
-        self._emit_audit_record(rec)
+        try:
+            self._emit_audit_record(rec)
+        except BaseException:
+            if self._audit_sink_observer is not None:
+                self._audit_sink_recovery_required = True
+            raise
 
     def add_input(self, ref: ArtifactRef) -> None:
         with self._parent_state_transition_lease(run_scoped=False):
@@ -3659,6 +3683,7 @@ class RunContext:
         workflow_finalization_ref: ArtifactRef | None = None,
     ) -> ArtifactRef:
         """Perform finalization while holding the run's exclusive lease."""
+        self._require_audit_sink_recovery_clear()
         _validate_finalize_workflow_selection(
             self.store, self.run_manifest, workflow_finalization_ref
         )

@@ -76,6 +76,7 @@ from polisyos.runtime.quality.workspace.s2_design_search_operation import (
     S2_DESIGN_SEARCH_OPERATION_ID,
     execute_s2_design_search_operation,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _build_secure_client,
@@ -996,6 +997,7 @@ def test_opt_in_legacy_run_paper_fixtures_fail_closed_without_case_binding(
     assert "run_paper_growth_run_id" not in runtime_api_env
 
     envs = []
+    catalog_source_selection = build_isolated_candidate_catalog(tmp_path)
     try:
         for name in ("first", "second"):
             envs.append(
@@ -1003,6 +1005,7 @@ def test_opt_in_legacy_run_paper_fixtures_fail_closed_without_case_binding(
                     tmp_path / name,
                     include_run_paper_fixtures=True,
                     include_test_client=True,
+                    app_kwargs={"catalog_source_selection": catalog_source_selection},
                 )
             )
 

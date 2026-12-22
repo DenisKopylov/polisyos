@@ -68,6 +68,7 @@ from polisyos.runtime.http.services.source_retirement import (
     SourceRetirementService,
 )
 from polisyos.runtime.http.step_up import StepUpClass, StepUpVerificationContext
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.runtime_http import _finalize_fixture_run
 from tests._helpers.service_identity import client_certificate, with_client_certificate
 from tests.unit.runtime.http.test_runtime_rego_authorization_parity import _opa_eval
@@ -349,6 +350,7 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
     )
     issue(follow_up_discovery)
     cas_root = tmp_path / "runtime-cas"
+    catalog_source_selection = build_isolated_candidate_catalog(tmp_path)
     open_search_profile, open_ref = _open_budget_profile(
         tmp_path, tenant_id=tenant, cell_id=cell.cell_id, now=now
     )
@@ -379,6 +381,7 @@ def test_private_source_runtime_admits_only_current_effects_and_fences_discovery
         source_retirement=retirement,
         source_search=open_search_profile,
         repo_root=pytestconfig.rootpath,
+        catalog_source_selection=catalog_source_selection,
     )
 
     def request_for(grant: SourceUseGrant) -> dict[str, Any]:

@@ -76,6 +76,7 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
     from polisyos.runtime.http.security import PolicyOSRole, RuntimeSecurityConfig
     from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
     from polisyos.runtime.http.step_up import StepUpAssertionVerification, StepUpClass
+    from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
     from tests.unit.runtime.http import test_human_decision_service as cases
 
     fixture = cases._signed_current_gate_fixture(tmp_path)
@@ -93,8 +94,12 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
         )
         run.finalize(status="completed")
     cas = tmp_path / "cas"
+    catalog_source_selection = build_isolated_candidate_catalog(tmp_path)
     app = create_runtime_api_app(
-        cas_root=cas, core_runs_root=cas / "runs", allow_fixture_identity=True
+        cas_root=cas,
+        core_runs_root=cas / "runs",
+        allow_fixture_identity=True,
+        catalog_source_selection=catalog_source_selection,
     )
     command = cases._contracts().HumanDecisionCreateCommand(
         gate_input=fixture.adapter_input,
@@ -394,6 +399,7 @@ def test_http_create_response_loss_recovers_pending_and_committed_record(
         cas_root=cas,
         core_runs_root=cas / "runs",
         allow_fixture_identity=True,
+        catalog_source_selection=catalog_source_selection,
     )
     monkeypatch.setitem(
         restarted_app.dependency_overrides,

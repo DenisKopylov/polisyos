@@ -42,6 +42,7 @@ from polisyos.runtime.http.services.predictive_calibration import (
 )
 from polisyos.runtime.http.services.run_index import RunIndexService
 from polisyos.scientist.validation.decision_validity import DecisionValidityService
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.runtime_http import _runtime_api_tenant_scope
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
@@ -1551,6 +1552,7 @@ def test_signed_run_details_replays_only_the_authorized_current_finalize(
 
     cas_root = tmp_path / "cas"
     runs_root = cas_root / "runs"
+    catalog_source_selection = build_isolated_candidate_catalog(tmp_path)
     tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     foreign_tenant = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=10)
@@ -1661,6 +1663,7 @@ def test_signed_run_details_replays_only_the_authorized_current_finalize(
             {"cas_root": cas_root, "tenant_a": tenant, "tenant_b": foreign_tenant},
             opa_client=policy,
             claims_by_token={},
+            catalog_source_selection=catalog_source_selection,
             cell_spec=cell,
             repo_root=Path.cwd(),
         )
@@ -1820,6 +1823,7 @@ def test_native_finalize_crash_recovery_preserves_report_for_fresh_signed_reader
 
     cas_root = tmp_path / "cas"
     runs = cas_root / "runs"
+    catalog_source_selection = build_isolated_candidate_catalog(tmp_path)
     tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     foreign_tenant = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
     cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=10)
@@ -1950,6 +1954,7 @@ def test_native_finalize_crash_recovery_preserves_report_for_fresh_signed_reader
         {"cas_root": cas_root, "tenant_a": tenant, "tenant_b": foreign_tenant},
         opa_client=_AllowOPA(),
         claims_by_token={},
+        catalog_source_selection=catalog_source_selection,
         cell_spec=cell,
         repo_root=Path.cwd(),
     )

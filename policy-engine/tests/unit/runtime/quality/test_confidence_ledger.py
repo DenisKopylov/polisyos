@@ -3875,21 +3875,15 @@ def test_loaded_code_manifest_fails_closed_on_missing_declared_member(
 ) -> None:
     """A declared closure member cannot disappear behind a partial manifest."""
 
-    module_name, relative_path = next(
-        row
-        for row in reversed(ledger_module._IMPORT_TIME_AUTHORITY_IMPORT_CLOSURE)
-        if row[0] != ledger_module.__name__ and row[0] in sys.modules
-    )
+    closure = ledger_module._resolve_authority_import_closure(REPO_ROOT, ledger_module.__name__)
+    ledger_module._import_authority_closure_modules(closure)
+    baseline, consistent = ledger_module._loaded_code_manifest(REPO_ROOT, closure)
+    assert consistent and set(json.loads(baseline)) == dict(closure).keys()
+    module_name = next(name for name, _ in reversed(closure) if name != ledger_module.__name__)
     monkeypatch.delitem(sys.modules, module_name)
 
-    with pytest.raises(
-        ConfidenceLedgerError,
-        match="canonical_loaded_runtime_mismatch",
-    ):
-        ledger_module._loaded_code_manifest(
-            REPO_ROOT,
-            ((module_name, relative_path),),
-        )
+    with pytest.raises(ConfidenceLedgerError, match="canonical_loaded_runtime_mismatch"):
+        ledger_module._loaded_code_manifest(REPO_ROOT, closure)
 
 
 def test_code_normalization_cache_reuses_only_code_objects_within_one_context() -> None:
@@ -4338,15 +4332,22 @@ def test_rehashed_loaded_code_manifest_cannot_replace_runtime_evidence(
 ) -> None:
     """A complete manifest with forged content is not runtime evidence."""
 
-    forged_manifest = json.loads(ledger_module._IMPORT_TIME_LOADED_CODE_MANIFEST)
+    # Verify the complete loaded code even when an independent prerequisite
+    # (such as a retained import event) has prevented deployment admission.
+    closure = ledger_module._resolve_authority_import_closure(REPO_ROOT, ledger_module.__name__)
+    ledger_module._import_authority_closure_modules(closure)
+    baseline, consistent = ledger_module._loaded_code_manifest(REPO_ROOT, closure)
+    assert consistent and set(json.loads(baseline)) == dict(closure).keys()
+    ledger_module._verify_loaded_code_manifest(REPO_ROOT, closure, baseline)
+    forged_manifest = json.loads(baseline)
     module_name = min(forged_manifest)
     forged_manifest[module_name]["source_hash"] = "sha256:" + "0" * 64
-    monkeypatch.setattr(
-        ledger_module,
-        "_IMPORT_TIME_LOADED_CODE_MANIFEST",
-        ledger_module._canonical_json(forged_manifest),
-    )
-    monkeypatch.setattr(ledger_module, "_IMPORT_TIME_LOADED_CODE_CONSISTENT", True)
+    forged = ledger_module._canonical_json(forged_manifest)
+    with pytest.raises(ConfidenceLedgerError, match="canonical_loaded_runtime_mismatch"):
+        ledger_module._verify_loaded_code_manifest(REPO_ROOT, closure, forged)
+
+    # Keep the end-to-end refusal without setting an unavailable readiness flag.
+    monkeypatch.setattr(ledger_module, "_IMPORT_TIME_LOADED_CODE_MANIFEST", forged)
 
     with pytest.raises(
         ConfidenceLedgerError,

@@ -46,12 +46,12 @@ from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+import polisyos.runtime.quality._n6_source_census as _n6_source_census
 from polisyos.common import serialization
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.fabric import atomic_write_json
 from polisyos.pdc import PromotionObligationClass
-from polisyos.runtime.quality import _n6_source_census
 from polisyos.runtime.quality._n6_source_census import (
     N6SourceCensusGateResult,
     _inspect_n6_source_member_census,
@@ -6265,17 +6265,27 @@ def _assert_loaded_runtime_matches_import_baseline(
         or runtime_closure != _IMPORT_TIME_RUNTIME_CODE_CLOSURE
     ):
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-    loaded_code_manifest, loaded_code_consistent = _loaded_code_manifest(
-        repo_root,
-        runtime_closure,
-    )
+    expected_manifest = _IMPORT_TIME_LOADED_CODE_MANIFEST
+    _verify_loaded_code_manifest(repo_root, runtime_closure, expected_manifest)
     if (
-        deployment_baseline or _deployment_baseline(repo_root)
-    ) != _IMPORT_TIME_DEPLOYMENT_BASELINE or not (
-        _IMPORT_TIME_LOADED_CODE_CONSISTENT
-        and loaded_code_consistent
-        and _loaded_code_evidence_projection(loaded_code_manifest)
-        == _loaded_code_evidence_projection(_IMPORT_TIME_LOADED_CODE_MANIFEST)
+        (deployment_baseline or _deployment_baseline(repo_root)) != _IMPORT_TIME_DEPLOYMENT_BASELINE
+        or not _IMPORT_TIME_LOADED_CODE_CONSISTENT
+        or _IMPORT_TIME_LOADED_CODE_MANIFEST is not expected_manifest
+    ):
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+
+
+def _verify_loaded_code_manifest(
+    repo_root: Path,
+    closure: tuple[tuple[str, str], ...],
+    expected_manifest: str,
+) -> None:
+    """Recompute loaded code for the selected closure without appointing a deployment."""
+    observed, consistent = _loaded_code_manifest(repo_root, closure)
+    if (
+        not consistent
+        or _loaded_code_evidence_projection(observed)
+        != _loaded_code_evidence_projection(expected_manifest)
     ):
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
 

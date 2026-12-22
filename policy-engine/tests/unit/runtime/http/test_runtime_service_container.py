@@ -16,11 +16,20 @@ from polisyos.runtime.http.container import (
 )
 from polisyos.runtime.http.services.acquisition_action_service import AcquisitionActionService
 from polisyos.runtime.http.services.human_decisions import HumanDecisionService
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests.unit.runtime.http.test_runtime_deployment_security import (
     _config_mapping,
     _config_mapping_with_human_decision_custody,
     _deployment_security_module,
 )
+
+
+@pytest.fixture(scope="module")
+def runtime_catalog_selection(tmp_path_factory: pytest.TempPathFactory):
+    """Provide one explicitly selected test-owned catalog for direct app builds."""
+    return build_isolated_candidate_catalog(
+        tmp_path_factory.mktemp("runtime-service-container-catalog")
+    )
 
 
 def _runtime(raw: dict[str, object]) -> Any:
@@ -30,11 +39,13 @@ def _runtime(raw: dict[str, object]) -> Any:
 
 def test_runtime_container_installs_exact_human_decision_dependencies(
     tmp_path,
+    runtime_catalog_selection,
 ) -> None:
     runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "configured"))
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         deployment_security=runtime,
+        catalog_source_selection=runtime_catalog_selection,
     )
 
     with TestClient(app) as client:
@@ -53,11 +64,14 @@ def test_runtime_container_installs_exact_human_decision_dependencies(
         }
 
 
-def test_runtime_container_installs_one_acquisition_action_service(tmp_path) -> None:
+def test_runtime_container_installs_one_acquisition_action_service(
+    tmp_path, runtime_catalog_selection
+) -> None:
     runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "acquisition"))
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         deployment_security=runtime,
+        catalog_source_selection=runtime_catalog_selection,
     )
 
     with TestClient(app) as client:
@@ -69,7 +83,9 @@ def test_runtime_container_installs_one_acquisition_action_service(tmp_path) -> 
         assert service.human_decision_service is container.human_decision_service
 
 
-def test_runtime_container_wires_durable_llm_producer_settlement_store(tmp_path) -> None:
+def test_runtime_container_wires_durable_llm_producer_settlement_store(
+    tmp_path, runtime_catalog_selection
+) -> None:
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
     runs_root = tmp_path / "configured-runs"
@@ -77,6 +93,7 @@ def test_runtime_container_wires_durable_llm_producer_settlement_store(tmp_path)
         cas_root=tmp_path / "cas",
         core_runs_root=runs_root,
         enable_security_middlewares=False,
+        catalog_source_selection=runtime_catalog_selection,
     )
 
     with TestClient(app) as client:
@@ -132,12 +149,15 @@ def test_runtime_container_surfaces_typed_unavailable_custody_without_failing_he
         }
 
 
-def test_runtime_container_rejects_custody_alias_substitution(tmp_path) -> None:
+def test_runtime_container_rejects_custody_alias_substitution(
+    tmp_path, runtime_catalog_selection
+) -> None:
     installed = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "installed"))
     replacement = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "replacement"))
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         deployment_security=installed,
+        catalog_source_selection=runtime_catalog_selection,
     )
     container = cast("Any", app).state.runtime_container
     container.runtime_security = replace(
@@ -151,11 +171,13 @@ def test_runtime_container_rejects_custody_alias_substitution(tmp_path) -> None:
 
 def test_runtime_container_installs_registered_attested_production_approval_resolver(
     tmp_path,
+    runtime_catalog_selection,
 ) -> None:
     runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "resolver"))
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         deployment_security=runtime,
+        catalog_source_selection=runtime_catalog_selection,
     )
 
     with TestClient(app) as client:
@@ -169,16 +191,19 @@ def test_runtime_container_installs_registered_attested_production_approval_reso
 
 def test_runtime_container_rejects_cross_app_production_approval_resolver(
     tmp_path,
+    runtime_catalog_selection,
 ) -> None:
     first_runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "first"))
     second_runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "second"))
     first_app = create_runtime_api_app(
         cas_root=tmp_path / "first-cas",
         deployment_security=first_runtime,
+        catalog_source_selection=runtime_catalog_selection,
     )
     second_app = create_runtime_api_app(
         cas_root=tmp_path / "second-cas",
         deployment_security=second_runtime,
+        catalog_source_selection=runtime_catalog_selection,
     )
 
     with TestClient(first_app) as first_client, TestClient(second_app) as second_client:
@@ -191,11 +216,14 @@ def test_runtime_container_rejects_cross_app_production_approval_resolver(
         assert resolve_production_approval_resolver(first_client.app) is None
 
 
-def test_operational_consumers_reject_unregistered_exact_resolver(tmp_path) -> None:
+def test_operational_consumers_reject_unregistered_exact_resolver(
+    tmp_path, runtime_catalog_selection
+) -> None:
     runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "unregistered"))
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         deployment_security=runtime,
+        catalog_source_selection=runtime_catalog_selection,
     )
 
     with TestClient(app) as client:
@@ -221,11 +249,14 @@ def test_operational_consumers_reject_unregistered_exact_resolver(tmp_path) -> N
         assert exc_info.value.code == "DS9-APPROVAL-RESOLVER-UNATTESTED"
 
 
-def test_registered_resolver_rejects_consumer_constructed_issuance_grant(tmp_path) -> None:
+def test_registered_resolver_rejects_consumer_constructed_issuance_grant(
+    tmp_path, runtime_catalog_selection
+) -> None:
     runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "forged-grant"))
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         deployment_security=runtime,
+        catalog_source_selection=runtime_catalog_selection,
     )
 
     with TestClient(app) as client:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,8 +12,11 @@ from polisyos_tests_runtime_http_conftest import build_runtime_api_env
 
 from polisyos.core.contracts.control import WorkflowDataSourceBinding, WorkflowRunRequest
 from polisyos.core.observability import get_tracer
+from polisyos.core.security.access_scope import AccessScope
 from polisyos.runtime.http import container as runtime_container
+from polisyos.runtime.http.security import build_fixture_identity_claims
 from polisyos.runtime.http.services.control import ControlPlaneService
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 
 
@@ -202,6 +206,14 @@ def _launch_payload(env: dict[str, object]) -> dict[str, object]:
     }
 
 
+@pytest.fixture(scope="module")
+def runtime_catalog_selection(tmp_path_factory: pytest.TempPathFactory):
+    """Provide one explicitly selected test-owned catalog for direct app builds."""
+    return build_isolated_candidate_catalog(
+        tmp_path_factory.mktemp("runtime-api-observability-catalog")
+    )
+
+
 def test_runtime_api_request_metrics_use_templated_route_labels(
     runtime_api_env,
 ) -> None:
@@ -274,13 +286,16 @@ def test_control_plane_admission_metrics_record_errors(
     assert isinstance(metrics.control_calls[-1]["duration_seconds"], float)
 
 
-def test_runtime_app_supports_observability_provider_injection(tmp_path) -> None:
+def test_runtime_app_supports_observability_provider_injection(
+    tmp_path, runtime_catalog_selection
+) -> None:
     metrics = _CaptureMetrics()
     tracer = _FakeTracer()
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
         app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
             "metrics_factory": lambda: metrics,
             "tracer_factory": lambda: tracer,
         },
@@ -298,6 +313,7 @@ def test_runtime_app_supports_observability_provider_injection(tmp_path) -> None
 def test_runtime_request_telemetry_keeps_working_without_legacy_state_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
+    runtime_catalog_selection,
 ) -> None:
     metrics = _CaptureMetrics()
     tracer = _FakeTracer()
@@ -312,6 +328,7 @@ def test_runtime_request_telemetry_keeps_working_without_legacy_state_fallbacks(
         tmp_path,
         include_test_client=True,
         app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
             "metrics_factory": lambda: metrics,
             "tracer_factory": lambda: tracer,
         },
@@ -327,12 +344,16 @@ def test_runtime_request_telemetry_keeps_working_without_legacy_state_fallbacks(
     assert metrics.runtime_calls
 
 
-def test_runtime_data_access_audit_trail_records_reads(tmp_path) -> None:
+def test_runtime_data_access_audit_trail_records_reads(tmp_path, runtime_catalog_selection) -> None:
     metrics = _CaptureMetrics()
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: _FakeTracer()},
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+            "tracer_factory": lambda: _FakeTracer(),
+        },
     )
 
     client = env["client"]
@@ -340,7 +361,16 @@ def test_runtime_data_access_audit_trail_records_reads(tmp_path) -> None:
     artifact_response = client.get(f"/api/v1/artifacts/{env['workflow_report_artifact_id']}")
 
     assert run_response.status_code == 200
-    assert artifact_response.status_code == 200
+    assert artifact_response.status_code == 200, artifact_response.text
+
+    service = env["app"].state._control_service
+    job = service._control_store.get_job("job_ctrl_fixture_001")
+    assert job is not None and job.run_id == env["core_run_id"]
+    assert job.capability_manifest_ref == env["capability_manifest_artifact_id"]
+    reader = AccessScope.from_user_claims(build_fixture_identity_claims())
+    for other in (replace(reader, tenant_id=env["tenant_b"]), replace(reader, cell_id="cell-b")):
+        with pytest.raises(KeyError), service.hold_job_output(job.job_id, reader_scope=other):
+            pytest.fail("Another tenant or cell must not acquire this job's output")
 
     audit_path = env["cas_root"] / "runtime" / "audit" / "access.jsonl"
     entries = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines()]
@@ -362,13 +392,38 @@ def test_runtime_data_access_audit_trail_records_reads(tmp_path) -> None:
     )
     assert {"chain_id": "runtime.data_access", "event_type": "read"} in metrics.audit_events
 
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_from_fixture_seed,
+        close_runtime_api_env,
+    )
 
-def test_run_index_metrics_capture_rebuild_and_lookup_events(tmp_path) -> None:
+    close_runtime_api_env(env)
+    reopened = build_runtime_api_env_from_fixture_seed(
+        env, app_kwargs={"catalog_source_selection": runtime_catalog_selection}
+    )
+    try:
+        restarted = reopened["app"].state._control_service
+        assert restarted is not service
+        assert restarted._control_store.get_job(job.job_id) == job
+        response = reopened["client"].get(f"/api/v1/artifacts/{env['workflow_report_artifact_id']}")
+        assert response.status_code == 200, response.text
+        assert response.json()["artifact"]["artifact_id"] == env["workflow_report_artifact_id"]
+    finally:
+        close_runtime_api_env(reopened)
+
+
+def test_run_index_metrics_capture_rebuild_and_lookup_events(
+    tmp_path, runtime_catalog_selection
+) -> None:
     metrics = _CaptureMetrics()
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=False,
-        app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: _FakeTracer()},
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+            "tracer_factory": lambda: _FakeTracer(),
+        },
     )
     run_index = env["app"].state.runtime_api_ctx.run_index
 
@@ -393,7 +448,9 @@ def test_run_index_metrics_capture_rebuild_and_lookup_events(tmp_path) -> None:
     assert metrics.cache_rebuilds[-1]["item_count"] >= 1
 
 
-def test_ready_endpoint_reports_observability_degradation(tmp_path) -> None:
+def test_ready_endpoint_reports_observability_degradation(
+    tmp_path, runtime_catalog_selection
+) -> None:
     metrics = _CaptureMetrics()
     metrics.exporter_health = {
         "metrics": {
@@ -404,7 +461,11 @@ def test_ready_endpoint_reports_observability_degradation(tmp_path) -> None:
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: _FakeTracer()},
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+            "tracer_factory": lambda: _FakeTracer(),
+        },
     )
 
     response = env["client"].get("/ready")
@@ -418,12 +479,18 @@ def test_ready_endpoint_reports_observability_degradation(tmp_path) -> None:
     ]
 
 
-def test_runtime_live_stream_rate_limit_metrics_capture_acquire_and_release(tmp_path) -> None:
+def test_runtime_live_stream_rate_limit_metrics_capture_acquire_and_release(
+    tmp_path, runtime_catalog_selection
+) -> None:
     metrics = _CaptureMetrics()
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: _FakeTracer()},
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+            "tracer_factory": lambda: _FakeTracer(),
+        },
     )
 
     with env["client"].websocket_connect(
@@ -451,7 +518,9 @@ def test_runtime_live_stream_rate_limit_metrics_capture_acquire_and_release(tmp_
     )
 
 
-def test_runs_sse_live_stream_updates_flow_control_metrics(monkeypatch, tmp_path) -> None:
+def test_runs_sse_live_stream_updates_flow_control_metrics(
+    monkeypatch, tmp_path, runtime_catalog_selection
+) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_LIVE_MIN_INTERVAL_SECONDS", "0.05")
     monkeypatch.setenv("POLISYOS_RUNTIME_LIVE_MAX_INTERVAL_SECONDS", "0.05")
     monkeypatch.setenv("POLISYOS_RUNTIME_LIVE_KEEPALIVE_SECONDS", "10")
@@ -460,7 +529,11 @@ def test_runs_sse_live_stream_updates_flow_control_metrics(monkeypatch, tmp_path
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: _FakeTracer()},
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+            "tracer_factory": lambda: _FakeTracer(),
+        },
     )
 
     with env["client"].stream("GET", "/api/v1/runs/live") as response:
@@ -489,13 +562,19 @@ def test_runs_sse_live_stream_updates_flow_control_metrics(monkeypatch, tmp_path
     )
 
 
-def test_runtime_rate_limit_metrics_capture_throttle(monkeypatch, tmp_path) -> None:
+def test_runtime_rate_limit_metrics_capture_throttle(
+    monkeypatch, tmp_path, runtime_catalog_selection
+) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "1")
     metrics = _CaptureMetrics()
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: _FakeTracer()},
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+            "tracer_factory": lambda: _FakeTracer(),
+        },
     )
 
     first = env["client"].post("/api/v1/control/runs", json=_launch_payload(env))
@@ -514,13 +593,18 @@ def test_control_job_execution_metrics_preserve_trace_context(
     monkeypatch: pytest.MonkeyPatch,
     test_tracer_provider,
     tmp_path,
+    runtime_catalog_selection,
 ) -> None:
     metrics = _CaptureMetrics()
     tracer = get_tracer()
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=False,
-        app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: tracer},
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+            "tracer_factory": lambda: tracer,
+        },
     )
     service = env["app"].state._control_service
     stop_embedded_control_worker(service)
@@ -571,12 +655,15 @@ def test_control_job_execution_metrics_preserve_trace_context(
         service.close()
 
 
-def test_human_decision_gate_records_distinct_data_access_resource(tmp_path) -> None:
+def test_human_decision_gate_records_distinct_data_access_resource(
+    tmp_path, runtime_catalog_selection
+) -> None:
     metrics = _CaptureMetrics()
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
         app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
             "metrics_factory": lambda: metrics,
             "tracer_factory": lambda: _FakeTracer(),
         },
@@ -705,6 +792,7 @@ def test_live_control_queue_age_uses_dispatch_eligibility_before_completion(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
     real_runtime_metrics,
+    runtime_catalog_selection,
 ) -> None:
     from polisyos.runtime.http.services import control_plane_store
     from tests._helpers.runtime_http import close_runtime_api_env
@@ -728,7 +816,13 @@ def test_live_control_queue_age_uses_dispatch_eligibility_before_completion(
             for point in metric.data.data_points
         ]
 
-    env = build_runtime_api_env(tmp_path, app_kwargs={"metrics_factory": lambda: metrics})
+    env = build_runtime_api_env(
+        tmp_path,
+        app_kwargs={
+            "catalog_source_selection": runtime_catalog_selection,
+            "metrics_factory": lambda: metrics,
+        },
+    )
     try:
         with env["client"] as client:
             assert queue_age() == [(0, {"env": "test"})]

@@ -60,6 +60,7 @@ from polisyos.runtime.http.services.control import ControlPlaneService
 from polisyos.runtime.http.services.control.evaluation_safety import (
     EvaluationSafetyAuthoritiesSource,
 )
+from polisyos.runtime.http.services.control_plane_store import ControlJobExecutionScope
 from polisyos.runtime.http.services.control_registry_providers import (
     ControlRegistryProviders,
 )
@@ -818,6 +819,54 @@ def submit_ordinary_nl_post(
     }
 
 
+def _seed_fixture_run_job(
+    service: ControlPlaneService,
+    *,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+    capability_ref: str,
+) -> None:
+    """Persist the failed core run's exact owner once, before serving its outputs."""
+    scope = ControlJobExecutionScope(
+        status="established",
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        actor_subject="fixture-analyst",
+        actor_authenticated=True,
+        actor_roles=("analyst",),
+    )
+    job_id = "job_ctrl_fixture_001"
+    created = service._job_created_event_payload(
+        job_id=job_id,
+        job_kind="workflow_run",
+        run_id=run_id,
+        pipeline_id=None,
+        payload_ref=None,
+        submitted_by=scope.actor_subject,
+        requested_execution_profile=None,
+        effective_execution_profile="governed",
+        policy_flags={},
+        capability_manifest_ref=capability_ref,
+        execution_scope=scope,
+    )
+    service._control_store.create_job(
+        job_id=job_id,
+        kind="workflow_run",
+        run_id=run_id,
+        pipeline_id=None,
+        requested_execution_profile=None,
+        effective_execution_profile="governed",
+        policy_flags={},
+        capability_manifest_ref=capability_ref,
+        payload_ref=None,
+        submitted_by=scope.actor_subject,
+        creation_event_payload=created,
+        initial_state="failed",
+        initial_error_message="workflow execution failed",
+    )
+
+
 def _build_runtime_api_env_for_fixture_data(
     fixture_data: Mapping[str, object],
     *,
@@ -831,6 +880,7 @@ def _build_runtime_api_env_for_fixture_data(
     nl_preflight_cost_events: object | None = None,
     seed_ledger_cost_events: bool = True,
     raise_server_exceptions: bool = True,
+    initial_capability_ref: str | None = None,
 ) -> dict[str, object]:
     """Build one independently owned Runtime app over a materialized fixture graph."""
     selected_repo_root = (app_kwargs or {}).get("repo_root")
@@ -908,6 +958,14 @@ def _build_runtime_api_env_for_fixture_data(
         app.state._control_service = control_service
         if container is not None:
             container.control_service = control_service
+        if initial_capability_ref is not None:
+            _seed_fixture_run_job(
+                control_service,
+                run_id=core_run_id,
+                tenant_id=tenant_a,
+                cell_id=cell_a,
+                capability_ref=initial_capability_ref,
+            )
         control_service._retrieval._promotion_queue["promotion_fixture_001"] = PromotionCandidate(
             promotion_id="promotion_fixture_001",
             metric_id="macro.gdp.real",
@@ -2264,6 +2322,7 @@ def build_runtime_api_env(
         agent_cost_events=agent_cost_events,
         nl_preflight_cost_events=nl_preflight_cost_events,
         seed_ledger_cost_events=seed_ledger_cost_events,
+        initial_capability_ref=str(capability_manifest_ref.artifact_id),
         raise_server_exceptions=raise_server_exceptions,
     )
 

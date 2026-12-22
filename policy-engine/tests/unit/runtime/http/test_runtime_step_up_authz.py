@@ -76,6 +76,7 @@ _HIGH_STAKES_OPERATIONS = {
         "/api/v1/runs/{run_id}/production-approval",
     ): "production_approval",
     ("POST", "/api/v1/runs/{run_id}/human-decisions"): "human_decision",
+    ("POST", "/api/v1/fabric/private-sources/materialize"): "acquisition_approval",
 }
 
 

@@ -799,6 +799,22 @@ def _scenario_create_body(*, scenario_id: str, quantity: dict[str, Any]) -> dict
     }
 
 
+def _read_policy_cost_quantity(
+    client: TestClient,
+    run_id: str,
+    *,
+    headers: dict[str, str],
+) -> dict[str, Any]:
+    """Read the scenario fixture quantity through its authenticated run client."""
+    response = client.get(f"/api/v1/runs/{run_id}/quantities", headers=headers)
+    assert response.status_code == 200, response.text
+    return next(
+        item
+        for item in response.json()["quantities"]
+        if item["metric_id"] == "policy_cost"
+    )
+
+
 def _align_decision_packet_owner(runtime_api_env, *, cell_id: str) -> None:
     from _helpers.runtime_http import _record_fixture_view_owner
 
@@ -1037,6 +1053,7 @@ def _authorized_mutation_request(
     cell_id: str,
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
+    request_headers: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     case_id = _MUTATING_OPERATION_CASE_IDS[operation]
     run_id = runtime_api_env["core_run_id"]
@@ -1738,13 +1755,8 @@ def _authorized_mutation_request(
         _align_decision_packet_owner(runtime_api_env, cell_id=cell_id)
         return default_path, None
     if case_id == "create-run-scenario":
-        quantity_response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/quantities")
-        assert quantity_response.status_code == 200
-        quantity = next(
-            item
-            for item in quantity_response.json()["quantities"]
-            if item["metric_id"] == "policy_cost"
-        )
+        assert request_headers is not None
+        quantity = _read_policy_cost_quantity(client, run_id, headers=request_headers)
         return default_path, _scenario_create_body(
             scenario_id="scn_ds20_authorized_matrix",
             quantity=quantity,
@@ -2301,6 +2313,7 @@ def test_mutating_operation_authorized_request_reaches_handler(
             cell_id=cell.cell_id,
             client=client,
             monkeypatch=monkeypatch,
+            request_headers=headers,
         )
         observed_calls: list[str] | None = None
         observed_operation_id: str | None = None
@@ -2373,8 +2386,19 @@ def test_mutating_operation_authorized_request_reaches_handler(
     if expected_code is not None:
         assert response.json()["code"] == expected_code
     assert isinstance(response.json(), dict)
-    assert len(opa.inputs) == 1
-    assert opa.inputs[0].action_permission == permission.value
+    if case_id == "create-run-scenario":
+        assert len(opa.inputs) == 2
+        assert opa.inputs[0].request_method == "GET"
+        assert opa.inputs[0].request_path == (
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
+        )
+        assert opa.inputs[1].request_method == method
+        assert opa.inputs[1].request_path == request_path
+        assert opa.inputs[1].action_permission == permission.value
+    else:
+        assert len(opa.inputs) == 1
+        assert opa.inputs[0].action_permission == permission.value
+    action_input = opa.inputs[-1]
     if observed_calls is not None:
         assert observed_operation_id is not None
         assert observed_calls == [observed_operation_id]
@@ -2426,13 +2450,13 @@ def test_mutating_operation_authorized_request_reaches_handler(
     elif case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
         assert response.json()["status"] == "not_established"
         assert response.json()["operational_authority"] is False
-    assert opa.inputs[0].request_method == method
-    assert opa.inputs[0].resource_kind
-    assert opa.inputs[0].resource_artifact_id
+    assert action_input.request_method == method
+    assert action_input.resource_kind
+    assert action_input.resource_artifact_id
     if case_id == "issue-public-verification-record":
         assert response.json()["detail"] == "verification_issuer_not_configured"
         assert (
-            opa.inputs[0].resource_kind
+            action_input.resource_kind
             == "runtime.run.public_verification_record.ownership_verified"
         )
     authorization_events = [
@@ -2446,7 +2470,7 @@ def test_mutating_operation_authorized_request_reaches_handler(
     assert event["permission"] == permission.value
     assert event["method"] == method
     assert event["route_path"] == _route_path
-    assert event["resource_id"] == opa.inputs[0].resource_artifact_id
+    assert event["resource_id"] == action_input.resource_artifact_id
     assert event["resource_digest"].startswith("sha256:")
     if expected_step_up is None:
         assert event["step_up_class"] == ""
@@ -4148,14 +4172,15 @@ def test_scenario_id_collision_across_runs_denies_before_opa(runtime_api_env) ->
         "Authorization": f"Bearer {tenant_a_bearer}",
         "X-Tenant-ID": runtime_api_env["tenant_a"],
     }
-    quantity_response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
+    quantity = _read_policy_cost_quantity(
+        client,
+        runtime_api_env["core_run_id"],
+        headers=tenant_a_headers,
     )
-    assert quantity_response.status_code == 200
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+    assert len(opa.inputs) == 1
+    assert opa.inputs[0].request_method == "GET"
+    assert opa.inputs[0].request_path == (
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
     )
     body = _scenario_create_body(
         scenario_id="scn_ds20_cross_run_collision",
@@ -4168,7 +4193,12 @@ def test_scenario_id_collision_across_runs_denies_before_opa(runtime_api_env) ->
             json=body,
         )
         assert created.status_code == 200, created.json()
-        opa.inputs.clear()
+        assert len(opa.inputs) == 2
+        assert opa.inputs[1].request_method == "POST"
+        assert opa.inputs[1].request_path == (
+            f"/api/v1/runs/{runtime_api_env['cross_tenant_run_id']}/scenarios"
+        )
+        assert opa.inputs[1].action_permission == RuntimePermission.SCENARIOS_CREATE.value
 
         collision = client.post(
             f"/api/v1/runs/{runtime_api_env['core_run_id']}/scenarios",
@@ -4178,7 +4208,7 @@ def test_scenario_id_collision_across_runs_denies_before_opa(runtime_api_env) ->
 
     assert collision.status_code == 403, collision.json()
     assert collision.json()["code"] == "authorization_binding_scenario_parent_mismatch"
-    assert opa.inputs == []
+    assert len(opa.inputs) == 2
 
 
 def test_scenario_write_rechecks_authorized_revision(runtime_api_env) -> None:
@@ -4198,14 +4228,14 @@ def test_scenario_write_rechecks_authorized_revision(runtime_api_env) -> None:
             jti="jwt-scenario-revision-race",
         ),
     )
-    quantity_response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
-    )
-    assert quantity_response.status_code == 200
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+    request_headers = {
+        "Authorization": f"Bearer {claims_bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    quantity = _read_policy_cost_quantity(
+        client,
+        runtime_api_env["core_run_id"],
+        headers=request_headers,
     )
     body = _scenario_create_body(
         scenario_id="scn_ds20_revision_race",
@@ -4223,16 +4253,22 @@ def test_scenario_write_rechecks_authorized_revision(runtime_api_env) -> None:
 
         response = client.post(
             f"/api/v1/runs/{runtime_api_env['core_run_id']}/scenarios",
-            headers={
-                "Authorization": f"Bearer {claims_bearer}",
-                "X-Tenant-ID": runtime_api_env["tenant_a"],
-            },
+            headers=request_headers,
             json=body,
         )
 
     assert response.status_code == 409, response.json()
     assert response.json()["code"] == "scenario_authorization_binding_changed"
-    assert len(opa.inputs) == 1
+    assert len(opa.inputs) == 2
+    assert opa.inputs[0].request_method == "GET"
+    assert opa.inputs[0].request_path == (
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
+    )
+    assert opa.inputs[1].request_method == "POST"
+    assert opa.inputs[1].request_path == (
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/scenarios"
+    )
+    assert opa.inputs[1].action_permission == RuntimePermission.SCENARIOS_CREATE.value
 
 
 def test_scenario_mutation_without_durable_head_store_denies_before_opa(
@@ -4254,13 +4290,14 @@ def test_scenario_mutation_without_durable_head_store_denies_before_opa(
             jti="jwt-scenario-head-store-unavailable",
         ),
     )
-    quantity_response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
-    )
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+    request_headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    quantity = _read_policy_cost_quantity(
+        client,
+        runtime_api_env["core_run_id"],
+        headers=request_headers,
     )
     body = _scenario_create_body(
         scenario_id="scn_ds20_head_store_unavailable",
@@ -4269,16 +4306,17 @@ def test_scenario_mutation_without_durable_head_store_denies_before_opa(
 
     response = client.post(
         f"/api/v1/runs/{runtime_api_env['core_run_id']}/scenarios",
-        headers={
-            "Authorization": f"Bearer {bearer}",
-            "X-Tenant-ID": runtime_api_env["tenant_a"],
-        },
+        headers=request_headers,
         json=body,
     )
 
     assert response.status_code == 503, response.json()
     assert response.json()["code"] == "scenario_head_store_unavailable"
-    assert opa.inputs == []
+    assert len(opa.inputs) == 1
+    assert opa.inputs[0].request_method == "GET"
+    assert opa.inputs[0].request_path == (
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
+    )
 
 
 def test_scenario_authorization_binding_two_apps_same_revision_allows_one_mutation(
@@ -4300,6 +4338,13 @@ def test_scenario_authorization_binding_two_apps_same_revision_allows_one_mutati
         claims_by_token={},
         raise_server_exceptions=False,
     )
+    reader_opa = _CaptureOPA()
+    reader_client, reader_cell, reader_provider = _build_secure_client(
+        runtime_api_env,
+        opa_client=reader_opa,
+        claims_by_token={},
+        raise_server_exceptions=False,
+    )
     first_provider.put_claim(
         bearer,
         _claims(
@@ -4316,13 +4361,27 @@ def test_scenario_authorization_binding_two_apps_same_revision_allows_one_mutati
             jti="jwt-scenario-two-app-second",
         ),
     )
-    quantity_response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
+    reader_provider.put_claim(
+        bearer,
+        _claims(
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=reader_cell.cell_id,
+            jti="jwt-scenario-two-app-reader",
+        ),
     )
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+    quantity_headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    quantity = _read_policy_cost_quantity(
+        reader_client,
+        runtime_api_env["core_run_id"],
+        headers=quantity_headers,
+    )
+    assert len(reader_opa.inputs) == 1
+    assert reader_opa.inputs[0].request_method == "GET"
+    assert reader_opa.inputs[0].request_path == (
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
     )
     first_body = _scenario_create_body(
         scenario_id="scn_ds20_two_app_race",
@@ -4378,29 +4437,48 @@ def test_scenario_authorization_binding_two_apps_same_revision_allows_one_mutati
     assert heads[0].manifest_hash == winner.json()["scenario"]["manifest_hash"]
     assert len(first_opa.inputs) == 1
     assert len(second_opa.inputs) == 1
+    assert first_opa.inputs[0].action_permission == RuntimePermission.SCENARIOS_CREATE.value
+    assert second_opa.inputs[0].action_permission == RuntimePermission.SCENARIOS_CREATE.value
 
 
 def test_persisted_default_scenario_head_wins_list_projection(runtime_api_env) -> None:
-    client = runtime_api_env["client"]
+    client, cell, provider = _build_secure_client(
+        runtime_api_env,
+        opa_client=_AllowOPA(),
+        claims_by_token={},
+        raise_server_exceptions=False,
+    )
+    bearer = _fixture_bearer("scenario-default-head-projection")
+    provider.put_claim(
+        bearer,
+        _claims(
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            jti="jwt-scenario-default-head-projection",
+        ),
+    )
     run_id = runtime_api_env["core_run_id"]
     path = f"/api/v1/runs/{run_id}/scenarios"
-    quantity_response = client.get(f"/api/v1/runs/{run_id}/quantities")
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
-    )
-
-    initial = client.get(path)
-    assert initial.status_code == 200, initial.json()
-    default_id = initial.json()["scenarios"][0]["id"]
-    body = _scenario_create_body(
-        scenario_id=default_id,
-        quantity=quantity,
-    )
-    body["policy_question"] = "Persisted default-slot authority"
-    created = client.post(path, json=body)
-    listed = client.get(path)
+    with client:
+        request_headers = {
+            "Authorization": f"Bearer {bearer}",
+            "X-Tenant-ID": runtime_api_env["tenant_a"],
+        }
+        quantity = _read_policy_cost_quantity(
+            client,
+            run_id,
+            headers=request_headers,
+        )
+        initial = client.get(path, headers=request_headers)
+        assert initial.status_code == 200, initial.json()
+        default_id = initial.json()["scenarios"][0]["id"]
+        body = _scenario_create_body(
+            scenario_id=default_id,
+            quantity=quantity,
+        )
+        body["policy_question"] = "Persisted default-slot authority"
+        created = client.post(path, headers=request_headers, json=body)
+        listed = client.get(path, headers=request_headers)
 
     assert created.status_code == 200, created.json()
     assert listed.status_code == 200, listed.json()
@@ -4430,13 +4508,14 @@ def test_scenario_head_content_mismatch_denies_before_opa(runtime_api_env) -> No
             jti="jwt-scenario-head-content-mismatch",
         ),
     )
-    quantity_response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
-    )
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+    request_headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    quantity = _read_policy_cost_quantity(
+        client,
+        runtime_api_env["core_run_id"],
+        headers=request_headers,
     )
     body = _scenario_create_body(
         scenario_id="scn_ds20_head_content_mismatch",
@@ -4447,14 +4526,10 @@ def test_scenario_head_content_mismatch_denies_before_opa(runtime_api_env) -> No
     with client:
         created = client.post(
             path,
-            headers={
-                "Authorization": f"Bearer {bearer}",
-                "X-Tenant-ID": runtime_api_env["tenant_a"],
-            },
+            headers=request_headers,
             json=body,
         )
         assert created.status_code == 200, created.json()
-        opa.inputs.clear()
         sqlite_path = runtime_api_env["cas_root"] / "control_plane.sqlite3"
         with sqlite3.connect(sqlite_path) as connection:
             connection.execute(
@@ -4465,16 +4540,20 @@ def test_scenario_head_content_mismatch_denies_before_opa(runtime_api_env) -> No
 
         response = client.post(
             path,
-            headers={
-                "Authorization": f"Bearer {bearer}",
-                "X-Tenant-ID": runtime_api_env["tenant_a"],
-            },
+            headers=request_headers,
             json=body,
         )
 
     assert response.status_code == 503, response.json()
     assert response.json()["code"] == "scenario_head_content_mismatch"
-    assert opa.inputs == []
+    assert len(opa.inputs) == 2
+    assert opa.inputs[0].request_method == "GET"
+    assert opa.inputs[0].request_path == (
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
+    )
+    assert opa.inputs[1].request_method == "POST"
+    assert opa.inputs[1].request_path == path
+    assert opa.inputs[1].action_permission == RuntimePermission.SCENARIOS_CREATE.value
 
 
 def test_scenario_head_change_during_binding_denies_before_opa(
@@ -4497,13 +4576,14 @@ def test_scenario_head_change_during_binding_denies_before_opa(
             jti="jwt-scenario-head-binding-race",
         ),
     )
-    quantity_response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
-    )
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+    request_headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    quantity = _read_policy_cost_quantity(
+        client,
+        runtime_api_env["core_run_id"],
+        headers=request_headers,
     )
     body = _scenario_create_body(
         scenario_id="scn_ds20_head_binding_race",
@@ -4515,14 +4595,10 @@ def test_scenario_head_change_during_binding_denies_before_opa(
     with client:
         created = client.post(
             path,
-            headers={
-                "Authorization": f"Bearer {bearer}",
-                "X-Tenant-ID": runtime_api_env["tenant_a"],
-            },
+            headers=request_headers,
             json=body,
         )
         assert created.status_code == 200, created.json()
-        opa.inputs.clear()
         ctx = client.app.state.runtime_container.runtime_api_context
         run = ctx.run_index.get_run(runtime_api_env["core_run_id"])
         original_resolve = ctx.scenarios.get_persisted_manifest_for_head
@@ -4546,16 +4622,20 @@ def test_scenario_head_change_during_binding_denies_before_opa(
         )
         response = client.post(
             path,
-            headers={
-                "Authorization": f"Bearer {bearer}",
-                "X-Tenant-ID": runtime_api_env["tenant_a"],
-            },
+            headers=request_headers,
             json=body,
         )
 
     assert response.status_code == 409, response.json()
     assert response.json()["code"] == "scenario_authorization_binding_changed"
-    assert opa.inputs == []
+    assert len(opa.inputs) == 2
+    assert opa.inputs[0].request_method == "GET"
+    assert opa.inputs[0].request_path == (
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
+    )
+    assert opa.inputs[1].request_method == "POST"
+    assert opa.inputs[1].request_path == path
+    assert opa.inputs[1].action_permission == RuntimePermission.SCENARIOS_CREATE.value
 
 
 def test_unheaded_scenario_candidate_artifact_is_never_selected(runtime_api_env) -> None:
@@ -4576,13 +4656,14 @@ def test_unheaded_scenario_candidate_artifact_is_never_selected(runtime_api_env)
             jti="jwt-scenario-unheaded-first",
         ),
     )
-    quantity_response = runtime_api_env["client"].get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}/quantities"
-    )
-    quantity = next(
-        item
-        for item in quantity_response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+    request_headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    quantity = _read_policy_cost_quantity(
+        first_client,
+        runtime_api_env["core_run_id"],
+        headers=request_headers,
     )
     body = _scenario_create_body(
         scenario_id="scn_ds20_unheaded_candidate",
@@ -4594,10 +4675,7 @@ def test_unheaded_scenario_candidate_artifact_is_never_selected(runtime_api_env)
     with first_client:
         created = first_client.post(
             path,
-            headers={
-                "Authorization": f"Bearer {bearer}",
-                "X-Tenant-ID": runtime_api_env["tenant_a"],
-            },
+            headers=request_headers,
             json=body,
         )
         assert created.status_code == 200, created.json()

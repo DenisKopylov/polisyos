@@ -6515,6 +6515,7 @@ class _CallableFacadeEffectView:
     tree: ast.Module
     namespace: Mapping[str, object]
     installation_sha256: str
+    side_cache: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -8540,14 +8541,137 @@ class _N5LockedOptionalImports:
             == execution.source_sha256
         )
 
+    def _locked_facade_effect_view(
+        self, module_name: str, relative: Path, tree: ast.Module
+    ) -> _CallableFacadeEffectView | None:
+        """Observe an exact locked resolver without invoking it or populating its cache."""
+        install = _source_locked_facade_installation(tree)
+        if install is None:
+            return None
+        statement, sys_name, types_name, class_name, resolver = install
+        module = _passive_capture_lookup(sys.modules, module_name)
+        try:
+            if not self.retains_repository_source(module, module_name, relative):
+                raise ValueError("locked_facade_source_not_retained")
+            namespace = self.capture.retained_module_namespace(module_name)
+            execution = self.capture.completed(module_name)
+            cls = type(module)
+            if (
+                type(cls) is not type
+                or not _source_native_class_bases_match(cls, types.ModuleType)
+                or any(type(key) is not str for key in vars(cls))
+                or set(vars(cls))
+                - {
+                    "__getattribute__",
+                    "__module__",
+                    "__doc__",
+                    "__qualname__",
+                    "__firstlineno__",
+                    "__static_attributes__",
+                    "__weakref__",
+                }
+                or self.capture.completed_binding(module_name, class_name) is not cls
+                or any(type(key) is not str for key in namespace)
+                or any(
+                    _passive_capture_lookup(namespace, name) is not expected
+                    for name, expected in (
+                        (sys_name, sys),
+                        (types_name, types),
+                        (resolver.importlib_alias, importlib),
+                        (resolver.threading_alias, threading),
+                    )
+                )
+                or not _source_threading_factory_matches("RLock", threading.RLock, self.analysis)
+            ):
+                raise ValueError("locked_facade_installation_changed")
+            raw = types.ModuleType.__getattribute__(module, "__dict__")
+            getter = self.capture.completed_binding(module_name, "__getattr__")
+            helper = self.capture.completed_binding(module_name, resolver.helper)
+            access = _passive_capture_lookup(vars(cls), "__getattribute__")
+            for fn, qualname in (
+                (getter, "__getattr__"),
+                (helper, resolver.helper),
+                (access, f"{class_name}.__getattribute__"),
+            ):
+                if (
+                    type(fn) is not types.FunctionType
+                    or fn.__globals__ is not raw
+                    or fn.__builtins__ is not vars(_builtins)
+                    or fn.__closure__ is not None
+                    or fn.__defaults__ is not None
+                    or fn.__kwdefaults__ is not None
+                    or type(fn.__qualname__) is not str
+                    or fn.__qualname__ != qualname
+                    or fn.__code__.co_qualname != qualname
+                    or not self.capture._code_belongs_to(execution.code, fn.__code__)
+                ):
+                    raise ValueError("locked_facade_callable_changed")
+            lock = self.capture.completed_binding(module_name, resolver.lock)
+            cache = self.capture.completed_binding(module_name, resolver.cache)
+            mapping = self.capture.completed_binding(module_name, resolver.mapping)
+            if (
+                type(lock) is not _passive_capture_lookup(vars(threading), "_CRLock")
+                or type(cache) is not dict
+                or type(mapping) is not dict
+                or any(type(key) is not str for key in cache)
+            ):
+                raise ValueError("locked_facade_state_changed")
+            effect_tree = _source_callable_facade_effect_tree(tree, statement)
+            sites = _module_scope_direct_binding_sites(tree, resolver.mapping)
+            if len(sites) != 1 or not isinstance(sites[0][1], (ast.Assign, ast.AnnAssign)):
+                raise ValueError("locked_facade_map_ambiguous")
+            value = sites[0][1].value
+            if not isinstance(value, ast.Dict):
+                raise ValueError("locked_facade_map_missing")
+            expected = ast.literal_eval(value)
+            if (
+                len(expected) != len(value.keys)
+                or not _live_facade_map_matches(effect_tree, resolver.mapping, expected, namespace)
+                or not cache.keys() <= expected.keys()
+            ):
+                raise ValueError("locked_facade_map_or_cache_changed")
+            held = cache.copy()
+            for key, target in expected.items():
+                if (
+                    type(key) is not str
+                    or type(target) is not tuple
+                    or len(target) != 2
+                    or not all(type(item) is str for item in target)
+                ):
+                    raise ValueError("locked_facade_target_invalid")
+                provider, symbol = target
+                if key in held:
+                    self.reconcile_callable_facade_cache(held[key], provider, symbol)
+        except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise ConfidenceLedgerError(
+                "canonical_loaded_runtime_mismatch",
+                f"locked facade installation is unqualified: {module_name}",
+            ) from exc
+        return _CallableFacadeEffectView(
+            tree=effect_tree,
+            namespace=namespace,
+            installation_sha256=_content_hash(
+                (
+                    module_name,
+                    execution.source_sha256,
+                    class_name,
+                    tuple(sorted(held)),
+                    _normalize_code_object(access.__code__),
+                    _normalize_code_object(getter.__code__),
+                    _normalize_code_object(helper.__code__),
+                )
+            ),
+            side_cache=held,
+        )
+
     def callable_facade_effect_view(
         self, module_name: str, relative: Path, tree: ast.Module
     ) -> _CallableFacadeEffectView | None:
-        """Separate an observed call-only module class from its literal map."""
+        """Expose the literal map only after qualifying the installed class."""
 
         install = _source_callable_facade_installation(tree)
         if install is None:
-            return None
+            return self._locked_facade_effect_view(module_name, relative, tree)
         statement, sys_name, types_name, class_name = install
         module = _passive_capture_lookup(sys.modules, module_name)
         try:
@@ -12564,7 +12688,21 @@ def _literal_direct_module_import_before(
     )
 
 
-def _source_locked_facade_installation(tree: ast.Module) -> ast.Assign | None:
+@dataclass(frozen=True, slots=True)
+class _LockedFacadeResolver:
+    """Source roles of one exact locked export resolver."""
+
+    helper: str
+    mapping: str
+    cache: str
+    lock: str
+    importlib_alias: str
+    threading_alias: str
+
+
+def _source_locked_facade_installation(
+    tree: ast.Module,
+) -> tuple[ast.Assign, str, str, str, _LockedFacadeResolver] | None:
     """Recognize a module subclass that delegates its fallback to the exact locked helper."""
 
     candidate = _source_module_subclass_installation(tree)
@@ -12647,13 +12785,18 @@ def _source_locked_facade_installation(tree: ast.Module) -> ast.Assign | None:
                 )
                 == mapping_name
             ):
-                return installation
+                statements = list(getter.body)
+                if ast.get_docstring(getter, clean=False) is not None:
+                    statements.pop(0)
+                resolver = _literal_locked_lazy_export(tree, getter, call, statements)
+                if resolver is not None and resolver.mapping == mapping_name:
+                    return installation, sys_name, types_name, declaration.name, resolver
     return None
 
 
-def _literal_locked_lazy_export_map_name(
+def _literal_locked_lazy_export(
     tree: ast.Module, function: ast.FunctionDef, call: ast.Call, statements: list[ast.stmt]
-) -> str | None:
+) -> _LockedFacadeResolver | None:
     """Recognize a local exact-key, locked-cache route for source discovery."""
 
     if (
@@ -12799,7 +12942,9 @@ def _literal_locked_lazy_export_map_name(
             in {(importlib_name, "import_module"), (threading_name, "RLock")}
         ):
             return None
-    return mapping_name
+    return _LockedFacadeResolver(
+        helper_name, mapping_name, cache_name, lock_name, importlib_name, threading_name
+    )
 
 
 def _literal_resolve_lazy_export_map_name(
@@ -12911,8 +13056,8 @@ def _literal_resolve_lazy_export_map_name(
         and type(statements[0].value.value) is str
     ):
         statements.pop(0)
-    if locked_map := _literal_locked_lazy_export_map_name(tree, function, call, statements):
-        return locked_map
+    if locked := _literal_locked_lazy_export(tree, function, call, statements):
+        return locked.mapping
     keywords = {keyword.arg: keyword.value for keyword in call.keywords}
     exports = keywords.get("exports")
     guarded_map_read = bool(
@@ -14372,6 +14517,12 @@ def _source_facade_runtime_projection(
         supplemental_modules: dict[str, str] = {}
         callable_facades: dict[str, _CallableFacadeEffectView] = {}
 
+        def binding_namespace(name: str, module: types.ModuleType) -> Mapping[str, object]:
+            observed = callable_facades.get(name)
+            if observed is not None:
+                return observed.namespace
+            return vars(module)
+
         def source_tree(module_name: str) -> ast.Module:
             view = callable_facades.get(module_name)
             if view is not None:
@@ -14754,7 +14905,7 @@ def _source_facade_runtime_projection(
                         "canonical_loaded_runtime_mismatch",
                         f"authority facade module not loaded: {module_name}",
                     )
-                namespace = vars(facade_module)
+                namespace = binding_namespace(module_name, facade_module)
                 live_maps: dict[str, object] = {}
                 proxy_maps = _source_literal_proxy_facade_declarations(tree, mapping_names)
                 for mapping_name, expected_map in maps.items():
@@ -14843,7 +14994,7 @@ def _source_facade_runtime_projection(
             facade_module = sys.modules.get(module_name)
             if facade_module is None:
                 raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-            namespace = vars(facade_module)
+            namespace = binding_namespace(module_name, facade_module)
             for mapping in maps.values():
                 for export, raw_target in mapping.items():
                     module_targets = (provider_index.module_providers_by_export or {}).get(
@@ -15421,7 +15572,11 @@ def _source_facade_runtime_projection(
                 )
             if invalid_state:
                 module_module = sys.modules.get(module_name)
-                namespace = vars(module_module) if module_module is not None else {}
+                namespace = (
+                    binding_namespace(module_name, module_module)
+                    if module_module is not None
+                    else {}
+                )
                 if any(name in namespace for name in invalid_state):
                     raise ConfidenceLedgerError(
                         "canonical_loaded_runtime_mismatch",
@@ -15525,7 +15680,8 @@ def _source_facade_runtime_projection(
                     "canonical_loaded_runtime_mismatch",
                     f"source facade binding is not loaded: {facade_name}.{export}",
                 )
-            provider_spec = getattr(provider_module, "__spec__", None)
+            provider_namespace = binding_namespace(provider_name, provider_module)
+            provider_spec = provider_namespace.get("__spec__")
             provider_origin = getattr(provider_spec, "origin", None)
             try:
                 loaded_provider_path = (
@@ -15541,12 +15697,14 @@ def _source_facade_runtime_projection(
                     "canonical_loaded_runtime_mismatch",
                     f"source facade provider origin differs: {provider_name}",
                 )
-            provider_namespace = vars(provider_module)
-            facade_namespace = vars(facade_module)
+            facade_namespace = binding_namespace(facade_name, facade_module)
+            facade_view = callable_facades.get(facade_name)
+            side_cache = None if facade_view is None else facade_view.side_cache
             if (
                 n5_recorded_optional_imports is not None
                 and facade_name in callable_facades
                 and export in facade_namespace
+                and (side_cache is None or facade_namespace[export] is not None)
                 and not module_binding
             ):
                 try:
@@ -15687,14 +15845,16 @@ def _source_facade_runtime_projection(
                             f"selected source literal binding differs: {provider_name}.{attribute}",
                         )
             cached = facade_namespace.get(export, _STATIC_FACADE_UNKNOWN)
+            if side_cache is not None and (cached is _STATIC_FACADE_UNKNOWN or cached is None):
+                cached = side_cache.get(export, _STATIC_FACADE_UNKNOWN)
             if cached is not _STATIC_FACADE_UNKNOWN and cached is not provider_value:
                 raise ConfidenceLedgerError(
                     "canonical_loaded_runtime_mismatch",
                     f"cached source facade binding differs: {facade_name}.{export}",
                 )
             if selected:
-                observed = facade_namespace.get(export, _STATIC_FACADE_UNKNOWN)
-                if observed is _STATIC_FACADE_UNKNOWN and not module_binding:
+                observed = cached
+                if observed is _STATIC_FACADE_UNKNOWN and not module_binding and side_cache is None:
                     try:
                         observed = getattr(facade_module, export)
                     except Exception as exc:
@@ -15736,7 +15896,9 @@ def _source_facade_runtime_projection(
                     owner_code_hash: str | None = None
                     if binding_scope in {"module", "module_value"}:
                         if (
-                            vars(importer_module).get(local_name, _STATIC_FACADE_UNKNOWN)
+                            binding_namespace(importer_name, importer_module).get(
+                                local_name, _STATIC_FACADE_UNKNOWN
+                            )
                             is not provider_value
                         ):
                             raise ConfidenceLedgerError(
@@ -15844,7 +16006,10 @@ def _source_facade_runtime_projection(
                     f"source module alias is not loaded: {importer_name}.{local_name}",
                 )
             try:
-                loaded_module_path = Path(getattr(provider_module, "__file__", "")).resolve()
+                origin = binding_namespace(target_name, provider_module).get("__file__")
+                if type(origin) is not str:
+                    raise ValueError("repository_module_origin_unavailable")
+                loaded_module_path = Path(origin).resolve()
                 loaded_module_path.relative_to(repo_root.resolve())
             except (OSError, TypeError, ValueError) as exc:
                 raise ConfidenceLedgerError(
@@ -15856,7 +16021,12 @@ def _source_facade_runtime_projection(
                     "canonical_loaded_runtime_mismatch",
                     f"source module origin differs: {target_name}",
                 )
-            if vars(importer_module).get(local_name, _STATIC_FACADE_UNKNOWN) is not provider_module:
+            if (
+                binding_namespace(importer_name, importer_module).get(
+                    local_name, _STATIC_FACADE_UNKNOWN
+                )
+                is not provider_module
+            ):
                 raise ConfidenceLedgerError(
                     "canonical_loaded_runtime_mismatch",
                     f"source module binding differs: {importer_name}.{local_name}",
@@ -15927,10 +16097,11 @@ def _source_facade_runtime_projection(
                         "canonical_loaded_runtime_mismatch",
                         f"callable facade changed during reconciliation: {module_name}",
                     )
+            namespace = binding_namespace(module_name, module)
             for mapping_name, expected_map in maps.items():
-                if _passive_capture_lookup(vars(module), mapping_name) is not live_map_objects[
+                if _passive_capture_lookup(namespace, mapping_name) is not live_map_objects[
                     (module_name, mapping_name)
-                ] or not _live_facade_map_matches(tree, mapping_name, expected_map, vars(module)):
+                ] or not _live_facade_map_matches(tree, mapping_name, expected_map, namespace):
                     raise ConfidenceLedgerError(
                         "canonical_loaded_runtime_mismatch",
                         "loaded facade map changed during reconciliation: "
@@ -17410,11 +17581,11 @@ def _source_module_import_route_candidate_body(
             )
         elif discovery_only and source_index.source_closure_candidate and recorded is None:
             installation = _source_callable_facade_installation(initializer_tree)
-            selected_install = (
-                _source_locked_facade_installation(initializer_tree)
-                if installation is None
-                else installation[0]
-            )
+            if installation is None:
+                locked = _source_locked_facade_installation(initializer_tree)
+                selected_install = None if locked is None else locked[0]
+            else:
+                selected_install = installation[0]
             if selected_install is not None:
                 # Only name the finite declaration. The original initializer
                 # remains unknown until the recorded worker checks the installation.
@@ -17575,6 +17746,10 @@ def _source_module_import_route_candidate_body(
                     f"callable facade owner is unqualified: {module_name}.{export_name}",
                 )
             cached = _passive_capture_lookup(callable_facade.namespace, export_name)
+            if callable_facade.side_cache is not None and (
+                cached is _NO_EXECUTION_BINDING or cached is None
+            ):
+                cached = _passive_capture_lookup(callable_facade.side_cache, export_name)
             if cached is not _NO_EXECUTION_BINDING:
                 try:
                     recorded.reconcile_callable_facade_cache(cached, provider, route[2])

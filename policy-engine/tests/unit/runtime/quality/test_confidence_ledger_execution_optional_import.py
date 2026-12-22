@@ -1355,6 +1355,71 @@ def test_retained_callable_foundry_method_replacement(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.integration
+def test_retained_foundry_root_resolver_preserves_cold_and_cached_bindings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the installed class and private side cache without triggering lazy reads."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    name = "polisyos.foundry"
+    facade = importlib.import_module(name)
+    symbol = "SocialWeightProvenance"
+    provider = "polisyos.foundry.welfare.social_weight_provenance"
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    namespace = observed.capture.retained_module_namespace(name)
+    cache = namespace["_RESOLVED_EXPORTS"]
+    target = ("symbol", provider, symbol)
+
+    def resolve():
+        return ledger._source_module_import_route_candidate(
+            root,
+            name,
+            symbol,
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=observed, source_closure_candidate=True
+            ),
+            discovery_only=True,
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        with monkeypatch.context() as cold:
+            cold.setitem(cache, symbol, None)
+            cold.delitem(cache, symbol)
+            assert symbol not in namespace
+            selected = resolve()
+            assert selected.route == target
+            assert symbol not in cache and symbol not in namespace
+            assert facade.SocialWeightProvenance is vars(importlib.import_module(provider))[symbol]
+            assert cache[symbol] is facade.SocialWeightProvenance
+            assert resolve().route == target
+            with monkeypatch.context() as changed:
+                changed.setitem(cache, symbol, object())
+                with pytest.raises(ledger.ConfidenceLedgerError):
+                    resolve()
+            assert resolve().route == target
+            with monkeypatch.context() as changed:
+                changed.setitem(namespace["_LAZY_IMPORTS"], symbol, (provider, "Other"))
+                with pytest.raises(ledger.ConfidenceLedgerError):
+                    resolve()
+            assert resolve().route == target
+            with monkeypatch.context() as changed:
+                changed.setitem(cache, "undeclared", object())
+                with pytest.raises(ledger.ConfidenceLedgerError):
+                    resolve()
+            assert resolve().route == target
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
 def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bind the real compile/execute maps, cache objects, and callable package classes."""
     host = sys.modules.get("_polisyos_early_host")

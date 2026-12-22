@@ -283,6 +283,46 @@ def _source_callable_facade_class_candidate(tree: ast.Module) -> str | None:
     )
 
 
+def _source_locked_facade_candidates(tree: ast.Module) -> set[str]:
+    """Nominate a package's private resolver, cache and lock without executing it."""
+    cls = _source_callable_facade_class_candidate(tree)
+    if cls is None:
+        return set()
+    helpers = {
+        call.func.id
+        for getter in tree.body
+        if isinstance(getter, ast.FunctionDef) and getter.name == "__getattr__"
+        for call in ast.walk(getter)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+    }
+    candidates: set[str] = set()
+    for helper in tree.body:
+        if not isinstance(helper, ast.FunctionDef) or helper.name not in helpers:
+            continue
+        body = (
+            helper.body[1:] if ast.get_docstring(helper, clean=False) is not None else helper.body
+        )
+        match body:
+            case [
+                ast.With(
+                    items=[ast.withitem(context_expr=ast.Name(id=lock))],
+                    body=[
+                        ast.Assign(
+                            value=ast.Call(func=ast.Attribute(value=ast.Name(id=cache), attr="get"))
+                        ),
+                        ast.If(),
+                        ast.Assign(value=ast.Subscript(value=ast.Name(id=mapping))),
+                        ast.Assign(),
+                        ast.Assign(),
+                        ast.Assign(),
+                        ast.Return(),
+                    ],
+                )
+            ]:
+                candidates.update((cls, "__getattr__", helper.name, lock, cache, mapping))
+    return candidates
+
+
 def _source_generic_typevar_candidates(
     tree: ast.Module, direct_import_names: Counter[str]
 ) -> set[str]:
@@ -689,6 +729,8 @@ def _source_export_candidates(
             for node in ast.walk(statement)
             if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
         }
+        if locked_slots := _source_locked_facade_candidates(tree):
+            exports.setdefault(module_name, set()).update(locked_slots)
         callable_class = _source_callable_facade_class_candidate(tree) if getter_maps else None
         for statement in tree.body:
             if not isinstance(statement, (ast.Assign, ast.AnnAssign)):

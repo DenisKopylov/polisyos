@@ -8334,7 +8334,10 @@ async def test_unappointed_n6_replays_exact_isolated_n9_without_consumer_eligibi
         and receipt.consumer_promotable is False
         and receipt.authority_derivation_trace is None
         and receipt.trace_content_hash is None
-        and receipt.promotion_lane == "contract_testing"
+        and receipt.promotion_lane == "unresolved"
+        and receipt.cg2_resolution_reason is None
+        and receipt.owner_projection.grounding_decision_certificate is None
+        and receipt.owner_projection.credal_reference is None
         and receipt.non_promotable_reason == "verification_only_replay"
         and receipt.confidence_ledger_projection.authority_provenance == "verification"
         and receipt.confidence_ledger_semantic_projection is not None
@@ -8595,7 +8598,10 @@ async def test_unappointed_n6_replays_exact_empty_synthetic_source_as_nonconsume
         and receipt.consumer_promotable is False
         and receipt.authority_derivation_trace is None
         and receipt.trace_content_hash is None
-        and receipt.promotion_lane == "contract_testing"
+        and receipt.promotion_lane == "unresolved"
+        and receipt.cg2_resolution_reason is None
+        and receipt.owner_projection.grounding_decision_certificate is None
+        and receipt.owner_projection.credal_reference is None
         and receipt.non_promotable_reason == "verification_only_replay"
         and receipt.confidence_ledger_projection.authority_provenance == "verification"
         and receipt.confidence_ledger_semantic_projection is not None
@@ -8613,6 +8619,22 @@ async def test_unappointed_n6_replays_exact_empty_synthetic_source_as_nonconsume
     assert "n6_census_issuer_not_appointed" in run.strangle_receipt.limitation_refs
     assert all(summary.certified_by_n9 is False for summary in run.candidate_summaries)
     assert generation_cycle_module.eligible_n9_source_for_run(run) is None
+
+    # A testing operation cannot assign a CG2 lane to an unresolved receipt.
+    for field, value in (
+        ("promotion_lane", "contract_testing"),
+        ("promotion_lane", "production"),
+        ("cg2_resolution_reason", "synthetic_input_cannot_grant_authority"),
+        ("non_promotable_reason", None),
+        ("consumer_promotable", True),
+    ):
+        claimed = dict(run.promotion_port.receipts[0], **{field: value})
+        observation = run.promotion_port.model_copy(
+            update={"receipts": (claimed, *run.promotion_port.receipts[1:])}
+        )
+        assert not generation_cycle_module._verification_n9_observation_is_nonconsumer(
+            observation, expected_candidate_ids=expected_candidate_ids
+        )
 
 
 def test_changed_population_and_model_rebind_owner_basis_and_occurrence(

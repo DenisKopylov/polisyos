@@ -3499,7 +3499,12 @@ def _verification_n9_observation_is_nonconsumer(
         and receipt.consumer_promotable is False
         and receipt.authority_derivation_trace is None
         and receipt.trace_content_hash is None
-        and receipt.promotion_lane == "contract_testing"
+        # The private verifier supplies no CG2 context. The operation runs
+        # under contract_testing, but N9 cannot assert a resolved owner lane.
+        and receipt.promotion_lane == "unresolved"
+        and receipt.cg2_resolution_reason is None
+        and receipt.owner_projection.grounding_decision_certificate is None
+        and receipt.owner_projection.credal_reference is None
         and receipt.non_promotable_reason == "verification_only_replay"
         and receipt.confidence_ledger_projection.authority_provenance == "verification"
         and receipt.confidence_ledger_semantic_projection is not None

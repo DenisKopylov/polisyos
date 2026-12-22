@@ -908,7 +908,7 @@ def _assemble_synthetic_source_result(
 
 
 @pytest.fixture(scope="module")
-def actual_n4_source():
+def actual_n4_source(tmp_path_factory: pytest.TempPathFactory):
     """Use the actual composed WMR/L6 owners and explicitly synthetic relation inputs."""
     import os
     from dataclasses import replace
@@ -940,8 +940,10 @@ def actual_n4_source():
         assert all(pin), "A replay pin must declare its store, artifact and logical record hash."
         store, world = _load_recorded_n4_world(root / pin[0], pin[1], pin[2])
     else:
-        world = production_composed_world_model_record(root)
-        store = artifacts.FileSystemCAS(root / ".tmp/gy-s-composed-wmr-cas")
+        # A previous process may already have published the same immutable snapshot.
+        workspace = tmp_path_factory.mktemp("n4-source")
+        world = production_composed_world_model_record(root, workspace_dir=workspace)
+        store = artifacts.FileSystemCAS.open_existing_read_only(workspace / "gy-s-composed-wmr-cas")
     registry_view_ref = world_model_artifact_views(world).substrate_registry_ref
     assert registry_view_ref is not None
     registry = load_substrate_registry(store, registry_view_ref)
@@ -1434,18 +1436,15 @@ def test_native_retained_source_refuses_false_positive_or_scope(
         GenerationSourceHandoff.model_validate(payload)
 
 
-def test_native_source_returns_no_ref_when_late_world_profile_is_removed(tmp_path, monkeypatch):
-    """Exercise the real selected checkpoint and the before/after N4 write boundary."""
+def _native_source_checkpoint(tmp_path):
+    """Persist a selected checkpoint and bind its actual store and history owner."""
     from polisyos.core import artifacts, canon
     from polisyos.core.registry import load_registry_bundle_content
     from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
     from polisyos.runtime.quality import native_generic_context as native
-    from polisyos.runtime.quality.cycle_substrate import (
-        CycleSubstrateContextOwnerError,
-        cycle_job_profile_selection_ref,
-    )
+    from polisyos.runtime.quality.cycle_substrate import cycle_job_profile_selection_ref
     from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
-    from polisyos.runtime.quality.generation_source import SOURCE_KIND, GenerationSourceHandoff
+    from polisyos.runtime.quality.generation_source import SOURCE_KIND
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleNativeWorldContextHandoffV1,
         GenericCycleSimulationAdmissionOwner,
@@ -1543,7 +1542,6 @@ def test_native_source_returns_no_ref_when_late_world_profile_is_removed(tmp_pat
         registry_bundle_content=load_registry_bundle_content(store, registry_ref),
         compiled_singleton=True,
     )
-    linkage = n4.N4SelectedProgramGraphLinkageV2.from_native_selected_owner(graph)
     origin = n4.NativeRetainedCandidateOrigin(
         original_generic_input_ref=input_ref,
         original_generation_source_ref=ref(SOURCE_KIND, "original-source"),
@@ -1556,6 +1554,25 @@ def test_native_source_returns_no_ref_when_late_world_profile_is_removed(tmp_pat
         model_input_use_phase_ref=phase_ref,
         model_input_successor_selection_ref=successor_ref,
     )
+    return owner, problem, scope, graph, checkpoint, origin
+
+
+def test_native_source_returns_no_ref_when_late_world_profile_is_removed(tmp_path, monkeypatch):
+    """Exercise the real selected checkpoint and the before/after N4 write boundary."""
+    from polisyos.runtime.quality import native_generic_context as native
+    from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContextOwnerError
+    from polisyos.runtime.quality.generation_source import SOURCE_KIND, GenerationSourceHandoff
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleNativeWorldContextHandoffV1,
+    )
+
+    owner, problem, scope, graph, _, origin = _native_source_checkpoint(tmp_path)
+    store = owner.store
+    context = graph.handoff.context
+    world_ref = graph.handoff.native_world_checkpoint_ref
+    profile_ref = graph.handoff.profile_ref
+    context_ref = graph.handoff.context_job_ref
+    linkage = n4.N4SelectedProgramGraphLinkageV2.from_native_selected_owner(graph)
     result = n4.GenerationUnderAResult(
         status="generation_unavailable",
         design_problem_ref=context.design_problem_ref,
@@ -1643,8 +1660,10 @@ def test_native_source_returns_no_ref_when_late_world_profile_is_removed(tmp_pat
     assert store.has(unreturned_ref)
 
 
-def test_native_retained_grounding_trace_replays_real_cg3_cg4_cg5(actual_n4_source):
+def test_native_retained_grounding_trace_replays_real_cg3_cg4_cg5(actual_n4_source, tmp_path):
     """Retained trace replay refuses removal or substitution of owned gate evidence."""
+    from polisyos.runtime.quality.grounding_bind import GroundingRunBudget
+
     problem, organ = actual_n4_source
     assert organ.trinity_bundle is not None
     assert organ.cycle_substrate_context is not None
@@ -1652,7 +1671,9 @@ def test_native_retained_grounding_trace_replays_real_cg3_cg4_cg5(actual_n4_sour
     old_candidate = organ.result.candidates[0]
     provenance = old_candidate.provenance
     capture = n4._N4SourceCapture(require_native_retained_grounding_trace=True)
-    run_budget = n4.GroundingRunBudget(run_id="retained-trace-owner-replay")
+    run_budget = GroundingRunBudget.for_contract_testing(
+        tmp_path / "grounding-budget", run_id="retained-trace-owner-replay"
+    )
     candidates, dispositions = n4._content_bound_candidates(
         design_problem=problem,
         design_problem_ref=organ.result.design_problem_ref,
@@ -2449,7 +2470,11 @@ def test_tracked_owner_epochs_remain_exactly_readable():
         parse_canonical_promotion_history_receipt,
         validate_canonical_promotion_receipt,
     )
-    from tests.unit.runtime.quality.historical_artifacts import historical_generation_cycle_v1
+    from tests.unit.runtime.quality.historical_artifacts import (
+        PROMOTION_CONTRACT_V6_BLOB,
+        historical_generation_cycle_v1,
+        historical_owner_bytes,
+    )
 
     root = Path(__file__).resolve().parents[4]
     models = {
@@ -2459,6 +2484,9 @@ def test_tracked_owner_epochs_remain_exactly_readable():
     tracked_schemas = models.keys() | historical_schemas
     documents = {
         "historical_layer3_gy_generation_cycle_contract.v1": historical_generation_cycle_v1(),
+        "historical_layer3_gy_promotion_contract.v6": json.loads(
+            historical_owner_bytes(PROMOTION_CONTRACT_V6_BLOB)
+        ),
         "layer3_gy_promotion_contract.json": json.loads(
             (
                 root / "architecture/policy_design_case/layer3_gy_promotion_contract.json"
@@ -4415,14 +4443,33 @@ def test_candidate_simulation_execution_versions_roundtrip_selected_views(
 
 def test_every_generation_source_json_reader_refuses_malformed_present_profile_before_verify(
     tmp_path,
+    monkeypatch,
 ) -> None:
     """Invoke every actual JSON reader and keep malformed-present distinct from history."""
     import inspect
 
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.runtime.quality import generation_source
+    from polisyos.runtime.quality.native_generic_context import NativeModelInputUseWorldSelection
 
-    repository = GenerationSourceRepository(FileSystemCAS(tmp_path / "reader-class-cas"))
+    owner, _, scope, graph, checkpoint, _ = _native_source_checkpoint(tmp_path)
+    repository = GenerationSourceRepository(owner.store, native_world_owner=owner)
+    linkage = n4.N4SelectedProgramGraphLinkageV2.from_native_selected_owner(graph)
+
+    # Only the selected checkpoint is consumed before the malformed input must fail.
+    # The history service is isolated from the CAS reader under test.
+    def selected_history(ref):
+        assert ref == linkage.native_world_checkpoint_ref
+        return NativeModelInputUseWorldSelection(
+            checkpoint_ref=ref,
+            checkpoint=checkpoint,
+            source_selection=None,
+            phase=None,
+            successor_selection=None,
+            context=graph.handoff.context,
+        )
+
+    monkeypatch.setattr(owner, "resolve_native_model_input_use_world_selection", selected_history)
 
     def selected_ref(method_name: str) -> ArtifactRef:
         if method_name == "load_candidate_proposal":
@@ -4477,6 +4524,8 @@ def test_every_generation_source_json_reader_refuses_malformed_present_profile_b
                 # can participate in model, lineage, or authority decisions.
                 arguments[name] = object()
 
+        if method_name == "_resolve_native_retained_candidate":
+            arguments = {"linkage": linkage, **scope}
         raw_readers = []
         with (
             patch.object(

@@ -476,6 +476,68 @@ class _AuditTraceSink(Protocol):
     def close(self) -> None: ...
 
 
+class _AuditStorageBackend(Protocol):
+    """Minimal backend shape retained by the audit selection observation."""
+
+    def flush(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class AuditSinkConstructorCall:
+    """Exact arguments passed to the selected chained audit sink provider."""
+
+    chain_id: str
+    local_path: Path
+    backends: tuple[_AuditStorageBackend, ...]
+
+
+@dataclass(frozen=True)
+class AuditSinkSelectionObservation:
+    """Non-authoritative observation of the actual audit sink selection."""
+
+    run_id: str
+    enabled: bool
+    config_sha256: str
+    config_after_sha256: str
+    predicate: Callable[[], bool]
+    backend_factory: Callable[[], list[_AuditStorageBackend]] | None
+    backend_factory_called: bool
+    backends: tuple[_AuditStorageBackend, ...]
+    provider: Callable[..., _AuditTraceSink] | None
+    constructor_call: AuditSinkConstructorCall | None
+    consumer: _AuditTraceSink | None
+    status: Literal["disabled", "constructed", "failed"]
+    error_type: str | None
+
+
+@dataclass(frozen=True)
+class AuditSinkCallObservation:
+    """Non-authoritative observation of one audit consumer operation."""
+
+    operation: Literal["emit", "close"]
+    consumer: _AuditTraceSink | None
+    record: TraceRecord | None
+    status: Literal["called", "skipped", "failed"]
+    config_sha256: str
+    error_type: str | None
+
+
+@dataclass(frozen=True)
+class AuditSinkObservationSnapshot:
+    """Read-only, non-authoritative audit sink observations for one run."""
+
+    selection: AuditSinkSelectionObservation
+    calls: tuple[AuditSinkCallObservation, ...]
+
+
+class AuditSinkObservationPort(Protocol):
+    """Passive Core-to-owner observation port; it cannot grant authority."""
+
+    def selected(self, observation: AuditSinkSelectionObservation) -> None: ...
+
+    def called(self, observation: AuditSinkCallObservation) -> None: ...
+
+
 def _run_manifest_write_options(run_manifest: RunManifest) -> ArtifactWriteOptions:
     tenant_context = _run_manifest_tenant_context(run_manifest)
     return ArtifactWriteOptions(
@@ -1984,6 +2046,21 @@ class RunContext:
     run_manifest: RunManifest
     _trace_path: Path | None = None
     _audit_sink: _AuditTraceSink | None = None
+    _audit_sink_observer: AuditSinkObservationPort | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _audit_sink_selection: AuditSinkSelectionObservation | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
+    _audit_sink_calls: list[AuditSinkCallObservation] = field(
+        default_factory=list,
+        repr=False,
+        compare=False,
+    )
     tenant_id: str | None = None
     cell_id: str | None = None
     access_scope: AccessScope | None = None
@@ -2009,6 +2086,172 @@ class RunContext:
     @property
     def trace_path(self) -> Path | None:
         return self._trace_path
+
+    @property
+    def audit_sink_selection(self) -> AuditSinkSelectionObservation | None:
+        """Return the read-only, non-authoritative sink selection observation."""
+        return self._audit_sink_selection
+
+    @property
+    def audit_sink_calls(self) -> tuple[AuditSinkCallObservation, ...]:
+        """Return immutable observations of audit sink consumer calls."""
+        return tuple(self._audit_sink_calls)
+
+    @property
+    def audit_sink_observation(self) -> AuditSinkObservationSnapshot | None:
+        """Return this run's read-only, non-authoritative audit sink profile."""
+        selection = self._audit_sink_selection
+        if selection is None:
+            return None
+        return AuditSinkObservationSnapshot(
+            selection=selection,
+            calls=tuple(self._audit_sink_calls),
+        )
+
+    def _record_audit_sink_call(self, observation: AuditSinkCallObservation) -> None:
+        self._audit_sink_calls.append(observation)
+        observer = self._audit_sink_observer
+        if observer is not None:
+            observer.called(observation)
+
+    def _emit_audit_record(self, record: TraceRecord) -> None:
+        sink = self._audit_sink
+        if sink is None:
+            if self._audit_sink_observer is not None:
+                self._record_audit_sink_call(
+                    AuditSinkCallObservation(
+                        operation="emit",
+                        consumer=None,
+                        record=record,
+                        status="skipped",
+                        config_sha256=_audit_configuration_sha256(),
+                        error_type=None,
+                    )
+                )
+            return
+        try:
+            sink.emit(record)
+        except Exception as exc:
+            if self._audit_sink_observer is not None:
+                self._record_audit_sink_call(
+                    AuditSinkCallObservation(
+                        operation="emit",
+                        consumer=sink,
+                        record=record,
+                        status="failed",
+                        config_sha256=_audit_configuration_sha256(),
+                        error_type=type(exc).__name__,
+                    )
+                )
+                raise
+            logger.warning(
+                "Optional audit trace emit failed for run %s (%s)",
+                record.run_id,
+                type(exc).__name__,
+            )
+            return
+        if self._audit_sink_observer is not None:
+            self._record_audit_sink_call(
+                AuditSinkCallObservation(
+                    operation="emit",
+                    consumer=sink,
+                    record=record,
+                    status="called",
+                    config_sha256=_audit_configuration_sha256(),
+                    error_type=None,
+                )
+            )
+
+    def _close_audit_sink(self, *, suppress: bool) -> None:
+        selection = self._audit_sink_selection
+        consumer_changed = (
+            self._audit_sink_observer is not None
+            and selection is not None
+            and self._audit_sink is not selection.consumer
+        )
+        sink = (
+            selection.consumer
+            if consumer_changed and selection is not None
+            else self._audit_sink
+        )
+        if sink is None:
+            if self._audit_sink_observer is not None:
+                self._record_audit_sink_call(
+                    AuditSinkCallObservation(
+                        operation="close",
+                        consumer=None,
+                        record=None,
+                        status="skipped",
+                        config_sha256=_audit_configuration_sha256(),
+                        error_type=None,
+                    )
+                )
+            if consumer_changed:
+                raise _FinalizeRecoveryError("run_audit_sink_consumer_changed_before_close")
+            return
+        try:
+            sink.close()
+        except Exception as exc:
+            if self._audit_sink_observer is not None:
+                self._record_audit_sink_call(
+                    AuditSinkCallObservation(
+                        operation="close",
+                        consumer=sink,
+                        record=None,
+                        status="failed",
+                        config_sha256=_audit_configuration_sha256(),
+                        error_type=type(exc).__name__,
+                    )
+                )
+                raise
+            if not suppress:
+                raise
+            logger.debug(
+                "Failed to close audit sink for run %s (%s)",
+                self.run_manifest.run_id,
+                type(exc).__name__,
+            )
+            return
+        if self._audit_sink_observer is not None:
+            self._record_audit_sink_call(
+                AuditSinkCallObservation(
+                    operation="close",
+                    consumer=sink,
+                    record=None,
+                    status="called",
+                    config_sha256=_audit_configuration_sha256(),
+                    error_type=None,
+                )
+            )
+        if consumer_changed:
+            raise _FinalizeRecoveryError("run_audit_sink_consumer_changed_before_close")
+
+    def _require_stable_audit_sink_selection(self) -> None:
+        if self._audit_sink_observer is None:
+            return
+        selection = self._audit_sink_selection
+        if selection is None:
+            raise _FinalizeRecoveryError("run_audit_sink_selection_not_established")
+        predicate = _audit_chain_enabled
+        config_before = _audit_configuration_sha256()
+        enabled = predicate()
+        config_after = _audit_configuration_sha256()
+        if (
+            predicate is not selection.predicate
+            or self._audit_sink is not selection.consumer
+            or config_before != config_after
+            or config_after != selection.config_after_sha256
+            or enabled is not selection.enabled
+        ):
+            close_error: Exception | None = None
+            try:
+                self._close_audit_sink(suppress=False)
+            except Exception as exc:
+                close_error = exc
+            error = _FinalizeRecoveryError("run_audit_sink_selection_changed_before_emit")
+            if close_error is not None:
+                error.add_note(f"audit_sink_close_failed:{type(close_error).__name__}")
+            raise error
 
     def artifact_tenant_context(self) -> ArtifactTenantContextInfo | None:
         """Return this run's tenant scope after validating its selected owner snapshot.
@@ -2038,6 +2281,8 @@ class RunContext:
         if trace is not None:
             self.trace = trace
         self._audit_sink = None
+        self._audit_sink_observer = None
+        self._audit_sink_selection = None
         self._worker_staging = True
 
     def _require_active_lease_owner(self) -> None:
@@ -2217,8 +2462,13 @@ class RunContext:
         tenant_id: str | None = None,
         cell_id: str | None = None,
         access_scope: AccessScope | None = None,
+        audit_sink_observer: AuditSinkObservationPort | None = None,
     ) -> RunContext:
-        """Start an independent run with no caller-asserted parent provenance."""
+        """Start an independent run with no caller-asserted parent provenance.
+
+        ``audit_sink_observer`` is a passive, non-authoritative observation port.
+        Its presence binds the selected audit configuration for the active run.
+        """
         return cls._start(
             store,
             registry_bundle,
@@ -2229,6 +2479,7 @@ class RunContext:
             tenant_id=tenant_id,
             cell_id=cell_id,
             access_scope=access_scope,
+            audit_sink_observer=audit_sink_observer,
             _parent_manifest=None,
         )
 
@@ -2245,6 +2496,7 @@ class RunContext:
         tenant_id: str | None = None,
         cell_id: str | None = None,
         access_scope: AccessScope | None = None,
+        audit_sink_observer: AuditSinkObservationPort | None = None,
         _parent_manifest: RunManifest | None = None,
     ) -> RunContext:
         """Start a new run, persisting its selected-profile owner before RUN_STARTED."""
@@ -2261,11 +2513,12 @@ class RunContext:
             if os.path.lexists(trace_path) or os.path.lexists(_finalize_journal_path(run_dir)):
                 raise _FinalizeRecoveryError("run_start_existing_lifecycle")
             trace_sink: TraceSink = JsonlTraceSink(trace_path)
-            audit_sink = _build_run_audit_sink(
+            audit_sink_selection = _build_run_audit_sink(
                 run_id,
                 run_dir,
                 tenant_id=tenant_id,
                 cell_id=cell_id,
+                observer=audit_sink_observer,
             )
             ctx = cls(
                 store=store,
@@ -2295,7 +2548,9 @@ class RunContext:
                     else None,
                 ),
                 _trace_path=trace_path,
-                _audit_sink=audit_sink,
+                _audit_sink=audit_sink_selection.consumer,
+                _audit_sink_observer=audit_sink_observer,
+                _audit_sink_selection=audit_sink_selection,
                 tenant_id=tenant_id,
                 cell_id=cell_id,
                 access_scope=access_scope,
@@ -2439,6 +2694,7 @@ class RunContext:
         env: EnvInfo | None,
         access_scope: AccessScope | None,
         allow_incomplete_worker_invocation_id: str | None = None,
+        audit_sink_observer: AuditSinkObservationPort | None = None,
     ) -> RunContext:
         """Resume one owner-bound incomplete run without emitting another RUN_STARTED.
 
@@ -2541,17 +2797,21 @@ class RunContext:
             manifest.outputs = outputs
 
             trace_path = run_dir / "trace.jsonl"
+            audit_sink_selection = _build_run_audit_sink(
+                run_id,
+                run_dir,
+                tenant_id=manifest.tenant_id,
+                cell_id=manifest.cell_id,
+                observer=audit_sink_observer,
+            )
             ctx = cls(
                 store=store,
                 trace=JsonlTraceSink(trace_path),
                 run_manifest=manifest,
                 _trace_path=trace_path,
-                _audit_sink=_build_run_audit_sink(
-                    run_id,
-                    run_dir,
-                    tenant_id=manifest.tenant_id,
-                    cell_id=manifest.cell_id,
-                ),
+                _audit_sink=audit_sink_selection.consumer,
+                _audit_sink_observer=audit_sink_observer,
+                _audit_sink_selection=audit_sink_selection,
                 tenant_id=manifest.tenant_id,
                 cell_id=manifest.cell_id,
                 access_scope=access_scope,
@@ -2833,7 +3093,7 @@ class RunContext:
             self._closed = True
             try:
                 if self._audit_sink is not None:
-                    self._audit_sink.close()
+                    self._close_audit_sink(suppress=False)
             finally:
                 self._audit_sink = None
                 self._active_lease.release()
@@ -3242,6 +3502,7 @@ class RunContext:
         expected_suffix = "".join(
             f"{record.model_dump_json(exclude_none=True)}\n" for record in records_to_emit
         ).encode("utf-8")
+        self._require_stable_audit_sink_selection()
         try:
             self.trace.emit_many(records_to_emit)
         except Exception:
@@ -3295,15 +3556,7 @@ class RunContext:
         )
 
         for record in records_to_emit:
-            if self._audit_sink is not None:
-                try:
-                    self._audit_sink.emit(record)
-                except Exception as exc:  # optional fanout follows canonical trace persistence
-                    logger.warning(
-                        "Optional audit trace emit failed for run %s: %s",
-                        record.run_id,
-                        exc,
-                    )
+            self._emit_audit_record(record)
 
     def _emit_record(
         self,
@@ -3339,12 +3592,9 @@ class RunContext:
             metrics=metrics or {},
             warnings=warning_payloads,
         )
+        self._require_stable_audit_sink_selection()
         self.trace.emit(rec)
-        if self._audit_sink is not None:
-            try:
-                self._audit_sink.emit(rec)
-            except Exception as exc:  # optional fanout must not mask canonical trace persistence
-                logger.warning("Optional audit trace emit failed for run %s: %s", rec.run_id, exc)
+        self._emit_audit_record(rec)
 
     def add_input(self, ref: ArtifactRef) -> None:
         with self._parent_state_transition_lease(run_scoped=False):
@@ -3509,16 +3759,27 @@ class RunContext:
         )
         if run_dir is not None:
             _clear_finalize_journal(run_dir)
-        if self._audit_sink is not None:
-            try:
-                self._audit_sink.close()
-            except Exception as exc:  # optional fanout shutdown cannot revoke persisted finality
-                logger.debug(
-                    "Failed to close audit sink for run %s: %s",
-                    self.run_manifest.run_id,
-                    exc,
-                )
+        self._close_audit_sink(suppress=True)
         return run_ref
+
+
+_AUDIT_CONFIGURATION_ENV_KEYS = (
+    "POLISYOS_AUDIT_CHAIN_ENABLED",
+    "POLISYOS_AUDIT_HOT_TIER_URL",
+    "POLISYOS_AUDIT_COLD_TIER_BUCKET",
+    "POLISYOS_AUDIT_COLD_TIER_PREFIX",
+    "POLISYOS_AUDIT_COLD_TIER_REGION",
+)
+
+
+def _audit_configuration_sha256() -> str:
+    """Fingerprint audit configuration without exposing endpoint or credential values."""
+    payload = json.dumps(
+        [(key, os.getenv(key)) for key in _AUDIT_CONFIGURATION_ENV_KEYS],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _audit_chain_enabled() -> bool:
@@ -3536,26 +3797,93 @@ def _build_run_audit_sink(
     *,
     tenant_id: str | None,
     cell_id: str | None,
-) -> _AuditTraceSink | None:
-    if not _audit_chain_enabled():
-        return None
-    try:
-        from polisyos.core.security.audit_sink import (
-            ChainedAuditSink,
-            build_default_audit_backends_from_env,
-        )
+    observer: AuditSinkObservationPort | None = None,
+) -> AuditSinkSelectionObservation:
+    predicate = _audit_chain_enabled
+    config_sha256 = _audit_configuration_sha256()
+    enabled = predicate()
+    backend_factory: Callable[[], list[_AuditStorageBackend]] | None = None
+    backend_factory_called = False
+    backends: tuple[_AuditStorageBackend, ...] = ()
+    provider: Callable[..., _AuditTraceSink] | None = None
+    constructor_call: AuditSinkConstructorCall | None = None
+    consumer: _AuditTraceSink | None = None
+    status: Literal["disabled", "constructed", "failed"] = "disabled"
+    error_type: str | None = None
+    if enabled:
+        status = "failed"
+        try:
+            from polisyos.core.security.audit_sink import (
+                ChainedAuditSink,
+                build_default_audit_backends_from_env,
+            )
 
-        return cast(
-            "_AuditTraceSink",
-            ChainedAuditSink(
+            backend_factory = cast(
+                "Callable[[], list[_AuditStorageBackend]]",
+                build_default_audit_backends_from_env,
+            )
+            provider = cast("Callable[..., _AuditTraceSink]", ChainedAuditSink)
+            backend_factory_called = True
+            selected_backends = backend_factory()
+            backends = tuple(selected_backends)
+            constructor_call = AuditSinkConstructorCall(
                 chain_id=_build_audit_chain_id(run_id, tenant_id=tenant_id, cell_id=cell_id),
                 local_path=run_dir / "audit.jsonl",
-                backends=build_default_audit_backends_from_env(),
-            ),
-        )
-    except (ImportError, RuntimeError, OSError, ValueError, TypeError) as exc:
-        logger.debug("Failed to initialize audit chain for run %s: %s", run_id, exc)
-        return None
+                backends=backends,
+            )
+            consumer = provider(
+                chain_id=constructor_call.chain_id,
+                local_path=constructor_call.local_path,
+                backends=selected_backends,
+            )
+            status = "constructed"
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError) as exc:
+            error_type = type(exc).__name__
+            logger.debug("Failed to initialize audit chain for run %s (%s)", run_id, error_type)
+    config_after_sha256 = _audit_configuration_sha256()
+    observation = AuditSinkSelectionObservation(
+        run_id=run_id,
+        enabled=enabled,
+        config_sha256=config_sha256,
+        config_after_sha256=config_after_sha256,
+        predicate=predicate,
+        backend_factory=backend_factory,
+        backend_factory_called=backend_factory_called,
+        backends=backends,
+        provider=provider,
+        constructor_call=constructor_call,
+        consumer=consumer,
+        status=status,
+        error_type=error_type,
+    )
+    if observer is not None:
+        try:
+            observer.selected(observation)
+        except BaseException:
+            if consumer is not None:
+                try:
+                    consumer.close()
+                except Exception as close_error:
+                    logger.debug(
+                        "Failed to close rejected audit sink for run %s (%s)",
+                        run_id,
+                        type(close_error).__name__,
+                    )
+            raise
+        if config_sha256 != config_after_sha256:
+            if consumer is not None:
+                try:
+                    consumer.close()
+                except Exception as close_error:
+                    logger.debug(
+                        "Failed to close changed audit sink for run %s (%s)",
+                        run_id,
+                        type(close_error).__name__,
+                    )
+            raise _FinalizeRecoveryError("run_audit_sink_selection_changed_during_start")
+        if enabled and consumer is None:
+            raise _FinalizeRecoveryError("run_audit_sink_required_unavailable")
+    return observation
 
 
 def _default_run_dir(store: ArtifactStore, run_id: str) -> Path:

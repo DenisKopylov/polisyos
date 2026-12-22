@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, get_args
@@ -171,6 +172,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.run.context import (
+        AuditSinkCallObservation,
+        AuditSinkObservationSnapshot,
+        AuditSinkSelectionObservation,
+    )
     from polisyos.runtime.quality.agent_action_authority import AgentActionPermissionSnapshot
 
     from ..control_plane_store import ControlPlaneStore
@@ -1011,6 +1017,108 @@ class _ControlJobAttemptPublicationHost(Protocol):
     ) -> object: ...
 
 
+class _ControlJobAuditSinkAttemptObserver:
+    """Bind actual Core sink selection and use to one control attempt in memory."""
+
+    def __init__(
+        self,
+        *,
+        job_id: str,
+        control_run_id: str,
+        attempt: int,
+        core_run_id: str,
+    ) -> None:
+        self._job_id = job_id
+        self._control_run_id = control_run_id
+        self._attempt = attempt
+        self._core_run_id = core_run_id
+        self._lock = threading.RLock()
+        self._selection: AuditSinkSelectionObservation | None = None
+        self._calls: list[AuditSinkCallObservation] = []
+
+    @property
+    def selection(self) -> AuditSinkSelectionObservation | None:
+        """Return the observed Core selection without exposing mutable state."""
+        with self._lock:
+            return self._selection
+
+    @property
+    def calls(self) -> tuple[AuditSinkCallObservation, ...]:
+        """Return the observed sink calls as an immutable snapshot."""
+        with self._lock:
+            return tuple(self._calls)
+
+    def selected(self, observation: AuditSinkSelectionObservation) -> None:
+        """Refuse a selection that is not the actual Core provider for this attempt."""
+        expected_core_run_id = derive_control_job_core_run_id(
+            job_id=self._job_id,
+            control_run_id=self._control_run_id,
+            attempt=self._attempt,
+        )
+        if observation.run_id != self._core_run_id or self._core_run_id != expected_core_run_id:
+            raise ValueError("control_job_audit_sink_run_binding_mismatch")
+        if (
+            type(observation.config_sha256) is not str
+            or len(observation.config_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in observation.config_sha256)
+            or type(observation.config_after_sha256) is not str
+            or len(observation.config_after_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in observation.config_after_sha256)
+        ):
+            raise ValueError("control_job_audit_sink_config_fingerprint_invalid")
+        if observation.enabled:
+            from polisyos.core.security.audit_sink import (
+                ChainedAuditSink,
+                build_default_audit_backends_from_env,
+            )
+
+            if (
+                observation.status != "constructed"
+                or observation.provider is not ChainedAuditSink
+                or observation.backend_factory is not build_default_audit_backends_from_env
+                or not observation.backend_factory_called
+                or observation.consumer is None
+                or observation.constructor_call is None
+            ):
+                raise ValueError("control_job_audit_sink_provider_not_established")
+        elif (
+            observation.status != "disabled"
+            or observation.provider is not None
+            or observation.backend_factory is not None
+            or observation.backend_factory_called
+            or observation.consumer is not None
+        ):
+            raise ValueError("control_job_audit_sink_disabled_selection_mismatch")
+        with self._lock:
+            if self._selection is not None or self._calls:
+                raise ValueError("control_job_audit_sink_selection_replayed")
+            self._selection = observation
+
+    def called(self, observation: AuditSinkCallObservation) -> None:
+        """Retain only calls against the selected consumer and attempt run."""
+        with self._lock:
+            selection = self._selection
+            if selection is None:
+                raise ValueError("control_job_audit_sink_call_without_selection")
+            if observation.consumer is not selection.consumer:
+                raise ValueError("control_job_audit_sink_consumer_changed")
+            if observation.record is not None and observation.record.run_id != self._core_run_id:
+                raise ValueError("control_job_audit_sink_record_run_mismatch")
+            self._calls.append(observation)
+
+    def snapshot(self) -> AuditSinkObservationSnapshot:
+        """Return an attempt-bound, read-only observation profile."""
+        from polisyos.core.run.context import AuditSinkObservationSnapshot
+
+        with self._lock:
+            selection = self._selection
+            if selection is None:
+                raise ValueError("control_job_audit_sink_selection_not_established")
+            if selection.run_id != self._core_run_id:
+                raise ValueError("control_job_audit_sink_run_binding_mismatch")
+            return AuditSinkObservationSnapshot(selection=selection, calls=tuple(self._calls))
+
+
 class ControlJobAttemptPublicationMixin:
     """Own one control-job lifecycle facet without changing service entrypoints."""
 
@@ -1058,6 +1166,12 @@ class ControlJobAttemptPublicationMixin:
             # Never append another RUN_STARTED to a previous attempt's trace.
             raise ValueError("control_job_core_run_attempt_already_exists")
         registry_bundle = registry.build_default_registry_bundle(self._artifact_store).bundle_ref
+        audit_observer = _ControlJobAuditSinkAttemptObserver(
+            job_id=job.job_id,
+            control_run_id=control_run_id,
+            attempt=job.attempt,
+            core_run_id=core_run_id,
+        )
         context = run.RunContext.start(
             self._artifact_store,
             registry_bundle,
@@ -1070,7 +1184,25 @@ class ControlJobAttemptPublicationMixin:
             tenant_id=tenant_id,
             cell_id=cell_id,
             access_scope=None,
+            audit_sink_observer=audit_observer,
         )
+        observation = context.audit_sink_observation
+        observed_snapshot = audit_observer.snapshot()
+        if (
+            observation is None
+            or observation.selection.run_id != core_run_id
+            or observed_snapshot.selection is not observation.selection
+            or observed_snapshot.calls != observation.calls
+        ):
+            cleanup_error_type: str | None = None
+            try:
+                context.suspend_for_resume()
+            except Exception as exc:
+                cleanup_error_type = type(exc).__name__
+            error = ValueError("control_job_audit_sink_attempt_observation_not_bound")
+            if cleanup_error_type is not None:
+                error.add_note(f"audit_observation_cleanup_failed:{cleanup_error_type}")
+            raise error
         # This is the explicit stable-control-job -> attempt-Core join. Do not
         # encode the stable run as parent_run_id: it is not a Core parent run.
         context.update_manifest(

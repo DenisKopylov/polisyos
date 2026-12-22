@@ -6497,6 +6497,8 @@ class _ClosureDirectoryEntries(dict[Path, frozenset[str]]):
             tuple[_LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]],
         ] = {}
         self.initializer_effects: dict[bytes, bool] = {}
+        self.inactive_view: _AuthorityImportClosureSourceIndex | None = None
+        self.inactive_modules: set[str] = set()
 
 
 @dataclass(slots=True)
@@ -10722,6 +10724,20 @@ def _resolve_authority_import_closure(
         ),
     )
 
+    if (
+        include_tools
+        and _allow_unrecorded_optional_import_candidates
+        and _n5_optional_imports is not None
+    ):
+        # Never use the absence of a runtime binding to drop a source edge.
+        # Replay the same candidate-only rules for every inactive importer.
+        directory_entries.inactive_view = _AuthorityImportClosureSourceIndex(
+            {},
+            {},
+            source_closure_candidate=True,
+            max_cached_source_bytes=_OWNER_CLOSURE_AST_CACHE_SOURCE_BYTES,
+        )
+
     @functools.cache
     def resolve_source(module_name: str) -> Path | None:
         return _repository_module_source(
@@ -10886,16 +10902,13 @@ def _resolve_authority_import_closure(
                         if arm is not None or alias.name in bank:
                             try:
                                 if (
-                                    include_tools
-                                    and _allow_unrecorded_optional_import_candidates
+                                    directory_entries.inactive_view is not None
                                     and module_name not in sys.modules
                                 ):
                                     # The source-only candidate walk still includes
                                     # every provider. An inactive importer nominates
                                     # no selected alias, symbol or availability bit.
-                                    _n5_optional_imports.capture.assert_unexecuted(
-                                        frozenset({module_name})
-                                    )
+                                    directory_entries.inactive_modules.add(module_name)
                                     continue
                                 if arm is not None:
                                     _n5_optional_imports.reconcile(
@@ -10967,6 +10980,17 @@ def _resolve_authority_import_closure(
                 if resolve_source(parent) is not None:
                     discovered.add(parent)
         pending.update(discovered - resolved.keys())
+    if directory_entries.inactive_modules:
+        if _n5_optional_imports is None:
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+        try:
+            _n5_optional_imports.capture.assert_unexecuted(
+                frozenset(directory_entries.inactive_modules)
+            )
+        except (AttributeError, ImportError, RuntimeError, TypeError, ValueError) as exc:
+            raise ConfidenceLedgerError(
+                "canonical_loaded_runtime_mismatch", "inactive importer changed during discovery"
+            ) from exc
     return tuple(
         (module_name, resolved[module_name].as_posix()) for module_name in sorted(resolved)
     )
@@ -18055,6 +18079,16 @@ def _source_module_import_route_candidate(
         analysis = _IntegrityAnalysisContext()
         token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     try:
+        if (
+            discovery_only
+            and source_index.source_closure_candidate
+            and source_index.n5_recorded_optional_imports is not None
+            and isinstance(directory_entries, _ClosureDirectoryEntries)
+            and directory_entries.inactive_view is not None
+            and module_name not in sys.modules
+        ):
+            directory_entries.inactive_modules.add(module_name)
+            source_index = directory_entries.inactive_view
         candidate = _source_module_import_route_candidate_body(
             repo_root,
             module_name,

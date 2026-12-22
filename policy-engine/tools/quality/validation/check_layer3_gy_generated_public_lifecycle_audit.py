@@ -20,7 +20,6 @@ import json
 import os as os
 import tomllib
 from pathlib import Path
-from time import perf_counter as _timing_perf_counter
 from typing import Any
 
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint

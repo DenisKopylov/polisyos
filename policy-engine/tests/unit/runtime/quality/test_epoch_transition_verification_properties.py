@@ -208,9 +208,12 @@ def test_complete_target_census_cannot_admit_another_tenants_packet(tmp_path: Pa
     )
     service = DecisionValidityService(store)
     packets = {}
+    targets = {}
+    tenant_a_private_packet = None
     for tenant in ("tenant-a", "tenant-b"):
         with tenant_scope(None, tenant_id=tenant, cell_id="cell-a"):
             target = _put_json(store, {"target": "shared"}, kind="runtime.epoch_target")
+            targets[tenant] = target
             packets[tenant] = _register_reconciliation_packet(
                 service,
                 store,
@@ -218,12 +221,52 @@ def test_complete_target_census_cannot_admit_another_tenants_packet(tmp_path: Pa
                 dependency_artifact_id=str(target.artifact_id),
                 lineage_key=f"lineage-{tenant}",
             )
+            if tenant == "tenant-a":
+                private_target = _put_json(
+                    store, {"target": "tenant-a-only"}, kind="runtime.epoch_target"
+                )
+                tenant_a_private_packet = _register_reconciliation_packet(
+                    service,
+                    store,
+                    dependency_key="epoch::tenant-a-private",
+                    dependency_artifact_id=str(private_target.artifact_id),
+                    lineage_key="lineage-tenant-a-private",
+                )
     with tenant_scope(None, tenant_id="tenant-b", cell_id="cell-a"):
         with pytest.raises(PermissionError):
             store.get_bytes(artifacts.ArtifactID.model_validate(packets["tenant-a"]))
-        with pytest.raises(RuntimeError, match=r"^decision_validity_owner_state_corrupt$"):
+        assert tenant_a_private_packet is not None
+        assert str(targets["tenant-a"].artifact_id) == str(targets["tenant-b"].artifact_id)
+        assert str(private_target.artifact_id) != str(targets["tenant-b"].artifact_id)
+        assert packets["tenant-a"] != packets["tenant-b"]
+
+        persisted = service.persist_epoch_impact_snapshot_for_targets(
+            target_refs=(targets["tenant-b"],),
+            requested_query_context_ref="sha256:" + "c" * 64,
+        )
+        readback = service.resolve_epoch_impact_snapshot(handle=persisted.handle)
+        assert readback == persisted
+        assert readback.snapshot.requested_dependency_keys == ("epoch::tenant-b",)
+        assert [
+            (row.packet_ref, row.dependency_key, row.decision_lineage_key)
+            for row in readback.snapshot.targets
+        ] == [(packets["tenant-b"], "epoch::tenant-b", "lineage-tenant-b")]
+        assert packets["tenant-a"] not in {
+            row.packet_ref for row in readback.snapshot.targets
+        }
+        assert tenant_a_private_packet not in {
+            row.packet_ref for row in readback.snapshot.targets
+        }
+        assert len(readback.snapshot.owner_rows) == 1
+        owner_row = readback.snapshot.owner_rows[0]
+        assert owner_row.dependency_key == "epoch::tenant-b"
+        assert owner_row.artifact_id == str(targets["tenant-b"].artifact_id)
+        assert owner_row.packet_refs == (packets["tenant-b"],)
+
+        with pytest.raises(ValueError, match=r"^dependency_denominator_unresolved$"):
             service.persist_epoch_impact_snapshot_for_targets(
-                target_refs=(target,), requested_query_context_ref="sha256:" + "c" * 64
+                target_refs=(private_target,),
+                requested_query_context_ref="sha256:" + "d" * 64,
             )
 
 

@@ -624,18 +624,18 @@ def _snapshot_matches(value: object, snapshot: tuple[object, ...]) -> bool:
                 if not _snapshot_matches(namespace, state):
                     return False
                 continue
-            if name == "uninitialized_slot":
-                continue
             if type(name) is not str:
                 return False
             found, current = _native_pydantic_slot(value, type(value), name)
+            if len(state) == 1 and type(state[0]) is str and state[0] == "uninitialized_slot":
+                if found:
+                    return False
+                continue
             if not found or not _snapshot_matches(current, state):
                 return False
         return True
     if kind == "identity":
         return len(snapshot) == 3 and type(value) is snapshot[1] and value is snapshot[2]
-    if kind == "uninitialized_slot":
-        return len(snapshot) == 1
     return False
 
 
@@ -822,6 +822,48 @@ def _completed_callable_matches(held: _CompletedCallableState) -> bool:
     return True
 
 
+def _retained_lazy_slot_matches(
+    held: _CompletedModuleState, name: str, value: object, capture: SourceExecutionCapture
+) -> bool:
+    """Match a first access to the original map, getter call and provider slot."""
+
+    routes = [route for route in held.lazy_routes if route[1] == name]
+    if len(routes) != 1:
+        return False
+    slot, _, provider, symbol = routes[0]
+    getter = _passive_lookup(held.namespace, "__getattr__")[1]
+    mapping = _passive_lookup(held.namespace, slot)[1]
+    if type(getter) is not FunctionType or type(mapping) is not dict:
+        return False
+    pair = _passive_lookup(mapping, name)[1]
+    if (
+        type(pair) is not tuple
+        or len(pair) != 2
+        or not all(type(x) is str for x in pair)
+        or pair != (provider, symbol)
+    ):
+        return False
+    source = capture._completed_state_anchors.get(provider)
+    if (
+        source is None
+        or source.module is held.module
+        or not any(key == symbol and obj is value for key, obj in source.callable_slots)
+        or not _passive_binding_matches(source.namespace, symbol, value)
+    ):
+        return False
+    capture.assert_retained(frozenset({provider}))
+    for event in capture.import_events():
+        if (
+            event.importer is held.module
+            and event.caller_code is getter.__code__
+            and event.provider is source.module
+            and event.route == "import_module"
+        ):
+            capture._check_import_event_anchor(event)
+            return True
+    return False
+
+
 def _completed_module_state_matches(
     held: _CompletedModuleState,
     *,
@@ -829,7 +871,7 @@ def _completed_module_state_matches(
 ) -> bool:
     """Recheck only retained first-party slots and semantic model data."""
 
-    if type(held) is not _CompletedModuleState or type(held.module) is not ModuleType:
+    if type(held) is not _CompletedModuleState:
         return False
     module_name = _passive_lookup(held.namespace, "__name__")[1]
     if (
@@ -842,6 +884,7 @@ def _completed_module_state_matches(
         if not _passive_binding_matches(held.namespace, name, expected):
             return False
     selected_count = 0
+    initial_names = frozenset(name for name, _value in held.callable_slots)
     try:
         entries = held.namespace.items()
         for name, value in entries:
@@ -860,8 +903,9 @@ def _completed_module_state_matches(
                 selected = False
             if not selected:
                 continue
-            selected_count += 1
-            if not any(name == held_name for held_name, _expected in held.callable_slots):
+            if name in initial_names:
+                selected_count += 1
+            elif not _retained_lazy_slot_matches(held, name, value, capture):
                 return False
     except RuntimeError:
         return False
@@ -1188,6 +1232,7 @@ class _CompletedModuleState:
     callable_states: tuple[_CompletedCallableState, ...]
     class_states: tuple[_CompletedClassState, ...]
     structural_slots: tuple[tuple[str, object, tuple[object, ...]], ...]
+    lazy_routes: tuple[tuple[str, str, str, str], ...]
 
 
 def _completed_module_state(
@@ -1221,7 +1266,8 @@ def _completed_module_state(
         if type(name) is not str:
             continue
         if type(value) is FunctionType and (
-            value.__globals__ is namespace or value.__module__ in capture._initial_source_names
+            value.__globals__ is namespace
+            or (type(value.__module__) is str and value.__module__ in capture._initial_source_names)
         ):
             callable_slots.append((name, value))
             callable_states.append(
@@ -1262,7 +1308,26 @@ def _completed_module_state(
                 )
             )
     callable_slots.sort(key=lambda item: item[0])
+    # Retain literal route pairs used by a source-owned module getter. A
+    # matching name by itself is never enough to accept a later cache fill.
+    routes: list[tuple[str, str, str, str]] = []
+    getter = _passive_lookup(namespace, "__getattr__")[1]
+    if type(getter) is FunctionType and getter.__globals__ is namespace:
+        for slot in getter.__code__.co_names:
+            mapping = _passive_lookup(namespace, slot)[1]
+            if type(mapping) is not dict:
+                continue
+            for key, pair in mapping.items():
+                if (
+                    type(key) is str
+                    and type(pair) is tuple
+                    and len(pair) == 2
+                    and type(pair[0]) is str
+                    and type(pair[1]) is str
+                ):
+                    routes.append((slot, key, pair[0], pair[1]))
     return _CompletedModuleState(
+        lazy_routes=tuple(routes),
         module=record.module,
         namespace=namespace,
         callable_slots=tuple(callable_slots),
@@ -2460,6 +2525,7 @@ class SourceExecutionCapture:
             or not required_modules.issubset(self._initial_source_names)
         ):
             raise CaptureError("capture_required_set_invalid")
+        self.assert_retained(required_modules)
         for module_name in sorted(required_modules):
             record = self._completed.get(module_name)
             state = self._completed_state_anchors.get(module_name)

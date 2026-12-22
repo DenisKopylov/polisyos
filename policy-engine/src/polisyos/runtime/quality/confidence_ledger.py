@@ -321,13 +321,21 @@ type CompletionOutcome = Literal[
     "refused",
 ]
 
-_ROLE_POLARITY: dict[str, ClaimPolarity] = {
-    "promotion": "false_accept",
-    "promotion_conformance": "conformance_only",
-    "refusal": "confident_wrong_refusal",
-    "acquisition": "confident_wrong_refusal",
-    "admission": "confident_wrong_admission",
-}
+
+def _role_polarity(role: CertificateRole) -> ClaimPolarity:
+    """Derive polarity without a shared mutable lookup table."""
+
+    if role == "promotion":
+        return "false_accept"
+    if role == "promotion_conformance":
+        return "conformance_only"
+    if role in ("refusal", "acquisition"):
+        return "confident_wrong_refusal"
+    if role == "admission":
+        return "confident_wrong_admission"
+    raise ValueError("unknown_certificate_role")
+
+
 _CAS_CANON_SPEC = canon.CanonSpec(exclude_none=False)
 _LEDGER_PRODUCER = artifacts.ProducerInfo(
     component="polisyos.runtime.quality.confidence_ledger",
@@ -429,7 +437,7 @@ class PredictableClaimSpec(_StrictModel):
 
     @model_validator(mode="after")
     def _role_matches_protected_error(self) -> Self:
-        if _ROLE_POLARITY[self.certificate_role] != self.claim_polarity:
+        if _role_polarity(self.certificate_role) != self.claim_polarity:
             raise ValueError("certificate_role_polarity_mismatch")
         return self
 
@@ -564,7 +572,7 @@ class CertificateClassRoute(_StrictModel):
 
     @model_validator(mode="after")
     def _is_semantically_bound(self) -> Self:
-        if _ROLE_POLARITY[self.certificate_role] != self.claim_polarity:
+        if _role_polarity(self.certificate_role) != self.claim_polarity:
             raise ValueError("certificate_role_polarity_mismatch")
         if self.owner_ref == self.verifier_ref:
             raise ValueError("owner_and_verifier_must_be_distinct")
@@ -719,7 +727,7 @@ class OwnerCertificateEvidence(_StrictModel):
 
     @model_validator(mode="after")
     def _is_structural(self) -> Self:
-        if _ROLE_POLARITY[self.certificate_role] != self.claim_polarity:
+        if _role_polarity(self.certificate_role) != self.claim_polarity:
             raise ValueError("certificate_role_polarity_mismatch")
         _canonical_json(self.owner_projection)
         return self
@@ -843,7 +851,7 @@ class ConfidenceLedgerCheck(_StrictModel):
 
     @model_validator(mode="after")
     def _state_is_coherent(self) -> Self:
-        if _ROLE_POLARITY[self.certificate_role] != self.claim_polarity:
+        if _role_polarity(self.certificate_role) != self.claim_polarity:
             raise ValueError("certificate_role_polarity_mismatch")
         paired = (self.execution_ordinal is None, self.execution_id is None)
         if paired[0] != paired[1]:

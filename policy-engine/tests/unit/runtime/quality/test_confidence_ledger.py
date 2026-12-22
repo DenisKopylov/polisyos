@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import contextvars
 import copy
 import dataclasses
 import hashlib
@@ -410,6 +411,50 @@ def _wait_for_children(pids: tuple[int, ...], *, timeout_seconds: float = 5.0) -
             os.kill(pid, 9)
             os.waitpid(pid, 0)
         pytest.fail(f"child processes did not finish: {sorted(pending)}")
+
+
+def test_locked_verification_read_is_session_local_and_expires_at_unlock(
+    sessions: _SessionFactory,
+) -> None:
+    """Reuse only a verified lock frame, preserving CAS checks and both fences."""
+
+    session = sessions()
+    other = sessions()
+    assert session.authority_provenance == other.authority_provenance == "verification"
+    anchor = session._scope_anchor_payload()
+    reference = ledger_module._cas_json_artifact_ref(anchor)
+    schema = ledger_module._SCOPE_ANCHOR_SCHEMA
+    monitor = sys.monitoring
+    tool_id = next(index for index in range(6) if monitor.get_tool(index) is None)
+    code = ledger_module._assert_observed_execution_current.__code__
+    calls = 0
+
+    def count_observation(frame_code: types.CodeType, _offset: int) -> None:
+        nonlocal calls
+        if frame_code is code:
+            calls += 1
+
+    monitor.use_tool_id(tool_id, "confidence-verification-read")
+    try:
+        monitor.register_callback(tool_id, monitor.events.PY_START, count_observation)
+        monitor.set_local_events(tool_id, code, monitor.events.PY_START)
+        with session._exclusive_lock():
+            assert calls == 1
+            copied = contextvars.copy_context()
+            assert session._read_cas_json(reference, schema) == anchor
+            with pytest.raises(ConfidenceLedgerError, match="ledger_cas_manifest_invalid"):
+                session._read_cas_json(reference, ledger_module._ROOT_SCHEMA)
+            assert calls == 1
+            assert other._read_cas_json(reference, schema) == anchor
+            assert calls == 2
+        assert calls == 3
+        assert copied.run(session._read_cas_json, reference, schema) == anchor
+        assert calls == 4
+    finally:
+        try:
+            monitor.set_local_events(tool_id, code, 0)
+        finally:
+            monitor.free_tool_id(tool_id)
 
 
 def test_started_probabilistic_check_burns_before_outcome_and_survives_restart(

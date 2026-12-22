@@ -1521,6 +1521,33 @@ CertificateResolver = Callable[[ConfidenceLedgerCheck], OwnerCertificateEvidence
 CertificateVerifier = Callable[[OwnerCertificateEvidence], OwnerCertificateVerification]
 
 
+@dataclass(slots=True)
+class _VerificationReadFrame:
+    """An isolated replay may share one execution observation across locked CAS reads."""
+
+    session: ConfidenceLedgerSession
+    execution: _ObservedLedgerExecution
+    thread: int
+    active: bool = True
+
+    def covers(self, session: ConfidenceLedgerSession) -> bool:
+        """A copied context or a different ledger cannot inherit this observation."""
+
+        return (
+            self.active
+            and self.session is session
+            and self.thread == threading.get_ident()
+            and self.execution is _OBSERVED_LEDGER_EXECUTION
+            and session._authority_provenance == "verification"
+            and session._authority_repo_root is None
+        )
+
+
+_VERIFICATION_READ_FRAME: contextvars.ContextVar[_VerificationReadFrame | None] = (
+    contextvars.ContextVar("polisyos_verification_read_frame", default=None)
+)
+
+
 class ConfidenceLedgerSession:
     """Durable resolve-bind-verify session for one risk-budget scope."""
 
@@ -3735,7 +3762,11 @@ class ConfidenceLedgerSession:
     def _read_cas_json(self, artifact_ref: str, schema: artifacts.SchemaInfo) -> object:
         from polisyos.core.artifacts import load_core_json_artifact
 
-        _assert_ledger_artifact_contracts_current()
+        frame = _VERIFICATION_READ_FRAME.get()
+        if frame is not None and frame.session is self:
+            _assert_ledger_artifact_contracts_current(_verification_read=self)
+        else:
+            _assert_ledger_artifact_contracts_current()
         matching = tuple(
             contract
             for contract in _IMPORT_TIME_LEDGER_ARTIFACT_CONTRACTS.values()
@@ -3801,11 +3832,24 @@ class ConfidenceLedgerSession:
                 if (held.st_dev, held.st_ino) != (linked.st_dev, linked.st_ino):
                     raise ConfidenceLedgerError("ledger_lock_identity_invalid")
                 self._assert_deployment_identity_locked()
-                if self._journal_path.exists():
-                    self._assert_no_deployment_drift_poison_locked()
+                execution = _OBSERVED_LEDGER_EXECUTION
+                frame = (
+                    _VerificationReadFrame(self, execution, threading.get_ident())
+                    if execution is not None
+                    and self._authority_provenance == "verification"
+                    and self._authority_repo_root is None
+                    else None
+                )
+                token = _VERIFICATION_READ_FRAME.set(frame)
                 try:
+                    if self._journal_path.exists():
+                        self._assert_no_deployment_drift_poison_locked()
                     yield
                 finally:
+                    if frame is not None:
+                        # A copied context must not outlive this lock acquisition.
+                        frame.active = False
+                    _VERIFICATION_READ_FRAME.reset(token)
                     self._assert_deployment_identity_locked()
             finally:
                 _fcntl.flock(fd, _fcntl.LOCK_UN)
@@ -35144,6 +35188,8 @@ def _assert_ledger_artifact_contracts_current(
         [Path, tuple[tuple[str, str], ...]], tuple[str, bool]
     ] = _loaded_code_manifest,
     loaded_code_evidence_projection_fn: Callable[[str], str] = _loaded_code_evidence_projection,
+    *,
+    _verification_read: ConfidenceLedgerSession | None = None,
 ) -> None:
     """Fail closed when source, contracts, snapshots, or loaded code drift."""
     analysis = _IntegrityAnalysisContext()
@@ -35191,7 +35237,12 @@ def _assert_ledger_artifact_contracts_current(
         ):
             raise ValueError("runtime ledger contract differs from its import-time source")
         if _OBSERVED_LEDGER_EXECUTION is not None:
-            _assert_observed_execution_current(_OBSERVED_LEDGER_EXECUTION)
+            # Only an isolated verification read can share its lock's deep
+            # observation. Source/contract pins above and CAS integrity below
+            # remain per read. All writes and both lock fences reopen execution.
+            frame = _VERIFICATION_READ_FRAME.get()
+            if _verification_read is None or frame is None or not frame.covers(_verification_read):
+                _assert_observed_execution_current(_OBSERVED_LEDGER_EXECUTION)
         elif _IMPORT_TIME_LOADED_CODE_MANIFEST:
             if _IMPORT_TIME_LOADED_CODE_CONSISTENT is not True:
                 raise ValueError("loaded authority code was not consistent at import")

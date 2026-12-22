@@ -6517,6 +6517,16 @@ class _CallableFacadeEffectView:
     installation_sha256: str
     side_cache: dict[str, object] | None = None
     child_exports: frozenset[str] = frozenset()
+    raw_exports: tuple[tuple[str, object], ...] = ()
+
+    def same_raw_exports(self, other: _CallableFacadeEffectView) -> bool:
+        """Compare all visible map slots, including absent and shadowed exports."""
+        return len(self.raw_exports) == len(other.raw_exports) and all(
+            key == after_key and value is after
+            for (key, value), (after_key, after) in zip(
+                self.raw_exports, other.raw_exports, strict=True
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -8633,6 +8643,7 @@ class _N5LockedOptionalImports:
             ):
                 raise ValueError("locked_facade_map_or_cache_changed")
             children: set[str] = set()
+            raw_exports: list[tuple[str, object]] = []
             for key, target in expected.items():
                 if (
                     type(key) is not str
@@ -8647,6 +8658,7 @@ class _N5LockedOptionalImports:
                 # Importing a subpackage can set its parent slot before a
                 # facade read. A child is not the declared leaf function.
                 visible = _passive_capture_lookup(namespace, key)
+                raw_exports.append((key, visible))
                 child_name = f"{module_name}.{key}"
                 if (
                     visible is not _NO_EXECUTION_BINDING
@@ -8659,6 +8671,23 @@ class _N5LockedOptionalImports:
                     ):
                         raise ValueError("locked_facade_child_changed")
                     children.add(key)
+                    child_tree = self.analysis.source_tree(self.root / child_path)
+                    aliases = _source_callable_parent_aliases(child_tree, module_name)
+                    if aliases is not None:
+                        parent_name, exports = aliases
+                        if (
+                            self.callable_facade_effect_view(child_name, child_path, child_tree)
+                            is None
+                            or self.capture.completed_binding(child_name, parent_name) is not module
+                            or key not in exports
+                            or not exports <= expected.keys()
+                            or any(
+                                _passive_capture_lookup(namespace, alias) is not visible
+                                for alias in exports
+                            )
+                        ):
+                            raise ValueError("locked_facade_child_alias_changed")
+                        children.update(exports)
         except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
             raise ConfidenceLedgerError(
                 "canonical_loaded_runtime_mismatch",
@@ -8679,6 +8708,7 @@ class _N5LockedOptionalImports:
             ),
             side_cache=held,
             child_exports=frozenset(children),
+            raw_exports=tuple(raw_exports),
         )
 
     def facade_effect_view(
@@ -12225,6 +12255,46 @@ def _source_callable_facade_installation(
         ):
             return None
     return statement, sys_name, types_name, declaration.name
+
+
+def _source_callable_parent_aliases(
+    tree: ast.Module, parent: str
+) -> tuple[str, frozenset[str]] | None:
+    """Read explicit parent slots installed by an already identified callable child."""
+    installation = _source_callable_facade_installation(tree)
+    if installation is None:
+        return None
+    statement, sys_name, _, _ = installation
+    tail = tree.body[tree.body.index(statement) + 1 :]
+    match tail:
+        case [
+            ast.Assign(targets=[ast.Name(id=owner)]),
+            ast.If(body=assignments),
+        ]:
+            pass
+        case _:
+            return None
+    if len(_module_scope_direct_binding_sites(tree, owner)) != 1 or owner in {sys_name, "__name__"}:
+        return None
+    exports: list[str] = []
+    for assign in assignments:
+        match assign:
+            case ast.Assign(targets=[ast.Subscript(slice=ast.Constant(value=str(key)))]):
+                exports.append(key)
+            case _:
+                return None
+    if not exports or len(exports) != len(set(exports)):
+        return None
+    expected = ast.parse(
+        f"{owner} = {sys_name}.modules.get({parent!r})\n"
+        f"if {owner} is not None:\n"
+        + "".join(
+            f"    {owner}.__dict__[{key!r}] = {sys_name}.modules[__name__]\n" for key in exports
+        )
+    )
+    if not ast.compare(ast.Module(body=tail, type_ignores=[]), expected):
+        return None
+    return owner, frozenset(exports)
 
 
 def _source_callable_facade_effect_tree(tree: ast.Module, installation: ast.Assign) -> ast.Module:
@@ -16127,6 +16197,7 @@ def _source_facade_runtime_projection(
                     current is None
                     or current.installation_sha256 != callable_facade.installation_sha256
                     or current.child_exports != callable_facade.child_exports
+                    or not current.same_raw_exports(callable_facade)
                     or (current.side_cache is None) != (callable_facade.side_cache is None)
                     or (
                         current.side_cache is not None

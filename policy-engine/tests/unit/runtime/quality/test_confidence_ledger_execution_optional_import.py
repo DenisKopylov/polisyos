@@ -1393,8 +1393,14 @@ def test_retained_foundry_root_resolver_preserves_cold_and_cached_bindings(
         relative = Path(facade.__file__).relative_to(root)
         tree = analysis.source_tree(root / relative)
         first = observed.facade_effect_view(name, relative, tree)
-        assert first is not None and "compile" in first.child_exports
-        assert namespace["compile"] is child
+        assert first is not None and {"compile", "compile_program"} <= first.child_exports
+        assert namespace["compile"] is namespace["compile_program"] is child
+        with monkeypatch.context() as changed:
+            changed.setitem(
+                types.ModuleType.__getattribute__(facade, "__dict__"), "compile_program", object()
+            )
+            with pytest.raises(ledger.ConfidenceLedgerError, match="locked facade installation"):
+                observed.facade_effect_view(name, relative, tree)
         closure = ((name, relative.as_posix()),)
 
         def project():
@@ -1418,6 +1424,8 @@ def test_retained_foundry_root_resolver_preserves_cold_and_cached_bindings(
                 shadow.setitem(
                     types.ModuleType.__getattribute__(facade, "__dict__"), symbol, object()
                 )
+                changed_view = observed.facade_effect_view(name, relative, tree)
+                assert changed_view is not None and not changed_view.same_raw_exports(first)
                 with pytest.raises(ledger.ConfidenceLedgerError):
                     resolve()
             assert resolve().route == target

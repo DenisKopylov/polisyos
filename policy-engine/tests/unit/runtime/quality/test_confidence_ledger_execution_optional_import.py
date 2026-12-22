@@ -642,8 +642,10 @@ def test_retained_import_arm_binds_telemetry_exports_as_one_group(
     recorded = ledger._n5_locked_optional_imports(root, analysis)
     assert recorded is not None
     name = observability.__name__
-    relative = Path(observability.__file__).relative_to(root)
-    closure = ((name, relative.as_posix()),)
+    closure = tuple(
+        (owner, Path(sys.modules[owner].__file__).relative_to(root).as_posix())
+        for owner in (name, f"{name}.decorators")
+    )
 
     def project() -> tuple[str, tuple[tuple[str, str], ...]]:
         token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)

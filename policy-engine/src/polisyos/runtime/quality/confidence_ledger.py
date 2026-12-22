@@ -6543,6 +6543,33 @@ class _ClosureDirectoryEntries(dict[Path, frozenset[str]]):
         self.initializer_effects: dict[bytes, bool] = {}
         self.inactive_view: _AuthorityImportClosureSourceIndex | None = None
         self.inactive_modules: set[str] = set()
+        self.analysis = _active_integrity_analysis()
+        self.source_bytes: dict[Path, bytes] = {}
+
+
+def _route_source_bytes(
+    path: Path,
+    directory_entries: dict[Path, frozenset[str]],
+    analysis: _IntegrityAnalysisContext | None,
+) -> bytes:
+    """Reuse a pinned logical input within a single source-discovery walk.
+
+    The enclosing integrity pass still reopens every path, target and byte
+    sequence before publication. Never share a result across analyses.
+    """
+
+    if analysis is None:
+        return path.read_bytes()
+    if (
+        not isinstance(directory_entries, _ClosureDirectoryEntries)
+        or directory_entries.analysis is not analysis
+    ):
+        return analysis.source_bytes(path)
+    cached = directory_entries.source_bytes.get(path)
+    if cached is None:
+        cached = analysis.source_bytes(path)
+        directory_entries.source_bytes[path] = cached
+    return cached
 
 
 @dataclass(slots=True)
@@ -10912,11 +10939,7 @@ def _resolve_authority_import_closure(
         try:
             analysis = _active_integrity_analysis()
             source_path = repo_root / relative
-            source_bytes = (
-                analysis.source_bytes(source_path)
-                if analysis is not None
-                else source_path.read_bytes()
-            )
+            source_bytes = _route_source_bytes(source_path, directory_entries, analysis)
             tree = source_index.parse(source_bytes, filename=relative.as_posix())
         except (OSError, SyntaxError) as exc:
             raise ConfidenceLedgerError(
@@ -11131,7 +11154,9 @@ def _literal_module_getattr_provider(
         try:
             analysis = _active_integrity_analysis()
             if tables is not None and analysis is not None:
-                source_bytes = analysis.source_bytes(repo_root / relative)
+                source_bytes = _route_source_bytes(
+                    repo_root / relative, directory_entries, analysis
+                )
                 # Only ordinary byte-derived trees are shared. Live callable
                 # facades, transformed ASTs and every N5 reconciliation still
                 # run independently for each selected route.
@@ -18008,7 +18033,7 @@ def _source_direct_expression_candidate(
     analysis = _active_integrity_analysis()
     path = repo_root / relative
     try:
-        content = analysis.source_bytes(path) if analysis is not None else path.read_bytes()
+        content = _route_source_bytes(path, directory_entries, analysis)
         tree = source_index.parse(content, filename=relative.as_posix())
     except (OSError, SyntaxError):
         return False
@@ -18202,11 +18227,7 @@ def _source_module_import_route_candidate_body(
         try:
             analysis = _active_integrity_analysis()
             source_path = repo_root / module_source
-            source_bytes = (
-                analysis.source_bytes(source_path)
-                if analysis is not None
-                else source_path.read_bytes()
-            )
+            source_bytes = _route_source_bytes(source_path, directory_entries, analysis)
             initializer_tree = source_index.parse(source_bytes, filename=module_source.as_posix())
         except (OSError, SyntaxError) as exc:
             raise ConfidenceLedgerError(
@@ -18363,11 +18384,7 @@ def _source_module_import_route_candidate_body(
             try:
                 analysis = _active_integrity_analysis()
                 source_path = repo_root / relative
-                source_bytes = (
-                    analysis.source_bytes(source_path)
-                    if analysis is not None
-                    else source_path.read_bytes()
-                )
+                source_bytes = _route_source_bytes(source_path, directory_entries, analysis)
                 tree = source_index.parse(source_bytes, filename=relative.as_posix())
             except (OSError, SyntaxError) as exc:
                 raise ConfidenceLedgerError(
@@ -29172,9 +29189,7 @@ def _source_module_direct_binding_route(
     try:
         analysis = _active_integrity_analysis()
         source_path = repo_root / relative
-        source_bytes = (
-            analysis.source_bytes(source_path) if analysis is not None else source_path.read_bytes()
-        )
+        source_bytes = _route_source_bytes(source_path, directory_entries, analysis)
         tree = source_index.parse(source_bytes, filename=relative.as_posix())
     except (OSError, SyntaxError) as exc:
         raise ConfidenceLedgerError(
@@ -29895,9 +29910,7 @@ def _repository_module_exports_symbol(
     try:
         analysis = _active_integrity_analysis()
         source_path = repo_root / relative
-        source_bytes = (
-            analysis.source_bytes(source_path) if analysis is not None else source_path.read_bytes()
-        )
+        source_bytes = _route_source_bytes(source_path, directory_entries, analysis)
         tree = source_index.parse(source_bytes, filename=relative.as_posix())
     except (OSError, SyntaxError):
         return False

@@ -2184,6 +2184,35 @@ def test_direct_importlib_getattr_dispatch_has_a_finite_source_provider_set(
         ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry")
 
 
+def test_source_route_walk_pins_bytes_but_reopens_targets_before_acceptance(tmp_path: Path) -> None:
+    """Neither a new integrity pass nor a changed target may inherit the first path."""
+
+    first = tmp_path / "first.py"
+    second = tmp_path / "second.py"
+    first.write_bytes(b"value = 1")
+    second.write_bytes(b"value = 2")
+    path = tmp_path / "owner.py"
+    path.symlink_to(first)
+    analysis = ledger_module._IntegrityAnalysisContext()
+    token = ledger_module._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        entries = ledger_module._ClosureDirectoryEntries()
+        read = ledger_module._route_source_bytes
+        assert read(path, entries, analysis) == b"value = 1"
+        path.unlink()
+        path.symlink_to(second)
+        assert read(path, entries, analysis) == b"value = 1"
+        with pytest.raises(ConfidenceLedgerError, match="source target changed"):
+            analysis.assert_sources_unchanged()
+        fresh = ledger_module._IntegrityAnalysisContext()
+        assert read(path, entries, fresh) == b"value = 2"
+        second.write_bytes(b"value = 3")
+        with pytest.raises(ConfidenceLedgerError, match="source changed"):
+            fresh.assert_sources_unchanged()
+    finally:
+        ledger_module._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 @pytest.mark.parametrize("bounded_cache", [False, True])
 def test_source_provider_index_cache_preserves_owner_and_mutable_tree(
     tmp_path: Path, bounded_cache: bool

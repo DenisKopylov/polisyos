@@ -600,6 +600,21 @@ def _clone_for_history(clone_root: Path, head: str) -> Path:
     return product_root
 
 
+def _load_process_budget() -> Any:
+    """Load the owned process-tree cleanup before launching a worker."""
+
+    original_sys_path = list(sys.path)
+    sys.path.insert(0, POLICY_ENGINE_ROOT.as_posix())
+    try:
+        from tools.quality.testing import process_budget
+    finally:
+        sys.path[:] = original_sys_path
+    expected_path = POLICY_ENGINE_ROOT / "tools/quality/testing/process_budget.py"
+    if Path(process_budget.__file__).resolve() != expected_path.resolve():
+        raise ImportError("process_budget resolved outside the active policy-engine checkout")
+    return process_budget
+
+
 def _run_history_case(
     case: _ProducerCase,
     history_kind: str,
@@ -608,54 +623,97 @@ def _run_history_case(
 ) -> dict[str, Any]:
     wheel_directory, read_limit_mib = _worker_host_profile()
     test_path = Path(__file__).resolve().relative_to(POLICY_ENGINE_ROOT).as_posix()
+    process_budget = _load_process_budget()
+    worker_session_id = os.getsid(0)
+    worker = subprocess.Popen(
+        (
+            (product_root / "tools/authority").as_posix(),
+            "--wheel-dir",
+            wheel_directory.as_posix(),
+            "--native-profile",
+            "locked-wheel-providers",
+            "--local-wheel-read-mib",
+            str(read_limit_mib),
+            "test",
+            "-p",
+            _WORKER_MODULE,
+            "-s",
+            "--assert=plain",
+            f"{test_path}::test_real_governed_owner_bytes_ignore_incompatible_durable_history"
+            f"[{case.producer_id}]",
+            "--governed-history-worker-kind",
+            history_kind,
+            "--governed-history-worker-root",
+            product_root.as_posix(),
+        ),
+        cwd=product_root,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        # Isolate the worker's process group while keeping it in this session,
+        # so the enclosing resource guard can still observe the whole tree.
+        process_group=0,
+    )
     try:
-        completed = subprocess.run(
-            (
-                (product_root / "tools/authority").as_posix(),
-                "--wheel-dir",
-                wheel_directory.as_posix(),
-                "--native-profile",
-                "locked-wheel-providers",
-                "--local-wheel-read-mib",
-                str(read_limit_mib),
-                "test",
-                "-p",
-                _WORKER_MODULE,
-                "-s",
-                "--assert=plain",
-                f"{test_path}::test_real_governed_owner_bytes_ignore_incompatible_durable_history"
-                f"[{case.producer_id}]",
-                "--governed-history-worker-kind",
-                history_kind,
-                "--governed-history-worker-root",
-                product_root.as_posix(),
-            ),
-            cwd=product_root,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=case.worker_timeout_seconds,
-        )
-    except subprocess.TimeoutExpired as exc:
+        stdout, stderr = worker.communicate(timeout=case.worker_timeout_seconds)
+    except BaseException as exc:
+        cleanup_summary = "unavailable"
+        stdout = getattr(exc, "stdout", None) or ""
+        stderr = getattr(exc, "stderr", None) or ""
+        try:
+            cleaned, escalations, scans, scanned_pids, unavailable_reason = (
+                process_budget._stop_owned_group(
+                    worker,
+                    worker.pid,
+                    worker_session_id,
+                )
+            )
+            cleanup_summary = (
+                f"cleaned={cleaned}; escalations={escalations!r}; scans={scans}; "
+                f"scanned_pids={scanned_pids}; unavailable_reason={unavailable_reason!r}"
+            )
+            if cleaned:
+                try:
+                    stdout, stderr = worker.communicate(timeout=1.0)
+                except BaseException as output_error:
+                    try:
+                        worker.wait(timeout=1.0)
+                    except BaseException as reap_error:
+                        raise RuntimeError(
+                            "cleaned worker could not be reaped after output interruption"
+                        ) from reap_error
+                    raise RuntimeError(
+                        "cleaned worker output could not be collected"
+                    ) from output_error
+        except BaseException as cleanup_error:
+            cleanup_summary = (
+                f"failed:{type(cleanup_error).__name__}:{cleanup_error}"
+            )
+        if not isinstance(exc, subprocess.TimeoutExpired):
+            if hasattr(exc, "add_note"):
+                exc.add_note(f"governed history worker cleanup: {cleanup_summary}")
+            raise
         pytest.fail(
             f"{case.producer_id}:{history_kind} exceeded "
-            f"{case.worker_timeout_seconds}s; stdout={exc.stdout!r}; stderr={exc.stderr!r}"
+            f"{case.worker_timeout_seconds}s; process cleanup {cleanup_summary}; "
+            f"stdout={stdout[-8000:]!r}; stderr={stderr[-8000:]!r}"
         )
-    if completed.returncode != 0:
+    if worker.returncode != 0:
         pytest.fail(
             f"{case.producer_id}:{history_kind} worker failed with "
-            f"{completed.returncode}; stdout={completed.stdout[-8000:]!r}; "
-            f"stderr={completed.stderr[-8000:]!r}"
+            f"{worker.returncode}; stdout={stdout[-8000:]!r}; "
+            f"stderr={stderr[-8000:]!r}"
         )
     marker_rows = [
         line.removeprefix(_WORKER_RESULT_PREFIX)
-        for line in completed.stdout.splitlines()
+        for line in stdout.splitlines()
         if line.startswith(_WORKER_RESULT_PREFIX)
     ]
-    assert len(marker_rows) == 1, completed.stdout[-8000:]
+    assert len(marker_rows) == 1, stdout[-8000:]
     result = json.loads(marker_rows[0])
-    result["worker_stdout"] = completed.stdout
-    result["worker_stderr"] = completed.stderr
+    result["worker_stdout"] = stdout
+    result["worker_stderr"] = stderr
     return result
 
 

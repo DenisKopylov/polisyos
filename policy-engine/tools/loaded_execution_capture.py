@@ -2166,6 +2166,46 @@ class SourceExecutionCapture:
         finally:
             _imp.release_lock()
 
+    def assert_unexecuted(self, required_modules: frozenset[str]) -> None:
+        """Require selected, never-started modules in this live capture.
+
+        This is a point-in-time observation. A removed, pending, failed or
+        previously completed initializer cannot be classified as dormant.
+        Consumers must repeat this check before accepting a result.
+        """
+
+        self._require_same_process()
+        if self._phase != "collecting":
+            raise CaptureError("capture_incomplete")
+        if (
+            type(required_modules) is not frozenset
+            or not required_modules
+            or any(type(name) is not str for name in required_modules)
+            or not required_modules.issubset(self._initial_source_names)
+        ):
+            raise CaptureError("capture_required_set_invalid")
+        if (
+            any(name in required_modules for name in sys.modules if type(name) is str)
+            or any(
+                required_modules.intersection(index)
+                for index in (
+                    self._pending,
+                    self._pending_codes,
+                    self._completed,
+                    self._execution_anchors,
+                    self._completed_state_anchors,
+                    self._completed_state_failures,
+                    self._module_failures,
+                    self._importer_failures,
+                )
+            )
+            or any(
+                event.importer_name in required_modules or event.provider_name in required_modules
+                for event in self._import_events
+            )
+        ):
+            raise CaptureError("capture_inactive_module_observed")
+
     def completed(self, module_name: str) -> ModuleExecution:
         """Return a completed execution; a cyclic provisional module is refused."""
 

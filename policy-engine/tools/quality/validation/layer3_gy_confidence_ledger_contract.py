@@ -1233,6 +1233,9 @@ def _owner_source_runtime_projection(
                         "owner_source_execution_member_outside_census",
                         module_name,
                     )
+            inactive = sorted(set(closure_by_name).difference(dict(selected_live_closure)))
+            if observed_execution_projection.get("unexecuted_sources") != inactive:
+                raise OwnerProjectionError("owner_source_inactive_complement_invalid")
             runtime_closure = selected_live_closure
             try:
                 observed_code_manifest, observed_code_consistent = (

@@ -6486,6 +6486,19 @@ class _LiteralModuleGetattrProviderIndex:
 _OWNER_CLOSURE_AST_CACHE_SOURCE_BYTES = 5 * 1024 * 1024
 
 
+class _ClosureDirectoryEntries(dict[Path, frozenset[str]]):
+    """Hold path decisions only for one resolver walk, including negative lookups."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.modules: dict[tuple[Path, str], Path | None] = {}
+        self.facades: dict[
+            tuple[Path, str, Path, bytes],
+            tuple[_LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]],
+        ] = {}
+        self.initializer_effects: dict[bytes, bool] = {}
+
+
 @dataclass(slots=True)
 class _AuthorityImportClosureSourceIndex:
     """Cache source parses and PEP 562 indexes for one closure computation."""
@@ -6718,6 +6731,13 @@ def _recorder_class_hold_matches(row: object) -> bool:
     )
 
 
+@functools.lru_cache(maxsize=2)
+def _compile_host_source(source: bytes, filename: str, optimize: int) -> types.CodeType:
+    """Reuse only an immutable compiler output for identical reopened bytes."""
+
+    return compile(source, filename, "exec", dont_inherit=True, optimize=optimize)
+
+
 def _host_recorder_anchor_matches(recorder: object, capture: object) -> bool:
     """Passively reconcile the early host's retained recorder execution surface.
 
@@ -6911,9 +6931,7 @@ def _host_recorder_anchor_matches(recorder: object, capture: object) -> bool:
                 or hashlib.sha256(source).hexdigest() != selected_hash
             ):
                 return False
-            compiled = compile(
-                source, str(path), "exec", dont_inherit=True, optimize=sys.flags.optimize
-            )
+            compiled = _compile_host_source(source, str(path), sys.flags.optimize)
             if _normalize_code_object(compiled) != _normalize_code_object(code):
                 return False
     except (OSError, SyntaxError, TypeError, ValueError):
@@ -10385,6 +10403,9 @@ def _observed_source_execution_projection(
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", "no_selected_execution")
     try:
         capture.assert_retained(names)
+        inactive = frozenset(dict(closure)).difference(names)
+        if inactive:
+            capture.assert_unexecuted(inactive)
         graph = capture.relevant_graph(names)
         if names.intersection(graph.pending_modules) or any(
             name in names for name, _reason in graph.failed_modules
@@ -10430,6 +10451,7 @@ def _observed_source_execution_projection(
                 "purpose": "verification",
                 "initializer_bindings": bindings,
                 "selected_sources": selected,
+                "unexecuted_sources": sorted(inactive),
                 "protected_through_use": "not_established",
             }
         ),
@@ -10686,7 +10708,7 @@ def _resolve_authority_import_closure(
     resolved: dict[str, Path] = {}
     pending = {entry_module} if isinstance(entry_module, str) else set(entry_module)
     allowed_roots = {"polisyos", *(("tools",) if include_tools else ())}
-    directory_entries: dict[Path, frozenset[str]] = {}
+    directory_entries = _ClosureDirectoryEntries()
     source_index = _AuthorityImportClosureSourceIndex(
         {},
         {},
@@ -10863,6 +10885,18 @@ def _resolve_authority_import_closure(
                         arm = arms.get(alias.name)
                         if arm is not None or alias.name in bank:
                             try:
+                                if (
+                                    include_tools
+                                    and _allow_unrecorded_optional_import_candidates
+                                    and module_name not in sys.modules
+                                ):
+                                    # The source-only candidate walk still includes
+                                    # every provider. An inactive importer nominates
+                                    # no selected alias, symbol or availability bit.
+                                    _n5_optional_imports.capture.assert_unexecuted(
+                                        frozenset({module_name})
+                                    )
+                                    continue
                                 if arm is not None:
                                     _n5_optional_imports.reconcile(
                                         module_name,
@@ -11000,53 +11034,75 @@ def _literal_module_getattr_provider(
         return None
     if source_index is None:
         source_index = _AuthorityImportClosureSourceIndex({}, {})
+    cache_key: tuple[Path, str, Path, bytes] | None = None
+    tables = (
+        directory_entries.facades
+        if isinstance(directory_entries, _ClosureDirectoryEntries)
+        else None
+    )
     if callable_facade is not None:
         tree = callable_facade.tree
     elif source_candidate_tree is not None:
         tree = source_candidate_tree
     else:
         try:
-            source_bytes = (repo_root / relative).read_bytes()
+            analysis = _active_integrity_analysis()
+            if tables is not None and analysis is not None:
+                source_bytes = analysis.source_bytes(repo_root / relative)
+                # Only ordinary byte-derived trees are shared. Live callable
+                # facades, transformed ASTs and every N5 reconciliation still
+                # run independently for each selected route.
+                cache_key = (repo_root, module_name, relative, source_bytes)
+            else:
+                source_bytes = (repo_root / relative).read_bytes()
             tree = source_index.parse(source_bytes, filename=relative.as_posix())
         except (OSError, SyntaxError) as exc:
             raise ConfidenceLedgerError(
                 "canonical_loaded_runtime_mismatch",
                 relative.as_posix(),
             ) from exc
-    provider_index = _source_module_provider_index(
-        repo_root,
-        module_name,
-        tree,
-        directory_entries=directory_entries,
-        source_index=source_index,
-    )
-
-    mapped_targets: set[tuple[str, str]] = set()
-    mapped_module_targets: set[str] = set()
-    if provider_index.mapping_names:
-        external_mappings, _invalid_imports = _source_imported_facade_mappings(
+    cached = tables.get(cache_key) if tables is not None and cache_key is not None else None
+    if cached is not None:
+        provider_index, source_maps = cached
+    else:
+        source_maps: dict[str, dict[str, object]] = {}
+        provider_index = _source_module_provider_index(
             repo_root,
             module_name,
             tree,
-            provider_index.mapping_names,
             directory_entries=directory_entries,
             source_index=source_index,
         )
-        source_maps, invalid_maps, _namespace_effect_unknown = (
-            _source_declared_facade_mapping_values(
+
+        if provider_index.mapping_names:
+            external_mappings, _invalid_imports = _source_imported_facade_mappings(
+                repo_root,
+                module_name,
                 tree,
                 provider_index.mapping_names,
-                external_mappings=external_mappings,
-                source_module_name=module_name,
+                directory_entries=directory_entries,
+                source_index=source_index,
             )
-        )
-        if invalid_maps or (
-            callable_facade is not None and source_maps.keys() != provider_index.mapping_names
-        ):
-            raise ConfidenceLedgerError(
-                "canonical_loaded_runtime_mismatch",
-                f"unsupported source facade map: {module_name}",
+            source_maps, invalid_maps, _namespace_effect_unknown = (
+                _source_declared_facade_mapping_values(
+                    tree,
+                    provider_index.mapping_names,
+                    external_mappings=external_mappings,
+                    source_module_name=module_name,
+                )
             )
+            if invalid_maps or (
+                callable_facade is not None and source_maps.keys() != provider_index.mapping_names
+            ):
+                raise ConfidenceLedgerError(
+                    "canonical_loaded_runtime_mismatch",
+                    f"unsupported source facade map: {module_name}",
+                )
+        if tables is not None and cache_key is not None:
+            tables[cache_key] = (provider_index, source_maps)
+    mapped_targets: set[tuple[str, str]] = set()
+    mapped_module_targets: set[str] = set()
+    if provider_index.mapping_names:
         if callable_facade is not None:
             recorded = source_index.n5_recorded_optional_imports
             if recorded is None:
@@ -17250,6 +17306,21 @@ def _repository_module_source(
 ) -> Path | None:
     """Resolve one repository Python module without importing it."""
 
+    if isinstance(directory_entries, _ClosureDirectoryEntries):
+        key = (repo_root, module_name)
+        if key not in directory_entries.modules:
+            directory_entries.modules[key] = _uncached_module_source(
+                repo_root, module_name, directory_entries=directory_entries
+            )
+        return directory_entries.modules[key]
+    return _uncached_module_source(repo_root, module_name, directory_entries=directory_entries)
+
+
+def _uncached_module_source(
+    repo_root: Path, module_name: str, *, directory_entries: dict[Path, frozenset[str]] | None
+) -> Path | None:
+    """Select a path under Python's exact package-before-module rules."""
+
     module_root = _repository_module_root(module_name)
     if module_root not in {"polisyos", "tools"}:
         return None
@@ -18049,10 +18120,17 @@ def _source_module_import_route_candidate_body(
                 "canonical_loaded_runtime_mismatch",
                 module_source.as_posix(),
             ) from exc
-    initializer_effect_unknown = bool(
-        initializer_tree is not None
-        and _source_package_initializer_effect_is_unknown(initializer_tree)
-    )
+    if initializer_tree is not None and isinstance(directory_entries, _ClosureDirectoryEntries):
+        if source_bytes not in directory_entries.initializer_effects:
+            directory_entries.initializer_effects[source_bytes] = (
+                _source_package_initializer_effect_is_unknown(initializer_tree)
+            )
+        initializer_effect_unknown = directory_entries.initializer_effects[source_bytes]
+    else:
+        initializer_effect_unknown = bool(
+            initializer_tree is not None
+            and _source_package_initializer_effect_is_unknown(initializer_tree)
+        )
     if (
         discovery_only
         and not skip_direct_binding

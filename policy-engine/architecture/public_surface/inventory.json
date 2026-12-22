@@ -11945,8 +11945,8 @@
                 "path": "src/polisyos/fabric/world/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 7294,
-                "sha256": "ad6bd45b18f9b1195a9b44433655757f273594db5b384fdafc373a0f1416288f"
+                "bytes": 7410,
+                "sha256": "1279c9c8e715c3ad3bfc818a2c624acbbc18480c1f1a31bd0de93edc2849637f"
               },
               {
                 "path": "src/polisyos/fabric/world",

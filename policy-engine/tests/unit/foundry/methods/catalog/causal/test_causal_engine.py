@@ -55,7 +55,9 @@ from polisyos.ir.analytics.dual_certificate import (
 )
 from polisyos.ir.analytics.dynamic_causal_semantics import (
     DynamicReductionStatus,
+    DynamicSemanticsAttachment,
     DynamicSemanticsFamily,
+    WellPosednessStatus,
 )
 from polisyos.ir.analytics.dynamic_regime import (
     ContinuousTimeQuery,
@@ -628,7 +630,32 @@ class TestCausalEngineIdentify:
         assert result.metadata["query_kind"] == "distribution_law"
         assert result.metadata["dynamic_semantics"]["reduction_status"] == "validated_reduction"
 
-    def test_identify_cyclic_conditional_query_blocks_without_validated_reduction(self):
+    @pytest.mark.parametrize(
+        ("coefficient", "bind_variables", "proof_status", "witness_status"),
+        [
+            pytest.param(0.2, True, "proved", WellPosednessStatus.PROVED, id="unique"),
+            pytest.param(
+                0.2,
+                False,
+                "not_established",
+                WellPosednessStatus.HEURISTIC_BLOCKED,
+                id="unbound",
+            ),
+            pytest.param(1.0, True, "refuted", WellPosednessStatus.REFUTED, id="singular"),
+        ],
+    )
+    def test_identify_cyclic_conditional_query_blocks_without_validated_reduction(
+        self, coefficient, bind_variables, proof_status, witness_status
+    ):
+        spec = {
+            "linear_system_matrix": [
+                [0.0, 0.0, coefficient],
+                [coefficient, 0.0, 0.0],
+                [0.0, coefficient, 0.0],
+            ],
+        }
+        if bind_variables:
+            spec["linear_system_variables"] = ["X", "Y", "Z"]
         graph = CausalGraphModel(
             graph_type=GraphType.ADMG,
             nodes=["X", "Y", "Z"],
@@ -637,25 +664,33 @@ class TestCausalEngineIdentify:
                 CausalEdge(src="Y", dst="Z", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
                 CausalEdge(src="Z", dst="X", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
             ],
-            metadata={
-                "well_posedness_spec": {
-                    "A": [
-                        [0.0, 0.2, 0.0],
-                        [0.1, 0.0, 0.0],
-                        [0.0, 0.0, 0.0],
-                    ]
-                }
-            },
+            metadata={"well_posedness_spec": spec},
         )
 
         result = self.engine.identify("X", "Y", graph, conditions=frozenset({"Z"}))
 
-        assert isinstance(result, IdentificationResult)
-        assert result.status == IdentificationStatus.ORACLE_NEEDED
-        assert result.algorithm_version == "dynamic_semantics_oracle_v1"
-        dynamic_semantics = result.metadata["dynamic_semantics"]
-        assert dynamic_semantics["reduction_status"] == "blocked"
-        assert dynamic_semantics["well_posedness_witness"]["status"] == "proved"
+        if witness_status is WellPosednessStatus.PROVED:
+            assert isinstance(result, IdentificationResult)
+            assert result.status is IdentificationStatus.ORACLE_NEEDED
+            assert result.algorithm_version == "dynamic_semantics_oracle_v1"
+            assert result.estimand_ast is None
+            payload = result.metadata["dynamic_semantics"]
+        else:
+            assert isinstance(result, NegativeCertificate)
+            assert result.blocking_type is BlockingType.SEMANTICS_NOT_WELL_DEFINED
+            assert (
+                result.quantitative_diagnostics["algorithm_version"] == "dynamic_semantics_gate_v1"
+            )
+            payload = result.quantitative_diagnostics["dynamic_semantics"]
+
+        attachment = DynamicSemanticsAttachment.model_validate(payload)
+        assert attachment.reduction_status is DynamicReductionStatus.BLOCKED
+        witness = attachment.well_posedness_witness
+        assert witness is not None
+        assert witness.status is witness_status
+        assert witness.method == "exact_linear"
+        assert witness.confidence == ("exact" if bind_variables else "approximate")
+        assert witness.evidence["proof_status"] == proof_status
 
     def test_identify_attaches_intervention_metadata_for_legacy_queries(self):
         graph = make_dag([("Z", "X"), ("X", "Y"), ("Z", "Y")])

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from .._causal_engine_contracts import _CausalEngineStaticHelpers as CausalEngine
+    from ..cyclic_id import WellPosednessResult
     from .artifacts import (
         ArtifactRefModel,
         BlockingType,
@@ -216,36 +217,37 @@ class CausalEngineDiscoveryMixin:
         )
 
     @staticmethod
-    def _well_posedness_witness(result: Any) -> WellPosednessWitness:
-        method = str(getattr(result, "method", "") or "")
-        if method == "exact_linear":
-            status = (
-                WellPosednessStatus.PROVED
-                if bool(getattr(result, "well_posed", False))
-                else WellPosednessStatus.REFUTED
-            )
+    def _well_posedness_witness(result: WellPosednessResult) -> WellPosednessWitness:
+        status = WellPosednessStatus.HEURISTIC_BLOCKED
+        if result.method == "exact_linear":
             family = "linear_unique"
+            # A failed matrix binding is not an exact disproof of uniqueness.
+            if result.confidence == "exact":
+                if result.proof_status == "proved" and result.well_posed:
+                    status = WellPosednessStatus.PROVED
+                elif result.proof_status == "refuted" and not result.well_posed:
+                    status = WellPosednessStatus.REFUTED
         else:
-            status = WellPosednessStatus.HEURISTIC_BLOCKED
-            family = "contraction" if method == "lipschitz_heuristic" else "numerical_fixed_point"
+            family = (
+                "contraction" if result.method == "lipschitz_heuristic" else "numerical_fixed_point"
+            )
         evidence: dict[str, Any] = {
-            "well_posed": bool(getattr(result, "well_posed", False)),
-            "method": method,
-            "confidence": str(getattr(result, "confidence", "") or ""),
+            "well_posed": result.well_posed,
+            "proof_status": result.proof_status,
+            "method": result.method,
+            "confidence": result.confidence,
         }
-        lipschitz_constant = getattr(result, "lipschitz_constant", None)
-        if lipschitz_constant is not None:
-            evidence["lipschitz_constant"] = float(lipschitz_constant)
-        warning = getattr(result, "warning", None)
-        if warning:
-            evidence["warning"] = str(warning)
+        if result.lipschitz_constant is not None:
+            evidence["lipschitz_constant"] = result.lipschitz_constant
+        if result.warning:
+            evidence["warning"] = result.warning
         return WellPosednessWitness(
             status=status,
             family=family,
-            method=method,
-            confidence=str(getattr(result, "confidence", "") or ""),
-            lipschitz_constant=lipschitz_constant,
-            warning=str(warning) if warning else None,
+            method=result.method,
+            confidence=result.confidence,
+            lipschitz_constant=result.lipschitz_constant,
+            warning=result.warning,
             evidence=evidence,
         )
 

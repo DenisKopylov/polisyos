@@ -1510,8 +1510,8 @@ def test_unknown_initializer_keeps_exact_lazy_candidate_separate_from_strict_ind
 def test_candidate_only_direct_getattr_still_rejects_competing_name_dispatch():
     source = _LOADER_PACKAGE_SOURCE.replace(
         "    raise AttributeError(name)\n",
-        "    if name in {\"Remote\"}:\n"
-        "        other = import_module(\".other\", __name__)\n"
+        '    if name in {"Remote"}:\n'
+        '        other = import_module(".other", __name__)\n'
         "        return getattr(other, name)\n"
         "    raise AttributeError(name)\n",
     )

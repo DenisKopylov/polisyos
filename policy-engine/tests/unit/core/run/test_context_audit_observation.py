@@ -172,7 +172,9 @@ def test_backend_factory_refs_and_consumer_keep_the_selected_backend_identity(
         assert factory_calls == [backend]
         assert selection.backends == (backend,)
         assert selection.constructor_call is not None
-        assert selection.constructor_call.chain_id == "tenant-backend:cell-backend:R_observe_backend"
+        assert (
+            selection.constructor_call.chain_id == "tenant-backend:cell-backend:R_observe_backend"
+        )
         assert selection.constructor_call.local_path == tmp_path / "audit.jsonl"
         assert selection.constructor_call.backends[0] is backend
         assert selection.consumer is not None
@@ -209,7 +211,9 @@ def test_observed_disabled_to_enabled_drift_is_refused_before_trace_output(
         context._emit_record("core", "MUST_NOT_BE_WRITTEN")
 
     assert trace_path.read_bytes() == before
-    assert all(call.record is None or call.record.event != "MUST_NOT_BE_WRITTEN" for call in observer.calls)
+    assert all(
+        call.record is None or call.record.event != "MUST_NOT_BE_WRITTEN" for call in observer.calls
+    )
     context.suspend_for_resume()
 
 
@@ -415,7 +419,9 @@ def test_post_trace_audit_failure_requires_resume_reconciliation(
     assert context._audit_sink is not None
     sink = context._audit_sink
     original_emit = sink.emit
-    failed_event = "RUN_OUTPUT_ADDED" if failed_operation == "add_output" else "RUN_CONTEXT_SNAPSHOT"
+    failed_event = (
+        "RUN_OUTPUT_ADDED" if failed_operation == "add_output" else "RUN_CONTEXT_SNAPSHOT"
+    )
     fail_once = True
 
     def emit_then_fail_once(record: TraceRecord) -> None:

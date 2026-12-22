@@ -1257,9 +1257,7 @@ class ControlJobAttemptPublicationMixin:
             try:
                 context.suspend_for_resume()
             except BaseException as cleanup_exc:
-                exc.add_note(
-                    f"control_job_core_run_suspend_failed:{type(cleanup_exc).__name__}"
-                )
+                exc.add_note(f"control_job_core_run_suspend_failed:{type(cleanup_exc).__name__}")
             raise
         return core_run_id, context
 

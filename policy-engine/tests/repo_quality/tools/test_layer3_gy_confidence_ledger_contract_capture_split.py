@@ -152,9 +152,7 @@ def _retained_projection_fixture(
         assert type(selected_live) is tuple
         unexecuted_sources = sorted(set(dict(closure)).difference(dict(selected_live)))
         if unexecuted_sources:
-            n5_recorded_optional_imports.capture.assert_unexecuted(
-                frozenset(unexecuted_sources)
-            )
+            n5_recorded_optional_imports.capture.assert_unexecuted(frozenset(unexecuted_sources))
         proof = {
             "schema": "test.n11.observed-execution.v1",
             "selected_sources": selected_live,

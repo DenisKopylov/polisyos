@@ -2176,9 +2176,7 @@ class RunContext:
             and self._audit_sink is not selection.consumer
         )
         sink = (
-            selection.consumer
-            if consumer_changed and selection is not None
-            else self._audit_sink
+            selection.consumer if consumer_changed and selection is not None else self._audit_sink
         )
         if sink is None:
             if self._audit_sink_observer is not None:

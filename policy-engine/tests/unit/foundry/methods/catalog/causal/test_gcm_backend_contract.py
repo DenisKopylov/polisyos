@@ -59,7 +59,31 @@ def test_causal_engine_run_surfaces_selected_gcm_admg_refusal() -> None:
     x = rng.normal(size=48)
     y = 0.25 + 1.5 * x + rng.normal(scale=0.2, size=48)
     engine = CausalEngine(registry=MethodRegistry.get_instance())
+    data = {"graph": graph, "X": x, "Y": y, "n_samples": 32}
 
+    # The conflicting factual event stops at identification, before any fit.
+    report, bundle, certificate = engine.run(
+        "X",
+        "Y",
+        graph,
+        data_dict=data,
+        counterfactual_query=CtfQuery(
+            outcome="Y",
+            intervention=(("X", 1.0),),
+            evidence=(("X", 0.0),),
+            kind="ett",
+        ),
+        run_id="unsupported-admg-cross-world",
+    )
+    assert report is None and certificate is None
+    assert bundle.identification_status == "oracle_needed"
+    assert bundle.twin_network_result_ref is None
+    assert any(
+        step.rule_name == "IDC_STAR_CONFLICTING_EVENT_ORACLE_REQUIRED"
+        for step in bundle.proof_steps
+    )
+
+    # A single-world query reaches the selected GCM graph check.
     with pytest.raises(
         ValueError,
         match="selected GCM profile requires a fully observed declared static DAG",
@@ -68,12 +92,11 @@ def test_causal_engine_run_surfaces_selected_gcm_admg_refusal() -> None:
             "X",
             "Y",
             graph,
-            data_dict={"graph": graph, "X": x, "Y": y, "n_samples": 32},
+            data_dict=data,
             counterfactual_query=CtfQuery(
                 outcome="Y",
                 intervention=(("X", 1.0),),
-                evidence=(("X", 0.0),),
-                kind="ett",
+                kind="single_world",
             ),
             run_id="unsupported-admg-gcm",
         )

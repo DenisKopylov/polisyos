@@ -204,3 +204,87 @@ capture.assert_completed_state(frozenset({"capture_annotation_case"}))
 """,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_completed_state_accepts_source_bound_pep562_lazy_export(tmp_path: Path) -> None:
+    result = _run_state_probe(
+        tmp_path,
+        r"""
+import hashlib
+import importlib
+import pathlib
+import sys
+
+sys.path.insert(0, sys.argv[1] + "/tools")
+from loaded_execution_capture import CaptureError, ExpectedSource, SourceExecutionCapture
+
+root = pathlib.Path(sys.argv[2])
+sources = {
+    "capture_lazy_case": ("capture_lazy_case/__init__.py", b""),
+    "capture_lazy_case.provider": (
+        "capture_lazy_case/provider.py",
+        b"def run():\n    return 'selected'\n"
+        b"\n"
+        b"def auxiliary():\n    return 'not exported by the facade'\n",
+    ),
+    "capture_lazy_case.facade": (
+        "capture_lazy_case/facade.py",
+        b"import importlib\n"
+        b"_LAZY_IMPORTS = {'run': ('capture_lazy_case.provider', 'run')}\n"
+        b"def __getattr__(name):\n"
+        b"    try:\n"
+        b"        module_name, attribute = _LAZY_IMPORTS[name]\n"
+        b"    except KeyError:\n"
+        b"        raise AttributeError(name) from None\n"
+        b"    value = getattr(importlib.import_module(module_name), attribute)\n"
+        b"    globals()[name] = value\n"
+        b"    return value\n",
+    ),
+    "capture_lazy_case.consumer": (
+        "capture_lazy_case/consumer.py",
+        b"from .facade import run\n"
+        b"def replacement():\n    return 'replacement'\n",
+    ),
+}
+expected = {
+    name: ExpectedSource(relative, hashlib.sha256(content).hexdigest())
+    for name, (relative, content) in sources.items()
+}
+for relative, content in sources.values():
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+capture = SourceExecutionCapture(root, expected)
+capture.install()
+sys.path.insert(0, str(root))
+consumer = importlib.import_module("capture_lazy_case.consumer")
+facade = sys.modules["capture_lazy_case.facade"]
+provider = sys.modules["capture_lazy_case.provider"]
+required = frozenset(sources)
+assert consumer.run is provider.run and facade.run is provider.run
+capture.assert_completed_state(required)
+
+facade.run = consumer.replacement
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("replaced lazy export was accepted")
+assert not capture.failed
+facade.run = provider.run
+capture.assert_completed_state(required)
+
+facade.unrelated = provider.auxiliary
+try:
+    capture.assert_completed_state(required)
+except CaptureError as exc:
+    assert str(exc) == "completed_state_changed"
+else:
+    raise AssertionError("unlisted first-party facade slot was accepted")
+assert not capture.failed
+del facade.unrelated
+capture.assert_completed_state(required)
+""",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

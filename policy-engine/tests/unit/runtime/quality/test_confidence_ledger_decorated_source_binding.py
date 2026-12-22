@@ -9401,6 +9401,7 @@ def test_retained_overload_group_uses_only_the_recorded_implementation(monkeypat
         refusal = "rebound direct source export"
         for field, replacement in (
             ("__code__", function.__code__.replace()),
+            ("__name__", "unrelated"),
             ("__kwdefaults__", {**function.__kwdefaults__, "capture_args": True}),
             ("__kwdefaults__", {**function.__kwdefaults__, "kind": None}),
         ):
@@ -9459,6 +9460,13 @@ def test_retained_frozen_slotted_registry_snapshot_binds_key_and_value(monkeypat
             snapshot.keys = ()
         assert not hasattr(snapshot, "__dict__")
         refusal = "decorated direct source binding is unresolved"
+        setter = vars(type(snapshot))["__setattr__"]
+        original = setter.__closure__[setter.__code__.co_freevars.index("cls")].cell_contents
+        assert original is not type(snapshot)
+        with monkeypatch.context() as changed:
+            changed.setattr(original, "__parameters__", (generic.T, generic.K))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
         with monkeypatch.context() as changed:
             changed.setattr(type(snapshot), "__parameters__", (generic.T, generic.K))
             with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):

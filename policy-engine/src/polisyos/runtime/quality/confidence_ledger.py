@@ -21527,6 +21527,56 @@ def _source_dataclass_function_globals_match(
     return True
 
 
+def _frozen_generic_pre_slot_owner(owner: type[object]) -> type[object] | None:
+    """Find the original class shared by both generated frozen mutation guards.
+
+    CPython builds a second class for slots. Its generated guards close over
+    the first one. Require the same bases and retained namespace objects before
+    pairing it with the replay's original class, which has no Generic base.
+    """
+    namespace = type.__getattribute__(owner, "__dict__")
+    slots = _passive_capture_lookup(namespace, "__slots__")
+    if type(slots) is not tuple or not all(type(name) is str for name in slots):
+        return None
+    held = None
+    for method in ("__setattr__", "__delattr__"):
+        function = _passive_capture_lookup(namespace, method)
+        if type(function) is not types.FunctionType or function.__closure__ is None:
+            return None
+        names = function.__code__.co_freevars
+        if names.count("cls") != 1:
+            return None
+        try:
+            original = function.__closure__[names.index("cls")].cell_contents
+        except ValueError:
+            return None
+        if (
+            type(original) is not type
+            or original is owner
+            or (held is not None and original is not held)
+        ):
+            return None
+        held = original
+    if held is None or not _source_native_class_bases_match(
+        held, *type.__getattribute__(owner, "__bases__")
+    ):
+        return None
+    for attr in ("__name__", "__qualname__"):
+        before = type.__getattribute__(held, attr)
+        after = type.__getattribute__(owner, attr)
+        if type(before) is not str or type(after) is not str or before != after:
+            return None
+    prior = type.__getattribute__(held, "__dict__")
+    if not all(type(key) is str for key in (*prior, *namespace)):
+        return None
+    added = {"__slots__", "__getstate__", "__setstate__", *slots}
+    if set(prior) != set(namespace) - added or any(
+        prior[key] is not namespace[key] for key in prior
+    ):
+        return None
+    return held
+
+
 def _source_dataclass_runtime_output_matches(
     actual: object,
     expected: object,
@@ -22786,6 +22836,13 @@ def _source_python_dataclass_binding_supported_body(
         return False
     if tuple(expected_namespace.get("__dataclass_fields__", {})) != all_field_names:
         return False
+    pre_slot_pair: dict[int, type[object]] = {}
+    if configured_generic and slots_enabled and options.get("frozen", False):
+        actual_original = _frozen_generic_pre_slot_owner(transformed)
+        replay_original = _frozen_generic_pre_slot_owner(expected_class)
+        if actual_original is None or replay_original is None:
+            return False
+        pre_slot_pair[id(replay_original)] = actual_original
     for output_name, expected_value in expected_namespace.items():
         actual_value = contextmanager_terminals.get(output_name, transformed_namespace[output_name])
         if output_name == "__dataclass_fields__":
@@ -22828,6 +22885,7 @@ def _source_python_dataclass_binding_supported_body(
             expected_value,
             actual_class=transformed,
             expected_class=expected_class,
+            class_pairs=pre_slot_pair.copy(),
             source_method_names=frozenset(source_method_names),
             source_method_function_ids=frozenset(source_method_function_ids),
             bounded_code=ordering_provider is not None,
@@ -27873,9 +27931,12 @@ def _source_retained_overload_implementation(
         actual = recorded.capture.completed_binding(module_name, export_name)
         if not (
             type(actual) is types.FunctionType
+            and _passive_capture_lookup(vars(module), export_name) is actual
             and actual.__globals__ is vars(module)
             and actual.__builtins__ is vars(_builtins)
             and actual.__closure__ is None
+            and type(actual.__name__) is str
+            and actual.__name__ == export_name
             and type(actual.__qualname__) is str
             and actual.__qualname__ == export_name
             and type(actual.__module__) is str

@@ -68,6 +68,19 @@ def test_retained_store_projects_the_bounded_writer_and_local_providers(
         options = PutOptions(kind="test.store", media_type="text/plain")
         normal = ambient.put_bytes(b"tenant owner", options)
         assert ambient.get_bytes(normal) == b"tenant owner"
+        selected = ambient.put_json(
+            {"selected": 7},
+            PutOptions(kind="test.store.snapshot", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        assert selected.manifest_profile_sha256 is not None
+        snapshot = ambient.read_selected_core_json_snapshot(selected)
+        assert snapshot is not None
+        read, manifest = snapshot
+        assert read.value == {"selected": 7}
+        assert manifest.artifact_id == selected.artifact_id
+        assert read.selected_artifact_id == str(selected.artifact_id)
+        assert read.selected_manifest_profile_sha256 == selected.manifest_profile_sha256
 
     root = ledger._loaded_policy_engine_root()
     analysis = ledger._IntegrityAnalysisContext()
@@ -107,7 +120,13 @@ def test_retained_store_projects_the_bounded_writer_and_local_providers(
             assert event.provider is provider
             assert event.retained_exports[alias.name] is getattr(provider, alias.name)
             local_routes.add((source, alias.name, alias.asname or alias.name, owner_name))
-    assert len(local_routes) == 9
+    assert len(local_routes) == 10
+    assert (
+        "polisyos.core.artifacts.canonical_profile",
+        "_decode_core_json_snapshot",
+        "_decode_core_json_snapshot",
+        "FileSystemCAS.read_selected_core_json_snapshot",
+    ) in local_routes
 
     def project(names: set[str]) -> dict[str, Any]:
         modules = [store_module, *(import_module(name) for name in sorted(names))]

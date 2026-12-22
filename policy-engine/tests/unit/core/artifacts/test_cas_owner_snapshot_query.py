@@ -1089,6 +1089,24 @@ def test_retained_cas_scope_routes_bind_all_three_context_getters(
             "owner": owner.__name__,
             "line": str(event.caller_line),
         }
+    store_initializer = observed.capture.completed(store_module.__name__).code
+    [commit_event] = {
+        id(event): event
+        for event in events
+        if event.caller_code is store_initializer
+        and event.requested_exports == ("hold_action_commit",)
+    }.values()
+    observed.capture._check_import_event_anchor(commit_event)
+    assert commit_event.provider is tenant_context
+    assert commit_event.retained_exports["hold_action_commit"] is tenant_context.hold_action_commit
+    assert store_module.hold_action_commit is tenant_context.hold_action_commit
+    callers["hold_action_commit"] = {
+        "module": store_module.__name__,
+        "name": "hold_action_commit",
+        "scope": "module",
+        "owner": "<module>",
+        "line": str(commit_event.caller_line),
+    }
 
     def project() -> dict[str, object]:
         payload, _ = ledger._source_facade_runtime_projection(
@@ -1104,7 +1122,7 @@ def test_retained_cas_scope_routes_bind_all_three_context_getters(
             for row in projection["bindings"]
             if row["facade"] == tenant_context.__name__
         }
-        assert set(selected) == set(routes)
+        assert set(selected) == set(callers)
         for name, caller in callers.items():
             assert selected[name]["provider"] == tenant_context.__name__
             assert selected[name]["importers"] == [caller]

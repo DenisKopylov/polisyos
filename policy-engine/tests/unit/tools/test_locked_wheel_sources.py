@@ -147,13 +147,16 @@ def test_native_ledger_provider_inside_host(request: pytest.FixtureRequest) -> N
 
 
 @pytest.mark.integration
-def test_authority_launcher_retains_locked_native_ledger_provider() -> None:
+def test_authority_launcher_retains_locked_native_ledger_provider(tmp_path: Path) -> None:
     """Run real ledger validation and its removal control under the normal host."""
+    from defusedxml import ElementTree
+
     wheel_directory = os.environ.get("POLISYOS_N6_PROVIDER_WHEEL_DIR")
     if wheel_directory is None:
         pytest.skip("requires retained pydantic-core and import-finder wheels selected by uv.lock")
     product = Path(__file__).resolve().parents[3]
     node = f"{__file__}::test_native_ledger_provider_inside_host"
+    report = tmp_path / "provider.xml"
     result = subprocess.run(
         [
             str(product / "tools/authority"),
@@ -163,6 +166,7 @@ def test_authority_launcher_retains_locked_native_ledger_provider() -> None:
             "--noconftest",
             "--assert=plain",
             "-q",
+            f"--junitxml={report}",
             node,
         ],
         cwd=product,
@@ -172,7 +176,14 @@ def test_authority_launcher_retains_locked_native_ledger_provider() -> None:
         timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "1 passed" in result.stdout, result.stdout + result.stderr
+    # The project and the launcher both select quiet output. A zero return
+    # code alone would also accept a skipped or xfailed provider probe.
+    cases = ElementTree.parse(report).findall(".//testcase")
+    assert len(cases) == 1
+    case = cases[0]
+    assert case.get("classname") == "tests.unit.tools.test_locked_wheel_sources"
+    assert case.get("name") == "test_native_ledger_provider_inside_host"
+    assert not any(case.find(tag) is not None for tag in ("skipped", "failure", "error"))
 
 
 @pytest.mark.parametrize(

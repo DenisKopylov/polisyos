@@ -10895,6 +10895,17 @@ def _walk_facade_source(node: ast.AST) -> Iterable[ast.AST]:
         yield current
 
 
+def _literal_facade_unpack_items(value: object) -> tuple[object, ...] | None:
+    """Unpack bounded built-in literals without invoking user-defined iteration."""
+    if type(value) is dict:
+        if len(value) > 10000 or any(type(key) is not str for key in value):
+            return None
+        return tuple(value)
+    if type(value) in {list, tuple, set, frozenset} and len(value) <= 10000:
+        return tuple(value)
+    return None
+
+
 def _literal_source_expression(
     node: ast.AST,
     values: Mapping[str, object],
@@ -10920,9 +10931,10 @@ def _literal_source_expression(
             if value is _UNKNOWN_SOURCE_LITERAL:
                 return _UNKNOWN_SOURCE_LITERAL
             if isinstance(element, ast.Starred):
-                if type(value) not in {list, tuple, set, frozenset} or len(value) > 10000:
+                unpacked = _literal_facade_unpack_items(value)
+                if unpacked is None or len(items) + len(unpacked) > 10000:
                     return _UNKNOWN_SOURCE_LITERAL
-                items.extend(value)
+                items.extend(unpacked)
             else:
                 items.append(value)
         if len(items) > 10000:
@@ -11482,7 +11494,7 @@ def _static_facade_mapping_values(
         if isinstance(node, ast.Starred):
             inspect_runtime_expression(node.value)
             value = _literal_source_expression(node.value, values)
-            if type(value) not in {tuple, list, set, frozenset}:
+            if _literal_facade_unpack_items(value) is None:
                 poison_all_maps()
             return
         if isinstance(node, ast.expr):

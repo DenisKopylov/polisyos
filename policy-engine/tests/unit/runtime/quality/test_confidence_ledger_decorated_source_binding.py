@@ -2072,6 +2072,53 @@ def test_data_requirement_grouped_getter_binds_actual_imported_objects():
         assert candidate.binding_basis == "literal_getattr"
 
 
+def test_catalog_export_list_keeps_the_selected_source_route() -> None:
+    """The actual catalog expands its import-owned keys alongside local names."""
+    candidate = ledger._source_module_import_route_candidate(
+        ledger._loaded_policy_engine_root(),
+        "polisyos.data_forge.read_api.catalog",
+        "normalize_country_code",
+        directory_entries={},
+        source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+    )
+    assert candidate.route == (
+        "symbol",
+        "polisyos.data_forge.domains.catalog.knowledge.country_codes",
+        "normalize_country_code",
+    )
+    assert candidate.binding_basis == "literal_getattr"
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [
+        "sorted = lambda names: names\n__all__ = sorted([*EXPORTS, 'local'])",
+        "__all__ = sorted([*EXPORTS, 'local'], key=str)",
+        "__all__ = sorted([*EXPORTS, 'local'])\nEXPORTS.clear()",
+    ],
+)
+def test_starred_map_read_refuses_unproved_sort_or_mutation(effect: str) -> None:
+    tree = ast.parse(f"from polisyos.ir.api import EXPORTS\n{effect}\n")
+    _maps, invalid, _unknown = ledger._source_declared_facade_mapping_values(
+        tree,
+        frozenset({"EXPORTS"}),
+        external_mappings={"EXPORTS": {"chosen": ("polisyos.provider", "chosen")}},
+    )
+    assert "EXPORTS" in invalid
+
+
+def test_starred_literal_projection_never_invokes_custom_mapping_iteration() -> None:
+    class CustomMap(dict):
+        def __iter__(self):
+            raise AssertionError("unexpected custom iteration")
+
+    expr = ast.parse("[*EXPORTS, 'local']", mode="eval").body
+    project = ledger._literal_source_expression
+    assert project(expr, {"EXPORTS": {"b": 1, "a": 2}}) == ["b", "a", "local"]
+    for mapping in (CustomMap(b=1), {1: "non-string"}, dict.fromkeys(map(str, range(10001)))):
+        assert project(expr, {"EXPORTS": mapping}) is ledger._UNKNOWN_SOURCE_LITERAL
+
+
 def test_imported_literal_map_survives_only_exact_builtin_sorted_read():
     source = ast.parse("from polisyos.ir.api import EXPORTS\n__all__ = sorted(EXPORTS)\n")
     source_map = {"chosen": ("polisyos.provider", "chosen")}

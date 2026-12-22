@@ -184,10 +184,10 @@ def _wait_for_lease_event(
     while not any(_matches(event) for event in observed_events):
         event = event_queue.get(timeout=30)
         observed_events.append(event)
-        if actor is not None and event[1] == actor and event[2].startswith("worker_error:"):
-            pytest.fail(f"{actor} worker failed before {phase}: {event[2]}")
-        if actor is not None and event[1] == actor and event[2] == "worker_done":
-            pytest.fail(f"{actor} worker exited before observed {phase}")
+        if event[2].startswith("worker_error:"):
+            pytest.fail(f"{event[1]} worker failed before {phase}: {event[2]}")
+        if event[2] == "worker_done" and (actor is None or event[1] == actor):
+            pytest.fail(f"{event[1]} worker exited before observed {phase}")
     return next(event for event in observed_events if _matches(event))
 
 
@@ -297,8 +297,17 @@ def _recover_in_process(
                 event_sequence,
             )
 
-        def _observed_scan(trace_path: Path, *, owner: Any) -> Any:
-            snapshot = original_scan(trace_path, owner=owner)
+        def _observed_scan(
+            trace_path: Path,
+            *,
+            owner: Any,
+            expected_workflow_inputs: tuple[ArtifactRef, ...] | None = None,
+        ) -> Any:
+            snapshot = original_scan(
+                trace_path,
+                owner=owner,
+                expected_workflow_inputs=expected_workflow_inputs,
+            )
             _record_lease_event(
                 event_queue,
                 event_sequence,
@@ -4319,22 +4328,54 @@ def test_run_context_pid_mismatch_refuses_terminal_transitions_and_unlock(
 
     recorder = _FcntlRecorder()
     closed_descriptors: list[int] = []
+    thread_lock_releases: list[bool] = []
     child_copy = run_context._RunExecutionLease(tmp_path)
     child_copy._descriptor = 901
     child_copy._fcntl = recorder
     child_copy._owner_pid = os.getpid() + 1
+    child_copy._run_key = active_lease._run_key
+    child_copy._thread_lock = active_lease._thread_lock
+
+    class _NeverEnterLock:
+        def __enter__(self) -> None:
+            raise AssertionError("inherited pin lock must not be acquired")
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
     with monkeypatch.context() as patcher:
         patcher.setattr(
             run_context.os,
             "close",
             lambda descriptor: closed_descriptors.append(descriptor),
         )
-        patcher.setattr(child_copy, "_release_thread_lock", lambda: None)
+        patcher.setattr(child_copy, "_pin_lock", _NeverEnterLock())
+        patcher.setattr(
+            child_copy,
+            "_release_thread_lock",
+            lambda: thread_lock_releases.append(True),
+        )
         child_copy.release()
+        child_copy.release()
+        with pytest.raises(
+            run_context._FinalizeRecoveryError,
+            match="run_execution_lease_inherited_process",
+        ):
+            child_copy.acquire()
+        with pytest.raises(
+            run_context._FinalizeRecoveryError,
+            match="run_execution_lease_inherited_process",
+        ):
+            child_copy.pin()
     assert recorder.operations == []
     assert closed_descriptors == [901]
+    assert thread_lock_releases == []
     assert child_copy._descriptor is None
     assert child_copy._owner_pid is None
+    assert child_copy._run_key is None
+    assert child_copy._thread_lock is None
+    assert child_copy._inherited_process_detached is True
+    assert active_lease._thread_lock is not None and active_lease._thread_lock.locked()
 
     active_lease._owner_pid = original_owner_pid
     run.finalize(status="ok")
@@ -4427,6 +4468,7 @@ def test_fork_inherited_run_lease_cannot_terminalize_or_unlock_parent(
             producer=producer,
             env=env_info,
             run_dir=child_run_dir,
+            run_id="R_fork_child_owned_lease",
         )
         child_run.finalize(status="ok")
         return child_run.run_manifest.run_id

@@ -233,8 +233,13 @@ class _RunExecutionLease:
         self._pin_lock = threading.Lock()
         self._pins = 0
         self._release_requested = False
+        self._inherited_process_detached = False
 
     def acquire(self) -> None:
+        if self._inherited_process_detached or (
+            self._owner_pid is not None and self._owner_pid != os.getpid()
+        ):
+            raise _FinalizeRecoveryError("run_execution_lease_inherited_process")
         try:
             run_key = self.run_dir.resolve(strict=True)
             if not run_key.is_dir():
@@ -286,7 +291,7 @@ class _RunExecutionLease:
 
     def require_owner_process(self) -> None:
         """Refuse terminal lifecycle changes from a process that inherited this lease."""
-        if self._owner_pid != os.getpid():
+        if self._inherited_process_detached or self._owner_pid != os.getpid():
             raise _FinalizeRecoveryError("run_execution_lease_inherited_process")
 
     def _release_thread_lock(self) -> None:
@@ -303,9 +308,22 @@ class _RunExecutionLease:
 
     def release(self) -> None:
         """Release when the owner and all physical-work pins are finished."""
+        if self._inherited_process_detached:
+            return
         if self._owner_pid is not None and self._owner_pid != os.getpid():
-            # A forked child must never acquire a possibly inherited locked
-            # mutex or unlock the parent's shared open-file description.
+            # Drop only this process's duplicate. Never touch inherited mutexes
+            # or unlock the shared open-file description owned by the parent.
+            descriptor = self._descriptor
+            self._descriptor = None
+            self._fcntl = None
+            self._owner_pid = None
+            self._run_key = None
+            self._thread_lock = None
+            self._pins = 0
+            self._release_requested = False
+            self._inherited_process_detached = True
+            if descriptor is not None:
+                os.close(descriptor)
             return
         with self._pin_lock:
             if self._pins:

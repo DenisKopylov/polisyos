@@ -855,30 +855,94 @@ def test_direct_selection_rejects_a_different_selected_result_profile(tmp_path: 
         )
 
 
-def _unconsumed_observational_http_field_cases() -> tuple[tuple[str, object], ...]:
-    """Derive the explicit-field rejection cases from the full request model."""
+def _unconsumed_observational_http_field_cases() -> tuple[tuple[str, object, str], ...]:
+    """Derive explicit-field rejection cases from the full request model."""
     fields = set(WorkflowRunRequest.model_fields).difference(
         _OBSERVATIONAL_INPUT_CONSUMED_REQUEST_FIELDS
     )
-    cases: list[tuple[str, object]] = []
+    cases: list[tuple[str, object, str]] = []
     for name in sorted(fields):
         model_field = WorkflowRunRequest.model_fields[name]
+        expected_error = f"observational_input_unconsumed_request_fields:{name}"
         if name == "registry_bundle_ref":
             cases.append(
-                (name, _selected_ref("core.registry_bundle", "c", "d").model_dump(mode="json"))
+                (
+                    name,
+                    _selected_ref("core.registry_bundle", "c", "d").model_dump(mode="json"),
+                    expected_error,
+                )
             )
             continue
         if name == "checkpoint_policy":
-            cases.append((name, model_field.default))
+            cases.append((name, model_field.default, expected_error))
             continue
-        cases.append((name, "sha256:" + "c" * 64))
+
+        if name == "registered_sql_model_input":
+            # A valid value reaches the explicit source-conflict guard before the
+            # generic unconsumed-field check because this input cannot accompany
+            # an observational method selection.
+            cases.append(
+                (
+                    name,
+                    {
+                        "port_id": "test.port",
+                        "source_path": "0.scenario",
+                        "source_definition_ref": _selected_ref(
+                            "catalog.variable_semantic_definition", "e", "f"
+                        ).model_dump(mode="json"),
+                        "source_representation_ref": _selected_ref(
+                            "catalog.variable_representation", "1", "2"
+                        ).model_dump(mode="json"),
+                        "source_scope": {
+                            "population_ref": "population:test",
+                            "geography_ref": "geography:test",
+                            "jurisdiction_ref": "jurisdiction:test",
+                            "period_start": "2024-01-01",
+                            "period_end": "2024-12-31",
+                            "time_role": "observation_time",
+                            "period_basis": "calendar_year",
+                        },
+                        "declared_release": "fixture:test",
+                    },
+                    "workflow_registered_sql_graph_input_requires_source",
+                )
+            )
+        elif name == "stress_objective_intent":
+            cases.append(
+                (
+                    name,
+                    {
+                        "candidate_ref": _selected_ref(
+                            "core.stress_candidate", "3", "4"
+                        ).model_dump(mode="json"),
+                        "plan_ref": _selected_ref(
+                            "core.stress_plan", "5", "6"
+                        ).model_dump(mode="json"),
+                        "metric_id": "metric:test",
+                        "unit": "count",
+                        "rule_spec": "maximize count",
+                        "direction": "maximize",
+                        "threshold": 1.0,
+                    },
+                    expected_error,
+                )
+            )
+        else:
+            cases.append((name, "sha256:" + "c" * 64, expected_error))
         if model_field.default is None:
-            cases.append((name, None))
+            explicit_null_error = (
+                "workflow_registered_sql_graph_input_requires_source"
+                if name == "registered_sql_model_input"
+                else "workflow_stress_objective_intent_explicit_null"
+                if name == "stress_objective_intent"
+                else expected_error
+            )
+            cases.append((name, None, explicit_null_error))
     return tuple(cases)
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("field", "value", "expected_error"),
     _unconsumed_observational_http_field_cases(),
     ids=lambda value: str(value) if value is None else None,
 )
@@ -887,6 +951,7 @@ def test_http_post_rejects_every_silently_dropped_observational_workflow_field(
     monkeypatch: pytest.MonkeyPatch,
     field: str,
     value: object,
+    expected_error: str,
 ) -> None:
     service = runtime_api_env["app"].state._control_service
     launch_calls: list[object] = []
@@ -910,7 +975,7 @@ def test_http_post_rejects_every_silently_dropped_observational_workflow_field(
     response = runtime_api_env["client"].post("/api/v1/control/runs", json=body)
 
     assert response.status_code == 422
-    assert f"observational_input_unconsumed_request_fields:{field}" in response.text
+    assert expected_error in response.text
     assert launch_calls == []
 
 

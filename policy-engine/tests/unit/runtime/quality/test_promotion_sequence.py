@@ -426,14 +426,79 @@ def test_current_input_rejects_legacy_caller_gate_predicates(legacy_field: str) 
         _promotion_input(**{legacy_field: True})
 
 
-def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow() -> None:
+def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow(
+    tmp_path: Path,
+) -> None:
     promotion_input = _promotion_input()
     grounding_decision = promotion_input.grounding_decision_certificate
     assert grounding_decision is not None
     assert grounding_decision.synthetic is True
     assert grounding_decision.production_promotable is False
-    session = _ledger_session(binding=promotion_input.design_problem_binding)
-    receipt = run_canonical_promotion_sequence(
+
+    binding = promotion_input.design_problem_binding
+    risk_scope = ConfidenceRiskBudgetScope(
+        scope_owner_ref=promotion_sequence_module.PROMOTION_SEQUENCE_REF,
+        authority_purpose="n9_promotion",
+        owner_scope_key=f"design-problem:{binding.design_problem_id}",
+        owner_projection_hash=binding.problem_content_hash,
+        epoch_ref=None,
+        model_ref=binding.model_spec_ref,
+        rule_ref=promotion_sequence_module.CANONICAL_PROMOTION_SEQUENCE_SCHEMA_VERSION,
+        schema_ref=binding.problem_schema_version,
+    )
+    canonical_scope_dir = REPO_ROOT / ".polisyos/runtime/confidence_ledger"
+    scope_hex = risk_scope.scope_id.rsplit(":", 1)[-1]
+    canonical_scope_files = tuple(
+        canonical_scope_dir / f"{scope_hex}{suffix}"
+        for suffix in (".head.json", ".append.wal", ".scope.json", ".lock")
+    )
+    assert all(not path.exists() for path in canonical_scope_files)
+
+    monitored = {
+        "from_repo": ConfidenceLedgerSession.from_repo.__func__.__code__,
+        "build_artifact_store": confidence_ledger_module.build_artifact_store.__code__,
+        "initialize": ConfidenceLedgerSession._initialize.__code__,
+        "initialize_or_validate_root": (
+            ConfidenceLedgerSession._initialize_or_validate_root.__code__
+        ),
+    }
+    entries: list[str] = []
+    monitoring = sys.monitoring
+    tool_id = next(
+        (candidate for candidate in range(6) if monitoring.get_tool(candidate) is None), None
+    )
+    assert tool_id is not None, "no local sys.monitoring tool slot is available"
+
+    def record_call(code: object, _instruction_offset: int) -> None:
+        for label, held_code in monitored.items():
+            if code is held_code:
+                entries.append(label)
+
+    monitoring.use_tool_id(tool_id, "n8-canonical-refusal-test")
+    monitoring.register_callback(tool_id, monitoring.events.PY_START, record_call)
+    for code in monitored.values():
+        monitoring.set_local_events(tool_id, code, monitoring.events.PY_START)
+    try:
+        with pytest.raises(ConfidenceLedgerError) as refused:
+            ConfidenceLedgerSession.from_repo(REPO_ROOT, risk_scope=risk_scope)
+    finally:
+        for code in monitored.values():
+            monitoring.set_local_events(tool_id, code, 0)
+        monitoring.register_callback(tool_id, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool_id)
+    assert entries == ["from_repo"]
+    assert refused.value.code == "n6_census_issuer_not_appointed"
+    assert all(not path.exists() for path in canonical_scope_files)
+
+    state_root = tmp_path / "verification-state"
+    cas_root = tmp_path / "verification-cas"
+    session = ConfidenceLedgerSession._for_verification(
+        REPO_ROOT,
+        risk_scope=risk_scope,
+        artifact_store=FileSystemCAS(cas_root),
+        state_root=state_root,
+    )
+    receipt = promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
         promotion_input,
         confidence_ledger_session=session,
     )
@@ -469,6 +534,55 @@ def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow() -> None:
         PromotionObligationStatus.SCOPE_INSUFFICIENT
     )
     assert validate_canonical_promotion_receipt(receipt) == ()
+    ledger_receipt = session.receipt()
+    config_path = tmp_path / "n8-verification-restart.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "scope": risk_scope.model_dump(mode="json"),
+                "state_root": str(state_root),
+                "cas_root": str(cas_root),
+                "receipt_id": ledger_receipt.receipt_id,
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    restart_probe = REPO_ROOT / "tests/unit/runtime/quality/confidence_ledger_n8_restart_probe.py"
+    host_session = sys.__dict__.get("_polisyos_loaded_host_v1")
+    assert type(host_session) is dict, "N8 restart check requires the controlled test host"
+    selector = host_session.get("external_source_selector")
+    wheel_directory = getattr(selector, "_wheel_directory", None)
+    read_limit = getattr(selector, "_read_limit_bytes", None)
+    assert isinstance(wheel_directory, Path) and wheel_directory.is_dir()
+    assert type(read_limit) is int and read_limit > 0
+    env = os.environ.copy()
+    env["POLISYOS_N8_RESTART_CONFIG"] = str(config_path)
+    restarted = subprocess.run(
+        [
+            str(REPO_ROOT / "tools/authority"),
+            "--wheel-dir",
+            str(wheel_directory),
+            "--native-profile",
+            "locked-wheel-providers",
+            "--local-wheel-read-mib",
+            str(read_limit // (1024 * 1024)),
+            "test",
+            "--noconftest",
+            "--assert=plain",
+            "-q",
+            "-s",
+            f"{restart_probe}::test_reopened_n8_refusal_is_unchanged",
+        ],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=240,
+    )
+    assert restarted.returncode == 0, restarted.stdout + restarted.stderr
+    assert "1 passed" in restarted.stdout
 
 
 @pytest.mark.parametrize(
@@ -3596,9 +3710,11 @@ def _assert_invalid_recorded_observations_refused(owner, condition):
     except (FabricFetchCustodyError, FabricMeasurementRootBindingError) as exc:
         print(f"Recorded source ({condition}) refused by owner: {exc.code}")
         supplied = initial
-    receipt = run_canonical_promotion_sequence(
+    receipt = promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
         supplied,
-        confidence_ledger_session=_ledger_session(binding=supplied.design_problem_binding),
+        confidence_ledger_session=_verification_ledger_session(
+            binding=supplied.design_problem_binding
+        ),
         promotion_evidence_resolver=repository,
     )
     measurement = _obligation(receipt, PromotionObligationClass.MEASUREMENT)

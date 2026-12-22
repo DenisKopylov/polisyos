@@ -19,7 +19,11 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import from_canonical_bytes
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.run import read_runtime_invocation_attempts, read_terminal_run
-from polisyos.core.run.context import RunContext, _run_manifest_write_options
+from polisyos.core.run.context import (
+    RunContext,
+    _FinalizeRecoveryError,
+    _run_manifest_write_options,
+)
 from polisyos.core.run.manifest import RunInvocationCompleted, RunInvocationStarted, RunManifest
 from polisyos.core.trace import TraceRecord
 from polisyos.scientist.orchestration.engine import (
@@ -946,12 +950,21 @@ def test_mismatched_state_run_cannot_gain_owner_admission(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(execution_admission, "persist_workflow_execution_admission", capture)
-    result = WorkflowExecutor(ctx, registry).execute(
-        workflow, ExperimentState(run_id="different_run", params={"value": 4})
-    )
-    assert result.report.status == "fail"
-    assert result.report.nodes[0].error is not None
-    assert result.report.nodes[0].error.message == "child_parent_state_run_mismatch"
+    with pytest.raises(
+        _FinalizeRecoveryError,
+        match="run_finalize_workflow_transition_owner_mismatch",
+    ):
+        WorkflowExecutor(ctx, registry).execute(
+            workflow, ExperimentState(run_id="different_run", params={"value": 4})
+        )
+    report_refs = [
+        ref for ref in ctx.run.run_manifest.outputs if ref.kind == "scientist.workflow_report"
+    ]
+    assert len(report_refs) == 1
+    report = WorkflowReport.model_validate_json(_store.get_bytes(report_refs[0]))
+    assert report.status == "fail"
+    assert report.nodes[0].error is not None
+    assert report.nodes[0].error.message == "child_parent_state_run_mismatch"
     assert captured == []
     assert calls == []
     assert not (run_dir / "children").exists()

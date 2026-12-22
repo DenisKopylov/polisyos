@@ -32,6 +32,7 @@ def test_selected_workflow_persists_research_dag_ref_when_enabled(
     store = FileSystemCAS(tmp_path)
     run = MagicMock()
     run.trace_path = None
+    run.artifact_tenant_context.return_value = None
     run.emit = MagicMock()
     run.add_input = MagicMock()
     run.add_output = MagicMock()

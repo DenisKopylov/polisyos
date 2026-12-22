@@ -103,14 +103,18 @@ def test_terminal_heartbeat_loss_interrupts_bound_handler(
 ) -> None:
     """A stopped renewal cannot leave its existing handler guard permitted."""
     store = _make_store(tmp_path)
+    admin = _make_store(tmp_path)
     _create_job(store, "dur02-heartbeat-loss")
     job = store.lease_next_job(worker_id="worker-a", lease_seconds=30)
     assert job is not None
-    renewed = threading.Event()
+    handler_started = threading.Event()
+    pulse_seen = threading.Event()
+    expired_attempts: list[int] = []
     observations: list[str] = []
 
     def handler(_job) -> None:
-        assert renewed.wait(2), "heartbeat never attempted renewal"
+        handler_started.set()
+        assert pulse_seen.wait(2), "heartbeat never attempted renewal"
         deadline = time.monotonic() + 0.5
         while time.monotonic() < deadline:
             try:
@@ -125,9 +129,18 @@ def test_terminal_heartbeat_loss_interrupts_bound_handler(
     worker._heartbeat_interval_s = 0.005
 
     def fail_renewal(**_kwargs):
+        assert handler_started.wait(2), "renewal failed before the handler started"
+        expired_at = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        expired_attempts.append(
+            admin._execute(
+                "UPDATE control_jobs SET lease_expires_at = ? "
+                "WHERE job_id = ? AND lease_owner = ? AND attempt = ?",
+                (expired_at, job.job_id, job.lease_owner, job.attempt),
+            )
+        )
+        pulse_seen.set()
         if during_shutdown:
             worker._stop.set()
-        renewed.set()
         if failure_kind == "not_renewed":
             return False
         error_type = (
@@ -139,6 +152,7 @@ def test_terminal_heartbeat_loss_interrupts_bound_handler(
 
     monkeypatch.setattr(store, "renew_job_lease", fail_renewal)
     worker._run_with_lease_heartbeat(job)
+    assert expired_attempts == [1]
     assert observations == ["interrupted"]
     assert not any(
         thread.name == "worker-a-heartbeat" and thread.is_alive()
@@ -146,6 +160,46 @@ def test_terminal_heartbeat_loss_interrupts_bound_handler(
     )
     current = store.get_job(job.job_id)
     assert current is not None and current.state == "running"
+
+
+def test_transient_heartbeat_failure_retries_when_owner_fence_is_live(
+    tmp_path, monkeypatch
+) -> None:
+    """A transient pulse error is retried when the persisted owner still matches."""
+    store = _make_store(tmp_path)
+    _create_job(store, "dur02-heartbeat-transient")
+    job = store.lease_next_job(worker_id="worker-a", lease_seconds=30)
+    assert job is not None
+    real_renewal = store.renew_job_lease
+    retry_succeeded = threading.Event()
+    attempts: list[str] = []
+    observations: list[str] = []
+
+    def renew(**kwargs):
+        if not attempts:
+            attempts.append("transient_failure")
+            raise RuntimeDependencyUnavailableError("fixture transient renewal failure")
+        result = real_renewal(**kwargs)
+        assert result is True
+        attempts.append("renewed")
+        retry_succeeded.set()
+        return result
+
+    def handler(current_job) -> None:
+        assert retry_succeeded.wait(2), "heartbeat did not retry after the transient failure"
+        raise_if_job_execution_interrupted()
+        store.complete_job(job_id=current_job.job_id)
+        observations.append("completed")
+
+    monkeypatch.setattr(store, "renew_job_lease", renew)
+    worker = ControlWorker(store=store, handler=handler, worker_id="worker-a")
+    worker._heartbeat_interval_s = 0.005
+    worker._run_with_lease_heartbeat(job)
+
+    assert attempts[:2] == ["transient_failure", "renewed"]
+    assert observations == ["completed"]
+    completed = store.get_job(job.job_id)
+    assert completed is not None and completed.state == "completed"
 
 
 @pytest.mark.parametrize("failure", ["expired", "takeover", "timeout", "unavailable"])
@@ -243,24 +297,37 @@ def test_successful_heartbeat_preserves_own_handler_and_unrelated_worker(
 def test_heartbeat_loss_does_not_interrupt_concurrent_unrelated_job(tmp_path, monkeypatch) -> None:
     """The worker-owned interrupt remains scoped to its exact job attempt."""
     store = _make_store(tmp_path)
+    admin = _make_store(tmp_path)
     _create_job(store, "dur02-losing-job")
     first = store.lease_next_job(worker_id="worker-losing", lease_seconds=30)
     _create_job(store, "dur02-unrelated-job")
     second = store.lease_next_job(worker_id="worker-unrelated", lease_seconds=30)
     assert first is not None and second is not None
+    losing_started = threading.Event()
     lost_renewal = threading.Event()
     losing_finished = threading.Event()
     failures: list[BaseException] = []
     observations: list[str] = []
+    expired_attempts: list[int] = []
     real_renewal = store.renew_job_lease
 
     def renew(**kwargs):
         if kwargs["worker_id"] == "worker-losing":
+            assert losing_started.wait(2), "renewal failed before the losing handler started"
+            expired_at = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+            expired_attempts.append(
+                admin._execute(
+                    "UPDATE control_jobs SET lease_expires_at = ? "
+                    "WHERE job_id = ? AND lease_owner = ? AND attempt = ?",
+                    (expired_at, first.job_id, "worker-losing", first.attempt),
+                )
+            )
             lost_renewal.set()
             raise RuntimeDependencyUnavailableError("fixture control store")
         return real_renewal(**kwargs)
 
     def losing_handler(_job) -> None:
+        losing_started.set()
         assert lost_renewal.wait(2)
         deadline = time.monotonic() + 0.5
         while time.monotonic() < deadline:
@@ -295,6 +362,7 @@ def test_heartbeat_loss_does_not_interrupt_concurrent_unrelated_job(tmp_path, mo
     finally:
         thread.join(timeout=2)
     assert not thread.is_alive()
+    assert expired_attempts == [1]
     assert not failures
     assert observations == ["unrelated-completed"]
     completed = store.get_job(second.job_id)

@@ -22,6 +22,7 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
+from polisyos.scientist.nodes.builtins.state_keys import INPUT_REGISTRY_BUNDLE_REF
 from polisyos.scientist.orchestration.engine.checkpoint import (
     CASCheckpointHook,
     CheckpointCorruptedError,
@@ -690,7 +691,14 @@ def test_allow_replay_rebuilds_completed_nodes_for_missing_state(tmp_path: Path)
     registry.get(ComponentId.parse("scientist.node_res_b@1.0.0")).fail_once = False
     registry.get(ComponentId.parse("scientist.node_res_c@1.0.0")).fail_once = False
     run_id = "R_res_01_allow_replay"
-    state = ExperimentState(run_id=run_id, params={"a": 1})
+    ctx, bundle_ref = _context(store, run_id, selected_profile=True)
+    assert isinstance(bundle_ref, ArtifactRef)
+    assert bundle_ref.manifest_profile_sha256 is not None
+    state = ExperimentState(
+        run_id=run_id,
+        inputs={INPUT_REGISTRY_BUNDLE_REF: bundle_ref},
+        params={"a": 1},
+    )
     _write_known_successful_frontier_checkpoint(
         store,
         run_dir=tmp_path / "runs" / run_id,
@@ -700,9 +708,7 @@ def test_allow_replay_rebuilds_completed_nodes_for_missing_state(tmp_path: Path)
         completed_nodes=["a", "b"],
         workflow=workflow,
     )
-
-    ctx, bundle_ref = _context(store, run_id)
-    del ctx
+    ctx.run.suspend_for_resume()
     resumed = resume_from_checkpoint(
         store,
         run_id,
@@ -735,7 +741,14 @@ def test_allow_replay_restart_publishes_only_new_frontier(tmp_path: Path) -> Non
         override=True,
     )
     run_id = "R_res_01_replay_frontier"
-    original_state = ExperimentState(run_id=run_id, params={"a": 1})
+    ctx, bundle_ref = _context(store, run_id, selected_profile=True)
+    assert isinstance(bundle_ref, ArtifactRef)
+    assert bundle_ref.manifest_profile_sha256 is not None
+    original_state = ExperimentState(
+        run_id=run_id,
+        inputs={INPUT_REGISTRY_BUNDLE_REF: bundle_ref},
+        params={"a": 1},
+    )
     node_a = registry.get(ComponentId.parse("scientist.node_res_a@1.0.0"))
     cached_branch = branch_state(original_state, write_paths=("params.a",))
     cached_branch.state.params["a"] = 11
@@ -754,7 +767,6 @@ def test_allow_replay_restart_publishes_only_new_frontier(tmp_path: Path) -> Non
         workflow=workflow,
         cache_entry_ref=matching_cache_ref,
     )
-    ctx, bundle_ref = _context(store, run_id, selected_profile=True)
     ctx.run.suspend_for_resume()
     with pytest.raises(ReplayInterrupted):
         resume_from_checkpoint(

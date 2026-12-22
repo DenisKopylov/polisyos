@@ -49,21 +49,25 @@ type HeaderProps = Readonly<{
 export default function Header({ onOpenHelp, onOpenSearch }: HeaderProps) {
   const location = useLocation();
   const healthQuery = useHealth();
+  const { isClerk, mode } = useInterfaceMode();
   const capabilitySearchQuery = useCapabilitySearch(
     createCapabilitySearchRequest("", "header-capability-discovery"),
+    undefined,
+    !isClerk,
   );
   const runsQuery = useRunsSample();
   const runsLive = useRunsLiveStatus();
   const authzDecision = useAuthzDecision();
   const authz = useMaybeAuthz();
   const { flags } = useFeatureFlags();
-  const { isClerk, mode } = useInterfaceMode();
   const atlasEnabled = flags.enableAtlasV2;
   const { resolvedTheme, theme, toggleTheme } = useTheme();
   const { locale, setLocale, t } = useI18n();
   const workspace = WORKSPACES[resolveWorkspaceKey(location.pathname)];
   const header = workspace.resolveHeader(location.pathname);
-  const capabilityCount = capabilitySearchQuery.data?.response.results.length;
+  const capabilityCount = capabilitySearchQuery.isError
+    ? undefined
+    : capabilitySearchQuery.data?.response.results.length;
   const runs = runsQuery.data?.runs ?? [];
   const runsPage = runsQuery.data?.page;
   const reviewFacts: unknown[] = runs.map(

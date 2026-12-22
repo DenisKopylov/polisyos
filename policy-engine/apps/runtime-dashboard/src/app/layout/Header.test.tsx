@@ -2,11 +2,13 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 const {
+  useCapabilitySearchMock,
   useRunsSampleMock,
   useMaybeAuthzMock,
   useFeatureFlagsMock,
   useInterfaceModeMock,
 } = vi.hoisted(() => ({
+  useCapabilitySearchMock: vi.fn(() => ({ data: undefined })),
   useRunsSampleMock: vi.fn(),
   useMaybeAuthzMock: vi.fn(),
   useFeatureFlagsMock: vi.fn(),
@@ -18,7 +20,7 @@ vi.mock("@/features/runs", () => ({
 }));
 vi.mock("@/api/hooks/useCapabilitySearch", () => ({
   createCapabilitySearchRequest: () => ({}),
-  useCapabilitySearch: () => ({ data: undefined }),
+  useCapabilitySearch: useCapabilitySearchMock,
 }));
 vi.mock("@/api/hooks/useHealth", () => ({
   useHealth: () => ({
@@ -135,6 +137,11 @@ describe("Header", () => {
 
     const view = renderHeader();
     expect(screen.getByText("shell.header.analystShell")).toBeVisible();
+    expect(useCapabilitySearchMock).toHaveBeenLastCalledWith(
+      {},
+      undefined,
+      true,
+    );
 
     useInterfaceModeMock.mockReturnValue({
       isClerk: true,
@@ -147,6 +154,11 @@ describe("Header", () => {
     );
 
     expect(screen.getByText("shell.header.shellLite")).toBeVisible();
+    expect(useCapabilitySearchMock).toHaveBeenLastCalledWith(
+      {},
+      undefined,
+      false,
+    );
     expect(
       screen.queryByText("shell.header.analystShell"),
     ).not.toBeInTheDocument();

@@ -30,6 +30,38 @@ test.describe("runtime-dashboard evidence flow", () => {
     await installDashboardTestState(page);
   });
 
+  test("keeps run evidence visible when optional capability discovery is throttled", async ({
+    page,
+  }) => {
+    const metadata = readFixtureMetadata();
+    let limited = 0;
+    await page.route("**/api/v1/control/capabilities/search", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body.search.request_id !== "evidence-capability-discovery") {
+        await route.continue();
+        return;
+      }
+      limited += 1;
+      await route.fulfill({
+        status: 429,
+        headers: { "Retry-After": "60" },
+        json: {
+          code: "rate_limit_exceeded",
+          detail: "Runtime request rate limit exceeded",
+        },
+      });
+    });
+    await page.goto(`/evidence?runId=${metadata.core_run_id}`);
+    await waitForDashboardSurface(page, "evidence");
+    const panel = page.getByTestId("capability-discovery-panel");
+    await expect(panel.getByRole("status")).toHaveText(
+      "Capability discovery is unavailable.",
+    );
+    await expect(panel.getByRole("button")).toHaveCount(0);
+    await expect(page.getByTestId(/^evidence-need-/).first()).toBeVisible();
+    expect(limited).toBeGreaterThan(0);
+  });
+
   test("@smoke renders evidence preview and lineage, and preserves pending decisions when Runtime requires step-up", async ({
     page,
   }) => {

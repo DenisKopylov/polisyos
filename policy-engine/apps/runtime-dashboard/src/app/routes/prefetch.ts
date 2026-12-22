@@ -169,7 +169,7 @@ type EvidenceWorkspaceRead = "navigation" | "prefetch";
 async function readEvidenceQuery(
   options: RouteQueryOptions,
   mode: EvidenceWorkspaceRead,
-  allowUnavailable = false,
+  kind: "required" | "optional" | "discovery" = "required",
 ) {
   if (mode === "prefetch") {
     return ensureQueryData(options);
@@ -179,9 +179,11 @@ async function readEvidenceQuery(
     return await queryClient.fetchQuery({ ...options, staleTime: 0 } as never);
   } catch (error) {
     if (
-      allowUnavailable &&
+      kind !== "required" &&
       isRuntimeApiRequestError(error) &&
-      (error.status === 404 || error.status === 503)
+      (error.status === 404 ||
+        error.status === 503 ||
+        (kind === "discovery" && error.status === 429))
     ) {
       // The mounted panel observes the query's original typed error.
       return undefined;
@@ -202,7 +204,9 @@ export async function primeEvidenceWorkspace(
       readEvidenceQuery(
         buildBootstrapQueryOptions(key),
         mode,
-        key === "connectors" || key === "dataIndexStats",
+        key === "connectors" || key === "dataIndexStats"
+          ? "optional"
+          : "required",
       ),
     ),
   );
@@ -214,7 +218,7 @@ export async function primeEvidenceWorkspace(
       ),
     ),
     mode,
-    true,
+    "discovery",
   );
   if (search.runId) {
     await readEvidenceQuery(runEvidenceContextQueryOptions(search.runId), mode);

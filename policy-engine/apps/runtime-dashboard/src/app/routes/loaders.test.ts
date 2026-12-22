@@ -202,6 +202,22 @@ describe("route loaders", () => {
     }
   });
 
+  it("retains the search throttle while checking the selected evidence run", async () => {
+    const { cache, errors } = seedEvidenceReadFailures([[selectedSearch, 429]]);
+    const { loadEvidenceWorkspace } = await import("@/app/routes/loaders");
+    await expect(
+      loadEvidenceWorkspace(buildLoaderArgs(new Request(evidenceUrl))),
+    ).resolves.toMatchObject({ runId: "run-42" });
+    expect(cache.getQueryState(selectedSearch)?.error).toBe(
+      errors.get(JSON.stringify(selectedSearch)),
+    );
+    expect(fetchQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: queryKeys.runEvidenceContext("run-42"),
+      }),
+    );
+  });
+
   it.each([
     {
       name: "expired connector session",
@@ -214,6 +230,12 @@ describe("route loaders", () => {
       status: 403,
     },
     { name: "refused selected search", key: selectedSearch, status: 403 },
+    { name: "expired search session", key: selectedSearch, status: 401 },
+    {
+      name: "throttled required run",
+      key: queryKeys.runEvidenceContext("run-42"),
+      status: 429,
+    },
     {
       name: "unqualified transport failure",
       key: queryKeys.connectors(),

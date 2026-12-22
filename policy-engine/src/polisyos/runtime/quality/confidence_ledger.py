@@ -6536,6 +6536,7 @@ class _ClosureDirectoryEntries(dict[Path, frozenset[str]]):
     def __init__(self) -> None:
         super().__init__()
         self.modules: dict[tuple[Path, str], Path | None] = {}
+        self.package_roots: dict[Path, Path] = {}
         self.facades: dict[
             tuple[Path, str, Path, bytes],
             tuple[_LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]],
@@ -11062,6 +11063,11 @@ def _resolve_authority_import_closure(
                 if resolve_source(parent) is not None:
                     discovered.add(parent)
         pending.update(discovered - resolved.keys())
+    for root, initial_base in directory_entries.package_roots.items():
+        if (root / "src" / "polisyos").is_dir() != (initial_base == Path("src")):
+            raise ConfidenceLedgerError(
+                "canonical_loaded_runtime_mismatch", "repository package root changed"
+            )
     if directory_entries.inactive_modules:
         if _n5_optional_imports is None:
             raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
@@ -11128,8 +11134,10 @@ def _literal_module_getattr_provider(
     source_index: _AuthorityImportClosureSourceIndex | None = None,
     callable_facade: _CallableFacadeEffectView | None = None,
     source_candidate_tree: ast.Module | None = None,
+    resolved_view: list[tuple[str, Path, ast.Module, _LiteralModuleGetattrProviderIndex]]
+    | None = None,
 ) -> str | None:
-    """Resolve one literal PEP 562 re-export provider without importing it."""
+    """Resolve one PEP 562 export and retain the exact view used for this route."""
 
     relative = _repository_module_source(
         repo_root,
@@ -11398,6 +11406,8 @@ def _literal_module_getattr_provider(
                 "canonical_loaded_runtime_mismatch",
                 f"repository re-export target does not bind: {provider}.{provider_symbol}",
             )
+    if provider is not None and resolved_view is not None:
+        resolved_view.append((provider, relative, tree, provider_index))
     return provider
 
 
@@ -17434,7 +17444,14 @@ def _uncached_module_source(
         return None
     module_parts = module_name.split(".")
     if module_root == "polisyos":
-        base = Path("src") if (repo_root / "src" / "polisyos").is_dir() else Path()
+        roots = (
+            directory_entries.package_roots
+            if isinstance(directory_entries, _ClosureDirectoryEntries)
+            else {}
+        )
+        if repo_root not in roots:
+            roots[repo_root] = Path("src") if (repo_root / "src" / "polisyos").is_dir() else Path()
+        base = roots[repo_root]
     else:
         base = Path()
     package_path = base.joinpath(*module_parts, "__init__.py")
@@ -18359,6 +18376,7 @@ def _source_module_import_route_candidate_body(
                 source_candidate_tree = _source_callable_facade_effect_tree(
                     initializer_tree, selected_install
                 )
+    resolved_view: list[tuple[str, Path, ast.Module, _LiteralModuleGetattrProviderIndex]] = []
     provider = _literal_module_getattr_provider(
         repo_root,
         module_name,
@@ -18367,37 +18385,14 @@ def _source_module_import_route_candidate_body(
         source_index=source_index,
         callable_facade=callable_facade,
         source_candidate_tree=source_candidate_tree,
+        resolved_view=resolved_view,
     )
     if provider is not None:
-        relative = _repository_module_source(
-            repo_root,
-            module_name,
-            directory_entries=directory_entries,
-        )
-        if relative is None:
+        # Resolve the symbol against the same declaration that nominated the
+        # provider. A second AST lookup cannot supply a different route view.
+        if len(resolved_view) != 1 or resolved_view[0][0] != provider:
             raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-        if callable_facade is not None:
-            tree = callable_facade.tree
-        elif source_candidate_tree is not None:
-            tree = source_candidate_tree
-        else:
-            try:
-                analysis = _active_integrity_analysis()
-                source_path = repo_root / relative
-                source_bytes = _route_source_bytes(source_path, directory_entries, analysis)
-                tree = source_index.parse(source_bytes, filename=relative.as_posix())
-            except (OSError, SyntaxError) as exc:
-                raise ConfidenceLedgerError(
-                    "canonical_loaded_runtime_mismatch",
-                    relative.as_posix(),
-                ) from exc
-        provider_index = _source_module_provider_index(
-            repo_root,
-            module_name,
-            tree,
-            directory_entries=directory_entries,
-            source_index=source_index,
-        )
+        _, relative, tree, provider_index = resolved_view[0]
         module_providers = provider_index.module_providers_by_export or {}
         module_targets = frozenset(
             _package_bound_module_provider_target(

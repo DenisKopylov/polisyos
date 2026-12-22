@@ -1907,8 +1907,19 @@ def test_authority_import_closure_indexes_all_literal_pep562_aliases_once(
             facade_parse_inputs.append(source)
         return original_parse(source, filename=filename, mode=mode, **kwargs)
 
+    original_provider = ledger_module._source_module_provider_index
     original_indexer = ledger_module._literal_module_getattr_provider_index
     indexed_trees: list[ast.Module] = []
+    requests: list[ast.Module] = []
+
+    def record_request(
+        root: Path, module: str, tree: ast.Module, **kwargs: Any
+    ) -> ledger_module._LiteralModuleGetattrProviderIndex:
+        if module == "polisyos.facade":
+            requests.append(tree)
+        return original_provider(root, module, tree, **kwargs)
+
+    monkeypatch.setattr(ledger_module, "_source_module_provider_index", record_request)
 
     def recording_indexer(
         tree: ast.Module, **kwargs: object
@@ -1935,6 +1946,36 @@ def test_authority_import_closure_indexes_all_literal_pep562_aliases_once(
     assert "polisyos.unreferenced" not in closure
     assert facade_parse_inputs == [facade_bytes]
     assert len(indexed_trees) == 1
+    assert requests == indexed_trees
+
+
+def test_authority_import_closure_rejects_package_root_switch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new src-layout package cannot silently supersede a pinned flat checkout."""
+
+    root, _ = _write_literal_pep562_closure_repo(tmp_path / "flat")
+    src = root / "src" / "polisyos"
+    src.rename(root / "polisyos")
+    lookup = ledger_module._literal_module_getattr_provider
+
+    def switch_after_route(*args: Any, **kwargs: Any) -> str | None:
+        provider = lookup(*args, **kwargs)
+        if provider is not None and not src.exists():
+            src.mkdir()
+        return provider
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger_module, "_literal_module_getattr_provider", switch_after_route)
+        with pytest.raises(ConfidenceLedgerError, match="repository package root changed"):
+            ledger_module._resolve_authority_import_closure(root, "polisyos.entry")
+
+    with pytest.raises(ConfidenceLedgerError, match="unresolved repository import"):
+        ledger_module._resolve_authority_import_closure(root, "polisyos.entry")
+    src.rmdir()
+    valid = dict(ledger_module._resolve_authority_import_closure(root, "polisyos.entry"))
+    assert valid["polisyos.provider_two"] == "polisyos/provider_two.py"
 
 
 def test_authority_import_closure_provider_removal_probe_keeps_source_markers(

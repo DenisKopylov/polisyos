@@ -1214,12 +1214,18 @@ def test_finalize_recovery_refuses_same_run_with_substituted_scope(runtime_api_e
         encoding="utf-8",
     )
 
-    recovered = _with_runtime_api_owner(
-        runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
-    )
+    journal_before = journal_path.read_bytes()
+    trace_before = (run_dir / "trace.jsonl").read_bytes()
+    with pytest.raises(
+        run_context_module._FinalizeRecoveryError,
+        match=r"^run_finalize_journal_owner_scope_mismatch$",
+    ):
+        _with_runtime_api_owner(
+            runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
+        )
 
-    assert recovered is None
-    assert journal_path.exists()
+    assert journal_path.read_bytes() == journal_before
+    assert (run_dir / "trace.jsonl").read_bytes() == trace_before
     assert "RUN_FINALIZED" not in (run_dir / "trace.jsonl").read_text(encoding="utf-8")
 
 
@@ -1269,12 +1275,18 @@ def test_finalize_recovery_refuses_ambiguous_started_owner(runtime_api_env) -> N
         encoding="utf-8",
     )
 
-    recovered = _with_runtime_api_owner(
-        runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
-    )
+    journal_before = journal_path.read_bytes()
+    trace_before = (run_dir / "trace.jsonl").read_bytes()
+    with pytest.raises(
+        run_context_module._FinalizeRecoveryError,
+        match=r"^run_finalize_trace_owner_not_established$",
+    ):
+        _with_runtime_api_owner(
+            runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
+        )
 
-    assert recovered is None
-    assert journal_path.exists()
+    assert journal_path.read_bytes() == journal_before
+    assert (run_dir / "trace.jsonl").read_bytes() == trace_before
     assert "RUN_FINALIZED" not in (run_dir / "trace.jsonl").read_text(encoding="utf-8")
 
 
@@ -1314,12 +1326,18 @@ def test_finalize_recovery_refuses_invalid_journal_envelope(
     journal_path = run_dir / ".finalize-journal.json"
     journal_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    recovered = _with_runtime_api_owner(
-        runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
-    )
+    journal_before = journal_path.read_bytes()
+    trace_before = (run_dir / "trace.jsonl").read_bytes()
+    with pytest.raises(
+        run_context_module._FinalizeRecoveryError,
+        match=r"^run_finalize_journal_not_established$",
+    ):
+        _with_runtime_api_owner(
+            runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
+        )
 
-    assert recovered is None
-    assert journal_path.exists()
+    assert journal_path.read_bytes() == journal_before
+    assert (run_dir / "trace.jsonl").read_bytes() == trace_before
     assert "RUN_FINALIZED" not in (run_dir / "trace.jsonl").read_text(encoding="utf-8")
 
 
@@ -1378,19 +1396,25 @@ def test_finalize_recovery_requires_exact_manifest_ref_metadata(runtime_api_env)
         encoding="utf-8",
     )
 
-    recovered = _with_runtime_api_owner(
-        runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
-    )
+    journal_before = journal_path.read_bytes()
+    trace_before = trace_path.read_bytes()
+    with pytest.raises(
+        run_context_module._FinalizeRecoveryError,
+        match=r"^run_finalize_trace_manifest_ref_invalid$",
+    ):
+        _with_runtime_api_owner(
+            runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
+        )
 
-    assert recovered == manifest_ref
-    assert journal_path.exists() is False
+    assert journal_path.read_bytes() == journal_before
+    assert trace_path.read_bytes() == trace_before
     finalized = [
         TraceRecord.model_validate_json(line)
         for line in trace_path.read_text(encoding="utf-8").splitlines()
         if '"event":"RUN_FINALIZED"' in line
     ]
-    assert len(finalized) == 2
-    assert finalized[-1].refs.outputs == [manifest_ref]
+    assert len(finalized) == 1
+    assert finalized[0].refs.outputs == [wrong_media_ref]
     assert ctx.store.for_tenant(runtime_api_env["tenant_a"], runtime_api_env["cell_a"]).has(
         manifest_ref.artifact_id
     )
@@ -1456,19 +1480,25 @@ def test_finalize_recovery_does_not_accept_ambiguous_manifest_outputs(runtime_ap
         encoding="utf-8",
     )
 
-    recovered = _with_runtime_api_owner(
-        runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
-    )
+    journal_before = journal_path.read_bytes()
+    trace_before = trace_path.read_bytes()
+    with pytest.raises(
+        run_context_module._FinalizeRecoveryError,
+        match=r"^run_finalize_trace_manifest_ref_invalid$",
+    ):
+        _with_runtime_api_owner(
+            runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
+        )
 
-    assert recovered == manifest_ref
-    assert journal_path.exists() is False
+    assert journal_path.read_bytes() == journal_before
+    assert trace_path.read_bytes() == trace_before
     finalized = [
         TraceRecord.model_validate_json(line)
         for line in trace_path.read_text(encoding="utf-8").splitlines()
         if '"event":"RUN_FINALIZED"' in line
     ]
-    assert len(finalized) == 2
-    assert finalized[-1].refs.outputs == [manifest_ref]
+    assert len(finalized) == 1
+    assert finalized[0].refs.outputs == [manifest_ref, decoy_ref]
 
 
 def test_run_index_observes_pending_finalize_without_replaying_the_journal(runtime_api_env) -> None:

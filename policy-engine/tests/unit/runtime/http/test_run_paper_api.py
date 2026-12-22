@@ -16,6 +16,7 @@ from polisyos_tests_runtime_http_conftest import (
 )
 from pydantic import TypeAdapter, ValidationError
 
+from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts import ArtifactRef as CoreArtifactRef
 from polisyos.core.artifacts.manifest import (
     ProducerInfo,
@@ -1303,9 +1304,16 @@ def test_run_bound_case_resolver_rejects_every_cas_role_falsifier(
         "search_ledger": persisted.search_ledger_ref,
     }
     faulting_store = _FaultingArtifactStore(store, target=targets[role], fault=fault)
-
-    with pytest.raises(RunPaperSourceError):
-        RunBoundDesignRecordResolver(faulting_store, core_runs_root).resolve("R_bound-case")
+    resolver = RunBoundDesignRecordResolver(faulting_store, core_runs_root)
+    if role == "manifest" and fault in {"kind", "media", "schema", "producer"}:
+        # The terminal manifest is checked against the selected raw profile before
+        # the case resolver can inspect the remaining roles.
+        with pytest.raises(CanonicalProfileRefusalError) as refusal:
+            resolver.resolve("R_bound-case")
+        assert refusal.value.code == "canon_profile_selected_manifest_changed"
+    else:
+        with pytest.raises(RunPaperSourceError):
+            resolver.resolve("R_bound-case")
 
 
 def test_run_bound_case_resolver_rejects_missing_and_duplicate_terminal_closure(

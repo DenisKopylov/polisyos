@@ -258,9 +258,19 @@ sources = {
         b"    globals()[name] = value\n"
         b"    return value\n",
     ),
+    "capture_lazy_case.public": (
+        "capture_lazy_case/public.py",
+        b"import importlib\n"
+        b"__all__ = ('run', 'auxiliary')\n"
+        b"def __getattr__(name):\n"
+        b"    if name not in __all__:\n        raise AttributeError(name)\n"
+        b"    value = getattr(importlib.import_module('capture_lazy_case.facade'), name)\n"
+        b"    globals()[name] = value\n"
+        b"    return value\n",
+    ),
     "capture_lazy_case.consumer": (
         "capture_lazy_case/consumer.py",
-        b"from .facade import run\n"
+        b"from .public import run\n"
         b"def replacement():\n    return 'replacement'\n",
     ),
 }
@@ -281,6 +291,35 @@ provider = sys.modules["capture_lazy_case.provider"]
 required = frozenset(sources)
 assert consumer.run is provider.run and facade.run is provider.run
 assert facade.auxiliary is provider.auxiliary
+public = sys.modules["capture_lazy_case.public"]
+assert public.run is provider.run
+capture.assert_completed_state(required)
+outer = frozenset({"capture_lazy_case.public"})
+def reject_outer():
+    try:
+        capture.assert_completed_state(outer)
+    except CaptureError as exc:
+        assert str(exc) == "completed_state_changed"
+    else:
+        raise AssertionError("unproven lazy chain was accepted")
+
+public.auxiliary = provider.auxiliary
+reject_outer()  # No prior import for this slot.
+del public.auxiliary
+exports = public.__all__
+public.__all__ = tuple(list(exports))
+reject_outer()
+public.__all__ = exports
+del facade.run
+reject_outer()
+assert "run" not in vars(facade)
+facade.run = provider.run
+public.run = provider.auxiliary
+reject_outer()
+public.run = provider.run
+route = facade._LAZY_IMPORTS.pop("run")
+reject_outer()
+facade._LAZY_IMPORTS["run"] = route
 capture.assert_completed_state(required)
 facade._PROVIDERS["auxiliary"] = ("capture_lazy_case.provider", "auxiliary")
 try:

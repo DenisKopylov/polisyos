@@ -840,45 +840,79 @@ def _route_table(value: object) -> dict[str, object] | None:
 def _retained_lazy_slot_matches(
     held: _CompletedModuleState, name: str, value: object, capture: SourceExecutionCapture
 ) -> bool:
-    """Match a first access to the original map, getter call and provider slot."""
+    """Walk observed re-exports to one original slot without invoking a getter."""
 
-    routes = [route for route in held.lazy_routes if route[1] == name]
-    if len(routes) != 1:
-        return False
-    slot, _, provider, symbol, same_name = routes[0]
-    getter = _passive_lookup(held.namespace, "__getattr__")[1]
-    mapping = _route_table(_passive_lookup(held.namespace, slot)[1])
-    if type(getter) is not FunctionType or mapping is None:
-        return False
-    pair = _passive_lookup(mapping, name)[1]
-    if same_name:
-        if type(pair) is not str or pair != provider or symbol != name:
+    seen: set[tuple[int, str]] = set()
+    while True:
+        key = (id(held.module), name)
+        if key in seen or name in held.initialized_names:
             return False
-    elif (
-        type(pair) is not tuple
-        or len(pair) != 2
-        or not all(type(x) is str for x in pair)
-        or pair != (provider, symbol)
-    ):
-        return False
-    source = capture._completed_state_anchors.get(provider)
-    if (
-        source is None
-        or source.module is held.module
-        or not any(key == symbol and obj is value for key, obj in source.callable_slots)
-        or not _passive_binding_matches(source.namespace, symbol, value)
-    ):
-        return False
-    observed = capture._getter_imports.get((id(held.module), name))
-    if observed is None:
-        return False
-    event, code = observed
-    capture._check_import_event_anchor(event)
-    if code is not getter.__code__ or event.provider is not source.module:
-        return False
-    capture.assert_retained(frozenset({provider, event.importer_name}))
-    if event.importer is held.module:
-        return event.caller_code is code
+        seen.add(key)
+        observed = capture._getter_imports.get(key)
+        getter = _passive_lookup(held.namespace, "__getattr__")[1]
+        if (
+            observed is None
+            or type(getter) is not FunctionType
+            or not any(k == "__getattr__" and fn is getter for k, fn in held.callable_slots)
+        ):
+            return False
+        event, code = observed
+        capture._check_import_event_anchor(event)
+        if code is not getter.__code__:
+            return False
+        if held.literal_forward is not None:
+            public, provider = held.literal_forward
+            if (
+                event.importer is not held.module
+                or name not in public
+                or not _passive_binding_matches(held.namespace, "__all__", public)
+            ):
+                return False
+            symbol = name
+        else:
+            routes = [route for route in held.lazy_routes if route[1] == name]
+            if len(routes) != 1:
+                return False
+            slot, _, provider, symbol, same_name = routes[0]
+            mapping = _route_table(_passive_lookup(held.namespace, slot)[1])
+            if mapping is None:
+                return False
+            pair = _passive_lookup(mapping, name)[1]
+            if same_name:
+                if type(pair) is not str or pair != provider or symbol != name:
+                    return False
+            elif (
+                type(pair) is not tuple
+                or len(pair) != 2
+                or not all(type(x) is str for x in pair)
+                or pair != (provider, symbol)
+            ):
+                return False
+        source = capture._completed_state_anchors.get(provider)
+        if (
+            source is None
+            or source.module is held.module
+            or event.provider is not source.module
+            or not _passive_binding_matches(source.namespace, symbol, value)
+        ):
+            return False
+        capture.assert_retained(frozenset({provider, event.importer_name}))
+        if event.importer is held.module:
+            if event.caller_code is not code:
+                return False
+        elif not _retained_getter_helper_matches(held, capture, event, code):
+            return False
+        if any(k == symbol and obj is value for k, obj in source.callable_slots):
+            return True
+        held, name = source, symbol
+
+
+def _retained_getter_helper_matches(
+    held: _CompletedModuleState,
+    capture: SourceExecutionCapture,
+    event: ImportEvidence,
+    code: CodeType,
+) -> bool:
     # A one-hop helper must itself be a retained callable of both the
     # getter and its defining source. The live caller was recorded at import.
     helper = capture._completed_state_anchors.get(event.importer_name)
@@ -1262,6 +1296,7 @@ class _CompletedModuleState:
     class_states: tuple[_CompletedClassState, ...]
     structural_slots: tuple[tuple[str, object, tuple[object, ...]], ...]
     lazy_routes: tuple[tuple[str, str, str, str, bool], ...]
+    literal_forward: tuple[tuple[str, ...], str] | None
 
 
 def _completed_module_state(
@@ -1359,8 +1394,26 @@ def _completed_module_state(
                     type(key) is str and type(pair) is str and pair in capture._initial_source_names
                 ):
                     routes.append((slot, key, pair, key, True))
+    literal_forward = None
+    if type(getter) is FunctionType and getter.__globals__ is namespace:
+        public = _passive_lookup(namespace, "__all__")[1]
+        literals = tuple(
+            item
+            for item in getter.__code__.co_consts
+            if type(item) is str and item in capture._initial_source_names
+        )
+        if (
+            type(public) is tuple
+            and all(type(key) is str for key in public)
+            and len(set(public)) == len(public)
+            and "__all__" in getter.__code__.co_names
+            and len(literals) == 1
+            and not routes
+        ):
+            literal_forward = public, literals[0]
     return _CompletedModuleState(
         lazy_routes=tuple(routes),
+        literal_forward=literal_forward,
         module=record.module,
         namespace=namespace,
         initialized_names=frozenset(key for key in namespace if type(key) is str),

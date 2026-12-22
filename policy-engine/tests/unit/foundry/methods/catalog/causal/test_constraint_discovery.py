@@ -391,6 +391,21 @@ def test_ges_discovery_bootstrap_stability_is_bounded(monkeypatch) -> None:
         assert 0.0 <= score <= 1.0
 
 
+def test_ges_score_metadata_accepts_only_a_finite_scalar() -> None:
+    assert constraint_module._ges_score_scalar(np.float64(-4.5)) == -4.5
+    assert constraint_module._ges_score_scalar(np.array([[-4.5]])) == -4.5
+
+    with pytest.raises(ValueError, match=r"GES score must be scalar, got shape=\(1, 2\)"):
+        constraint_module._ges_score_scalar(np.array([[-4.5, -3.0]]))
+
+    with pytest.raises(ValueError, match="GES score must be finite"):
+        constraint_module._ges_score_scalar(np.array([[np.nan]]))
+
+    for invalid in (True, "4.5", None, np.array([[1 + 2j]])):
+        with pytest.raises(ValueError, match="GES score must be real numeric data"):
+            constraint_module._ges_score_scalar(invalid)
+
+
 def test_endpoint_code_mapping_is_deterministic_and_warns_on_unknown_codes() -> None:
     adjacency = np.array(
         [
@@ -1240,6 +1255,7 @@ def test_pc_and_ges_recover_chain_adjacency_when_causallearn_available() -> None
         adjacency_pairs = {frozenset((edge.src, edge.dst)) for edge in report.graph.edges}
         assert frozenset({"X", "Y"}) in adjacency_pairs
         assert frozenset({"Y", "Z"}) in adjacency_pairs
+    assert isinstance(ges_report.metadata["score"], float)
 
 
 # ---------------------------------------------------------------------------

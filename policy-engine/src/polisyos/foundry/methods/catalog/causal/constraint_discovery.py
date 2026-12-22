@@ -2765,11 +2765,30 @@ def _run_ges(
     graph = record.get("G")
     if graph is None:
         raise ValueError("GES returned no graph output")
+    score = _ges_score_scalar(record.get("score"))
     return np.asarray(graph.graph, dtype=int), {
         "score_func": score_func,
         "max_parents": max_parents,
-        "score": record.get("score"),
+        "score": score,
     }
+
+
+def _ges_score_scalar(value: Any) -> float:
+    """Convert the GES final score to one finite Python float.
+
+    causal-learn returns the score as a NumPy array in some supported stacks.
+    Accept only an actual scalar or an array whose shape proves it contains one
+    value; a larger array is not a score and must not be flattened or discarded.
+    """
+    array = np.asarray(value)
+    if array.size != 1:
+        raise ValueError(f"GES score must be scalar, got shape={array.shape}")
+    if array.dtype.kind not in "iuf":
+        raise ValueError("GES score must be real numeric data")
+    score = float(array.item())
+    if not math.isfinite(score):
+        raise ValueError("GES score must be finite")
+    return score
 
 
 def _discovery_worker(

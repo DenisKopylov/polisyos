@@ -16,6 +16,9 @@ const fixtureMetadataPath = path.resolve(
 const includeQuarantine = process.env.PLAYWRIGHT_INCLUDE_QUARANTINE === "1";
 const sourceBoundProfileFixture =
   process.env.POLISYOS_DASHBOARD_SOURCE_BOUND_PROFILE_FIXTURE === "1";
+const verifiedClerkFixtureArg = sourceBoundProfileFixture
+  ? ""
+  : " --include-verified-clerk-session";
 const configuredRetries = Number.parseInt(
   process.env.PLAYWRIGHT_RETRIES ?? "0",
   10,
@@ -75,10 +78,11 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: `uv run --extra runtime-http --extra test python apps/runtime-dashboard/scripts/serve_fixture_runtime_api.py --port 8000 --metadata-file ${fixtureMetadataPath}${runPaperFixtureArg}${boundRunPaperFixtureArg}`,
+      command: `uv run --extra runtime-http --extra test python apps/runtime-dashboard/scripts/serve_fixture_runtime_api.py --port 8000 --metadata-file ${fixtureMetadataPath}${runPaperFixtureArg}${boundRunPaperFixtureArg}${verifiedClerkFixtureArg}`,
       url: "http://127.0.0.1:8000/health",
       cwd: policyEngineRoot,
-      reuseExistingServer: !process.env.CI,
+      // A healthy process may belong to a different fixture session.
+      reuseExistingServer: sourceBoundProfileFixture && !process.env.CI,
       timeout: sourceBoundProfileFixture ? 600_000 : 120_000,
       env: {
         POLISYOS_LLM_SIMULATION_MODE: "1",

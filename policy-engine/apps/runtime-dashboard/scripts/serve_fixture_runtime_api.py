@@ -172,6 +172,7 @@ def _build_dashboard_fixture_env(
     include_run_paper_fixtures: bool,
     include_bound_run_paper_fixture: bool,
     include_test_client: bool,
+    include_verified_clerk_session: bool = False,
 ) -> dict[str, object]:
     """Build dashboard fixtures over an isolated published Catalog owner."""
     _ensure_policy_engine_import_roots()
@@ -192,6 +193,9 @@ def _build_dashboard_fixture_env(
             ),
         )
         env["_dashboard_fixture_monkeypatch"] = monkeypatch
+        if include_verified_clerk_session:
+            session = importlib.import_module("verified_clerk_session")
+            session.install_verified_clerk_session(env["app"], monkeypatch)
         if include_bound_run_paper_fixture:
             env["run_paper_bound_run_id"] = _install_bound_run_paper_fixture(env)
         return env
@@ -272,12 +276,17 @@ def main() -> None:
     parser.add_argument("--metadata-file", default=None)
     parser.add_argument("--include-run-paper-fixtures", action="store_true")
     parser.add_argument("--include-bound-run-paper-fixture", action="store_true")
+    parser.add_argument("--include-verified-clerk-session", action="store_true")
     args = parser.parse_args()
 
-    tmp_root = Path(tempfile.mkdtemp(prefix="runtime-dashboard-e2e-"))
     source_bound_catalog_fixture = (
         os.environ.get("POLISYOS_DASHBOARD_SOURCE_BOUND_PROFILE_FIXTURE") == "1"
     )
+    if args.include_verified_clerk_session and (
+        args.host != "127.0.0.1" or source_bound_catalog_fixture
+    ):
+        parser.error("The verified Clerk fixture requires the standard fixture on 127.0.0.1.")
+    tmp_root = Path(tempfile.mkdtemp(prefix="runtime-dashboard-e2e-"))
     with ExitStack() as fixture_stack:
         if source_bound_catalog_fixture:
             env = fixture_stack.enter_context(_build_source_bound_catalog_profile_fixture(tmp_root))
@@ -287,6 +296,7 @@ def main() -> None:
                 include_run_paper_fixtures=args.include_run_paper_fixtures,
                 include_bound_run_paper_fixture=args.include_bound_run_paper_fixture,
                 include_test_client=False,
+                include_verified_clerk_session=args.include_verified_clerk_session,
             )
             _install_dashboard_fixture_lifespan_cleanup(env["app"], env)
             fixture_stack.callback(_close_dashboard_fixture_env, env)

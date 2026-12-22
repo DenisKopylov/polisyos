@@ -21,12 +21,20 @@ export const queryKeys = {
   capabilitySearch: (
     request: components["schemas"]["CapabilityDiscoveryRequest"],
     serverEpoch: string | null = null,
+    sessionScope?: {
+      baseUrl: string;
+      credentialGeneration: number;
+      generation: number;
+    },
   ) =>
     [
       "control",
       "capabilities",
       "search",
-      { serverEpoch: serverEpoch ?? "unobserved" },
+      {
+        serverEpoch: serverEpoch ?? "unobserved",
+        session: sessionScope ?? null,
+      },
       request,
     ] as const,
   governedProjection: (projectionId: ProjectionId) =>

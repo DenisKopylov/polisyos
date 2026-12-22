@@ -29,6 +29,50 @@ def _load_fixture_server() -> ModuleType:
     return module
 
 
+def test_dashboard_fixture_clerk_session_reads_a_verified_revision(tmp_path: Path) -> None:
+    """Require the verifier on the Clerk path and preserve the ordinary fixture scope."""
+    server = _load_fixture_server()
+    env = server._build_dashboard_fixture_env(
+        tmp_path,
+        include_run_paper_fixtures=False,
+        include_bound_run_paper_fixture=False,
+        include_test_client=True,
+        include_verified_clerk_session=True,
+    )
+    path = "/api/v1/_dashboard_fixture_clerk/auth/me"
+    try:
+        ordinary = env["client"].get("/api/v1/auth/me")
+        first = env["client"].get(path)
+        second = env["client"].get(path)
+        missing = env["client"].get(path, headers={"Authorization": ""})
+        fixture = next(item for item in env["app"].user_middleware if "bearer" in item.kwargs)
+        signed_input, signature = fixture.kwargs["bearer"].rsplit(".", 1)
+        different = "B" if signature.startswith("A") else "A"
+        invalid = env["client"].get(
+            path,
+            headers={"Authorization": f"Bearer {signed_input}.{different}{signature[1:]}"},
+        )
+    finally:
+        server._close_dashboard_fixture_env(env)
+
+    assert ordinary.status_code == 200
+    assert ordinary.json()["user_id"] == "fixture-analyst"
+    assert "auth_session_revision" not in ordinary.json()
+    assert first.status_code == second.status_code == 200
+    identity = first.json()
+    revision = identity["auth_session_revision"]
+    assert revision.startswith("sha256:") and len(revision) == 71
+    assert second.json()["auth_session_revision"] == revision
+    assert identity["tenant_id"] == ordinary.json()["tenant_id"]
+    assert identity["cell_id"] == ordinary.json()["cell_id"]
+    assert identity["user_id"] == "fixture-clerk-analyst"
+    assert "runs.launch" in identity["permissions"]
+    assert missing.status_code == invalid.status_code == 401
+    assert missing.json()["code"] == "missing_bearer_token"
+    assert invalid.json()["code"] == "invalid_token"
+    assert "auth_session_revision" not in invalid.json()
+
+
 def test_fixture_metadata_json_serializes_real_artifact_refs_and_selected_profile(
     tmp_path: Path,
 ) -> None:

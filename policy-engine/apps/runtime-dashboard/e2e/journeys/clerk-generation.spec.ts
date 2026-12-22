@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
 
 import { ClerkSseFixture } from "../helpers/clerk-sse-fixture";
 import { installDashboardTestState } from "../helpers/runtime-dashboard";
@@ -74,7 +74,17 @@ function deferred<Value>() {
   return { promise, resolve };
 }
 
+function fetchWithVerifiedFixtureSession(route: Route) {
+  const url = new URL(route.request().url());
+  url.pathname = url.pathname.replace(
+    /^\/api\/v1\//u,
+    "/api/v1/_dashboard_fixture_clerk/",
+  );
+  return route.fetch({ url: url.href, maxRedirects: 0 });
+}
+
 test("@smoke native Clerk stream follows the selected conversation through reload", async ({
+  baseURL,
   page,
 }, testInfo) => {
   test.skip(
@@ -91,36 +101,55 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
   let secondLaunch: LaunchReceipt | null = null;
 
   await installDashboardTestState(page, { interfaceMode: "clerk" });
+  const origin = new URL(baseURL ?? "");
+  expect(origin.hostname).toBe("127.0.0.1");
+  await page.route(
+    (url) =>
+      url.origin === origin.origin && url.pathname.startsWith("/api/v1/"),
+    async (route) => {
+      await route.fulfill({
+        response: await fetchWithVerifiedFixtureSession(route),
+      });
+    },
+  );
   await stream.start();
   await stream.routeEventSources(page);
-  await page.route("**/api/v1/control/runs/nl", async (route) => {
-    if (route.request().method() !== "POST") {
-      await route.continue();
-      return;
-    }
-    launchCount += 1;
-    const requestBody = route.request().postDataJSON();
-    const response = await route.fetch();
-    const launchResponse = (await response.json()) as LaunchResponse;
-    const receipt: LaunchReceipt = {
-      attemptId: response.headers()["x-control-admission-attempt-id"] ?? null,
-      httpStatus: response.status(),
-      requestBody,
-      response: launchResponse,
-    };
-    if (launchCount === 1) {
-      firstLaunch = receipt;
-      await route.fulfill({ response });
-      return;
-    }
-    if (launchCount === 2) {
-      secondLaunch = receipt;
-      await releaseSecondLaunch.promise;
-      await route.fulfill({ response });
-      return;
-    }
-    await route.fulfill({ status: 500, json: { detail: "Unexpected launch" } });
-  });
+  await page.route(
+    (url) =>
+      url.origin === origin.origin &&
+      url.pathname === "/api/v1/control/runs/nl",
+    async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.fallback();
+        return;
+      }
+      launchCount += 1;
+      const requestBody = route.request().postDataJSON();
+      const response = await fetchWithVerifiedFixtureSession(route);
+      const launchResponse = (await response.json()) as LaunchResponse;
+      const receipt: LaunchReceipt = {
+        attemptId: response.headers()["x-control-admission-attempt-id"] ?? null,
+        httpStatus: response.status(),
+        requestBody,
+        response: launchResponse,
+      };
+      if (launchCount === 1) {
+        firstLaunch = receipt;
+        await route.fulfill({ response });
+        return;
+      }
+      if (launchCount === 2) {
+        secondLaunch = receipt;
+        await releaseSecondLaunch.promise;
+        await route.fulfill({ response });
+        return;
+      }
+      await route.fulfill({
+        status: 500,
+        json: { detail: "Unexpected launch" },
+      });
+    },
+  );
 
   try {
     const firstAuthResponse = page.waitForResponse((response) => {
@@ -133,7 +162,11 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     await page.goto("/");
     const authResponse = await firstAuthResponse;
     expect(authResponse.ok()).toBe(true);
-    expect((await authResponse.json()).user_id).toBe("fixture-analyst");
+    const session = await authResponse.json();
+    expect(session).toMatchObject({
+      user_id: "fixture-clerk-analyst",
+      auth_session_revision: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
+    });
 
     const input = page.getByPlaceholder("Ask a policy question...");
     await expect(input).toBeVisible();
@@ -236,7 +269,10 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     await page.reload();
     const reloadedAuth = await reloadAuthResponse;
     expect(reloadedAuth.ok()).toBe(true);
-    expect((await reloadedAuth.json()).user_id).toBe("fixture-analyst");
+    expect(await reloadedAuth.json()).toMatchObject({
+      user_id: session.user_id,
+      auth_session_revision: session.auth_session_revision,
+    });
     await expect(
       page.getByPlaceholder("Ask a policy question..."),
     ).toBeVisible();
@@ -254,17 +290,23 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     ).toContainText(currentAttemptId);
 
     await page.getByRole("button", { name: "History" }).click();
-    const loadButtons = page.getByRole("button", { name: "Load" });
-    await expect(loadButtons).toHaveCount(2);
-    await loadButtons.nth(1).click();
-    await expect(page.getByText(oldPrompt, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Load" })).toHaveCount(2);
+    const transcript = page.getByRole("log");
+    await page.getByRole("button", { name: oldPrompt, exact: true }).click();
+    await expect(
+      transcript.getByText(oldPrompt, { exact: true }),
+    ).toBeVisible();
     await expect(
       page.getByRole("link", { name: "View Full Analysis" }),
     ).toHaveCount(0);
 
     await page.getByRole("button", { name: "History" }).click();
-    await page.getByRole("button", { name: "Load" }).first().click();
-    await expect(page.getByText(currentPrompt, { exact: true })).toBeVisible();
+    await page
+      .getByRole("button", { name: currentPrompt, exact: true })
+      .click();
+    await expect(
+      transcript.getByText(currentPrompt, { exact: true }),
+    ).toBeVisible();
     await expect(
       page.getByRole("link", { name: "View Full Analysis" }),
     ).toHaveAttribute("href", `/runs/${currentRunId}`);

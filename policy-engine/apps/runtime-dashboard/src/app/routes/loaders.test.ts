@@ -6,7 +6,10 @@ import {
 } from "@tanstack/react-query";
 import { onTestFinished } from "vitest";
 
-import { createCapabilitySearchRequest } from "@/api/hooks/useCapabilitySearch";
+import {
+  capabilitySearchQueryOptions,
+  createCapabilitySearchRequest,
+} from "@/api/hooks/useCapabilitySearch";
 import { RuntimeApiRequestError } from "@/api/http";
 import { queryKeys } from "@/api/queryKeys";
 import { ROUTE_LOADER_EVENT_NAME } from "@/app/routes/routeInstrumentation";
@@ -130,12 +133,12 @@ describe("route loaders", () => {
   const selectedCapability = "owner-selected";
   const evidenceUrl =
     "http://localhost/evidence?runId=run-42&capability=owner-selected";
-  const selectedSearch = queryKeys.capabilitySearch(
+  const selectedSearch = capabilitySearchQueryOptions(
     createCapabilitySearchRequest(
       selectedCapability,
       "evidence-capability-discovery",
     ),
-  );
+  ).queryKey;
 
   function seedEvidenceReadFailures(
     outcomes: ReadonlyArray<readonly [QueryKey, number]>,
@@ -309,7 +312,6 @@ describe("route loaders", () => {
       [
         ["runtime", "run", "run-42", defaultTemporalScope],
         ["runtime", "run", "run-42", "agents"],
-        ["runtime", "run", "run-42", "debug", "governance"],
         ["runtime", "run", "run-42", "evidence-context"],
         ["runtime", "run", "run-42", "timeline", defaultTemporalScope],
       ],

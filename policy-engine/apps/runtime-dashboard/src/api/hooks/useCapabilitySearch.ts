@@ -1,8 +1,16 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useMemo, useSyncExternalStore } from "react";
 
-import { authAwareRuntimeFetch } from "@/app/auth/authSession";
+import {
+  authAwareRuntimeFetch,
+  AuthSessionChangedError,
+  readAuthSessionCredentialGeneration,
+  readAuthSessionGeneration,
+  subscribeAuthSession,
+} from "@/app/auth/authSession";
+import { API_BASE_URL } from "@/shared/lib/constants";
 import { runtimeApiClient } from "../client";
-import { createRuntimeApiError } from "../http";
+import { createRuntimeApiError, isRuntimeApiRequestError } from "../http";
 import { queryKeys } from "../queryKeys";
 import type { components } from "../types";
 import {
@@ -24,10 +32,18 @@ const allCapabilityResourceKinds = [
 
 const observedEpochByPartition = new Map<string, string>();
 
-function epochPartition(request: CapabilitySearchRequest) {
+function epochPartition(
+  request: CapabilitySearchRequest,
+  baseUrl: string,
+  generation: number,
+  credentialGeneration: number,
+) {
   return JSON.stringify({
     audience: request.audience,
     authorityPurpose: request.search.authority_purpose,
+    baseUrl,
+    credentialGeneration,
+    generation,
     resourceKinds: request.resource_kinds,
   });
 }
@@ -104,11 +120,22 @@ function resolveServerEpoch(
     : null;
 }
 
+function assertCurrentReader(generation: number, credentialGeneration: number) {
+  if (
+    readAuthSessionGeneration() !== generation ||
+    readAuthSessionCredentialGeneration() !== credentialGeneration
+  ) {
+    throw new AuthSessionChangedError();
+  }
+}
+
 export async function fetchCapabilitySearch(
   request: CapabilitySearchRequest,
   fetchImpl: CapabilitySearchFetch = authAwareRuntimeFetch,
   baseUrl?: string,
 ): Promise<CapturedCapabilitySearch> {
+  const generation = readAuthSessionGeneration();
+  const credentialGeneration = readAuthSessionCredentialGeneration();
   let rawBytes: Uint8Array | null = null;
   const { data, error, response } = await runtimeApiClient.POST(
     "/api/v1/control/capabilities/search",
@@ -117,12 +144,15 @@ export async function fetchCapabilitySearch(
       body: request,
       fetch: async (capturedRequest) => {
         const captured = await fetchImpl(capturedRequest);
-        rawBytes = new Uint8Array(await captured.clone().arrayBuffer());
+        const bytes = new Uint8Array(await captured.clone().arrayBuffer());
+        assertCurrentReader(generation, credentialGeneration);
+        rawBytes = bytes;
         return captured;
       },
       parseAs: "json",
     },
   );
+  assertCurrentReader(generation, credentialGeneration);
   if (error || !response.ok || !data) {
     throw createRuntimeApiError(
       response,
@@ -148,18 +178,32 @@ export function capabilitySearchQueryOptions(
   baseUrl?: string,
   enabled = true,
 ) {
-  const partition = epochPartition(request);
+  const generation = readAuthSessionGeneration();
+  const credentialGeneration = readAuthSessionCredentialGeneration();
+  const resolvedBaseUrl = baseUrl ?? API_BASE_URL;
+  const partition = epochPartition(
+    request,
+    resolvedBaseUrl,
+    generation,
+    credentialGeneration,
+  );
   const observedEpoch = observedEpochByPartition.get(partition) ?? null;
   return queryOptions({
     enabled,
     gcTime: 0,
-    queryKey: queryKeys.capabilitySearch(request, observedEpoch),
+    queryKey: queryKeys.capabilitySearch(request, observedEpoch, {
+      baseUrl: resolvedBaseUrl,
+      credentialGeneration,
+      generation,
+    }),
     queryFn: async () => {
+      assertCurrentReader(generation, credentialGeneration);
       const captured = await fetchCapabilitySearch(
         request,
         authAwareRuntimeFetch,
         baseUrl,
       );
+      assertCurrentReader(generation, credentialGeneration);
       if (captured.serverEpoch !== null) {
         observedEpochByPartition.set(partition, captured.serverEpoch);
       }
@@ -167,7 +211,10 @@ export function capabilitySearchQueryOptions(
     },
     refetchOnMount: "always",
     staleTime: 0,
-    retry: 1,
+    retry: (failureCount, error) =>
+      failureCount < 1 &&
+      !(error instanceof AuthSessionChangedError) &&
+      !(isRuntimeApiRequestError(error) && error.status === 429),
   });
 }
 
@@ -176,5 +223,27 @@ export function useCapabilitySearch(
   baseUrl?: string,
   enabled = true,
 ) {
-  return useQuery(capabilitySearchQueryOptions(request, baseUrl, enabled));
+  const generation = useSyncExternalStore(
+    subscribeAuthSession,
+    readAuthSessionGeneration,
+    readAuthSessionGeneration,
+  );
+  const credentialGeneration = useSyncExternalStore(
+    subscribeAuthSession,
+    readAuthSessionCredentialGeneration,
+    readAuthSessionCredentialGeneration,
+  );
+  const requestSnapshot = JSON.stringify(request);
+  const resolvedBaseUrl = baseUrl ?? API_BASE_URL;
+  const options = useMemo(
+    () => capabilitySearchQueryOptions(request, resolvedBaseUrl, enabled),
+    [
+      requestSnapshot,
+      resolvedBaseUrl,
+      enabled,
+      generation,
+      credentialGeneration,
+    ],
+  );
+  return useQuery(options);
 }

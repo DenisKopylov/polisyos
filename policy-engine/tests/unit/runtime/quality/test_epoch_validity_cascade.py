@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts, contracts
 from polisyos.runtime.quality import epoch_validity_cascade as cascade
 from polisyos.runtime.quality import semantic_epoch as semantic_epoch_runtime
@@ -395,34 +396,76 @@ def test_file_transition_history_adapter_rejects_receipt_profile_substitution(
     tmp_path: Path,
 ) -> None:
     fixture = _transition_history_fixture(tmp_path)
+    adapter = _transition_history_adapter(fixture)
+    assert adapter.resolve_transition_manifests(
+        previous_epoch_ref=fixture.previous_ref,
+        current_epoch_receipt_ref=fixture.current_receipt.receipt_ref,
+        authority_purpose="decision_validity",
+    ) == (fixture.previous, fixture.current)
     substituted = fixture.current_receipt.receipt_ref.model_copy(
         update={"kind": "epoch.not_a_production_receipt"}
     )
 
-    with pytest.raises(ValueError, match="epoch transition receipt artifact profile mismatch"):
-        _transition_history_adapter(fixture).resolve_transition_manifests(
+    with pytest.raises(
+        ValueError, match=r"^epoch transition receipt CAS readback failed$"
+    ) as error:
+        adapter.resolve_transition_manifests(
             previous_epoch_ref=fixture.previous_ref,
             current_epoch_receipt_ref=substituted,
             authority_purpose="decision_validity",
         )
+    assert type(error.value.__cause__) is ValueError
+    assert str(error.value.__cause__) == "epoch statement reference profile differs"
 
 
 def test_file_transition_history_adapter_rejects_receipt_manifest_substitution(
     tmp_path: Path,
 ) -> None:
     fixture = _transition_history_fixture(tmp_path)
-    substituted = _persist_epoch_receipt(
-        fixture.store,
-        manifest=fixture.previous,
-        manifest_ref=fixture.previous_ref,
-        history_receipt_ref=fixture.current_receipt.history_append_receipt_ref,
-        epoch_ref=fixture.current.epoch_ref,
+    adapter = _transition_history_adapter(fixture)
+    assert adapter.resolve_transition_manifests(
+        previous_epoch_ref=fixture.previous_ref,
+        current_epoch_receipt_ref=fixture.current_receipt.receipt_ref,
+        authority_purpose="decision_validity",
+    ) == (fixture.previous, fixture.current)
+
+    statement = fixture.current_receipt.statement_projection()
+    statement["semantic_manifest_ref"] = fixture.previous_ref.model_dump(mode="json")
+    statement["requested_query_context_ref"] = fixture.previous.requested_query_context_ref
+    substituted = semantic_epoch_runtime.SemanticEpochProductionReceipt.model_validate(statement)
+    with pytest.raises(ValueError, match=r"^epoch production receipt semantic manifest differs$"):
+        semantic_epoch_runtime.persist_semantic_epoch_production_receipt(
+            store=fixture.store, receipt=substituted
+        )
+
+    # Store the malformed statement with the exact envelope and lineage the reader verifies.
+    media_type = "application/vnd.polisyos.epoch-production-receipt+json"
+    raw = contracts.chronology._frame_record(contracts.epoch.canonical_epoch_bytes(statement))
+    substituted_ref = fixture.store.put_bytes(
+        raw,
+        artifacts.ArtifactWriteOptions(
+            kind="epoch.production_receipt",
+            media_type=media_type,
+            canon=contracts.epoch.epoch_canon_info(),
+            inputs=list(contracts.epoch._semantic_epoch_production_receipt_input_refs(substituted)),
+        ),
+        return_selected_profile=True,
+    )
+    assert substituted_ref.manifest_profile_sha256 is not None
+    assert (
+        contracts.epoch.load_verified_epoch_statement(
+            store=fixture.store,
+            ref=substituted_ref,
+            expected_kind="epoch.production_receipt",
+            expected_media_type=media_type,
+        )
+        == statement
     )
 
-    with pytest.raises(ValueError, match="epoch transition receipt semantic manifest mismatch"):
-        _transition_history_adapter(fixture).resolve_transition_manifests(
+    with pytest.raises(ValueError, match=r"^epoch transition receipt semantic manifest mismatch$"):
+        adapter.resolve_transition_manifests(
             previous_epoch_ref=fixture.previous_ref,
-            current_epoch_receipt_ref=substituted.receipt_ref,
+            current_epoch_receipt_ref=substituted_ref,
             authority_purpose="decision_validity",
         )
 
@@ -1523,18 +1566,35 @@ def test_selected_chronology_profile_roundtrips_exact_input_lineage(tmp_path: Pa
     manifest = store.get_manifest(ref)
     assert manifest.canon == artifacts.CanonInfo.from_spec(cascade._RUNTIME_CONTEXT_CANON)
     assert manifest.inputs == [upstream_input]
+    input_closure = contracts.epoch._ExactManifestInputClosure((upstream_input,))
     resolved = cascade._read_model(
-        store=store, ref=ref, model=ProfiledRecord, kind="test.chronology.profiled"
+        store=store,
+        ref=ref,
+        model=ProfiledRecord,
+        kind="test.chronology.profiled",
+        input_closure=input_closure,
     )
     assert resolved == ProfiledRecord(value="downstream")
+
+    with pytest.raises(
+        CanonicalProfileRefusalError, match=r"^canon_profile_typed_artifact_profile_mismatch$"
+    ):
+        cascade._read_model(
+            store=store,
+            ref=ref,
+            model=ProfiledRecord,
+            kind="test.chronology.profiled",
+            input_closure=contracts.epoch._ExactManifestInputClosure(()),
+        )
 
     # Removing the selector leaves the marker-bearing bytes and record intact,
     # but the selected manifest contract can no longer be reconciled.
     profileless_ref = ref.model_copy(update={"manifest_profile_sha256": None})
-    with pytest.raises(ValueError, match="chronology_artifact_readback_mismatch"):
+    with pytest.raises(ValueError, match=r"^chronology_artifact_profile_mismatch$"):
         cascade._read_model(
             store=store,
             ref=profileless_ref,
             model=ProfiledRecord,
             kind="test.chronology.profiled",
+            input_closure=input_closure,
         )

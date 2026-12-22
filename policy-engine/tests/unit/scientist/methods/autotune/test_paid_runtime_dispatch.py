@@ -10,9 +10,15 @@ from json import dumps
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import ArtifactWriteOptions
-from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    ProducerInfo,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.llm.traced_client import TracedLLMClient
 from polisyos.core.registry.builder import build_default_registry_bundle
@@ -43,20 +49,33 @@ from polisyos.scientist.methods.autotune.models import (
     persist_benchmark_suite,
 )
 from polisyos.scientist.methods.autotune.paid_methodjob import (
+    _RECEIPT_KIND,
+    _RECEIPT_SCHEMA,
+    _SAFE_CANON_SPEC,
+    MethodJobComputeReceipt,
+    MethodJobComputeReceiptV2,
     PaidMethodJobExecutor,
     PaidMethodJobUnresolvedError,
     persist_local_methodjob_tariff,
 )
 from polisyos.scientist.methods.autotune.registry import ChampionRegistry
 from polisyos.scientist.methods.autotune.run_checkpoint import (
+    _selected_compute_receipt_input,
     read_search_run_checkpoint,
     read_search_run_checkpoint_ref,
+    retain_search_run_interruption,
 )
 from polisyos.scientist.methods.autotune.runtime import (
     MethodJobBenchmarkEvaluator,
     PydanticMutationCodec,
     SearchLoopRunner,
     SequenceCandidateGenerator,
+)
+from polisyos.scientist.methods.search.contracts import (
+    _SEARCH_INTERRUPTION_ATTR,
+    SearchInterruption,
+    SearchResult,
+    SearchStatus,
 )
 from polisyos.scientist.methods.search.controller import TracedLLMCandidateGenerator
 from polisyos.scientist.methods.search.strategies.space import SearchSpace
@@ -74,8 +93,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.scientist.compute.job_spec import JobResult
-    from polisyos.scientist.methods.autotune.paid_methodjob import MethodJobComputeReceipt
-    from polisyos.scientist.methods.search.contracts import SearchResult
     from polisyos.scientist.orchestration.engine.budget_ledger import BudgetLedgerComputeReservation
 
 
@@ -119,6 +136,44 @@ def _selected_evaluation(result: SearchResult) -> ArtifactRef:
     [step] = result.history
     assert step.stage_b_result is not None
     return ArtifactRef.model_validate(step.stage_b_result["metadata"]["evaluation_artifact_ref"])
+
+
+def _persist_legacy_receipt(
+    store: FileSystemCAS,
+    receipt: MethodJobComputeReceiptV2,
+    *,
+    payload: Any | None = None,
+) -> ArtifactRef:
+    """Write an explicitly versioned historical v1 receipt for reader coverage."""
+    legacy = MethodJobComputeReceipt.model_validate(
+        receipt.model_dump(mode="python", exclude={"schema_version", "control_job_attempt"})
+    )
+    inputs = [input_ref_from_artifact_ref(legacy.tariff_ref, role="tariff")]
+    inputs.extend(
+        input_ref_from_artifact_ref(ref, role=f"subject_{name}")
+        for name, ref in sorted(legacy.subject_refs.items())
+    )
+    inputs.extend(
+        [
+            input_ref_from_artifact_ref(legacy.method_result_ref, role="method_result"),
+            input_ref_from_artifact_ref(legacy.method_evidence_ref, role="method_evidence"),
+        ]
+    )
+    selected = store.put_json(
+        legacy if payload is None else payload,
+        ArtifactWriteOptions(
+            kind=_RECEIPT_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_RECEIPT_SCHEMA, version="1.0"),
+            producer=ProducerInfo(
+                component="polisyos.scientist.methods.autotune.paid_methodjob", version="1.0"
+            ),
+            inputs=inputs,
+        ),
+        canon_spec=_SAFE_CANON_SPEC,
+        return_selected_profile=True,
+    )
+    return selected
 
 
 @pytest.fixture
@@ -270,9 +325,66 @@ def test_paid_sobol_resume_preserves_the_selected_charge_without_old_dispatch(
     checkpoint = read_search_run_checkpoint(fresh_store, checkpoint_ref)
     assert checkpoint.restart_basis is not None, getattr(interruption, "__notes__", ())
     assert checkpoint.producer_budget_observation is not None
+    assert checkpoint.completed[0].objective_value is not None
     assert checkpoint.producer_budget_observation["compute_receipt_refs"] == [
         original_charge.selected_receipt_ref.model_dump(mode="json")
     ]
+
+    _, _, _, fresh_executor = configured(fresh_store, fresh_ledger)
+    paid_receipt = fresh_executor.read_settled_receipt(original_charge)
+    assert isinstance(paid_receipt, MethodJobComputeReceiptV2)
+    checkpoint_evaluation = load_model_artifact(
+        fresh_store, checkpoint.completed[0].evaluation_ref, BenchmarkEvaluation
+    )
+    legacy_ref = _persist_legacy_receipt(fresh_store, paid_receipt)
+    legacy_evaluation = checkpoint_evaluation.model_copy(
+        update={
+            "metadata": {
+                **checkpoint_evaluation.metadata,
+                "method_job_compute_receipt_ref": legacy_ref.model_dump(mode="json"),
+            }
+        }
+    )
+    assert _selected_compute_receipt_input(
+        fresh_store, legacy_evaluation, run_id=binding.run_id, suite_ref=suite_ref
+    ) == input_ref_from_artifact_ref(legacy_ref, role="method_job_compute_receipt")
+
+    mismatched_receipt = paid_receipt.model_copy(
+        update={
+            "run_binding": paid_receipt.run_binding.model_copy(
+                update={"run_id": "different-run"}
+            )
+        }
+    )
+    mismatched_ref = _persist_legacy_receipt(fresh_store, mismatched_receipt)
+    mismatched_evaluation = checkpoint_evaluation.model_copy(
+        update={
+            "metadata": {
+                **checkpoint_evaluation.metadata,
+                "method_job_compute_receipt_ref": mismatched_ref.model_dump(mode="json"),
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="search_checkpoint_compute_receipt_source_mismatch"):
+        _selected_compute_receipt_input(
+            fresh_store, mismatched_evaluation, run_id=binding.run_id, suite_ref=suite_ref
+        )
+
+    corrupt_ref = _persist_legacy_receipt(
+        fresh_store, paid_receipt, payload={"not_a_receipt": True}
+    )
+    corrupt_evaluation = checkpoint_evaluation.model_copy(
+        update={
+            "metadata": {
+                **checkpoint_evaluation.metadata,
+                "method_job_compute_receipt_ref": corrupt_ref.model_dump(mode="json"),
+            }
+        }
+    )
+    with pytest.raises(ValidationError):
+        _selected_compute_receipt_input(
+            fresh_store, corrupt_evaluation, run_id=binding.run_id, suite_ref=suite_ref
+        )
 
     fresh_core = RunContext.resume(
         fresh_store,
@@ -652,6 +764,30 @@ def test_paid_runtime_requires_live_scope_and_reopens_one_settled_measurement(
     assert evaluation.metadata["method_job_compute_receipt_ref"] == (
         record.selected_receipt_ref.model_dump(mode="json")
     )
+    assert _selected_compute_receipt_input(
+        fresh_reader, evaluation, run_id=binding.run_id, suite_ref=suite_ref
+    ) == input_ref_from_artifact_ref(
+        record.selected_receipt_ref, role="method_job_compute_receipt"
+    )
+    checkpoint_error = RuntimeError("test checkpoint follows the genuine paid evaluation")
+    vars(checkpoint_error)[_SEARCH_INTERRUPTION_ATTR] = SearchInterruption(
+        phase="generation",
+        result=replace(
+            measured,
+            status=SearchStatus.FAILED,
+            stopping_reason="test checkpoint follows the genuine paid evaluation",
+        ),
+    )
+    checkpoint_ref = retain_search_run_interruption(
+        fresh_reader,
+        checkpoint_error,
+        run_id=binding.run_id,
+        loop_id=loop_id,
+        suite_ref=suite_ref,
+    )
+    assert checkpoint_ref is not None, getattr(checkpoint_error, "__notes__", ())
+    checkpoint = read_search_run_checkpoint(fresh_reader, checkpoint_ref)
+    assert checkpoint.completed[0].evaluation_ref == selected
     receipt = fresh_executor.read_settled_receipt(record)
     assert evaluation.method_result_ref is not None
     assert evaluation.method_evidence_ref is not None

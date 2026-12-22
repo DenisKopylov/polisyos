@@ -460,7 +460,7 @@ def _methodjob_source_admission_failure(
         )
     compute_receipt = None
     if "method_job_compute_receipt_ref" in metadata:
-        from .paid_methodjob import MethodJobComputeReceipt, _receipt_manifest_matches
+        from .paid_methodjob import _receipt_manifest_matches, _receipt_model
 
         try:
             receipt_ref = ArtifactRef.model_validate(metadata["method_job_compute_receipt_ref"])
@@ -468,7 +468,7 @@ def _methodjob_source_admission_failure(
                 return "methodjob_compute_receipt_selected_profile_required"
             receipt_manifest = store.get_manifest(receipt_ref)
             compute_receipt = validate_core_model_json_artifact(
-                MethodJobComputeReceipt, store, receipt_ref
+                _receipt_model(receipt_manifest), store, receipt_ref
             )
             raw_paid_request = {
                 name: value

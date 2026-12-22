@@ -435,13 +435,13 @@ def _selected_compute_receipt_input(
     key = "method_job_compute_receipt_ref"
     if key not in evaluation.metadata:
         return None
-    from .paid_methodjob import MethodJobComputeReceipt, _receipt_manifest_matches
+    from .paid_methodjob import _receipt_manifest_matches, _receipt_model
 
     ref = ArtifactRef.model_validate(evaluation.metadata[key])
     if ref.manifest_profile_sha256 is None:
         raise ValueError("search_checkpoint_selected_compute_receipt_required")
     manifest = store.get_manifest(ref)
-    receipt = validate_core_model_json_artifact(MethodJobComputeReceipt, store, ref)
+    receipt = validate_core_model_json_artifact(_receipt_model(manifest), store, ref)
     receipt_candidate = receipt.subject_refs.get("candidate")
     receipt_suite = receipt.subject_refs.get("benchmark_suite")
     if (

@@ -822,6 +822,17 @@ def _completed_callable_matches(held: _CompletedCallableState) -> bool:
     return True
 
 
+def _route_table(value: object) -> dict[str, object] | None:
+    """Unwrap a read-only dictionary without running a wrapped mapping."""
+
+    if type(value) is MappingProxyType:
+        refs = gc.get_referents(value)
+        if len(refs) != 1:
+            return None
+        value = refs[0]
+    return value if type(value) is dict else None
+
+
 def _retained_lazy_slot_matches(
     held: _CompletedModuleState, name: str, value: object, capture: SourceExecutionCapture
 ) -> bool:
@@ -832,8 +843,8 @@ def _retained_lazy_slot_matches(
         return False
     slot, _, provider, symbol = routes[0]
     getter = _passive_lookup(held.namespace, "__getattr__")[1]
-    mapping = _passive_lookup(held.namespace, slot)[1]
-    if type(getter) is not FunctionType or type(mapping) is not dict:
+    mapping = _route_table(_passive_lookup(held.namespace, slot)[1])
+    if type(getter) is not FunctionType or mapping is None:
         return False
     pair = _passive_lookup(mapping, name)[1]
     if (
@@ -851,17 +862,27 @@ def _retained_lazy_slot_matches(
         or not _passive_binding_matches(source.namespace, symbol, value)
     ):
         return False
-    capture.assert_retained(frozenset({provider}))
-    for event in capture.import_events():
-        if (
-            event.importer is held.module
-            and event.caller_code is getter.__code__
-            and event.provider is source.module
-            and event.route == "import_module"
-        ):
-            capture._check_import_event_anchor(event)
-            return True
-    return False
+    observed = capture._getter_imports.get((id(held.module), name))
+    if observed is None:
+        return False
+    event, code = observed
+    capture._check_import_event_anchor(event)
+    if code is not getter.__code__ or event.provider is not source.module:
+        return False
+    capture.assert_retained(frozenset({provider, event.importer_name}))
+    if event.importer is held.module:
+        return event.caller_code is code
+    # A one-hop helper must itself be a retained callable of both the
+    # getter and its defining source. The live caller was recorded at import.
+    helper = capture._completed_state_anchors.get(event.importer_name)
+    return helper is not None and any(
+        key in code.co_names
+        and type(fn) is FunctionType
+        and fn.__code__ is event.caller_code
+        and fn.__globals__ is helper.namespace
+        and any(original is fn for _, original in helper.callable_slots)
+        for key, fn in held.callable_slots
+    )
 
 
 def _completed_module_state_matches(
@@ -1314,8 +1335,8 @@ def _completed_module_state(
     getter = _passive_lookup(namespace, "__getattr__")[1]
     if type(getter) is FunctionType and getter.__globals__ is namespace:
         for slot in getter.__code__.co_names:
-            mapping = _passive_lookup(namespace, slot)[1]
-            if type(mapping) is not dict:
+            mapping = _route_table(_passive_lookup(namespace, slot)[1])
+            if mapping is None:
                 continue
             for key, pair in mapping.items():
                 if (
@@ -1933,6 +1954,7 @@ class SourceExecutionCapture:
         self._completed: dict[str, ModuleExecution] = {}
         self._execution_anchors: dict[str, tuple[object, ...]] = {}
         self._completed_state_anchors: dict[str, _CompletedModuleState] = {}
+        self._getter_imports: dict[tuple[int, str], tuple[ImportEvidence, CodeType]] = {}
         self._completed_state_failures: dict[str, str] = {}
         self._module_failures: dict[str, str] = {}
         self._importer_failures: dict[str, list[str]] = {}
@@ -2321,6 +2343,7 @@ class SourceExecutionCapture:
             self._native_anchors,
             self._execution_anchors,
             self._completed_state_anchors,
+            self._getter_imports,
             self._completed_state_failures,
             self._module_failures,
             self._importer_failures,
@@ -3404,7 +3427,7 @@ class SourceExecutionCapture:
         ):
             self._importer_fail(selected[0], "import_event_provider_unresolved")
             return
-        self._retain_import_event(
+        event = self._retain_import_event(
             selected,
             caller.f_code,
             caller.f_lineno,
@@ -3414,6 +3437,19 @@ class SourceExecutionCapture:
             (),
             "import_module",
         )
+        if event is None:
+            return
+        # Retain no frame. For delegated resolution the direct parent must be
+        # the source-owned getter that requested this precise export.
+        frame = caller if caller.f_code.co_name == "__getattr__" else caller.f_back
+        if frame is None or frame.f_code.co_name != "__getattr__" or not frame.f_code.co_argcount:
+            return
+        facade = self._selected_importer(frame)
+        if facade is None:
+            return
+        name = frame.f_locals.get(frame.f_code.co_varnames[0])
+        if type(name) is str and self._phase == "collecting":
+            self._getter_imports[(id(facade[1]), name)] = (event, frame.f_code)
 
     def _absolute_import_name(
         self, caller: FrameType, requested: object, level: object
@@ -3458,11 +3494,11 @@ class SourceExecutionCapture:
         returned: ModuleType,
         exports: tuple[str, ...],
         route: Literal["builtin_import", "import_module"],
-    ) -> None:
+    ) -> ImportEvidence | None:
         namespace = self._module_namespace(provider)
         if namespace is None:
             self._importer_fail(selected[0], "import_event_provider_unresolved")
-            return
+            return None
         selected_exports: dict[str, object] = {}
         unresolved_names: list[str] = []
         for name in exports:
@@ -3504,22 +3540,23 @@ class SourceExecutionCapture:
             # Synchronize publishing with capture close, which stops collection
             # under this lock before dropping its held evidence.
             if self._phase != "collecting":
-                return
+                return None
             prior = self._local_import_records.get(key, _MISSING) if key is not None else _MISSING
             if prior is not _MISSING:
                 if type(prior) is not tuple or len(prior) != 2:
                     self._fail("import_event_anchor_changed")
-                    return
+                    return None
                 issued_key, event = prior
                 if not _import_observation_key_matches(issued_key, key):
                     self._fail("import_event_anchor_changed")
-                    return
+                    return None
                 # The import already succeeded. A damaged observation invalidates
                 # its capture without changing the result seen by the importer.
                 with suppress(CaptureError):
                     self._check_import_event_anchor(event, observation_key=issued_key)
                     self._import_events.append(event)
-                return
+                    return event
+                return None
 
             event = ImportEvidence(
                 importer_name,
@@ -3539,6 +3576,7 @@ class SourceExecutionCapture:
             if key is not None:
                 self._local_import_records[key] = (key, event)
             self._import_events.append(event)
+            return event
         finally:
             _imp.release_lock()
 

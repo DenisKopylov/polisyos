@@ -1690,7 +1690,7 @@ def _selected_boundary_skg_uri(root: Path, world: WorldModelRecord) -> str:
     The table-count reference alone is never a selector. Keep the original world
     and its content hash on the read profile; the SKG owner emits the local URI.
     """
-    from polisyos.runtime.quality import substrate_registry as registry
+    import polisyos.runtime.quality.substrate_registry as registry
     from polisyos.runtime.quality.cycle_substrate import (
         _candidate_cycle_bind_current_skg_snapshot,
         _candidate_source_database_path,

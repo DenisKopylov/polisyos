@@ -21921,6 +21921,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/_n6_source_census.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/acquisition_epoch_admission.py",
                 "operation": "is_file",
                 "status": "present",
@@ -27048,8 +27054,8 @@
                 "path": "src/polisyos/ddm/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2928,
-                "sha256": "625babc2336c5475ddf4f08b8271906d3b28ddcbd797b36a42e881b7594c0a7f"
+                "bytes": 2372,
+                "sha256": "c25d4b03ece89bbf61a279f4e931d5406e3b6719caa77fcf6633704d7c4206e3"
               },
               {
                 "path": "src/polisyos/ddm",

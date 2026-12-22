@@ -13,11 +13,52 @@ def test_causal_engine_split_modules_preserve_legacy_runtime_surface() -> None:
         "polisyos.foundry.methods.catalog.causal.causal_engine.artifacts"
     )
 
-    for leaf in ("discovery", "identification", "estimation", "sensitivity"):
-        importlib.import_module(f"polisyos.foundry.methods.catalog.causal.causal_engine.{leaf}")
+    split_modules = {
+        leaf: importlib.import_module(
+            f"polisyos.foundry.methods.catalog.causal.causal_engine.{leaf}"
+        )
+        for leaf in ("discovery", "identification", "estimation", "sensitivity")
+    }
 
     assert runtime.CausalEngine is api.CausalEngine
     assert runtime.DataReadinessBlockedError is artifacts.DataReadinessBlockedError
+    assert "CausalEngine" not in vars(artifacts)
+    assert all("CausalEngine" not in vars(module) for module in split_modules.values())
+
+
+def test_causal_engine_dynamic_block_keeps_graph_binding_without_module_backfill() -> None:
+    """Dynamic semantic refusals bind the graph through the composed engine instance."""
+    from polisyos.foundry.methods.catalog.causal.causal_engine.artifacts import NegativeCertificate
+    from polisyos.ir.analytics.causal_graph import (
+        CausalEdge,
+        CausalGraphModel,
+        EdgeMark,
+        GraphType,
+    )
+
+    api = importlib.import_module("polisyos.foundry.methods.catalog.causal.causal_engine.api")
+    graph = CausalGraphModel(
+        graph_type=GraphType.ADMG,
+        nodes=["X", "Y", "Z"],
+        edges=[
+            CausalEdge(src="X", dst="Y", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
+            CausalEdge(src="Y", dst="Z", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
+            CausalEdge(src="Z", dst="X", mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW),
+        ],
+        metadata={
+            "well_posedness_spec": {
+                "linear_system_matrix": [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                "linear_system_variables": ["X", "Y", "Z"],
+            }
+        },
+    )
+
+    engine = api.CausalEngine()
+    result = engine.identify("X", "Y", graph, conditions=frozenset({"Z"}))
+
+    assert isinstance(result, NegativeCertificate)
+    assert result.blocking_type.value == "semantics_not_well_defined"
+    assert result.quantitative_diagnostics["source_graph_ref"] == engine._graph_artifact_ref(graph)
 
 
 def test_causal_engine_sibling_module_imports_are_direct_source_closure_edges(

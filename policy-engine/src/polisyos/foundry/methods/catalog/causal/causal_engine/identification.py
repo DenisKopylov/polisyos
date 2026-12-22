@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from polisyos.ir import CausalGraphModelRef
     from polisyos.ir.analytics.mgraph import MGraphMetadata
 
-    from .._causal_engine_contracts import _CausalEngineStaticHelpers as CausalEngine
     from .artifacts import (
         Any,
         BlockingType,
@@ -666,12 +665,17 @@ class CausalEngineIdentificationMixin:
         if isinstance(intervention, TransportIntervention):
             if intervention.base_intervention is None:
                 return frozenset()
-            return CausalEngine._intervention_target_vars(intervention.base_intervention)
+            return CausalEngineIdentificationMixin._intervention_target_vars(
+                intervention.base_intervention
+            )
         if isinstance(intervention, InterferenceIntervention):
             return frozenset(item.target for item in intervention.policies)
         if isinstance(intervention, CompositeIntervention):
             return frozenset().union(
-                *(CausalEngine._intervention_target_vars(step) for step in intervention.steps)
+                *(
+                    CausalEngineIdentificationMixin._intervention_target_vars(step)
+                    for step in intervention.steps
+                )
             )
         return frozenset()
 
@@ -689,7 +693,9 @@ class CausalEngineIdentificationMixin:
     ) -> Any:
         if isinstance(intervention, TransportIntervention):
             base = (
-                CausalEngine._effective_intervention_expr(intervention.base_intervention)
+                CausalEngineIdentificationMixin._effective_intervention_expr(
+                    intervention.base_intervention
+                )
                 if intervention.base_intervention is not None
                 else None
             )
@@ -697,7 +703,10 @@ class CausalEngineIdentificationMixin:
         if not isinstance(intervention, CompositeIntervention):
             return intervention
 
-        steps = [CausalEngine._effective_intervention_expr(step) for step in intervention.steps]
+        steps = [
+            CausalEngineIdentificationMixin._effective_intervention_expr(step)
+            for step in intervention.steps
+        ]
         transport = next(
             (step for step in reversed(steps) if isinstance(step, TransportIntervention)),
             None,
@@ -711,7 +720,7 @@ class CausalEngineIdentificationMixin:
             base = (
                 non_transport_steps[0]
                 if len(non_transport_steps) == 1
-                else CausalEngine._effective_intervention_expr(
+                else CausalEngineIdentificationMixin._effective_intervention_expr(
                     CompositeIntervention(steps=tuple(non_transport_steps))
                 )
             )
@@ -964,7 +973,7 @@ class CausalEngineIdentificationMixin:
 
     @staticmethod
     def _effective_intervention_type_name(query: InterventionQuery) -> str:
-        effective = CausalEngine._effective_intervention_expr(query.intervention)
+        effective = CausalEngineIdentificationMixin._effective_intervention_expr(query.intervention)
         return str(getattr(effective, "intervention_type", query.intervention.intervention_type))
 
     @staticmethod
@@ -996,7 +1005,9 @@ class CausalEngineIdentificationMixin:
             "query_kind": "intervention",
             "intervention_query": query.model_dump(mode="json"),
             "intervention_query_string": render_intervention_query(query),
-            "intervention_type": CausalEngine._effective_intervention_type_name(query),
+            "intervention_type": CausalEngineIdentificationMixin._effective_intervention_type_name(
+                query
+            ),
             "identification_status": intervention_status.value,
             "algorithm_version": algorithm_version,
             "proof_trace": list(proof_trace),

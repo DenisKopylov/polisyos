@@ -475,8 +475,8 @@ class CausalEngineDiscoveryMixin:
             },
         )
 
-    @staticmethod
     def _dynamic_semantics_not_well_defined_certificate(
+        self: CausalEngine,
         *,
         attachment: DynamicSemanticsAttachment,
         witness: WellPosednessWitness,
@@ -500,7 +500,7 @@ class CausalEngineDiscoveryMixin:
                 "algorithm_version": "dynamic_semantics_gate_v1",
                 "proof_trace": list(trace),
                 "dynamic_semantics": attachment.model_dump(mode="json"),
-                "source_graph_ref": CausalEngine._graph_artifact_ref(graph),
+                "source_graph_ref": self._graph_artifact_ref(graph),
             },
             constructive_message=(
                 "Provide a machine-checkable well-posedness witness or reduce the query "

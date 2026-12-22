@@ -11,8 +11,6 @@ if TYPE_CHECKING:
     from polisyos.ir import CausalGraphModelRef, ProofBundle, ProofBundleRef
 
 import polisyos.foundry.methods.catalog.causal.causal_engine.artifacts as _artifacts
-import polisyos.foundry.methods.catalog.causal.causal_engine.discovery as _discovery
-import polisyos.foundry.methods.catalog.causal.causal_engine.identification as _identification
 
 from .artifacts import CausalEngineArtifactsMixin
 from .discovery import CausalEngineDiscoveryMixin
@@ -196,11 +194,6 @@ class CausalEngine(
                 },
             }
         )
-
-
-_artifacts.CausalEngine = CausalEngine
-_discovery.CausalEngine = CausalEngine
-_identification.CausalEngine = CausalEngine
 
 
 __all__ = ["CausalEngine"]

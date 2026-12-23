@@ -2363,7 +2363,42 @@ def test_depth_receipt_proofs_delegate_to_live_canonical_owner(
     compiled = control.CompiledRecursiveGenerationCycleRun.model_validate(
         payload["proof_recordings"]["first_vertical"]["compiled_run"]
     )
-    sessions = {node.node_ref: object() for node in compiled.recursive_run.nodes}
+    # The retained Depth run contains v3 receipts. A live bridge must refuse
+    # them before proof dispatch, even though their parent is still readable.
+    archival_sessions = {node.node_ref: object() for node in compiled.recursive_run.nodes}
+    with pytest.raises(ValidationError) as legacy:
+        validator._depth_compiled_receipt_comparison_proofs(
+            compiled, sessions_by_node_ref=archival_sessions, repo_root=REPO_ROOT
+        )
+    assert any(
+        issue["loc"] == ("schema_version",) and issue["type"] == "literal_error"
+        for issue in legacy.value.errors()
+    )
+
+    # Exercise dispatch separately with the three actual current-schema N9
+    # examples. This tests routing, not the issuance of live session proofs.
+    from tools.quality.validation import check_layer3_gy_promotion_contract as n9
+
+    source = json.loads((REPO_ROOT / n9.OUTPUT_PATH).read_bytes())
+    keys = (
+        "contract_lane_anytime_refusal",
+        "production_honest_shadow",
+        "non_promotable_contract_stamp",
+    )
+    nodes = []
+    expected = []
+    sessions = {key: object() for key in keys}
+    for ref in keys:
+        receipt = validator.CanonicalPromotionReceipt.model_validate(source[ref])
+        owner = receipt.owner_projection
+        summary = owner.candidate_summary.model_copy(update={"value_receipt": owner.value_receipt})
+        cycle = SimpleNamespace(
+            candidate_summaries=(summary,),
+            promotion_port=SimpleNamespace(receipts=(source[ref],)),
+        )
+        nodes.append(SimpleNamespace(node_ref=ref, cycle_run=cycle))
+        expected.append((receipt, sessions[ref], summary, owner.value_receipt))
+    current = SimpleNamespace(recursive_run=SimpleNamespace(nodes=nodes))
     calls: list[tuple[object, object, object]] = []
 
     def _prove(
@@ -2377,6 +2412,9 @@ def test_depth_receipt_proofs_delegate_to_live_canonical_owner(
         assert repo_root == REPO_ROOT
         assert candidate_summary.candidate_id == receipt.candidate_id
         assert value_receipt == candidate_summary.value_receipt
+        assert (receipt, confidence_ledger_session, candidate_summary, value_receipt) == expected[
+            len(calls)
+        ]
         proof = object()
         calls.append((proof, confidence_ledger_session, candidate_summary))
         return proof
@@ -2388,7 +2426,7 @@ def test_depth_receipt_proofs_delegate_to_live_canonical_owner(
     )
 
     proofs = validator._depth_compiled_receipt_comparison_proofs(
-        compiled,
+        current,
         sessions_by_node_ref=sessions,
         repo_root=REPO_ROOT,
     )

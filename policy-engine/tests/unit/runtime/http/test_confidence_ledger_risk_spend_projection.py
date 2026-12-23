@@ -466,6 +466,8 @@ def _assert_coherent_owner_over_spend_reaches_detail_free_source_blocker(
 
     assert isinstance(packet, SourceBlockedConfidenceLedgerRiskSpendPacket)
     assert packet.source_blocked_reason is SourceBlockedReason.OVER_SPEND
+    assert packet.freshness.state == "observed"
+    assert packet.freshness.source_as_of == packet.as_of == packet.replay_pins.source_as_of
     assert packet.worker_validation_receipt_hash.startswith("sha256:")
     assert packet.projection_hash.startswith("sha256:")
     assert packet.replay_address.startswith(packet.stable_address + "?")
@@ -486,6 +488,42 @@ def test_historical_owner_over_spend_reaches_detail_free_source_blocker(
         tmp_path,
         source_artifact=historic_n11_owner_artifact(),
     )
+
+
+@pytest.mark.parametrize("over_spend", [False, True])
+def test_owner_freshness_must_match_before_specializing_the_verdict(
+    tmp_path: Path, over_spend: bool
+) -> None:
+    """Only an observed source or an independently classified blocker has replay pins."""
+    baseline = historic_n11_owner_artifact()
+    document = coherent_over_spend_artifact(0, source_artifact=baseline) if over_spend else baseline
+    path = tmp_path / _SOURCE
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(document, sort_keys=True), encoding="utf-8")
+    result = GovernedProjectionService(tmp_path).resolve_guarded_source(
+        GuardedProjectionId.CONFIDENCE_LEDGER_RISK_SPEND
+    )
+    service = ConfidenceLedgerRiskSpendProjectionService(tmp_path)
+    packet = service._project_resolution(result)
+    if over_spend:
+        assert isinstance(packet, SourceBlockedConfidenceLedgerRiskSpendPacket)
+        assert result.freshness.state == "invalid_source"
+        assert result.validation is not None and result.validation.status == "failed"
+    else:
+        assert isinstance(packet, AvailableConfidenceLedgerRiskSpendPacket)
+        assert result.freshness.state == "observed"
+    assert packet.freshness.state == "observed"
+    assert packet.freshness.observed_at == result.freshness.observed_at
+    assert packet.freshness.source_as_of == result.freshness.source_as_of
+    assert packet.freshness.basis == result.freshness.basis
+
+    wrong_state = "observed" if over_spend else "invalid_source"
+    for change in ({"state": wrong_state}, {"source_as_of": None}):
+        changed = replace(result, freshness=result.freshness.model_copy(update=change))
+        denied = service._project_resolution(changed)
+        assert isinstance(denied, InvalidConfidenceLedgerRiskSpendPacket)
+        assert denied.freshness.state == "invalid_source"
+        assert denied.replay_pins is None and denied.source_blocked_reason is None
 
 
 def _assert_over_spend_cannot_hide_a_rebound_epoch_scope(

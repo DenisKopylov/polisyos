@@ -270,6 +270,7 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
         available = analyst.get(_PATH, headers=headers)
         assert available.status_code == 200, available.text
         assert available.json()["availability"] == "available"
+        assert available.json()["freshness"]["state"] == "observed"
 
         actual = GovernedProjectionService.resolve_guarded_source
 
@@ -294,6 +295,7 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
             assert missing.status_code == 200, missing.text
             packet = missing.json()
             assert packet["availability"] == "invalid_source"
+            assert packet["freshness"]["state"] == "invalid_source"
             assert packet["source_blocked_reason"] is None
             assert packet.get("worker_validation_receipt_hash") is None
             assert "payload" not in packet and "total_spend" not in packet
@@ -317,12 +319,20 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
             packet = response.json()
             assert packet["availability"] == "source_blocked"
             assert packet["source_blocked_reason"] == "over_spend"
+            assert packet["freshness"]["state"] == "observed"
+            assert packet["freshness"]["source_as_of"] == packet["as_of"]
             assert packet["source_artifact_content_hash"] == (
                 "sha256:" + hashlib.sha256(case_bytes).hexdigest()
             )
             assert "payload" not in packet
             assert "total_spend" not in packet
             assert "spend_numerator" not in packet
+
+        replay = analyst.get(packet["replay_address"], headers=headers)
+        assert replay.status_code == 200
+        assert replay.json()["projection_hash"] == packet["projection_hash"]
+        assert replay.json()["availability"] == "source_blocked"
+        assert "payload" not in replay.json()
 
         check_missing_receipt()
         rebound = coherent_over_spend_artifact(
@@ -345,6 +355,7 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
         assert rejected_scope.status_code == 200, rejected_scope.text
         rejected_packet = rejected_scope.json()
         assert rejected_packet["availability"] == "invalid_source"
+        assert rejected_packet["freshness"]["state"] == "invalid_source"
         assert rejected_packet["source_blocked_reason"] is None
         assert "payload" not in rejected_packet
         assert "total_spend" not in rejected_packet
@@ -368,6 +379,7 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
         assert switched.status_code == 200, switched.text
         switched_packet = switched.json()
         assert switched_packet["availability"] == "invalid_source"
+        assert switched_packet["freshness"]["state"] == "invalid_source"
         assert switched_packet["source_blocked_reason"] is None
         assert "payload" not in switched_packet
         assert "total_spend" not in switched_packet

@@ -1318,6 +1318,30 @@ describe("confidence-ledger risk-spend strict admission", watchdog, () => {
       worker_validation_receipt_ref: available.worker_validation_receipt_ref,
     };
     await refreshTransportIdentity(blocked);
+    const evaluateBlockedSource = (packet: typeof blocked) =>
+      evaluateConfidenceLedgerProtectedQuery({
+        evaluationMode: "exact_finite_schema",
+        packetCandidate: packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+        stepBudget: CONFIDENCE_LEDGER_LIVE_EVALUATION_BUDGET,
+      });
+    await expect(evaluateBlockedSource(blocked)).resolves.toMatchObject({
+      status: "exact",
+      packet: {
+        availability: "source_blocked",
+        source_blocked_reason: "over_spend",
+        freshness: { state: "observed" },
+      },
+    });
+
+    // Recompute transport identity so only the conflicting owner verdict can block admission.
+    const relabeled = structuredClone(blocked);
+    relabeled.freshness.state = "invalid_source";
+    await refreshTransportIdentity(relabeled);
+    await expect(evaluateBlockedSource(relabeled)).resolves.toEqual({
+      status: "blocked",
+      reason: "parser_or_schema_failure",
+    });
     const missing = {
       ...commonTransport(available),
       absence_reason: "governed confidence-ledger source is absent",

@@ -37,6 +37,7 @@ from polisyos.runtime.http.services.governed_projections import (
     GuardedProjectionId,
     GuardedProjectionSourceResolution,
     ProjectionAvailability,
+    ProjectionFreshness,
     ProjectionSourceValidation,
     ReplayPinMismatchError,
 )
@@ -228,6 +229,7 @@ def _admit_owner_resolution(
         or semantic is None
         or source.relative_path != CONFIDENCE_LEDGER_GUARDED_SOURCE_PATH
         or source.validation != validation
+        or resolution.freshness.source_as_of != resolution.as_of
         or validation.validator_id != CONFIDENCE_LEDGER_GUARDED_VALIDATOR_ID
         or validation.validator_version != CONFIDENCE_LEDGER_GUARDED_VALIDATOR_VERSION
         or resolution.source_schema_version != CONFIDENCE_LEDGER_GUARDED_SCHEMA_VERSION
@@ -268,12 +270,18 @@ def _admit_owner_resolution(
 
     if resolution.availability is ProjectionAvailability.AVAILABLE:
         if (
-            validation.status != "passed"
+            resolution.freshness.state != "observed"
+            or validation.status != "passed"
             or validation.issue_codes != ()
             or validation.semantic_projection_hash != admitted_semantic.projection_hash
         ):
             raise ValueError("confidence_owner_intake_available_mismatch")
-    elif validation.status != "failed" or not validation.issue_codes:
+    elif (
+        resolution.availability is not ProjectionAvailability.INVALID_SOURCE
+        or resolution.freshness.state != "invalid_source"
+        or validation.status != "failed"
+        or not validation.issue_codes
+    ):
         raise ValueError("confidence_owner_intake_failed_mismatch")
     return registry, registry_projection_hash
 
@@ -398,6 +406,9 @@ def _source_blocked_packet(
     body: dict[str, object] = {
         **_common_body(resolution),
         "availability": ConfidenceLedgerRiskSpendAvailability.SOURCE_BLOCKED,
+        # Only the independently recomputed blocker was observed. The rejected
+        # ledger stays unavailable, and its underlying worker verdict is unchanged.
+        "freshness": resolution.freshness.model_copy(update={"state": "observed"}),
         "source_blocked_reason": reason,
         "source_artifact_content_hash": source.artifact_content_hash,
         "source_dependency_hash": source_dependency_hash,
@@ -437,7 +448,8 @@ def _invalid_packet(
         source_schema_version=resolution.source_schema_version,
         source_rule_version=resolution.source_rule_version,
         as_of=resolution.as_of,
-        freshness=resolution.freshness,
+        # A new intake failure can invalidate an initially observed source.
+        freshness=resolution.freshness.model_copy(update={"state": "invalid_source"}),
         source_artifact_content_hash=source_hash,
         worker_validation_receipt_ref=(
             f"owner-validation:{receipt_hash}" if receipt_hash is not None else None
@@ -480,7 +492,7 @@ def _packet_identity_body(
 ) -> dict[str, object]:
     """Exclude request-observation time from stable packet identity."""
 
-    freshness = resolution.freshness.model_dump(
+    freshness = ProjectionFreshness.model_validate(body["freshness"]).model_dump(
         mode="json",
         exclude={"observed_at"},
     )

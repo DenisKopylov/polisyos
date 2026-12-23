@@ -102,6 +102,9 @@ from polisyos.runtime.quality.promotion_sequence import (  # noqa: E402
     parse_canonical_promotion_history_receipt,
     prove_canonical_promotion_receipt_for_comparison,
 )
+from tools.quality.validation import (
+    current_depth_candidate as _current_depth_candidate,  # noqa: E402
+)
 from tools.quality.validation.layer3_gy_n10_compiler_characterization import (  # noqa: E402
     _BASE_COMPILER_CHARACTERIZATION_MATRIX as _BASE_COMPILER_CHARACTERIZATION_MATRIX,
 )
@@ -222,12 +225,18 @@ _NO_CONTEXT_N4_RECORDING_SCHEMA_VERSION = (
 )
 _LEGACY_DOMAIN_RUN_RECORDING_SCHEMA_VERSION = "policyos.layer3.gy.n10.domain_run_recording.v1"
 _DOMAIN_RUN_RECORDING_SCHEMA_VERSION = "policyos.layer3.gy.n10.domain_run_recording.v2"
+_LEGACY_COMPILER_RECORDING_SCHEMA_VERSION = "policyos.layer3.gy.n10.compiler_recording.v1"
+_COMPILER_RECORDING_SCHEMA_VERSION = "policyos.layer3.gy.n10.compiler_recording.v2"
 _AUTHORITY_SOURCE_ADMISSION_SCHEMA_VERSION = "policyos.layer3.gy.n10.authority_source_admission.v1"
 _AUTHORITY_SOURCE_REQUIRED_PREDECESSOR_RECORDING_HASHES = {
     "education": ("sha256:078ad47ce8854025828397e6bbccedf191631b4be59603b58879cf8575b652c6"),
     "first_vertical": ("sha256:6e2cf96da2505a54b68ed9abd1924f45c881e6101f30ae1202e1282113921c5f"),
     "unseen": ("sha256:92ad045ed043c551d47fe15aa39c0612728429e8f4470a1be3491810b77e2824"),
 }
+
+
+CurrentDepthProofVerificationReport = _current_depth_candidate.CurrentDepthProofVerificationReport
+
 
 _UPSTREAM_PATHS = (
     N4_PATH,
@@ -272,9 +281,14 @@ class UniversalityContractError(RuntimeError):
         )
 
 
-class _RecordingGateway:
-    """Capture one real compiler response denominator for deterministic replay."""
+def _gateway_request_snapshot(request: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        return _current_depth_candidate.gateway_request_snapshot(request)
+    except ValueError as exc:
+        raise UniversalityContractError(str(exc)) from exc
 
+
+class _RecordingGateway(_current_depth_candidate.RecordingGateway):
     def __init__(
         self,
         inner: object,
@@ -283,46 +297,17 @@ class _RecordingGateway:
         journal_context: Mapping[str, Any] | None = None,
         source_context: CandidateSubstrateSourceContext | None = None,
     ) -> None:
-        self._inner = inner
-        self.calls: list[dict[str, Any]] = []
-        self.model_ids: list[str] = []
-        self._journal_path = journal_path
-        self._journal_context = dict(journal_context or {})
-        self._source_context = source_context
-
-    async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
-        method = getattr(self._inner, "list_model_ids", None)
-        if not callable(method):
-            raise UniversalityContractError("compiler_gateway_models_endpoint_missing")
-        values = await method(timeout=timeout)
-        self.model_ids = [str(item) for item in values]
-        return list(self.model_ids)
-
-    async def generate(self, **kwargs: Any) -> object:
-        method = getattr(self._inner, "generate", None)
-        if not callable(method):
-            raise UniversalityContractError("compiler_gateway_generate_missing")
-        response = await method(**kwargs)
-        response_payload = _normalized_gateway_response(response)
-        request_content_hash = _semantic_hash(kwargs)
-        row = {
-            "call_index": len(self.calls),
-            "request_content_hash": request_content_hash,
-            "response": response_payload,
-            "response_content_hash": _semantic_hash(response_payload),
-        }
-        self.calls.append(row)
-        if self._journal_path is not None:
-            _append_jsonl(
-                self._journal_path,
-                {
-                    **self._journal_context,
-                    "event": "compiler_gateway_response_captured",
-                    "call": row,
-                },
-                source_context=self._source_context,
-            )
-        return response
+        super().__init__(
+            inner,
+            journal_path=journal_path,
+            journal_context=journal_context,
+            source_context=source_context,
+            error_factory=UniversalityContractError,
+            snapshot_request=_gateway_request_snapshot,
+            semantic_hash=_semantic_hash,
+            normalize_response=_normalized_gateway_response,
+            append_jsonl=_append_jsonl,
+        )
 
 
 class _CompilerCharacterizationGateway:
@@ -411,9 +396,7 @@ class _CompilerCharacterizationGateway:
         return response
 
 
-class _FreshRecordingSpanGateway:
-    """Create/close one live verifier client inside each fresh-loop judgment."""
-
+class _FreshRecordingSpanGateway(_current_depth_candidate.FreshRecordingSpanGateway):
     def __init__(
         self,
         *,
@@ -422,167 +405,43 @@ class _FreshRecordingSpanGateway:
         journal_context: Mapping[str, Any] | None = None,
         source_context: CandidateSubstrateSourceContext | None = None,
     ) -> None:
-        self.model_id = model_id
-        self.calls: list[dict[str, Any]] = []
-        self._journal_path = journal_path
-        self._journal_context = dict(journal_context or {})
-        self._source_context = source_context
-
-    async def generate(self, **kwargs: Any) -> object:
-        from polisyos.scientist.orchestration.llm.factory import (
-            create_traced_gateway_client,
+        super().__init__(
+            model_id=model_id,
+            journal_path=journal_path,
+            journal_context=journal_context,
+            source_context=source_context,
+            error_factory=UniversalityContractError,
+            snapshot_request=_gateway_request_snapshot,
+            semantic_hash=_semantic_hash,
+            normalize_response=_normalized_gateway_response,
+            append_jsonl=_append_jsonl,
         )
 
-        inner = create_traced_gateway_client(
-            model_name=self.model_id,
-            run_id="gy_n10_stage4_span_support",
-            model_variant_id="gy-n10-stage4-span",
-        )
-        if inner is None:
-            raise UniversalityContractError("span_support_gateway_unavailable")
-        try:
-            response = await inner.generate(**kwargs)
-        finally:
-            close = getattr(inner, "aclose", None)
-            if callable(close):
-                await close()
-        response_payload = _normalized_gateway_response(response)
-        row = {
-            "call_index": len(self.calls),
-            "request_content_hash": _semantic_hash(kwargs),
-            "response": response_payload,
-            "response_content_hash": _semantic_hash(response_payload),
-        }
-        self.calls.append(row)
-        if self._journal_path is not None:
-            _append_jsonl(
-                self._journal_path,
-                {
-                    **self._journal_context,
-                    "event": "span_gateway_response_captured",
-                    "call": row,
-                },
-                source_context=self._source_context,
-            )
-        return response
 
-
-class _ReplayGateway:
-    """Replay a content-bound real compiler response through the compiler owner."""
-
+class _ReplayGateway(_current_depth_candidate.ReplayGateway):
     def __init__(self, recording: Mapping[str, Any]) -> None:
-        self._recording = dict(recording)
-        self._calls = _mappings(recording.get("calls"))
-        self._cursor = 0
-
-    async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
-        del timeout
-        return _strings(self._recording.get("model_ids"))
-
-    async def generate(self, **kwargs: Any) -> object:
-        if self._cursor >= len(self._calls):
-            raise UniversalityContractError("compiler_recording_response_exhausted")
-        recorded = self._calls[self._cursor]
-        observed_request_hash = _semantic_hash(kwargs)
-        if observed_request_hash != recorded.get("request_content_hash"):
-            raise UniversalityContractError("compiler_recording_request_drift")
-        response_payload = _mapping(recorded.get("response"))
-        if recorded.get("response_content_hash") != _semantic_hash(response_payload):
-            raise UniversalityContractError("compiler_recording_response_tampered")
-        self._cursor += 1
-        return _gateway_response_from_payload(response_payload)
-
-    def assert_exhausted(self) -> None:
-        """Reject recordings whose denominator was not consumed by the owner."""
-
-        if self._cursor != len(self._calls):
-            raise UniversalityContractError("compiler_recording_denominator_not_consumed")
+        super().__init__(
+            recording,
+            error_factory=UniversalityContractError,
+            snapshot_request=_gateway_request_snapshot,
+            semantic_hash=_semantic_hash,
+            response_from_payload=_gateway_response_from_payload,
+        )
 
 
 def _normalized_gateway_response(response: object) -> dict[str, Any]:
     """Project provider output bytes without operational clocks or transport ids."""
 
-    usage = getattr(response, "usage", None)
-    tool_calls: list[dict[str, Any]] = []
-    for call in getattr(response, "tool_calls", None) or ():
-        arguments = getattr(call, "arguments", None)
-        error_envelope = getattr(call, "error_envelope", None)
-        if not isinstance(arguments, Mapping):
-            raise UniversalityContractError("compiler_gateway_tool_arguments_invalid")
-        tool_calls.append(
-            {
-                "name": str(getattr(call, "name", "") or ""),
-                "arguments": dict(arguments),
-                "error_envelope": (
-                    dict(error_envelope) if isinstance(error_envelope, Mapping) else None
-                ),
-            }
-        )
-    return {
-        "content": str(getattr(response, "content", "") or ""),
-        "finish_reason": _gateway_finish_reason(response),
-        "model": str(getattr(response, "model", "") or ""),
-        "provider": str(getattr(response, "provider", "") or "") or None,
-        "usage": {
-            "prompt_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
-            "completion_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
-            "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
-        },
-        "tool_calls": tool_calls,
-    }
-
-
-def _gateway_response_from_payload(payload: Mapping[str, Any]) -> object:
-    """Reconstruct the gateway carrier expected by the canonical compiler."""
-
-    from polisyos.scientist.orchestration.llm.gateway_client import (
-        GatewayLLMResponse,
-        GatewayToolCall,
-        GatewayUsage,
-    )
-
-    usage = _mapping(payload.get("usage"))
-    return GatewayLLMResponse(
-        content=str(payload.get("content") or ""),
-        usage=GatewayUsage(
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-            total_tokens=int(usage.get("total_tokens") or 0),
-        ),
-        model=str(payload.get("model") or ""),
-        provider=str(payload.get("provider") or "") or None,
-        raw=(
-            {"choices": [{"finish_reason": str(payload.get("finish_reason"))}]}
-            if payload.get("finish_reason")
-            else None
-        ),
-        tool_calls=[
-            GatewayToolCall(
-                id=f"replay-call-{index}",
-                name=str(row.get("name") or ""),
-                arguments=_mapping(row.get("arguments")),
-                error_envelope=(_mapping(row.get("error_envelope")) or None),
-            )
-            for index, row in enumerate(_mappings(payload.get("tool_calls")))
-        ],
+    return _current_depth_candidate.normalized_gateway_response(
+        response,
+        error_factory=UniversalityContractError,
     )
 
 
-def _gateway_finish_reason(response: object) -> str | None:
-    """Project provider-owned stop evidence without retaining raw response bytes."""
+_gateway_response_from_payload = _current_depth_candidate.gateway_response_from_payload
 
-    raw = getattr(response, "raw", None)
-    if not isinstance(raw, Mapping):
-        return None
-    choices = raw.get("choices")
-    if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
-        value = choices[0].get("finish_reason") or choices[0].get("stop_reason")
-        if isinstance(value, str) and value.strip():
-            return value.strip().casefold()
-    value = raw.get("finish_reason") or raw.get("stop_reason")
-    if isinstance(value, str) and value.strip():
-        return value.strip().casefold()
-    return None
+
+_gateway_finish_reason = _current_depth_candidate.gateway_finish_reason
 
 
 def _classify_compiler_characterization_outcome(
@@ -1438,6 +1297,57 @@ def _proof_compiler_context(role: str) -> dict[str, object]:
     }
 
 
+def _current_compiler_recording_header_issues(recording: Mapping[str, Any]) -> list[str]:
+    role = recording.get("role")
+    expected_context = (
+        _proof_compiler_context(role)
+        if isinstance(role, str) and role in PLAIN_LANGUAGE_PROOF_REQUESTS
+        else None
+    )
+    return _current_depth_candidate.current_compiler_recording_header_issues(
+        recording,
+        expected_requests=PLAIN_LANGUAGE_PROOF_REQUESTS,
+        expected_context=expected_context,
+    )
+
+
+def _current_compiler_recording_issues(recording: Mapping[str, Any], *, role: str) -> list[str]:
+    expected_context = (
+        _proof_compiler_context(role) if role in PLAIN_LANGUAGE_PROOF_REQUESTS else None
+    )
+    return _current_depth_candidate.current_compiler_recording_issues(
+        recording,
+        role=role,
+        expected_requests=PLAIN_LANGUAGE_PROOF_REQUESTS,
+        expected_context=expected_context,
+    )
+
+
+def current_depth_candidate_admission_issues(
+    payload: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Statically admit only complete, current, verification-only Depth-N candidates."""
+
+    return _current_depth_candidate.current_depth_candidate_admission_issues(
+        payload,
+        compiler_issues=lambda compiler, role: _current_compiler_recording_issues(
+            compiler, role=role
+        ),
+    )
+
+
+def _effective_compiler_model_plan(
+    model_plan: Sequence[str] | None,
+) -> tuple[str, ...]:
+    try:
+        return _current_depth_candidate.effective_compiler_model_plan(
+            model_plan,
+            default=PROOF_COMPILER_MODEL_PLAN,
+        )
+    except ValueError as exc:
+        raise UniversalityContractError(str(exc)) from exc
+
+
 async def _capture_compiler_recording(
     *,
     role: str,
@@ -1471,7 +1381,7 @@ async def _capture_compiler_recording(
     if not calls:
         raise UniversalityContractError("compiler_recording_denominator_empty")
     recording: dict[str, Any] = {
-        "schema_version": "policyos.layer3.gy.n10.compiler_recording.v1",
+        "schema_version": _COMPILER_RECORDING_SCHEMA_VERSION,
         "recording_source": "live_gateway_canonical_design_problem_compiler",
         "role": role,
         "model_id": model_id,
@@ -1480,6 +1390,7 @@ async def _capture_compiler_recording(
         "raw_request": raw_request,
         "raw_request_content_hash": gy_content_hash({"raw_request": raw_request}),
         "context": context,
+        "context_content_hash": _semantic_hash({"context": context}),
         "design_problem_ref": gy_content_hash(problem.model_dump(mode="json")),
         "calls": calls,
         "span_calls": recorded_span_calls,
@@ -1504,9 +1415,19 @@ async def _replay_compiler_recording(recording: Mapping[str, Any]) -> object:
     }
     if recording.get("recording_content_hash") != _semantic_hash(stable_recording):
         raise UniversalityContractError("compiler_recording_content_hash_mismatch")
+    schema_version = recording.get("schema_version")
+    if schema_version == _COMPILER_RECORDING_SCHEMA_VERSION:
+        header_issues = _current_compiler_recording_header_issues(recording)
+        if header_issues:
+            raise UniversalityContractError(
+                "compiler_recording_current_binding_invalid:" + ",".join(header_issues)
+            )
+    elif schema_version != _LEGACY_COMPILER_RECORDING_SCHEMA_VERSION:
+        raise UniversalityContractError("compiler_recording_schema_mismatch")
     replay = _ReplayGateway(recording)
     span_replay = _ReplayGateway(
         {
+            "schema_version": schema_version,
             "model_ids": [str(recording.get("span_model_id") or "")],
             "calls": _mappings(recording.get("span_calls")),
         }
@@ -4502,6 +4423,7 @@ async def _capture_domain_run(
     replay = _ReplayGateway(compiler_recording)
     span_replay = _ReplayGateway(
         {
+            "schema_version": compiler_recording.get("schema_version"),
             "model_ids": [str(compiler_recording.get("span_model_id") or "")],
             "calls": _mappings(compiler_recording.get("span_calls")),
         }
@@ -4767,22 +4689,30 @@ async def _capture_proof_recordings(
     repo_root: Path,
     *,
     source_context: CandidateSubstrateSourceContext | None = None,
+    compiler_model_plan: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Run the serial proof lane under its explicit long-call envelope."""
 
     with _temporary_environment(_PROOF_COMPILER_CAPTURE_ENV):
-        return await _capture_proof_recordings_configured(repo_root, source_context=source_context)
+        return await _capture_proof_recordings_configured(
+            repo_root,
+            source_context=source_context,
+            compiler_model_plan=compiler_model_plan,
+        )
 
 
 async def _capture_proof_recordings_configured(
     repo_root: Path,
     *,
     source_context: CandidateSubstrateSourceContext | None = None,
+    compiler_model_plan: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Accumulate compiler evidence, then execute one resumable cold closeout."""
 
     recording_root = _capture_workspace_root(repo_root, source_context)
     _require_capture_workspace_sinks(recording_root, source_context)
+    model_plan = _effective_compiler_model_plan(compiler_model_plan)
+    explicit_model_plan = compiler_model_plan is not None
     from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
     from polisyos.scientist.orchestration.llm.factory import (
         create_traced_gateway_client,
@@ -4798,7 +4728,10 @@ async def _capture_proof_recordings_configured(
         {
             "event": "proof_capture_pipeline_started",
             "roles": list(PLAIN_LANGUAGE_PROOF_REQUESTS),
-            "compiler_model_plan": list(PROOF_COMPILER_MODEL_PLAN),
+            "compiler_model_plan": list(model_plan),
+            "compiler_model_plan_source": "explicit_caller"
+            if explicit_model_plan
+            else "configured_default",
             "n4_model_id": PROOF_MODEL_ID,
             "artifact_write": "not_started",
         },
@@ -4815,6 +4748,17 @@ async def _capture_proof_recordings_configured(
         if cached is not None:
             if cached.get("role") != role or cached.get("raw_request") != raw_request:
                 raise UniversalityContractError(f"compiler_local_cache_identity_mismatch:{role}")
+            if cached.get("model_id") not in model_plan:
+                raise UniversalityContractError(
+                    f"compiler_local_cache_model_identity_mismatch:{role}"
+                )
+            if explicit_model_plan and (
+                cached.get("schema_version") != _COMPILER_RECORDING_SCHEMA_VERSION
+                or _current_compiler_recording_issues(cached, role=role)
+            ):
+                raise UniversalityContractError(
+                    f"compiler_local_cache_current_recording_invalid:{role}"
+                )
             problem = await _replay_compiler_recording(cached)
             compiled[role] = (problem, cached)
             append_capture_journal(
@@ -4827,7 +4771,7 @@ async def _capture_proof_recordings_configured(
             )
             continue
 
-        for model_id in PROOF_COMPILER_MODEL_PLAN:
+        for model_id in model_plan:
             append_capture_journal(
                 {
                     "event": "compiler_capture_attempt_started",
@@ -4953,6 +4897,13 @@ async def _capture_proof_recordings_configured(
         if cached is not None:
             if cached.get("role") != role:
                 raise UniversalityContractError(f"domain_local_cache_identity_mismatch:{role}")
+            if (
+                explicit_model_plan
+                and _mapping(cached.get("compiler_recording")) != compiled[role][1]
+            ):
+                raise UniversalityContractError(
+                    f"domain_local_cache_compiler_identity_mismatch:{role}"
+                )
             await _domain_run_from_recording(
                 repo_root,
                 role=role,
@@ -5180,6 +5131,7 @@ async def _domain_run_and_normalized_recording(
     compiler_replay = _ReplayGateway(compiler_recording)
     span_replay = _ReplayGateway(
         {
+            "schema_version": compiler_recording.get("schema_version"),
             "model_ids": [str(compiler_recording.get("span_model_id") or "")],
             "calls": _mappings(compiler_recording.get("span_calls")),
         }
@@ -6834,6 +6786,12 @@ def _static_proof_recording_issues(
             {"raw_request": compiler.get("raw_request")}
         ):
             issues.append({"code": "proof_compiler_raw_request_hash_mismatch", "role": role})
+        compiler_schema = compiler.get("schema_version")
+        if compiler_schema == _COMPILER_RECORDING_SCHEMA_VERSION:
+            for issue in _current_compiler_recording_issues(compiler, role=role):
+                issues.append({"code": issue.partition(":")[0], "role": role})
+        elif compiler_schema != _LEGACY_COMPILER_RECORDING_SCHEMA_VERSION:
+            issues.append({"code": "proof_compiler_recording_schema_mismatch", "role": role})
         for lane, calls in (
             ("compiler", _mappings(compiler.get("calls"))),
             ("span", _mappings(compiler.get("span_calls"))),
@@ -7284,6 +7242,7 @@ def capture_and_write_payload(
     *,
     source_context: CandidateSubstrateSourceContext | None = None,
     output_path: Path | None = None,
+    compiler_model_plan: Sequence[str] | None = None,
 ) -> bytes:
     """Run the single cold closeout and write only after semantic validation.
 
@@ -7296,6 +7255,8 @@ def capture_and_write_payload(
     _require_capture_workspace_sinks(recording_root, source_context)
     if source_context is not None and output_path is None:
         raise UniversalityContractError("candidate_output_target_required")
+    if compiler_model_plan is not None and source_context is None:
+        raise UniversalityContractError("explicit_compiler_model_requires_candidate_workspace")
     output_path = _require_candidate_output_path(
         root, output_path if output_path is not None else root / OUTPUT_PATH, source_context
     )
@@ -7305,7 +7266,13 @@ def capture_and_write_payload(
     if stability.get("status") != "stable":
         raise UniversalityContractError("provenance_stability_failed")
     try:
-        recordings = asyncio.run(_capture_proof_recordings(root, source_context=source_context))
+        recordings = asyncio.run(
+            _capture_proof_recordings(
+                root,
+                source_context=source_context,
+                compiler_model_plan=compiler_model_plan,
+            )
+        )
     except Exception as exc:
         _append_capture_journal(
             recording_root,
@@ -8291,6 +8258,21 @@ def _rederive_audit(
     return {"status": "pass" if not issues else "fail", "issues": issues}
 
 
+def verify_current_depth_proof_candidate(
+    repo_root: Path,
+    *,
+    candidate_artifact_path: Path,
+    source_context: CandidateSubstrateSourceContext,
+) -> CurrentDepthProofVerificationReport:
+    """Replay current candidate evidence without asserting archival equivalence."""
+
+    return _current_depth_candidate.verify_current_depth_proof_candidate(
+        repo_root,
+        candidate_artifact_path=candidate_artifact_path,
+        source_context=source_context,
+    )
+
+
 def _main_report(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     root = args.repo_root.resolve()
     try:
@@ -8379,7 +8361,10 @@ def _main_report(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     if args.capture_proof_runs:
         try:
             data = capture_and_write_payload(
-                root, source_context=source_context, output_path=output_path
+                root,
+                source_context=source_context,
+                output_path=output_path,
+                compiler_model_plan=args.compiler_model_plan,
             )
         except (UniversalityContractError, ValueError) as exc:
             return {
@@ -8438,6 +8423,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--source-owner-root", type=Path)
     parser.add_argument("--workspace-root", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--compiler-model", action="append", dest="compiler_model_plan")
     parser.add_argument("--output-format", choices=("text", "json"), default="text")
     args = parse_args_for_timing(
         parser,

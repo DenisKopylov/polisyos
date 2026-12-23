@@ -33,7 +33,7 @@ from io import BytesIO
 from multiprocessing.connection import Connection, wait
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from pydantic import (
     BaseModel,
@@ -106,6 +106,9 @@ from tools.quality.validation.layer3_gy_confidence_ledger_contract import (
     load_owner_bundle,
     owner_bundle_cache_stats,
 )
+
+if TYPE_CHECKING:
+    from tools.quality.validation.substrate_source_context import CandidateSubstrateSourceContext
 
 POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
 OUTPUT_PATH = Path("architecture/policy_design_case/layer3_gy_confidence_ledger_contract.json")
@@ -1351,6 +1354,8 @@ def build_live_contract(
     l5_path: Path,
     objective_progress: Callable[[str], None] | None = None,
     retained_scratch_root: Path | None = None,
+    n10_candidate_path: Path | None = None,
+    source_context: CandidateSubstrateSourceContext | None = None,
 ) -> FrozenConfidenceLedgerContract:
     """Recompute N10/N13b owners and account their narrow projections."""
 
@@ -1362,21 +1367,15 @@ def build_live_contract(
     registry = load_confidence_ledger_registry(root / REGISTRY_PATH)
     report("confidence_registry_loaded")
     retained_root = _resolve_existing_retained_scratch_root(retained_scratch_root)
-    if retained_root is None:
-        owner_bundle = load_owner_bundle(
-            root,
-            catalog_path=Path(catalog_path),
-            l5_path=Path(l5_path),
-            objective_progress=report,
-        )
-    else:
-        owner_bundle = load_owner_bundle(
-            root,
-            catalog_path=Path(catalog_path),
-            l5_path=Path(l5_path),
-            objective_progress=report,
-            retained_scratch_root=retained_root,
-        )
+    owner_bundle = load_owner_bundle(
+        root,
+        catalog_path=Path(catalog_path),
+        l5_path=Path(l5_path),
+        objective_progress=report,
+        retained_scratch_root=retained_root,
+        n10_candidate_path=n10_candidate_path,
+        source_context=source_context,
+    )
     report("owner_bundle_loaded")
     owner_routes = _bind_code_owned_owner_certificate_routes(registry)
     for route in owner_bundle.n10.routes:

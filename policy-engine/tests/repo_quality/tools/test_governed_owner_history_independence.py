@@ -10,10 +10,14 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 import pytest
+
+if TYPE_CHECKING:
+    from tools.quality.validation.substrate_source_context import CandidateSubstrateSourceContext
 
 POLICY_ENGINE_ROOT = Path(__file__).resolve().parents[3]
 REPOSITORY_ROOT = POLICY_ENGINE_ROOT.parent
@@ -78,6 +82,24 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
     )
     group.addoption("--governed-history-worker-root", default=None)
+    group.addoption(
+        "--governed-history-education",
+        type=Path,
+        help="Select a current N10A trace. Otherwise verify the registered trace as-is.",
+    )
+    group.addoption(
+        "--governed-history-depth",
+        type=Path,
+        help="Select one Depth-N proof for Depth-N and N11. Defaults to the registered proof.",
+    )
+
+
+def _candidate_option(producer_id: str) -> str:
+    if producer_id == "n10a-second-domain":
+        return "--governed-history-education"
+    if producer_id in {"depth-n", "n11-confidence-ledger"}:
+        return "--governed-history-depth"
+    raise ValueError(f"no_candidate_for_owner:{producer_id}")
 
 
 def _worker_host_profile() -> tuple[Path, int]:
@@ -372,6 +394,7 @@ def _run_n6_owner(product_root: Path, *, current: bool = False) -> tuple[bytes, 
         assert report["historical_equivalence"] == "not_established"
         assert before == (product_root / owner.OUTPUT_PATH).read_bytes()
         payload = json.loads(output)
+        assert report["current_run_ref"] == owner.gy_content_hash(payload["generation_cycle_run"])
         receipts = tuple(payload["generation_cycle_run"]["promotion_port"]["receipts"])
         return output, *_validated_promotion_receipt_counts(receipts)
     try:
@@ -435,12 +458,18 @@ def _run_n10a_owner(product_root: Path) -> tuple[bytes, int, int, int]:
         "policyos.policy_design_case.gy_n10.n4_replay_receipt.v1"
     )
 
+    assert isinstance(replay_receipt["call_rebindings"], list)
+    return _verified_n10a_result(trace)
+
+
+def _verified_n10a_result(trace: dict[str, Any]) -> tuple[bytes, int, int, int]:
+    from tools.quality.validation import check_layer3_gy_second_domain_pack as owner
+
     promotion = trace["generation_cycle_run"]["promotion_port"]
     assert promotion["status"] == "not_promoted"
     assert promotion["reason"] == "verification_n9_sequence_non_consumer"
     receipts = tuple(promotion["receipts"])
     verification, non_promotable, receipt_lineage = _validated_promotion_receipt_counts(receipts)
-    assert isinstance(replay_receipt["call_rebindings"], list)
     comparison_plan = owner._cycle_trace_plan_from_manifest(trace)
     assert trace["comparison_content_hash"] == owner._cycle_trace_comparison_content_hash(
         trace,
@@ -501,6 +530,19 @@ def _run_depth_n_owner(product_root: Path) -> tuple[bytes, int, int, int]:
     return output, receipt_count, receipt_count, 1
 
 
+def _n11_input_paths(product_root: Path) -> tuple[Path, Path]:
+    catalog_path = (
+        product_root / "production_data/datasets_full_phase3full_20260327_183054/"
+        "dataset_catalog.duckdb"
+    )
+    l5_path = (
+        product_root / "production_data/canonical/local_data_20260501/"
+        "ukraine_server_support_20260410/runtime_calibration_internals/"
+        "calibration/d2/measurement_registry.json"
+    )
+    return catalog_path, l5_path
+
+
 def _run_n11_owner(product_root: Path) -> tuple[bytes, int, int, int]:
     from tools.quality.validation import check_layer3_gy_confidence_ledger as owner
     from tools.quality.validation import (
@@ -528,15 +570,7 @@ def _run_n11_owner(product_root: Path) -> tuple[bytes, int, int, int]:
     n13b = N13bAcquisitionExecutorContract.model_validate_json(
         (product_root / DEFAULT_N13B_CONTRACT).read_bytes()
     )
-    catalog_path = (
-        product_root / "production_data/datasets_full_phase3full_20260327_183054/"
-        "dataset_catalog.duckdb"
-    )
-    l5_path = (
-        product_root / "production_data/canonical/local_data_20260501/"
-        "ukraine_server_support_20260410/runtime_calibration_internals/"
-        "calibration/d2/measurement_registry.json"
-    )
+    catalog_path, l5_path = _n11_input_paths(product_root)
     frozen_n10_projection = adapter._project_n10(capstone)
     frozen_n13b_projection = adapter._project_n13b(
         repo_root=product_root,
@@ -558,6 +592,12 @@ def _run_n11_owner(product_root: Path) -> tuple[bytes, int, int, int]:
     assert owner.validate_payload(contract, expected=contract)["status"] == "pass"
     assert contract.owner_bundle_projection.n10 == frozen_n10_projection
     assert contract.owner_bundle_projection.n13b == frozen_n13b_projection
+    return _verified_n11_result(contract, lineage_count)
+
+
+def _verified_n11_result(contract: Any, lineage_count: int) -> tuple[bytes, int, int, int]:
+    from tools.quality.validation import check_layer3_gy_confidence_ledger as owner
+
     projections = (
         contract.real_ledger_projection,
         contract.conformance_ledger_projection,
@@ -576,15 +616,107 @@ def _run_n11_owner(product_root: Path) -> tuple[bytes, int, int, int]:
     return output, len(checks), len(checks), lineage_count
 
 
+def _run_current_substrate_owner(
+    product_root: Path,
+    producer_id: str,
+    candidate: Path,
+    context: CandidateSubstrateSourceContext,
+) -> tuple[bytes, int, int, int]:
+    """Replay only the explicitly selected current evidence, never a legacy migration."""
+
+    if producer_id == "n10a-second-domain":
+        from tools.quality.validation import check_layer3_gy_second_domain_pack as education
+
+        capture = education._read_json(candidate).get("n4_owner_capture")
+        if not isinstance(capture, dict) or not capture:
+            raise ValueError("education_n4_current_capture_required")
+        journal = capture.get("journal_receipt")
+        if not isinstance(journal, dict) or not journal.get("call_evidence_rows"):
+            raise ValueError("education_n4_current_journal_required")
+        bundle = education.build_live_bundle(
+            product_root,
+            current_n4_capture=capture,
+            source_context=context,
+        )
+        trace = bundle["cycle_trace"]
+        current = trace["n4_owner_capture"]
+        assert (
+            current["recording_source"] == "live_gateway_journal_replayed_through_current_n4_owner"
+        )
+        assert "historical_replay_receipt" not in current
+        assert current["journal_receipt"]["call_evidence_rows"]
+        return _verified_n10a_result(trace)
+
+    from tools.quality.validation import check_layer3_gy_depth_n_universality_contract as depth
+
+    stored = depth._read_json(candidate)
+    issues = depth.current_depth_candidate_admission_issues(stored)
+    assert not issues, issues
+    lineage = set()
+    for role, recording in stored["proof_recordings"].items():
+        assert not depth._authority_source_admission_issues(
+            recording, replayed_domain_run=stored["domain_runs"][role], expected_role=role
+        )
+        lineage.add(recording["authority_source_admission"]["admission_content_hash"])
+    assert len(lineage) == len(stored["proof_recordings"])
+    if producer_id == "n11-confidence-ledger":
+        from tools.quality.validation import layer3_gy_confidence_ledger_candidate as ledger
+
+        catalog, l5 = _n11_input_paths(product_root)
+        contract = ledger.build_current_candidate_contract(
+            product_root,
+            n10_candidate_path=candidate,
+            source_context=context,
+            catalog_path=catalog,
+            l5_path=l5,
+        )
+        assert contract.owner_bundle_projection.n10.source_ref == (
+            "n10-candidate://sha256/" + hashlib.sha256(candidate.read_bytes()).hexdigest()
+        )
+        return _verified_n11_result(contract, len(lineage))
+
+    assert producer_id == "depth-n"
+    from tools.quality.validation.current_depth_candidate import replay_current_depth_candidate
+
+    live, plan = replay_current_depth_candidate(
+        product_root, candidate_path=candidate, source_context=context
+    )
+    promotion = live["domain_runs"]["unseen"]["stage_trace"]["promotion"]
+    assert promotion["authority_provenance"] == ["verification"]
+    assert promotion["reason"] == "verification_n9_sequence_non_consumer"
+    assert promotion["all_receipts_non_consumer"] is True
+    assert promotion["certified_candidate_ids"] == []
+    count = int(promotion["receipt_count"])
+    output = (depth._canonical_json(plan.project(live)) + "\n").encode("utf-8")
+    return output, count, count, len(lineage)
+
+
 def _run_owner(
-    product_root: Path, producer_id: str, *, current: bool
+    product_root: Path, producer_id: str, *, current: bool, candidate: Path | None
 ) -> tuple[bytes, int, int, int]:
     if current:
         if producer_id == "n6-generation-cycle":
             return _run_n6_owner(product_root, current=True)
         if producer_id == "n9-promotion":
             return _run_n9_owner(product_root, current=True)
-        raise ValueError(f"current_verification_unavailable:{producer_id}")
+        from tools.quality.validation.substrate_source_context import (
+            CandidateSubstrateSourceContext,
+        )
+
+        if producer_id not in _LOCAL_SUBSTRATE_PRODUCERS or candidate is None:
+            raise ValueError(f"current_verification_unavailable:{producer_id}")
+        with TemporaryDirectory(prefix="current-owner-") as scratch:
+            context = CandidateSubstrateSourceContext.from_code_root(
+                product_root, workspace_root=Path(scratch)
+            )
+            bound = context.require_workspace_path(context.workspace_root / "candidate.json")
+            content = candidate.read_bytes()
+            with bound.open("xb") as stream:
+                stream.write(content)
+            result = _run_current_substrate_owner(product_root, producer_id, bound, context)
+            assert bound.read_bytes() == content == candidate.read_bytes()
+            context.require_source_owner_root(product_root)
+            return result
     runners = {
         "n9-promotion": _run_n9_owner,
         "n6-generation-cycle": _run_n6_owner,
@@ -595,7 +727,14 @@ def _run_owner(
     return runners[producer_id](product_root)
 
 
-def _worker_main(producer_id: str, history_kind: str, product_root: Path, *, current: bool) -> int:
+def _worker_main(
+    producer_id: str,
+    history_kind: str,
+    product_root: Path,
+    *,
+    current: bool,
+    candidate: Path | None,
+) -> int:
     started = time.monotonic()
     from polisyos.runtime.quality.confidence_ledger import ConfidenceLedgerSession
 
@@ -632,6 +771,7 @@ def _worker_main(producer_id: str, history_kind: str, product_root: Path, *, cur
                 product_root,
                 producer_id,
                 current=current,
+                candidate=candidate,
             )
         finally:
             observer.active = False
@@ -650,6 +790,7 @@ def _worker_main(producer_id: str, history_kind: str, product_root: Path, *, cur
         "producer_id": producer_id,
         "history_kind": history_kind,
         "current_verification": current,
+        "input_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest() if candidate else None,
         "history_terminal": history_terminal,
         "history_digest_before": digest_before,
         "history_digest_after": digest_after,
@@ -954,6 +1095,7 @@ def _run_history_case(
     *,
     product_root: Path,
     current: bool,
+    candidate: Path | None,
 ) -> dict[str, Any]:
     test_name = (
         test_current_governed_owner_bytes_ignore_incompatible_durable_history.__name__
@@ -983,6 +1125,7 @@ def _run_history_case(
             history_kind,
             "--governed-history-worker-root",
             product_root.as_posix(),
+            *((_candidate_option(case.producer_id), candidate.as_posix()) if candidate else ()),
         ),
         cwd=product_root,
         stdin=subprocess.DEVNULL,
@@ -1068,12 +1211,9 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
     _check_history_pair(case, tmp_path, pytestconfig, current=False)
 
 
-_CURRENT_PRODUCERS = frozenset({"n6-generation-cycle", "n9-promotion"})
-
-
 @pytest.mark.parametrize(
     "case",
-    [case for case in _PRODUCER_CASES if case.producer_id in _CURRENT_PRODUCERS],
+    _PRODUCER_CASES,
     ids=lambda case: case.producer_id,
 )
 def test_current_governed_owner_bytes_ignore_incompatible_durable_history(
@@ -1089,6 +1229,9 @@ def test_current_governed_owner_bytes_ignore_incompatible_durable_history(
 def _check_history_pair(
     case: _ProducerCase, tmp_path: Path, pytestconfig: pytest.Config, *, current: bool
 ) -> None:
+    candidate = None
+    if current and case.producer_id in _LOCAL_SUBSTRATE_PRODUCERS:
+        candidate = pytestconfig.getoption(_candidate_option(case.producer_id), default=None)
     worker_kind = getattr(pytestconfig.option, "governed_history_worker_kind", None)
     worker_root = getattr(pytestconfig.option, "governed_history_worker_root", None)
     if worker_kind is not None or worker_root is not None:
@@ -1098,7 +1241,14 @@ def _check_history_pair(
         if worker_product_root != POLICY_ENGINE_ROOT:
             pytest.fail("governed history worker root differs from its source checkout")
         assert (
-            _worker_main(case.producer_id, worker_kind, worker_product_root, current=current) == 0
+            _worker_main(
+                case.producer_id,
+                worker_kind,
+                worker_product_root,
+                current=current,
+                candidate=candidate,
+            )
+            == 0
         )
         return
 
@@ -1114,11 +1264,30 @@ def _check_history_pair(
         head,
         producer_id=case.producer_id,
     )
+    selected_hash = None
+    if current and case.producer_id in _LOCAL_SUBSTRATE_PRODUCERS:
+        if candidate is None:
+            if case.producer_id == "n10a-second-domain":
+                from tools.quality.validation.check_layer3_gy_second_domain_pack import (
+                    CYCLE_TRACE_OUTPUT,
+                )
+
+                candidate = product_root / CYCLE_TRACE_OUTPUT
+            else:
+                from tools.quality.validation.check_layer3_gy_depth_n_universality_contract import (
+                    OUTPUT_PATH,
+                )
+
+                candidate = product_root / OUTPUT_PATH
+        candidate = candidate.resolve(strict=True)
+        assert candidate.is_file()
+        selected_hash = hashlib.sha256(candidate.read_bytes()).hexdigest()
     fresh = _run_history_case(
         case,
         "fresh",
         product_root=product_root,
         current=current,
+        candidate=candidate,
     )
     fresh_history = tmp_path / "fresh-verification-history"
     (product_root / ".polisyos").rename(fresh_history)
@@ -1131,6 +1300,7 @@ def _check_history_pair(
         "registry-binding-incompatible",
         product_root=product_root,
         current=current,
+        candidate=candidate,
     )
 
     assert fresh["history_terminal"] == "fresh_verification_empty_history"
@@ -1140,6 +1310,7 @@ def _check_history_pair(
     assert fresh["history_digest_before"] != incompatible["history_digest_before"]
     for kind, observed in (("fresh", fresh), ("registry-binding-incompatible", incompatible)):
         assert observed["current_verification"] is current
+        assert observed["input_sha256"] == selected_hash
         assert observed["history_kind"] == kind
         assert observed["producer_id"] == case.producer_id
         assert observed["from_repo_calls"] == []
@@ -1156,6 +1327,29 @@ def _check_history_pair(
     assert len(fresh_output) == fresh["output_byte_count"]
     assert len(incompatible_output) == incompatible["output_byte_count"]
     _compare_owner_bytes(fresh_output, incompatible_output)
+
+
+@pytest.mark.parametrize("capture", [None, {}, {"journal_receipt": {}}])
+def test_missing_current_capture_never_selects_education_history(
+    tmp_path: Path, capture: dict[str, Any] | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No absent or unjournaled input may enter the archive-enabled default builder."""
+    from tools.quality.validation import check_layer3_gy_second_domain_pack as education
+    from tools.quality.validation.substrate_source_context import CandidateSubstrateSourceContext
+
+    code = tmp_path / "code"
+    (code / "production_data").mkdir(parents=True)
+    (code / "production_data/manifest.json").write_text("{}", encoding="utf-8")
+    workspace = tmp_path / "scratch"
+    workspace.mkdir()
+    context = CandidateSubstrateSourceContext.from_code_root(code, workspace_root=workspace)
+    path = workspace / "candidate.json"
+    path.write_text(json.dumps({"n4_owner_capture": capture}), encoding="utf-8")
+    monkeypatch.setattr(
+        education, "build_live_bundle", lambda *a, **kw: pytest.fail("unexpected owner call")
+    )
+    with pytest.raises(ValueError, match=r"education_n4_current_(capture|journal)_required"):
+        _run_current_substrate_owner(code, "n10a-second-domain", path, context)
 
 
 def test_history_observer_detects_unchanged_read_via_alias(tmp_path: Path) -> None:

@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.runtime.quality.authority import (
     AuthorityEnvelopeError,
@@ -33,6 +33,9 @@ from polisyos.runtime.quality.authority import (
     seal_consumed_input_set,
 )
 from tools.quality.validation.metadata_lineage import metadata_lineage_path
+
+if TYPE_CHECKING:
+    from tools.quality.validation.substrate_source_context import CandidateSubstrateSourceContext
 
 DEFAULT_N10_CAPSTONE = Path(
     "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json"
@@ -246,6 +249,8 @@ def load_owner_bundle(
     l5_path: Path,
     objective_progress: Callable[[str], None] | None = None,
     retained_scratch_root: Path | None = None,
+    n10_candidate_path: Path | None = None,
+    source_context: CandidateSubstrateSourceContext | None = None,
 ) -> OwnerEvidenceBundle:
     """Recompute and cache the real N10/N13b narrow owner projections.
 
@@ -260,6 +265,10 @@ def load_owner_bundle(
         l5_path: N13b measurement trust registry.
         objective_progress: Optional observer for monotone derivation milestones.
         retained_scratch_root: Existing absolute directory for explicitly retained scratch.
+        n10_candidate_path: Optional complete current N10 verification candidate. When supplied,
+            it must be paired with its selected source context and is recomputed without the
+            shared owner-bundle cache or the frozen N10 artifact comparison.
+        source_context: Selected data-owner and disjoint workspace binding for the N10 candidate.
 
     Returns:
         A narrow, immutable owner evidence bundle.
@@ -273,6 +282,64 @@ def load_owner_bundle(
     catalog = Path(catalog_path).resolve()
     l5 = Path(l5_path).resolve()
     retained_root = _resolve_retained_scratch_root(retained_scratch_root)
+    if n10_candidate_path is not None or source_context is not None:
+        if n10_candidate_path is None or source_context is None:
+            raise OwnerProjectionError("n10_candidate_path_and_source_context_required_together")
+        try:
+            from tools.quality.validation.substrate_source_context import (
+                CandidateSubstrateSourceContext as CandidateSourceContext,
+            )
+
+            if type(source_context) is not CandidateSourceContext:
+                raise OwnerProjectionError("n10_candidate_source_context_invalid")
+        except ImportError as exc:  # pragma: no cover - repository owner import closure
+            raise OwnerProjectionError("n10_candidate_source_context_unavailable") from exc
+        controlled_environment = _declared_owner_environment()
+        token = _OWNER_PROGRESS_CALLBACK.set(objective_progress)
+        try:
+            with _OWNER_BUNDLE_LOCK, _temporary_owner_environment(controlled_environment):
+                _report_owner_progress("owner_pre_derivation_fence_started")
+                consumed_inputs = _owner_consumed_input_set(
+                    root,
+                    catalog_path=catalog,
+                    l5_path=l5,
+                    n10_candidate_path=Path(n10_candidate_path),
+                    source_context=source_context,
+                )
+                _report_owner_progress("owner_pre_derivation_fence_complete")
+                bundle = _load_owner_bundle_for_candidate(
+                    root,
+                    catalog_path=catalog,
+                    l5_path=l5,
+                    consumed_inputs=consumed_inputs,
+                    n10_candidate_path=Path(n10_candidate_path),
+                    source_context=source_context,
+                    retained_scratch_root=retained_root,
+                )
+                _report_owner_progress("owner_post_derivation_fence_started")
+                post_derivation_inputs = _owner_consumed_input_set(
+                    root,
+                    catalog_path=catalog,
+                    l5_path=l5,
+                    n10_candidate_path=Path(n10_candidate_path),
+                    source_context=source_context,
+                )
+                _report_owner_progress("owner_post_derivation_fence_complete")
+                try:
+                    assert_consumed_input_reuse(
+                        consumed_inputs,
+                        closure=post_derivation_inputs.same_input_closure,
+                        fresh_members=post_derivation_inputs.members,
+                        purpose="declared_basis_cache_equality",
+                    )
+                except AuthorityEnvelopeError as exc:
+                    raise OwnerProjectionError(exc.code, str(exc)) from exc
+                if bundle.consumed_inputs != consumed_inputs:
+                    raise OwnerProjectionError("owner_candidate_consumed_input_binding_mismatch")
+                _report_owner_progress("owner_bundle_fence_validated")
+                return bundle
+        finally:
+            _OWNER_PROGRESS_CALLBACK.reset(token)
     controlled_environment = _declared_owner_environment()
     token = _OWNER_PROGRESS_CALLBACK.set(objective_progress)
     try:
@@ -342,6 +409,90 @@ def owner_bundle_cache_stats() -> dict[str, int]:
         }
 
 
+def _n10_candidate_snapshot(
+    repo_root: Path,
+    *,
+    candidate_path: Path,
+    source_context: CandidateSubstrateSourceContext,
+) -> tuple[Path, str]:
+    """Resolve and hash one full N10 candidate under its selected source profile."""
+
+    try:
+        source_context.require_source_owner_root(repo_root)
+        resolved = source_context.require_workspace_path(candidate_path)
+        if not resolved.is_file():
+            raise OwnerProjectionError("n10_candidate_artifact_unreadable")
+        return resolved, _file_sha256(resolved)
+    except OwnerProjectionError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise OwnerProjectionError(
+            "n10_candidate_source_context_invalid", type(exc).__name__
+        ) from exc
+
+
+def _load_owner_bundle_for_candidate(
+    repo_root: Path,
+    *,
+    catalog_path: Path,
+    l5_path: Path,
+    consumed_inputs: DeclaredBasisCacheSeal,
+    n10_candidate_path: Path,
+    source_context: CandidateSubstrateSourceContext,
+    retained_scratch_root: Path | None,
+) -> OwnerEvidenceBundle:
+    """Build a verification-only owner bundle from one complete current N10 candidate."""
+
+    candidate_path, candidate_sha256 = _n10_candidate_snapshot(
+        repo_root,
+        candidate_path=n10_candidate_path,
+        source_context=source_context,
+    )
+    _report_owner_progress("n10_owner_recomputation_started")
+    capstone = _recompute_n10_capstone(
+        repo_root,
+        candidate_path=candidate_path,
+        source_context=source_context,
+        **(
+            {}
+            if retained_scratch_root is None
+            else {"retained_scratch_root": retained_scratch_root}
+        ),
+    )
+    _report_owner_progress("n10_owner_recomputation_complete")
+    _report_owner_progress("n13b_owner_recomputation_started")
+    contract = _recompute_n13b_contract(
+        repo_root,
+        catalog_path=catalog_path,
+        l5_path=l5_path,
+    )
+    _report_owner_progress("n13b_owner_recomputation_complete")
+    n10 = _project_n10(
+        capstone,
+        source_ref=f"n10-candidate://sha256/{candidate_sha256.removeprefix('sha256:')}",
+    )
+    _report_owner_progress("n10_owner_projection_complete")
+    n13b = _project_n13b(
+        repo_root=repo_root,
+        catalog_path=catalog_path,
+        l5_path=l5_path,
+        contract=contract,
+        n10=n10,
+    )
+    _report_owner_progress("n13b_owner_projection_complete")
+    values = {
+        "n10": asdict(n10),
+        "n13b": asdict(n13b),
+        "consumed_inputs": consumed_inputs.model_dump(mode="json"),
+    }
+    return OwnerEvidenceBundle(
+        n10=n10,
+        n13b=n13b,
+        consumed_inputs=consumed_inputs,
+        projection_sha256=_content_sha256(values),
+    )
+
+
 def _load_owner_bundle_cached(
     repo_root: str,
     catalog_path: str,
@@ -409,10 +560,65 @@ def _recompute_n10_capstone(
     repo_root: Path,
     *,
     retained_scratch_root: Path | None = None,
+    candidate_path: Path | None = None,
+    source_context: CandidateSubstrateSourceContext | None = None,
 ) -> dict[str, Any]:
     from tools.quality.validation.check_layer3_gy_depth_n_universality_contract import (
         UniversalityContractError,
     )
+
+    if (candidate_path is None) != (source_context is None):
+        raise OwnerProjectionError("n10_candidate_path_and_source_context_required_together")
+    if candidate_path is not None:
+        assert source_context is not None
+        path, before_identity = _n10_candidate_snapshot(
+            Path(repo_root),
+            candidate_path=candidate_path,
+            source_context=source_context,
+        )
+        stored = _read_json_mapping(path, owner="n10_candidate")
+        from tools.quality.validation.check_layer3_gy_depth_n_universality_contract import (
+            current_depth_candidate_admission_issues,
+        )
+
+        candidate_admission_issues = current_depth_candidate_admission_issues(stored)
+        if candidate_admission_issues:
+            issue_codes = tuple(
+                sorted(
+                    {
+                        str(issue.get("code") or "unknown")
+                        for issue in candidate_admission_issues
+                        if isinstance(issue, Mapping)
+                    }
+                )
+            )
+            raise OwnerProjectionError(
+                "n10_candidate_static_admission_failed",
+                ",".join(issue_codes),
+            )
+        _validate_n10_payload(stored, source_context=source_context)
+        try:
+            recomputed = _build_n10_cached_payload(
+                Path(repo_root),
+                retained_scratch_root=retained_scratch_root,
+                candidate_path=path,
+                source_context=source_context,
+            )
+        except OwnerProjectionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail-closed owner boundary
+            raise OwnerProjectionError(
+                "n10_candidate_recompute_failed", type(exc).__name__
+            ) from exc
+        _validate_n10_payload(recomputed, source_context=source_context)
+        after_path, after_identity = _n10_candidate_snapshot(
+            Path(repo_root),
+            candidate_path=path,
+            source_context=source_context,
+        )
+        if after_path != path or after_identity != before_identity:
+            raise OwnerProjectionError("n10_candidate_source_changed_during_recomputation")
+        return recomputed
 
     path = Path(repo_root) / DEFAULT_N10_CAPSTONE
     stored = _read_json_mapping(path, owner="n10_capstone")
@@ -445,13 +651,17 @@ def _recompute_n10_capstone(
     return recomputed
 
 
-def _validate_n10_payload(payload: Mapping[str, Any]) -> None:
+def _validate_n10_payload(
+    payload: Mapping[str, Any],
+    *,
+    source_context: CandidateSubstrateSourceContext | None = None,
+) -> None:
     from tools.quality.validation.check_layer3_gy_depth_n_universality_contract import (
         validate_payload,
     )
 
     try:
-        report = validate_payload(payload)
+        report = validate_payload(payload, source_context=source_context)
     except Exception as exc:  # noqa: BLE001 - fail-closed owner boundary
         raise OwnerProjectionError("n10_capstone_validation_failed", str(exc)) from exc
     if report.get("status") != "pass":
@@ -463,6 +673,8 @@ def _build_n10_cached_payload(
     repo_root: Path,
     *,
     retained_scratch_root: Path | None = None,
+    candidate_path: Path | None = None,
+    source_context: CandidateSubstrateSourceContext | None = None,
 ) -> dict[str, Any]:
     from tools.quality.validation.check_layer3_gy_depth_n_universality_contract import (
         build_live_payload,
@@ -472,19 +684,34 @@ def _build_n10_cached_payload(
     # The cached capstone owner replays async generation-cycle recordings.  Prime
     # its synchronous provenance owner first so the composition validator runs
     # outside that event loop; this is the same ordering used by the N10 checker.
-    stability = check_provenance_stability(repo_root)
+    stability = (
+        check_provenance_stability(repo_root)
+        if source_context is None
+        else check_provenance_stability(repo_root, source_context=source_context)
+    )
     if stability.get("status") != "stable":
         raise OwnerProjectionError(
             "n10_capstone_provenance_unstable",
             repr(stability.get("issues")),
         )
-    if retained_scratch_root is None:
-        return build_live_payload(repo_root, lane="cached")
-    return build_live_payload(
-        repo_root,
-        lane="cached",
-        retained_scratch_root=retained_scratch_root,
-    )
+    kwargs: dict[str, Any] = {}
+    if retained_scratch_root is not None:
+        kwargs["retained_scratch_root"] = retained_scratch_root
+    if candidate_path is not None:
+        if source_context is None:
+            raise OwnerProjectionError("n10_candidate_path_and_source_context_required_together")
+        from tools.quality.validation.current_depth_candidate import replay_current_depth_candidate
+
+        live, _ = replay_current_depth_candidate(
+            repo_root,
+            candidate_path=candidate_path,
+            source_context=source_context,
+            retained_scratch_root=retained_scratch_root,
+        )
+        return live
+    elif source_context is not None:
+        raise OwnerProjectionError("n10_candidate_path_and_source_context_required_together")
+    return build_live_payload(repo_root, lane="cached", **kwargs)
 
 
 def _extract_n10_route_projection(payload: Mapping[str, Any]) -> object:
@@ -605,15 +832,20 @@ def _extract_n13b_accounting_projection(contract: Any) -> dict[str, object]:
     }
 
 
-def _project_n10(capstone: Mapping[str, Any]) -> N10OwnerProjection:
+def _project_n10(
+    capstone: Mapping[str, Any],
+    *,
+    source_ref: str | None = None,
+) -> N10OwnerProjection:
     from tools.quality.validation.layer3_gy_n13a_acquisition_census import (
         extract_route_projection,
     )
 
     try:
+        projection_source_ref = source_ref or DEFAULT_N10_CAPSTONE.as_posix()
         projection = extract_route_projection(
             capstone=capstone,
-            capstone_source=DEFAULT_N10_CAPSTONE.as_posix(),
+            capstone_source=projection_source_ref,
         )
     except Exception as exc:  # noqa: BLE001 - fail-closed owner boundary
         raise OwnerProjectionError("n10_route_projection_invalid", str(exc)) from exc
@@ -643,7 +875,7 @@ def _project_n10(capstone: Mapping[str, Any]) -> N10OwnerProjection:
     for row in ordered:
         witness_counts[row.witness_kind] = witness_counts.get(row.witness_kind, 0) + 1
     values = {
-        "source_ref": DEFAULT_N10_CAPSTONE.as_posix(),
+        "source_ref": source_ref or DEFAULT_N10_CAPSTONE.as_posix(),
         "source_projection_scope": projection.projection_binding.projection_id,
         "source_projection_sha256": (projection.projection_binding.projection_content_sha256),
         "routes": ordered,
@@ -1034,6 +1266,8 @@ def _owner_consumed_input_set(
     *,
     catalog_path: Path,
     l5_path: Path,
+    n10_candidate_path: Path | None = None,
+    source_context: CandidateSubstrateSourceContext | None = None,
 ) -> DeclaredBasisCacheSeal:
     """Resolve declared cache-fence members without claiming complete purpose authority."""
 
@@ -1046,6 +1280,8 @@ def _owner_consumed_input_set(
             repo_root,
             catalog_path=catalog_path,
             l5_path=l5_path,
+            n10_candidate_path=n10_candidate_path,
+            source_context=source_context,
         )
     ):
         members.append(
@@ -1587,18 +1823,43 @@ def _owner_cache_fence_records(
     *,
     catalog_path: Path,
     l5_path: Path,
+    n10_candidate_path: Path | None = None,
+    source_context: CandidateSubstrateSourceContext | None = None,
 ) -> tuple[tuple[str, str], ...]:
-    n10_path = repo_root / DEFAULT_N10_CAPSTONE
+    if (n10_candidate_path is None) != (source_context is None):
+        raise OwnerProjectionError("n10_candidate_path_and_source_context_required_together")
     _require_n13b_lineage(repo_root)
     n13b_path = repo_root / DEFAULT_N13B_CONTRACT
-    n10_payload = _read_json_mapping(n10_path, owner="n10_capstone_cache_fence")
     n13b_payload = _read_json_mapping(n13b_path, owner="n13b_contract_cache_fence")
     records: list[tuple[str, str]] = [
         ("catalog", _file_sha256(catalog_path)),
         ("l5", _file_sha256(l5_path)),
-        (DEFAULT_N10_CAPSTONE.as_posix(), _file_sha256(n10_path)),
         (DEFAULT_N13B_CONTRACT.as_posix(), _file_sha256(n13b_path)),
     ]
+    if n10_candidate_path is None:
+        n10_path = repo_root / DEFAULT_N10_CAPSTONE
+        n10_payload = _read_json_mapping(n10_path, owner="n10_capstone_cache_fence")
+        records.append((DEFAULT_N10_CAPSTONE.as_posix(), _file_sha256(n10_path)))
+        route_source_ref = DEFAULT_N10_CAPSTONE.as_posix()
+    else:
+        assert source_context is not None
+        candidate_path, candidate_sha256 = _n10_candidate_snapshot(
+            repo_root,
+            candidate_path=n10_candidate_path,
+            source_context=source_context,
+        )
+        n10_payload = _read_json_mapping(candidate_path, owner="n10_candidate_cache_fence")
+        candidate_locator = {
+            "candidate_sha256": candidate_sha256,
+            "source_owner_manifest_ref": source_context.manifest_ref,
+            "source_owner_manifest_sha256": source_context.manifest_sha256,
+            "source_owner_use": source_context.source_use,
+            "candidate_relative_path": candidate_path.relative_to(
+                source_context.workspace_root
+            ).as_posix(),
+        }
+        records.append(("n10_current_candidate", _content_sha256(candidate_locator)))
+        route_source_ref = f"n10-candidate://sha256/{candidate_sha256.removeprefix('sha256:')}"
     records.extend(_n10_declared_source_fence(repo_root, n10_payload))
     try:
         from tools.quality.validation.layer3_gy_n13a_acquisition_census import (
@@ -1607,7 +1868,7 @@ def _owner_cache_fence_records(
 
         route_projection = extract_route_projection(
             capstone=n10_payload,
-            capstone_source=DEFAULT_N10_CAPSTONE.as_posix(),
+            capstone_source=route_source_ref,
         )
         records.append(
             (

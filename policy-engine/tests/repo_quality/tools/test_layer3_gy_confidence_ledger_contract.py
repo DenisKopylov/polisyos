@@ -361,6 +361,36 @@ def _sealed_owner_inputs(
     )
 
 
+def _candidate_n10_source(
+    tmp_path: Path,
+) -> tuple[Path, Path, object]:
+    """Create one disjoint candidate workspace and its linked selected data owner."""
+
+    from tools.quality.validation.substrate_source_context import (
+        CandidateSubstrateSourceContext,
+    )
+
+    code_root = tmp_path / "candidate-policy-engine"
+    code_root.mkdir()
+    owner_root = tmp_path / "selected-owner"
+    data_root = owner_root / "production_data"
+    data_root.mkdir(parents=True)
+    (data_root / "manifest.json").write_text(
+        '{"schema_version":"candidate-source-manifest.v1"}',
+        encoding="utf-8",
+    )
+    (code_root / "production_data").symlink_to(data_root, target_is_directory=True)
+    workspace = tmp_path / "candidate-workspace"
+    workspace.mkdir()
+    context = CandidateSubstrateSourceContext.from_code_root(
+        code_root,
+        workspace_root=workspace,
+    )
+    candidate = workspace / "n10-current-candidate.json"
+    candidate.write_text('{"version":"initial"}', encoding="utf-8")
+    return code_root, candidate, context
+
+
 def test_owner_bundle_rejects_consumed_input_change_during_derivation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -486,6 +516,193 @@ def test_n10_recomputation_ignores_fields_outside_the_declared_route_projection(
         "route": "stable",
         "outside_projection": "recomputed",
     }
+
+
+def test_current_n10_candidate_rejects_old_migration_before_owner_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Candidate-only N10 rejects migrated bodies before the expensive current replay."""
+    from tools.quality.validation import check_layer3_gy_depth_n_universality_contract as depth
+
+    repo_root, candidate_path, source_context = _candidate_n10_source(tmp_path)
+    candidate_path.write_bytes((POLICY_ENGINE_ROOT / depth.OUTPUT_PATH).read_bytes())
+    monkeypatch.setattr(
+        adapter,
+        "_build_n10_cached_payload",
+        lambda *_args, **_kwargs: pytest.fail("legacy candidate reached owner replay"),
+    )
+
+    with pytest.raises(adapter.OwnerProjectionError) as failure:
+        adapter._recompute_n10_capstone(
+            repo_root,
+            candidate_path=candidate_path,
+            source_context=source_context,
+        )
+
+    assert failure.value.code == "n10_candidate_static_admission_failed"
+    assert "compiler_recording_current_schema_mismatch" in failure.value.detail
+    assert "current_proof_legacy_authority_receipt_present" in failure.value.detail
+
+
+def test_current_n10_candidate_replays_without_comparing_historical_routes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The selected full candidate is owner-replayed as a new current version."""
+    from tools.quality.validation import check_layer3_gy_depth_n_universality_contract as depth
+
+    repo_root, candidate_path, source_context = _candidate_n10_source(tmp_path)
+    validated_contexts: list[object | None] = []
+    replay_arguments: list[tuple[Path | None, object | None]] = []
+    monkeypatch.setattr(depth, "current_depth_candidate_admission_issues", lambda _payload: [])
+
+    def validate_candidate(
+        _payload: object,
+        *,
+        source_context: object | None = None,
+    ) -> None:
+        validated_contexts.append(source_context)
+
+    def replay_candidate(
+        _root: Path,
+        *,
+        candidate_path: Path | None = None,
+        source_context: object | None = None,
+        retained_scratch_root: Path | None = None,
+    ) -> dict[str, str]:
+        assert retained_scratch_root is None
+        replay_arguments.append((candidate_path, source_context))
+        return {"version": "current-owner-output"}
+
+    monkeypatch.setattr(adapter, "_validate_n10_payload", validate_candidate)
+    monkeypatch.setattr(adapter, "_build_n10_cached_payload", replay_candidate)
+
+    result = adapter._recompute_n10_capstone(
+        repo_root,
+        candidate_path=candidate_path,
+        source_context=source_context,
+    )
+
+    assert result == {"version": "current-owner-output"}
+    assert validated_contexts == [source_context, source_context]
+    assert replay_arguments == [(candidate_path.resolve(), source_context)]
+
+
+def test_current_n10_candidate_rejects_content_change_during_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A candidate changed while the current owner reads it cannot be accepted."""
+    from tools.quality.validation import check_layer3_gy_depth_n_universality_contract as depth
+
+    repo_root, candidate_path, source_context = _candidate_n10_source(tmp_path)
+    monkeypatch.setattr(depth, "current_depth_candidate_admission_issues", lambda _payload: [])
+    monkeypatch.setattr(adapter, "_validate_n10_payload", lambda *_args, **_kwargs: None)
+
+    def change_candidate(
+        _root: Path,
+        *,
+        candidate_path: Path | None = None,
+        **_kwargs: object,
+    ) -> dict[str, str]:
+        assert candidate_path is not None
+        candidate_path.write_text('{"version":"changed-during-replay"}', encoding="utf-8")
+        return {"version": "current-owner-output"}
+
+    monkeypatch.setattr(adapter, "_build_n10_cached_payload", change_candidate)
+
+    with pytest.raises(adapter.OwnerProjectionError) as failure:
+        adapter._recompute_n10_capstone(
+            repo_root,
+            candidate_path=candidate_path,
+            source_context=source_context,
+        )
+
+    assert failure.value.code == "n10_candidate_source_changed_during_recomputation"
+
+
+@pytest.mark.parametrize("mutate_candidate", [False, True])
+def test_current_n10_owner_bundle_bypasses_shared_cache_and_rechecks_context_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutate_candidate: bool,
+) -> None:
+    """Candidate bundles bypass the frozen cache and compare the exact path/context inputs."""
+    from types import SimpleNamespace
+
+    repo_root, candidate_path, source_context = _candidate_n10_source(tmp_path)
+    catalog_path = tmp_path / "catalog.duckdb"
+    l5_path = tmp_path / "l5.json"
+    catalog_path.write_bytes(b"catalog")
+    l5_path.write_text("{}", encoding="utf-8")
+    input_calls: list[tuple[Path, object]] = []
+
+    def measured_inputs(
+        _root: Path,
+        *,
+        catalog_path: Path,
+        l5_path: Path,
+        n10_candidate_path: Path | None = None,
+        source_context: object | None = None,
+    ) -> object:
+        assert catalog_path.is_file() and l5_path.is_file()
+        assert n10_candidate_path is not None
+        assert source_context is not None
+        input_calls.append((n10_candidate_path, source_context))
+        candidate_sha256 = adapter._file_sha256(n10_candidate_path)
+        identity = adapter._content_sha256(
+            {
+                "candidate_sha256": candidate_sha256,
+                "source_manifest_sha256": source_context.manifest_sha256,
+                "candidate_path": n10_candidate_path.relative_to(
+                    source_context.workspace_root
+                ).as_posix(),
+            }
+        )
+        return _sealed_owner_inputs(
+            identity,
+            member_id="n10-current-candidate",
+            member_kind="artifact",
+        )
+
+    monkeypatch.setattr(adapter, "_owner_consumed_input_set", measured_inputs)
+    monkeypatch.setattr(
+        adapter,
+        "_load_owner_bundle_cached",
+        lambda *_args, **_kwargs: pytest.fail("candidate reused the shared owner cache"),
+    )
+
+    def build_candidate(_root: Path, **kwargs: object) -> object:
+        if mutate_candidate:
+            candidate_path.write_text('{"version":"changed-after-build"}', encoding="utf-8")
+        return SimpleNamespace(consumed_inputs=kwargs["consumed_inputs"])
+
+    monkeypatch.setattr(adapter, "_load_owner_bundle_for_candidate", build_candidate)
+    cache_before = adapter.owner_bundle_cache_stats()
+    if mutate_candidate:
+        with pytest.raises(adapter.OwnerProjectionError) as failure:
+            adapter.load_owner_bundle(
+                repo_root,
+                catalog_path=catalog_path,
+                l5_path=l5_path,
+                n10_candidate_path=candidate_path,
+                source_context=source_context,
+            )
+        assert "consumed_input" in str(failure.value)
+    else:
+        result = adapter.load_owner_bundle(
+            repo_root,
+            catalog_path=catalog_path,
+            l5_path=l5_path,
+            n10_candidate_path=candidate_path,
+            source_context=source_context,
+        )
+        assert result.consumed_inputs is not None
+    assert len(input_calls) == 2
+    assert all(path == candidate_path for path, _context in input_calls)
+    assert all(context is source_context for _path, context in input_calls)
+    assert adapter.owner_bundle_cache_stats() == cache_before
 
 
 def test_current_n13b_selection_rejects_historical_inputs_and_command_drift(

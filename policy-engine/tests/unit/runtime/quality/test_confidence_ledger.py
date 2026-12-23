@@ -9722,3 +9722,45 @@ print(json.dumps(observations, sort_keys=True, default=str))
     )
     assert observations["module_rebound"]["status"] == "refused"
     assert observations["module_rebound"]["code"] == "canonical_loaded_runtime_mismatch"
+
+
+def test_current_n11_candidate_requires_fresh_owner_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Candidate-only N11 output fails closed when its current owner validation is red."""
+    from tools.quality.validation import check_layer3_gy_confidence_ledger as checker
+    from tools.quality.validation.layer3_gy_confidence_ledger_candidate import (
+        build_current_candidate_contract,
+    )
+
+    candidate = object()
+    context = object()
+    built_arguments: dict[str, object] = {}
+    checked_candidates: list[tuple[object, object]] = []
+
+    def build_live_contract(_root: Path, **kwargs: object) -> object:
+        built_arguments.update(kwargs)
+        return candidate
+
+    def validate_payload(value: object, *, expected: object) -> dict[str, object]:
+        checked_candidates.append((value, expected))
+        return {"status": "fail", "issues": [{"code": "n11_owner_projection_drift"}]}
+
+    monkeypatch.setattr(checker, "build_live_contract", build_live_contract)
+    monkeypatch.setattr(checker, "validate_payload", validate_payload)
+
+    with pytest.raises(
+        ValueError, match="n11_current_candidate_invalid:n11_owner_projection_drift"
+    ):
+        build_current_candidate_contract(
+            tmp_path,
+            n10_candidate_path=tmp_path / "current-n10.json",
+            source_context=context,  # type: ignore[arg-type]
+            catalog_path=tmp_path / "catalog.duckdb",
+            l5_path=tmp_path / "l5.json",
+        )
+
+    assert built_arguments["n10_candidate_path"] == tmp_path / "current-n10.json"
+    assert built_arguments["source_context"] is context
+    assert checked_candidates == [(candidate, candidate)]

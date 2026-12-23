@@ -234,17 +234,23 @@ def test_nested_outside_owner_issue_fails_closed_through_worker_service_and_api(
     assert response.json()["availability"] == "invalid_source"
 
 
-def test_confidence_ledger_risk_spend_http_consumes_historic_owner_document(
+@pytest.mark.parametrize("edition", ["historic", "registered"])
+def test_confidence_ledger_risk_spend_http_consumes_owner_document(
     runtime_api_env,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    edition: str,
 ) -> None:
     """Exercise exact over-spend and source-swap behavior through the protected route."""
     import hashlib
 
     from tools.quality.validation import check_layer3_gy_confidence_ledger as n11_owner
 
-    baseline = historic_n11_owner_artifact()
+    baseline = (
+        historic_n11_owner_artifact()
+        if edition == "historic"
+        else json.loads((Path(__file__).resolve().parents[4] / _SOURCE).read_bytes())
+    )
     source_path = tmp_path / _SOURCE
     source_path.parent.mkdir(parents=True, exist_ok=True)
     baseline_bytes = (json.dumps(baseline, indent=2, sort_keys=True) + "\n").encode()
@@ -254,7 +260,7 @@ def test_confidence_ledger_risk_spend_http_consumes_historic_owner_document(
     analyst, headers = _secure_client(
         runtime_api_env,
         role=PolicyOSRole.ANALYST,
-        suffix="ds17-historical-document",
+        suffix=f"ds17-{edition}-document",
     )
     analyst.app.dependency_overrides[_get_confidence_ledger_risk_spend_projection_service] = (
         lambda: service

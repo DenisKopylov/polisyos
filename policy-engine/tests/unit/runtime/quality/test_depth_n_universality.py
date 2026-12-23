@@ -2407,13 +2407,35 @@ async def test_compiler_recording_replays_through_canonical_owner_lane0() -> Non
         model=validator.PROOF_MODEL_ID,
         supported_model_ids=(validator.PROOF_MODEL_ID,),
     )
-    gateway = validator._RecordingGateway(simulated)
+    compiler_requests: list[dict[str, Any]] = []
+    span_requests: list[dict[str, Any]] = []
+
+    class ObserveGatewayInput:
+        """Retain the exact kwargs received at the provider adapter boundary."""
+
+        def __init__(self, inner: object, observed: list[dict[str, Any]]) -> None:
+            self._inner = inner
+            self._observed = observed
+
+        async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
+            client = cast("Any", self._inner)
+            return await client.list_model_ids(timeout=timeout)
+
+        async def generate(self, **kwargs: Any) -> object:
+            self._observed.append(copy.deepcopy(kwargs))
+            client = cast("Any", self._inner)
+            return await client.generate(**kwargs)
+
+    gateway = validator._RecordingGateway(ObserveGatewayInput(simulated, compiler_requests))
     span_gateway = validator._RecordingGateway(
-        import_module(
-            "polisyos.scientist.orchestration.llm.simulated_gateway"
-        ).SimulatedGatewayLLMClient(
-            model=validator.PROOF_MODEL_ID,
-            supported_model_ids=(validator.PROOF_MODEL_ID,),
+        ObserveGatewayInput(
+            import_module(
+                "polisyos.scientist.orchestration.llm.simulated_gateway"
+            ).SimulatedGatewayLLMClient(
+                model=validator.PROOF_MODEL_ID,
+                supported_model_ids=(validator.PROOF_MODEL_ID,),
+            ),
+            span_requests,
         )
     )
     problem, recording = await validator._capture_compiler_recording(
@@ -2427,8 +2449,15 @@ async def test_compiler_recording_replays_through_canonical_owner_lane0() -> Non
     replayed = await validator._replay_compiler_recording(recording)
 
     assert replayed == problem
+    assert recording["schema_version"] == ("policyos.layer3.gy.n10.compiler_recording.v2")
     assert recording["recording_source"] == ("live_gateway_canonical_design_problem_compiler")
     assert recording["calls"]
+    assert validator._current_compiler_recording_issues(recording, role="unseen") == []
+    first_call = recording["calls"][0]
+    assert first_call["request"]
+    assert first_call["request"] == compiler_requests[0]
+    assert first_call["request_content_hash"] == validator._semantic_hash(first_call["request"])
+    assert [row["request"] for row in recording["span_calls"]] == span_requests
     assert recording["calls"][0]["response"]["tool_calls"][0]["name"] == ("emit_design_problem")
     tampered = json.loads(json.dumps(recording))
     tampered["calls"][0]["request_content_hash"] = "sha256:" + "0" * 64
@@ -2439,6 +2468,171 @@ async def test_compiler_recording_replays_through_canonical_owner_lane0() -> Non
         match="compiler_recording_request_drift",
     ):
         await validator._replay_compiler_recording(tampered)
+
+    request_tampered = copy.deepcopy(recording)
+    request_tampered["calls"][0]["request"]["extra"] = "unobserved request field"
+    request_tampered["calls"][0]["request_content_hash"] = validator._semantic_hash(
+        request_tampered["calls"][0]["request"]
+    )
+    stable = {
+        key: value for key, value in request_tampered.items() if key != "recording_content_hash"
+    }
+    request_tampered["recording_content_hash"] = validator._semantic_hash(stable)
+    with pytest.raises(
+        validator.UniversalityContractError,
+        match="compiler_recording_request_drift",
+    ):
+        await validator._replay_compiler_recording(request_tampered)
+
+    context_tampered = copy.deepcopy(recording)
+    context_tampered["context"]["tenant_id"] = "other"
+    context_tampered["context_content_hash"] = validator._semantic_hash(
+        {"context": context_tampered["context"]}
+    )
+    stable = {
+        key: value for key, value in context_tampered.items() if key != "recording_content_hash"
+    }
+    context_tampered["recording_content_hash"] = validator._semantic_hash(stable)
+    with pytest.raises(
+        validator.UniversalityContractError,
+        match="compiler_recording_current_binding_invalid:compiler_recording_current_context_mismatch",
+    ):
+        await validator._replay_compiler_recording(context_tampered)
+
+
+def test_current_proof_verifier_refuses_legacy_compiler_recording(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An archived response cannot be relabelled as a newly captured current answer."""
+
+    validator, payload = _complete_universality_payload()
+    candidate = tmp_path / "legacy-proof-candidate.json"
+    candidate.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        validator,
+        "_require_candidate_output_path",
+        lambda _root, target, _context: target,
+    )
+
+    def current_replay_must_not_run(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("legacy compiler evidence reached the current owner replay")
+
+    monkeypatch.setattr(validator, "_complete_payload_from_recordings", current_replay_must_not_run)
+    report = validator.verify_current_depth_proof_candidate(
+        REPO_ROOT,
+        candidate_artifact_path=candidate,
+        source_context=cast("Any", object()),
+    )
+
+    assert report["status"] == "fail"
+    assert report["consumer_promotable"] is False
+    assert report["historical_equivalence"] == "not_established"
+    assert report["candidate_artifact_sha256"] is not None
+    assert any(
+        issue["code"] == "compiler_recording_current_schema_mismatch" for issue in report["issues"]
+    )
+
+
+def test_current_proof_refuses_candidate_replaced_during_owner_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Do not attest to the old file when the selected evidence changes during replay."""
+    from tools.quality.validation.substrate_source_context import CandidateSubstrateSourceContext
+
+    validator = _universality_contract_validator()
+    context = CandidateSubstrateSourceContext.from_code_root(REPO_ROOT, workspace_root=tmp_path)
+    path = tmp_path / "candidate.json"
+    path.write_text('{"proof_recordings": {}, "domain_runs": {}}', encoding="utf-8")
+    before = validator._file_sha256(path)
+
+    async def replace_candidate(_root: Path, **kwargs: Any) -> tuple[dict[str, Any], Any]:
+        assert kwargs["recordings"] == {}
+        path.write_text('{"replaced": true}', encoding="utf-8")
+        return {}, None
+
+    monkeypatch.setattr(validator, "current_depth_candidate_admission_issues", lambda _: [])
+    monkeypatch.setattr(validator, "validate_payload", lambda *a, **kw: {"status": "pass"})
+    monkeypatch.setattr(
+        validator, "check_provenance_stability", lambda *a, **kw: {"status": "stable"}
+    )
+    monkeypatch.setattr(validator, "_complete_payload_from_recordings", replace_candidate)
+    report = validator.verify_current_depth_proof_candidate(
+        REPO_ROOT, candidate_artifact_path=path, source_context=context
+    )
+
+    assert report["status"] == "fail"
+    assert report["candidate_artifact_sha256"] == before != validator._file_sha256(path)
+    assert report["issues"] == [{"code": "current_proof_candidate_changed"}]
+
+
+def test_current_candidate_admission_binds_raw_calls_and_nonconsumer_promotion() -> None:
+    """Only complete v2 live evidence with exact nonconsumer receipts is admitted."""
+
+    validator = _universality_contract_validator()
+    payload: dict[str, Any] = {"proof_recordings": {}, "domain_runs": {}}
+    for role, raw_request in validator.PLAIN_LANGUAGE_PROOF_REQUESTS.items():
+        request = {"system": "compile candidate", "user": raw_request}
+        response = {"content": "candidate answer", "tool_calls": []}
+        call = {
+            "call_index": 0,
+            "request": request,
+            "request_content_hash": validator._semantic_hash(request),
+            "response": response,
+            "response_content_hash": validator._semantic_hash(response),
+        }
+        context = validator._proof_compiler_context(role)
+        payload["proof_recordings"][role] = {
+            "schema_version": "policyos.layer3.gy.n10.domain_run_recording.v2",
+            "authority_source_admission": {
+                "admission_kind": "controlled_at_capture",
+            },
+            "compiler_recording": {
+                "schema_version": "policyos.layer3.gy.n10.compiler_recording.v2",
+                "recording_source": "live_gateway_canonical_design_problem_compiler",
+                "role": role,
+                "raw_request": raw_request,
+                "raw_request_content_hash": validator._semantic_hash({"raw_request": raw_request}),
+                "context": context,
+                "context_content_hash": validator._semantic_hash({"context": context}),
+                "model_id": validator.PROOF_MODEL_ID,
+                "model_ids": [validator.PROOF_MODEL_ID],
+                "calls": [call],
+                "span_calls": [call],
+            },
+        }
+        payload["domain_runs"][role] = {
+            "promotion_reached": False,
+            "stage_trace": {
+                "promotion": {
+                    "status": "not_promoted",
+                    "reason": "verification_n9_sequence_non_consumer",
+                    "all_receipts_non_consumer": True,
+                    "authority_provenance": ["verification"],
+                    "certified_candidate_ids": [],
+                }
+            },
+        }
+
+    assert validator.current_depth_candidate_admission_issues(payload) == []
+
+    missing_response_hash = copy.deepcopy(payload)
+    del missing_response_hash["proof_recordings"]["unseen"]["compiler_recording"]["calls"][0][
+        "response_content_hash"
+    ]
+    assert any(
+        issue["code"] == "compiler_recording_current_compiler_response_hash_mismatch"
+        for issue in validator.current_depth_candidate_admission_issues(missing_response_hash)
+    )
+
+    missing_promotion_receipt = copy.deepcopy(payload)
+    del missing_promotion_receipt["domain_runs"]["unseen"]["stage_trace"]["promotion"][
+        "certified_candidate_ids"
+    ]
+    assert any(
+        issue["code"] == "current_proof_authority_not_confined"
+        for issue in validator.current_depth_candidate_admission_issues(missing_promotion_receipt)
+    )
 
 
 @pytest.mark.asyncio
@@ -3071,6 +3265,7 @@ async def test_proof_capture_reuses_successful_local_owner_recordings(
 
     validator = _universality_contract_validator()
     monkeypatch.setattr(validator, "_PROOF_CAPTURE_JOURNAL_DIR", "capture-cache")
+    monkeypatch.setattr(validator, "PROOF_COMPILER_MODEL_PLAN", ("owner-selected-compiler-model",))
     expected: dict[str, dict[str, str]] = {}
     for role, raw_request in _PLAIN_LANGUAGE_PROOF_REQUESTS.items():
         compiler = {

@@ -698,6 +698,27 @@ def build_contract_json_for_write(repo_root: Path, *, recorded_source: bool = Fa
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
 
+def build_current_verification_json(repo_root: Path) -> str:
+    """Build a fully validated, non-authorizing N9 result from current owners.
+
+    This checks the current run under current owner rules. It does not reconcile
+    or migrate the frozen N9 history artifact. Historical equivalence remains a
+    separate verification result.
+    """
+
+    payload, plan = _build_payload_with_comparison_plan(repo_root)
+    _finalize_contract_payload(payload, plan)
+    validation = validate_payload(payload)
+    if validation != {"status": "pass", "issues": []}:
+        issue_codes = ",".join(
+            str(issue.get("code") or "unknown")
+            for issue in validation["issues"]
+            if isinstance(issue, dict)
+        )
+        raise ValueError("current_n9_verification_invalid:" + (issue_codes or "unknown"))
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
 def _finalize_contract_payload(payload: dict[str, Any], plan: GyComparisonProjectionPlan) -> None:
     payload.pop("capture_wall_time_seconds", None)
     _set_comparison_identity(payload, plan)

@@ -997,6 +997,41 @@ def test_n9_contract_writer_is_byte_stable_without_canonical_ledger_namespace(
     assert receipt["non_promotable_reason"] == "verification_only_replay"
 
 
+def test_n9_current_verification_checks_current_owners_without_history_reconciliation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Current N9 verification remains complete when legacy reconciliation is unavailable."""
+
+    frozen_path = POLICY_ENGINE_ROOT / checker.OUTPUT_PATH
+    frozen_before = frozen_path.read_bytes()
+
+    def reject_history_reconciliation(
+        repo_root: Path,
+        live: dict[str, Any],
+        plan: Any,
+    ) -> dict[str, Any]:
+        del repo_root, live, plan
+        raise AssertionError("current N9 verification reached legacy reconciliation")
+
+    monkeypatch.setattr(checker, "_reconcile_frozen_contract", reject_history_reconciliation)
+    current = checker.build_current_verification_json(POLICY_ENGINE_ROOT)
+    payload = json.loads(current)
+
+    assert current.endswith("\n")
+    assert checker.validate_payload(payload) == {"status": "pass", "issues": []}
+    assert frozen_path.read_bytes() == frozen_before
+    for receipt_key in (
+        "contract_lane_anytime_refusal",
+        "production_honest_shadow",
+        "non_promotable_contract_stamp",
+    ):
+        receipt = payload[receipt_key]
+        assert receipt["confidence_ledger_projection"]["authority_provenance"] == "verification"
+        assert receipt["promoted"] is False
+        assert receipt["consumer_promotable"] is False
+        assert receipt["authority_derivation_trace"] is None
+
+
 def test_n9_contract_rejects_deleted_projection_conditionality() -> None:
     payload = checker.build_payload(POLICY_ENGINE_ROOT)
     corrupted = copy.deepcopy(payload)

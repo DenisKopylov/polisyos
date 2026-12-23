@@ -122,6 +122,60 @@ def _tree_digest(root: Path) -> tuple[str, int]:
     return "sha256:" + digest.hexdigest(), len(files)
 
 
+class _HistoryAccess:
+    """Observe Python opens of installed journal entries in one worker.
+
+    Matching identities catches aliases. Native code and child processes
+    without Python audit events are outside this observation.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.identities: set[tuple[int, int]] = set()
+        for path in (root, *root.rglob("*")):
+            info = path.stat()
+            self.identities.add((info.st_dev, info.st_ino))
+        self.attempts: list[str] = []
+        self.active = False
+
+    def __call__(self, event: str, args: tuple[Any, ...]) -> None:
+        if not self.active or event not in {
+            "open",
+            "sqlite3.connect",
+            "os.listdir",
+            "os.scandir",
+        }:
+            return
+        target = args[0]
+        try:
+            info = os.stat("." if target is None else target)
+        except (OSError, ValueError, TypeError):
+            return
+        if (info.st_dev, info.st_ino) in self.identities:
+            self.attempts.append(event)
+
+    def require_unread(self) -> None:
+        if self.attempts:
+            raise AssertionError(f"installed_history_access:{self.attempts[:3]}")
+
+
+def _observe_history(root: Path) -> _HistoryAccess:
+    """Prove the worker sees a real read before measuring the producer."""
+
+    observer = _HistoryAccess(root)
+    probe = next(path for path in root.rglob("*") if path.is_file())
+    sys.addaudithook(observer)
+    observer.active = True
+    try:
+        with probe.open("rb") as source:
+            source.read(1)
+        with pytest.raises(AssertionError, match="installed_history_access"):
+            observer.require_unread()
+        observer.attempts.clear()
+    finally:
+        observer.active = False
+    return observer
+
+
 def _first_json_differences(left: object, right: object) -> list[str]:
     differences: list[str] = []
 
@@ -267,10 +321,15 @@ def _validated_promotion_receipt_counts(
     return verification_count, non_promotable_count, lineage_count
 
 
-def _run_n9_owner(product_root: Path) -> tuple[bytes, int, int, int]:
+def _run_n9_owner(product_root: Path, *, current: bool = False) -> tuple[bytes, int, int, int]:
     from tools.quality.validation import check_layer3_gy_promotion_contract as owner
 
-    output = owner.build_contract_json_for_write(product_root).encode("utf-8")
+    build = (
+        owner.build_current_verification_json if current else owner.build_contract_json_for_write
+    )
+    before = (product_root / owner.OUTPUT_PATH).read_bytes()
+    output = build(product_root).encode("utf-8")
+    assert before == (product_root / owner.OUTPUT_PATH).read_bytes()
     payload = json.loads(output)
     assert owner.validate_payload(payload) == {"status": "pass", "issues": []}
     receipts = tuple(
@@ -490,7 +549,13 @@ def _run_n11_owner(product_root: Path) -> tuple[bytes, int, int, int]:
     return output, len(checks), len(checks), lineage_count
 
 
-def _run_owner(product_root: Path, producer_id: str) -> tuple[bytes, int, int, int]:
+def _run_owner(
+    product_root: Path, producer_id: str, *, current: bool
+) -> tuple[bytes, int, int, int]:
+    if current:
+        if producer_id == "n9-promotion":
+            return _run_n9_owner(product_root, current=True)
+        raise ValueError(f"current_verification_unavailable:{producer_id}")
     runners = {
         "n9-promotion": _run_n9_owner,
         "n6-generation-cycle": _run_n6_owner,
@@ -501,7 +566,7 @@ def _run_owner(product_root: Path, producer_id: str) -> tuple[bytes, int, int, i
     return runners[producer_id](product_root)
 
 
-def _worker_main(producer_id: str, history_kind: str, product_root: Path) -> int:
+def _worker_main(producer_id: str, history_kind: str, product_root: Path, *, current: bool) -> int:
     started = time.monotonic()
     from polisyos.runtime.quality.confidence_ledger import ConfidenceLedgerSession
 
@@ -526,13 +591,22 @@ def _worker_main(producer_id: str, history_kind: str, product_root: Path) -> int
         sys.monitoring.events.PY_START,
     )
     try:
-        history_terminal = _install_durable_history(product_root, history_kind)
         authority_root = product_root / ".polisyos"
+        if authority_root.exists() or authority_root.is_symlink():
+            raise AssertionError("refusing_to_seed_preexisting_history")
+        history_terminal = _install_durable_history(product_root, history_kind)
         digest_before, history_file_count = _tree_digest(authority_root)
-        output, verification_count, non_promotable_count, lineage_count = _run_owner(
-            product_root,
-            producer_id,
-        )
+        observer = _observe_history(authority_root)
+        observer.active = True
+        try:
+            output, verification_count, non_promotable_count, lineage_count = _run_owner(
+                product_root,
+                producer_id,
+                current=current,
+            )
+        finally:
+            observer.active = False
+        observer.require_unread()
     finally:
         sys.monitoring.set_local_events(monitoring_tool, from_repo_code, 0)
         sys.monitoring.register_callback(
@@ -546,12 +620,15 @@ def _worker_main(producer_id: str, history_kind: str, product_root: Path) -> int
     result = {
         "producer_id": producer_id,
         "history_kind": history_kind,
+        "current_verification": current,
         "history_terminal": history_terminal,
         "history_digest_before": digest_before,
         "history_digest_after": digest_after,
         "history_file_count": history_file_count,
         "final_history_file_count": final_file_count,
         "from_repo_calls": from_repo_calls,
+        "history_access_attempts": observer.attempts,
+        "observed_history_entries": len(observer.identities),
         "output_base64": base64.b64encode(output).decode("ascii"),
         "output_byte_count": len(output),
         "verification_receipt_count": verification_count,
@@ -847,7 +924,13 @@ def _run_history_case(
     history_kind: str,
     *,
     product_root: Path,
+    current: bool,
 ) -> dict[str, Any]:
+    test_name = (
+        test_current_governed_owner_bytes_ignore_incompatible_durable_history.__name__
+        if current
+        else test_real_governed_owner_bytes_ignore_incompatible_durable_history.__name__
+    )
     wheel_directory, read_limit_mib = _worker_host_profile()
     test_path = Path(__file__).resolve().relative_to(POLICY_ENGINE_ROOT).as_posix()
     process_budget = _load_process_budget()
@@ -866,8 +949,7 @@ def _run_history_case(
             _WORKER_MODULE,
             "-s",
             "--assert=plain",
-            f"{test_path}::test_real_governed_owner_bytes_ignore_incompatible_durable_history"
-            f"[{case.producer_id}]",
+            f"{test_path}::{test_name}[{case.producer_id}]",
             "--governed-history-worker-kind",
             history_kind,
             "--governed-history-worker-root",
@@ -952,8 +1034,32 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
     tmp_path: Path,
     pytestconfig: pytest.Config,
 ) -> None:
-    """Recompute one governed owner over both durable-history terminals."""
+    """Keep the archival writer and its original reconciliation requirements."""
 
+    _check_history_pair(case, tmp_path, pytestconfig, current=False)
+
+
+_CURRENT_PRODUCERS = frozenset({"n9-promotion"})
+
+
+@pytest.mark.parametrize(
+    "case",
+    [case for case in _PRODUCER_CASES if case.producer_id in _CURRENT_PRODUCERS],
+    ids=lambda case: case.producer_id,
+)
+def test_current_governed_owner_bytes_ignore_incompatible_durable_history(
+    case: _ProducerCase,
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+) -> None:
+    """Compare current verification outputs without claiming archival equivalence."""
+
+    _check_history_pair(case, tmp_path, pytestconfig, current=True)
+
+
+def _check_history_pair(
+    case: _ProducerCase, tmp_path: Path, pytestconfig: pytest.Config, *, current: bool
+) -> None:
     worker_kind = getattr(pytestconfig.option, "governed_history_worker_kind", None)
     worker_root = getattr(pytestconfig.option, "governed_history_worker_root", None)
     if worker_kind is not None or worker_root is not None:
@@ -962,7 +1068,9 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
         worker_product_root = Path(worker_root).resolve(strict=True)
         if worker_product_root != POLICY_ENGINE_ROOT:
             pytest.fail("governed history worker root differs from its source checkout")
-        assert _worker_main(case.producer_id, worker_kind, worker_product_root) == 0
+        assert (
+            _worker_main(case.producer_id, worker_kind, worker_product_root, current=current) == 0
+        )
         return
 
     head = subprocess.run(
@@ -981,6 +1089,7 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
         case,
         "fresh",
         product_root=product_root,
+        current=current,
     )
     fresh_history = tmp_path / "fresh-verification-history"
     (product_root / ".polisyos").rename(fresh_history)
@@ -992,6 +1101,7 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
         case,
         "registry-binding-incompatible",
         product_root=product_root,
+        current=current,
     )
 
     assert fresh["history_terminal"] == "fresh_verification_empty_history"
@@ -999,17 +1109,59 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
     assert fresh["history_file_count"] > 0
     assert incompatible["history_file_count"] > 0
     assert fresh["history_digest_before"] != incompatible["history_digest_before"]
-    for observed in (fresh, incompatible):
+    for kind, observed in (("fresh", fresh), ("registry-binding-incompatible", incompatible)):
+        assert observed["current_verification"] is current
+        assert observed["history_kind"] == kind
         assert observed["producer_id"] == case.producer_id
         assert observed["from_repo_calls"] == []
+        assert observed["history_access_attempts"] == []
+        assert observed["observed_history_entries"] > 0
         assert observed["history_digest_before"] == observed["history_digest_after"]
         assert observed["history_file_count"] == observed["final_history_file_count"]
         assert observed["output_byte_count"] > 0
         assert observed["verification_receipt_count"] == case.expected_receipt_count
         assert observed["non_promotable_receipt_count"] == case.expected_receipt_count
         assert observed["typed_lineage_count"] >= case.minimum_lineage_count
-    fresh_output = base64.b64decode(fresh["output_base64"])
-    incompatible_output = base64.b64decode(incompatible["output_base64"])
+    fresh_output = base64.b64decode(fresh["output_base64"], validate=True)
+    incompatible_output = base64.b64decode(incompatible["output_base64"], validate=True)
+    assert len(fresh_output) == fresh["output_byte_count"]
+    assert len(incompatible_output) == incompatible["output_byte_count"]
+    _compare_owner_bytes(fresh_output, incompatible_output)
+
+
+def test_history_observer_detects_unchanged_read_via_alias(tmp_path: Path) -> None:
+    """A read without a write must still prevent an independence claim."""
+
+    root = tmp_path / "installed"
+    root.mkdir()
+    source = root / "ledger"
+    source.write_bytes(b"history")
+    unrelated = tmp_path / "other"
+    unrelated.write_bytes(source.read_bytes())
+    alias = tmp_path / "link"
+    alias.symlink_to(source)
+    before = _tree_digest(root)
+    observer = _observe_history(root)
+    observer.active = True
+    try:
+        assert unrelated.read_bytes() == b"history"
+        observer.require_unread()
+        assert alias.read_bytes() == b"history"
+        with pytest.raises(AssertionError, match="installed_history_access"):
+            observer.require_unread()
+    finally:
+        observer.active = False
+    assert _tree_digest(root) == before
+
+
+def test_comparison_rejects_changed_owner_payload() -> None:
+    """Equal receipt counts must not hide a changed decision."""
+
+    with pytest.raises(AssertionError, match="decision"):
+        _compare_owner_bytes(b'{"decision": "blocked"}', b'{"decision": "permitted"}')
+
+
+def _compare_owner_bytes(fresh_output: bytes, incompatible_output: bytes) -> None:
     assert fresh_output == incompatible_output, _first_json_differences(
         json.loads(fresh_output),
         json.loads(incompatible_output),

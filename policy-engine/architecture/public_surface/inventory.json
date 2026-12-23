@@ -16497,6 +16497,12 @@
                 "result": false
               },
               {
+                "path": "src/polisyos/scientist/evidence/claims/_comparison.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/scientist/evidence/claims/audit.py",
                 "operation": "is_file",
                 "status": "present",

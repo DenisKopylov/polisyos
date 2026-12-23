@@ -23,6 +23,8 @@ from polisyos.runtime.http.services.confidence_ledger_risk_spend_contracts impor
 )
 from polisyos.runtime.http.services.confidence_ledger_risk_spend_projection import (
     ConfidenceLedgerRiskSpendProjectionService,
+    derive_over_spend_allowset,
+    validate_over_spend_allowset,
 )
 from polisyos.runtime.http.services.governed_projections import (
     GovernedProjectionService,
@@ -438,6 +440,41 @@ def test_coherent_owner_over_spend_reaches_detail_free_source_blocker(
     assert packet.worker_validation_receipt_hash.startswith("sha256:")
     assert packet.projection_hash.startswith("sha256:")
     assert packet.replay_address.startswith(packet.stable_address + "?")
+
+
+def test_over_spend_cannot_hide_a_rebound_epoch_scope(tmp_path: Path) -> None:
+    """A rehashed epoch from the conformance scope must still invalidate the source."""
+    artifact = coherent_over_spend_artifact(2, stale_total=True)
+    original = owner_issue_codes(artifact)
+    assert "n12_projection_owner_binding_drift" not in original
+    assert "semantic_budget_status_drift" in original
+
+    epoch = artifact["n12_epoch_reference_projection"]
+    epoch["scope_anchor_ref"] = artifact["conformance_ledger_projection"]["scope_anchor_ref"]
+    epoch["projection_hash"] = _ledger_hash(
+        {key: value for key, value in epoch.items() if key != "projection_hash"}
+    )
+    for edge in artifact["projection_edges"]:
+        if edge["consumer_scope"] == "n12_epoch_reference":
+            edge["consumer_projection_hash"] = epoch["projection_hash"]
+    n11_owner._set_confidence_contract_identities(artifact)  # noqa: SLF001
+
+    observed = owner_issue_codes(artifact)
+    assert observed == original | {
+        "real_scope_anchor_binding_drift",
+        "n12_projection_owner_binding_drift",
+    }
+    with pytest.raises(ValueError, match="allowset"):
+        validate_over_spend_allowset(
+            derived_codes=(*derive_over_spend_allowset(), "n12_projection_owner_binding_drift")
+        )
+
+    source = tmp_path / _SOURCE
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(json.dumps(artifact, sort_keys=True), encoding="utf-8")
+    packet = ConfidenceLedgerRiskSpendProjectionService(tmp_path).get()
+    assert isinstance(packet, InvalidConfidenceLedgerRiskSpendPacket)
+    assert packet.worker_validation_receipt_hash is not None
 
 
 def test_missing_malformed_and_forged_sources_fail_closed_distinctly(

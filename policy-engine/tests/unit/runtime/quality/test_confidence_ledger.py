@@ -5806,11 +5806,6 @@ def test_fork_contenders_share_one_durable_owner_invocation_claim(
     tmp_path: Path,
 ) -> None:
     _require_posix_fork()
-    if ledger_module._OBSERVED_LEDGER_EXECUTION is None:
-        pytest.fail(
-            "fork owner-invocation race requires an independently observed execution host",
-            pytrace=False,
-        )
     calls_path = tmp_path / "owner-calls.log"
     resolver_entered = threading.Event()
     release_resolver = threading.Event()
@@ -5828,6 +5823,11 @@ def test_fork_contenders_share_one_durable_owner_invocation_claim(
 
     factory = _SessionFactory(tmp_path / "fork-ledger")
     session = factory(resolver=resolver, verifier=_deterministic_verification)
+    if ledger_module._OBSERVED_LEDGER_EXECUTION is None:
+        pytest.fail(
+            "fork owner-invocation race requires an independently observed execution host",
+            pytrace=False,
+        )
     started = session.start_check(
         _prepare(
             session,

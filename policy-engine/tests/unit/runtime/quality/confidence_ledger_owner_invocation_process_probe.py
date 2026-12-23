@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import fcntl
+import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -14,6 +17,7 @@ from polisyos.pdc import PromotionObligationClass
 from polisyos.runtime.quality import confidence_ledger as ledger_module
 from polisyos.runtime.quality.confidence_ledger import (
     ConfidenceLedgerCheck,
+    ConfidenceLedgerError,
     OwnerCertificateEvidence,
 )
 
@@ -23,7 +27,10 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 def pytest_addoption(parser: pytest.Parser) -> None:
     """Pass the isolated state root and synchronization paths to the worker."""
 
-    parser.addoption("--confidence-ledger-worker-action", choices=("start-cas", "owner", "erase"))
+    parser.addoption(
+        "--confidence-ledger-worker-action",
+        choices=("start-cas", "owner", "contender", "erase", "lock"),
+    )
     parser.addoption("--confidence-ledger-worker-root", type=Path)
     parser.addoption("--confidence-ledger-worker-sync-root", type=Path)
 
@@ -49,7 +56,7 @@ def _worker_inputs(config: pytest.Config) -> tuple[str, Path, Path]:
     action = config.getoption("--confidence-ledger-worker-action")
     root = config.getoption("--confidence-ledger-worker-root")
     sync_root = config.getoption("--confidence-ledger-worker-sync-root")
-    assert action in {"start-cas", "owner", "erase"}
+    assert action in {"start-cas", "owner", "contender", "erase", "lock"}
     assert isinstance(root, Path) and root.is_absolute()
     assert isinstance(sync_root, Path) and sync_root.is_absolute()
     assert not root.resolve().is_relative_to(REPO_ROOT)
@@ -67,7 +74,7 @@ def _wait_for_release(sync_root: Path) -> None:
     """Hold an authentic CAS or owner call until its parent observes it."""
 
     release_path = sync_root / "release"
-    deadline = time.monotonic() + 60.0
+    deadline = time.monotonic() + 270.0
     while not release_path.exists():
         if time.monotonic() >= deadline:
             raise RuntimeError("confidence_ledger_worker_release_timeout")
@@ -87,6 +94,13 @@ def test_confidence_ledger_owner_invocation_worker(pytestconfig: pytest.Config) 
         _scope,
         _SessionFactory,
     )
+
+    if action == "lock":
+        session = _SessionFactory(root)()
+        with session._exclusive_lock():
+            (sync_root / "lock-held").write_text("held", encoding="utf-8")
+            _wait_for_release(sync_root)
+        return
 
     if action == "erase":
         from polisyos.core.artifacts import ArtifactID
@@ -148,6 +162,39 @@ def test_confidence_ledger_owner_invocation_worker(pytestconfig: pytest.Config) 
         session.start_check(_prepare(session))
         raise AssertionError("controller did not stop the worker after the started-event CAS")
 
+    if action == "contender":
+        started = ConfidenceLedgerCheck.model_validate_json(
+            (sync_root / "started.json").read_bytes()
+        )
+        assert started.execution_id is not None
+        session = _SessionFactory(root)()
+        lock_path = session._owner_invocation_lock_path(started.execution_id)
+        lock_fd = os.open(lock_path, os.O_RDWR)
+        try:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                raise AssertionError("owner invocation lock was not held by the first worker")
+        finally:
+            os.close(lock_fd)
+        (sync_root / "contender-attempting").write_text("held", encoding="utf-8")
+        try:
+            completed = session.execute_check(started)
+        except ConfidenceLedgerError as exc:
+            if exc.code != "duplicate_execution_conflict":
+                raise
+            result = {"kind": "duplicate_execution_conflict"}
+        else:
+            assert completed.outcome == "supported"
+            result = {"kind": "returned", "check": completed.model_dump(mode="json")}
+        (sync_root / "contender-result.json").write_text(
+            json.dumps(result, sort_keys=True), encoding="utf-8"
+        )
+        return
+
     calls_path = sync_root / "owner-calls.log"
     entered_path = sync_root / "owner-entered"
     started_path = sync_root / "started.json"
@@ -169,12 +216,17 @@ def test_confidence_ledger_owner_invocation_worker(pytestconfig: pytest.Config) 
             claimant,
             obligation_class=PromotionObligationClass.DATA,
             instrument_id="deterministic_owner_proof",
-            certificate_ref="certificate://deterministic/process-probe",
+            certificate_ref="certificate://deterministic/1",
             certificate_class="owner_data_gap",
             claim=_claim(role="refusal", polarity="confident_wrong_refusal"),
         )
     )
     started_path.write_text(started.model_dump_json(), encoding="utf-8")
     completed = claimant.execute_check(started)
-    assert completed.outcome == "supported"
+    assert completed.outcome == "supported", {
+        "outcome": completed.outcome,
+        "refusal_code": completed.refusal_code,
+        "proof_detail": completed.proof_detail,
+    }
     assert calls_path.read_text(encoding="utf-8").splitlines() == ["called"]
+    (sync_root / "owner-result.json").write_text(completed.model_dump_json(), encoding="utf-8")

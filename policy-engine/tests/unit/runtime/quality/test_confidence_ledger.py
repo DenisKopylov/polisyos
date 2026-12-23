@@ -499,7 +499,7 @@ def _new_confidence_ledger_probe_sync_root(tmp_path: Path) -> Path:
     """Create an explicit test-owned coordination directory outside the repo."""
 
     sync_root = tmp_path / "sync"
-    sync_root.mkdir()
+    sync_root.mkdir(parents=True)
     (sync_root / ".test-owned-case").write_text(
         "confidence-ledger-process-probe.v1", encoding="utf-8"
     )
@@ -740,6 +740,7 @@ def test_open_session_recovers_writer_killed_after_event_cas_before_journal_comm
 
     orphaned = already_open.receipt()
     assert orphaned.checks[0].outcome == "started"
+    assert orphaned.checks[0].owner_invocation_claim_id is None
     assert orphaned.total_spend.fraction > 0
     assert len(orphaned.events) == 2
     recovered = already_open.recover_started(orphaned.checks[0])
@@ -5583,41 +5584,33 @@ def test_cross_process_negative_scope_membership_is_never_cached(
 
 
 def test_unlinked_held_lock_cannot_admit_replacement_writer(
-    sessions: _SessionFactory,
+    tmp_path: Path,
 ) -> None:
-    _require_posix_fork()
-    session = sessions()
-    ready_read, ready_write = os.pipe()
-    release_read, release_write = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        os.close(ready_read)
-        os.close(release_write)
-        try:
-            with session._exclusive_lock():
-                os.write(ready_write, b"1")
-                readable, _, _ = select.select([release_read], [], [], 5.0)
-                if not readable:
-                    os._exit(3)
-                os.read(release_read, 1)
-        except BaseException:
-            os._exit(2)
-        os._exit(0)
-    os.close(ready_write)
-    os.close(release_read)
+    _require_posix_process_group()
+    factory = _SessionFactory(tmp_path / "ledger")
+    session = factory()
+    sync_root = _new_confidence_ledger_probe_sync_root(tmp_path)
+    worker = _start_confidence_ledger_process_probe(
+        action="lock",
+        state_root=factory.root,
+        sync_root=sync_root,
+    )
     try:
-        readable, _, _ = select.select([ready_read], [], [], 5.0)
-        assert readable, "child did not acquire the original lock"
-        assert os.read(ready_read, 1) == b"1"
+        _wait_for_probe_marker(worker, sync_root / "lock-held")
         session._lock_path.unlink()
 
-        with pytest.raises(ConfidenceLedgerError, match="ledger_lock_identity_invalid"):
-            sessions()
+        with pytest.raises(
+            ConfidenceLedgerError,
+            match="ledger_lock_identity_invalid",
+        ) as exc_info:
+            factory()
+        assert exc_info.value.code == "ledger_lock_identity_invalid"
+        (sync_root / "release").touch()
+        _finish_confidence_ledger_process_probe(worker)
     finally:
-        os.write(release_write, b"1")
-        os.close(release_write)
-        os.close(ready_read)
-        _wait_for_children((pid,))
+        (sync_root / "release").touch()
+        if worker.poll() is None:
+            _stop_confidence_ledger_process_probe(worker)
 
 
 def test_verification_session_authority_provenance_is_immutable(
@@ -5774,6 +5767,7 @@ def test_cross_process_recovery_cannot_close_a_live_owner_invocation(
         started = ConfidenceLedgerCheck.model_validate_json(
             (sync_root / "started.json").read_bytes()
         )
+        assert observer.receipt().checks[0].owner_invocation_claim_id is not None
         with pytest.raises(ConfidenceLedgerError, match="owner_invocation_still_live"):
             observer.recover_started(started)
         (sync_root / "release").touch()
@@ -5816,7 +5810,9 @@ def test_replaced_lock_for_crash_open_claim_fails_closed(tmp_path: Path) -> None
 
     with pytest.raises(ConfidenceLedgerError, match="owner_invocation_lock_invalid"):
         observer.recover_started(started)
-    assert observer.receipt().checks[0].outcome == "started"
+    current = observer.receipt().checks[0]
+    assert current.outcome == "started"
+    assert current.owner_invocation_claim_id is not None
     assert (sync_root / "owner-calls.log").read_text(encoding="utf-8").splitlines() == ["called"]
 
 
@@ -5988,6 +5984,59 @@ def test_fork_contenders_share_one_durable_owner_invocation_claim(
         else:
             assert isinstance(result, ConfidenceLedgerError)
             assert result.code == "duplicate_execution_conflict"
+
+    worker_case_root = tmp_path / "independent-workers"
+    worker_state_root = worker_case_root / "ledger"
+    worker_sync_root = _new_confidence_ledger_probe_sync_root(worker_case_root)
+    worker_observer = _SessionFactory(worker_state_root)()
+    owner_worker = _start_confidence_ledger_process_probe(
+        action="owner",
+        state_root=worker_state_root,
+        sync_root=worker_sync_root,
+    )
+    contender_worker: subprocess.Popen[str] | None = None
+    try:
+        _wait_for_probe_marker(owner_worker, worker_sync_root / "owner-entered")
+        worker_started = ConfidenceLedgerCheck.model_validate_json(
+            (worker_sync_root / "started.json").read_bytes()
+        )
+        assert worker_observer.receipt().checks[0].owner_invocation_claim_id is not None
+        contender_worker = _start_confidence_ledger_process_probe(
+            action="contender",
+            state_root=worker_state_root,
+            sync_root=worker_sync_root,
+        )
+        _wait_for_probe_marker(contender_worker, worker_sync_root / "contender-attempting")
+        assert owner_worker.poll() is None
+        assert not (worker_sync_root / "contender-result.json").exists()
+        (worker_sync_root / "release").touch()
+        _finish_confidence_ledger_process_probe(owner_worker)
+        _finish_confidence_ledger_process_probe(contender_worker)
+    finally:
+        (worker_sync_root / "release").touch()
+        if owner_worker.poll() is None:
+            _stop_confidence_ledger_process_probe(owner_worker)
+        if contender_worker is not None and contender_worker.poll() is None:
+            _stop_confidence_ledger_process_probe(contender_worker)
+
+    owner_result = ConfidenceLedgerCheck.model_validate_json(
+        (worker_sync_root / "owner-result.json").read_bytes()
+    )
+    independent_contender_result = json.loads(
+        (worker_sync_root / "contender-result.json").read_text(encoding="utf-8")
+    )
+    if independent_contender_result["kind"] == "returned":
+        assert ConfidenceLedgerCheck.model_validate(independent_contender_result["check"]) == (
+            owner_result
+        )
+    else:
+        assert independent_contender_result == {"kind": "duplicate_execution_conflict"}
+    assert worker_observer.receipt().checks[0] == owner_result
+    assert (worker_sync_root / "owner-calls.log").read_text(encoding="utf-8").splitlines() == [
+        "called"
+    ]
+    assert worker_started.owner_invocation_claim_id is None
+    assert owner_result.owner_invocation_claim_id is not None
 
 
 def test_restarted_session_cannot_execute_a_durable_started_check(

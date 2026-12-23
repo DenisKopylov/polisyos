@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import gzip
+import hashlib
 import json
 import shutil
 import subprocess
@@ -39,6 +41,20 @@ from tools.quality.validation import check_layer3_gy_confidence_ledger as n11_ow
 
 _ROOT = Path(__file__).resolve().parents[4]
 _SOURCE = "architecture/policy_design_case/layer3_gy_confidence_ledger_contract.json"
+_HISTORIC_OWNER_FIXTURE = (
+    Path(__file__).parent / "fixtures/confidence-ledger-n11-2fa8a69c35.json.gz"
+)
+_HISTORIC_OWNER_FIXTURE_SHA256 = "dd8f4be3afc8deefade824cb4bb4de0cce0d051fa262abb0c427c157ea770391"
+
+
+def historic_n11_owner_artifact() -> dict[str, Any]:
+    """Load the independently produced N11 artifact from the 2fa8 test baseline."""
+
+    source = gzip.decompress(_HISTORIC_OWNER_FIXTURE.read_bytes())
+    assert hashlib.sha256(source).hexdigest() == _HISTORIC_OWNER_FIXTURE_SHA256
+    payload = json.loads(source)
+    assert n11_owner.validate_payload(payload) == {"status": "pass", "issues": []}
+    return payload
 
 
 def _copy_source(root: Path) -> Path:
@@ -86,8 +102,13 @@ def coherent_over_spend_artifact(
     target_ordinal: int,
     *,
     stale_total: bool = False,
+    source_artifact: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    artifact = json.loads((_ROOT / _SOURCE).read_text(encoding="utf-8"))
+    artifact = (
+        copy.deepcopy(source_artifact)
+        if source_artifact is not None
+        else json.loads((_ROOT / _SOURCE).read_text(encoding="utf-8"))
+    )
     real = artifact["real_ledger_projection"]
     exact_spend = Fraction(1, 50)
     head = real["root_projection_hash"]
@@ -413,17 +434,25 @@ def test_openapi_rejects_malformed_pinned_example_before_schema_publish(
         app.openapi()
 
 
-def test_coherent_owner_over_spend_reaches_detail_free_source_blocker(
+def _assert_coherent_owner_over_spend_reaches_detail_free_source_blocker(
     tmp_path: Path,
+    *,
+    source_artifact: dict[str, Any] | None = None,
 ) -> None:
-    artifacts = tuple(coherent_over_spend_artifact(index) for index in range(3))
+    artifacts = tuple(
+        coherent_over_spend_artifact(index, source_artifact=source_artifact) for index in range(3)
+    )
     expected_codes = {
         "semantic_forged_spend_row",
         "semantic_deterministic_spend_nonzero",
         "deterministic_real_run_spend_nonzero",
     }
     assert all(owner_issue_codes(artifact) == expected_codes for artifact in artifacts)
-    stale_total_artifact = coherent_over_spend_artifact(2, stale_total=True)
+    stale_total_artifact = coherent_over_spend_artifact(
+        2,
+        stale_total=True,
+        source_artifact=source_artifact,
+    )
     assert owner_issue_codes(stale_total_artifact) == {
         *expected_codes,
         "semantic_total_spend_drift",
@@ -442,9 +471,34 @@ def test_coherent_owner_over_spend_reaches_detail_free_source_blocker(
     assert packet.replay_address.startswith(packet.stable_address + "?")
 
 
-def test_over_spend_cannot_hide_a_rebound_epoch_scope(tmp_path: Path) -> None:
+def test_coherent_owner_over_spend_reaches_detail_free_source_blocker(
+    tmp_path: Path,
+) -> None:
+    """Apply the spend control to the current guarded-source document."""
+    _assert_coherent_owner_over_spend_reaches_detail_free_source_blocker(tmp_path)
+
+
+def test_historical_owner_over_spend_reaches_detail_free_source_blocker(
+    tmp_path: Path,
+) -> None:
+    """Apply the same spend control to the pinned accepted owner document."""
+    _assert_coherent_owner_over_spend_reaches_detail_free_source_blocker(
+        tmp_path,
+        source_artifact=historic_n11_owner_artifact(),
+    )
+
+
+def _assert_over_spend_cannot_hide_a_rebound_epoch_scope(
+    tmp_path: Path,
+    *,
+    source_artifact: dict[str, Any] | None = None,
+) -> None:
     """A rehashed epoch from the conformance scope must still invalidate the source."""
-    artifact = coherent_over_spend_artifact(2, stale_total=True)
+    artifact = coherent_over_spend_artifact(
+        2,
+        stale_total=True,
+        source_artifact=source_artifact,
+    )
     original = owner_issue_codes(artifact)
     assert "n12_projection_owner_binding_drift" not in original
     assert "semantic_budget_status_drift" in original
@@ -475,6 +529,21 @@ def test_over_spend_cannot_hide_a_rebound_epoch_scope(tmp_path: Path) -> None:
     packet = ConfidenceLedgerRiskSpendProjectionService(tmp_path).get()
     assert isinstance(packet, InvalidConfidenceLedgerRiskSpendPacket)
     assert packet.worker_validation_receipt_hash is not None
+
+
+def test_over_spend_cannot_hide_a_rebound_epoch_scope(tmp_path: Path) -> None:
+    """Keep the negative control bound to the current guarded-source document."""
+    _assert_over_spend_cannot_hide_a_rebound_epoch_scope(tmp_path)
+
+
+def test_historical_over_spend_cannot_hide_a_rebound_epoch_scope(
+    tmp_path: Path,
+) -> None:
+    """Keep the same negative control for the pinned accepted owner document."""
+    _assert_over_spend_cannot_hide_a_rebound_epoch_scope(
+        tmp_path,
+        source_artifact=historic_n11_owner_artifact(),
+    )
 
 
 def test_missing_malformed_and_forged_sources_fail_closed_distinctly(

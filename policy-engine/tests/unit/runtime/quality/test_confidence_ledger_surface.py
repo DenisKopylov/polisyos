@@ -7,6 +7,7 @@ import json
 from fractions import Fraction
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,6 +32,7 @@ from polisyos.runtime.quality.confidence_ledger import (
 )
 from tests.unit.runtime.http.test_confidence_ledger_risk_spend_projection import (
     coherent_over_spend_artifact,
+    historic_n11_owner_artifact,
     owner_issue_codes,
 )
 
@@ -275,12 +277,17 @@ def test_ds17_reason_algebra_derives_typed_declarations_and_reachable_emitters()
         surface.derive_ds17_reason_algebra(registry=mutated)
 
 
-def test_ds17_over_spend_allowset_matches_every_owner_diagnostic(
+def _assert_ds17_over_spend_allowset_matches_every_owner_diagnostic(
     tmp_path: Path,
+    *,
+    source_artifact: dict[str, Any] | None = None,
 ) -> None:
-    """Derive the C02 denominator from real owner-validator emissions."""
-    artifacts = [coherent_over_spend_artifact(index) for index in range(3)]
-    artifacts.append(coherent_over_spend_artifact(2, stale_total=True))
+    artifacts = [
+        coherent_over_spend_artifact(index, source_artifact=source_artifact) for index in range(3)
+    ]
+    artifacts.append(
+        coherent_over_spend_artifact(2, stale_total=True, source_artifact=source_artifact)
+    )
     emitted_codes = set().union(*(owner_issue_codes(value) for value in artifacts))
     derived = derive_over_spend_allowset()
 
@@ -299,6 +306,23 @@ def test_ds17_over_spend_allowset_matches_every_owner_diagnostic(
                 code for code in derived if code != "deterministic_real_run_spend_nonzero"
             )
         )
+
+
+def test_ds17_over_spend_allowset_matches_every_owner_diagnostic(
+    tmp_path: Path,
+) -> None:
+    """Derive the C02 denominator from the current guarded-source document."""
+    _assert_ds17_over_spend_allowset_matches_every_owner_diagnostic(tmp_path)
+
+
+def test_historical_ds17_allowset_matches_every_owner_diagnostic(
+    tmp_path: Path,
+) -> None:
+    """Derive the same C02 denominator from the pinned accepted owner document."""
+    _assert_ds17_over_spend_allowset_matches_every_owner_diagnostic(
+        tmp_path,
+        source_artifact=historic_n11_owner_artifact(),
+    )
 
 
 def test_over_spend_recomputes_blocker_when_display_markers_stay_constant(

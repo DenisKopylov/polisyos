@@ -2,12 +2,17 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import type { AvailableConfidenceLedgerRiskSpendPacket } from "@polisyos/runtime-api-client";
+import type {
+  AvailableConfidenceLedgerRiskSpendPacket,
+  InvalidConfidenceLedgerRiskSpendPacket,
+} from "@polisyos/runtime-api-client";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { ConfidenceLedgerRiskSpendProjection } from "@/features/runs/api/useConfidenceLedgerRiskSpend";
 import {
+  CONFIDENCE_LEDGER_LIVE_EVALUATION_BUDGET,
   CONFIDENCE_LEDGER_PROTECTED_QUERY_SCHEMA,
+  evaluateConfidenceLedgerProtectedQuery,
   type ConfidenceLedgerProtectedAnswer,
   type ConfidenceLedgerProtectedQuery,
   type ConfidenceLedgerRiskSpendPacket,
@@ -292,6 +297,69 @@ describe("ConfidenceLedgerRiskSpend", () => {
       ).not.toBeInTheDocument();
     },
   );
+
+  it("hides amounts, source details and export for an invalid source with a receipt", async () => {
+    const available = availableProjection()
+      .packet as AvailableConfidenceLedgerRiskSpendPacket;
+    const {
+      frozen_semantic_projection_hash: _frozenSemanticProjectionHash,
+      payload: _payload,
+      registry_content_hash: _registryContentHash,
+      registry_projection_hash: _registryProjectionHash,
+      source: _source,
+      ...common
+    } = available;
+    const sourceArtifactContentHash = `sha256:${"9".repeat(64)}`;
+    const workerValidationReceiptHash = `sha256:${"8".repeat(64)}`;
+    const packet = {
+      ...common,
+      absence_reason: "confidence-ledger source failed owner admission",
+      availability: "invalid_source",
+      freshness: {
+        basis: "request_observation",
+        observed_at: available.as_of,
+        source_as_of: available.as_of,
+        state: "invalid_source",
+      },
+      projection_hash: null,
+      replay_address: null,
+      replay_pins: null,
+      source_artifact_content_hash: sourceArtifactContentHash,
+      source_blocked_reason: null,
+      source_dependency_hash: null,
+      source_rule_version: null,
+      source_schema_version: available.source_schema_version,
+      worker_validation_receipt_hash: workerValidationReceiptHash,
+      worker_validation_receipt_ref: `owner-validation:${workerValidationReceiptHash}`,
+    } satisfies InvalidConfidenceLedgerRiskSpendPacket;
+
+    const projection = await evaluateConfidenceLedgerProtectedQuery({
+      evaluationMode: "exact_finite_schema",
+      packetCandidate: packet,
+      rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      stepBudget: CONFIDENCE_LEDGER_LIVE_EVALUATION_BUDGET,
+    });
+    expect(projection.status).toBe("exact");
+    render(<ConfidenceLedgerRiskSpend projection={projection} />);
+
+    expect(
+      document.querySelector(
+        '[data-confidence-surface="risk-spend-invalid_source"]',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(packet.absence_reason)).toBeVisible();
+    expect(
+      screen.queryByText(sourceArtifactContentHash),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(packet.worker_validation_receipt_ref),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector("figure")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /machine/iu }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("over_spend")).not.toBeInTheDocument();
+  });
 
   it("does not emit parent/family/sequence totals or a satisfied narrowed claim", () => {
     render(<ConfidenceLedgerRiskSpend projection={availableProjection()} />);

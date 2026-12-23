@@ -34,6 +34,7 @@ from polisyos.runtime.http.services.governed_projections import (
 )
 from tests.unit.runtime.http.test_confidence_ledger_risk_spend_projection import (
     coherent_over_spend_artifact,
+    historic_n11_owner_artifact,
 )
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
@@ -231,3 +232,112 @@ def test_nested_outside_owner_issue_fails_closed_through_worker_service_and_api(
 
     assert response.status_code == 200, response.text
     assert response.json()["availability"] == "invalid_source"
+
+
+def test_confidence_ledger_risk_spend_http_consumes_historic_owner_document(
+    runtime_api_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise exact over-spend and source-swap behavior through the protected route."""
+    import hashlib
+
+    from tools.quality.validation import check_layer3_gy_confidence_ledger as n11_owner
+
+    baseline = historic_n11_owner_artifact()
+    source_path = tmp_path / _SOURCE
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    baseline_bytes = (json.dumps(baseline, indent=2, sort_keys=True) + "\n").encode()
+    source_path.write_bytes(baseline_bytes)
+
+    service = ConfidenceLedgerRiskSpendProjectionService(tmp_path)
+    analyst, headers = _secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix="ds17-historical-document",
+    )
+    analyst.app.dependency_overrides[_get_confidence_ledger_risk_spend_projection_service] = (
+        lambda: service
+    )
+    try:
+        available = analyst.get(_PATH, headers=headers)
+        assert available.status_code == 200, available.text
+        assert available.json()["availability"] == "available"
+
+        cases = (
+            coherent_over_spend_artifact(0, source_artifact=baseline),
+            coherent_over_spend_artifact(1, source_artifact=baseline),
+            coherent_over_spend_artifact(2, source_artifact=baseline),
+            coherent_over_spend_artifact(
+                2,
+                stale_total=True,
+                source_artifact=baseline,
+            ),
+        )
+        for case in cases:
+            case_bytes = (json.dumps(case, indent=2, sort_keys=True) + "\n").encode()
+            source_path.write_bytes(case_bytes)
+            response = analyst.get(_PATH, headers=headers)
+            assert response.status_code == 200, response.text
+            packet = response.json()
+            assert packet["availability"] == "source_blocked"
+            assert packet["source_blocked_reason"] == "over_spend"
+            assert packet["source_artifact_content_hash"] == (
+                "sha256:" + hashlib.sha256(case_bytes).hexdigest()
+            )
+            assert "payload" not in packet
+            assert "total_spend" not in packet
+            assert "spend_numerator" not in packet
+
+        rebound = coherent_over_spend_artifact(
+            2,
+            stale_total=True,
+            source_artifact=baseline,
+        )
+        epoch = rebound["n12_epoch_reference_projection"]
+        epoch["scope_anchor_ref"] = rebound["conformance_ledger_projection"]["scope_anchor_ref"]
+        epoch["projection_hash"] = n11_owner._ledger_content_hash(
+            {key: value for key, value in epoch.items() if key != "projection_hash"}
+        )
+        for edge in rebound["projection_edges"]:
+            if edge["consumer_scope"] == "n12_epoch_reference":
+                edge["consumer_projection_hash"] = epoch["projection_hash"]
+        n11_owner._set_confidence_contract_identities(rebound)  # noqa: SLF001
+        rebound_bytes = (json.dumps(rebound, indent=2, sort_keys=True) + "\n").encode()
+        source_path.write_bytes(rebound_bytes)
+        rejected_scope = analyst.get(_PATH, headers=headers)
+        assert rejected_scope.status_code == 200, rejected_scope.text
+        rejected_packet = rejected_scope.json()
+        assert rejected_packet["availability"] == "invalid_source"
+        assert rejected_packet["source_blocked_reason"] is None
+        assert "payload" not in rejected_packet
+        assert "total_spend" not in rejected_packet
+
+        source_path.write_bytes(baseline_bytes)
+        actual = GovernedProjectionService.resolve_guarded_source
+
+        def resolve_then_switch(service_owner, projection_id, *args, **kwargs):
+            resolution = actual(service_owner, projection_id, *args, **kwargs)
+            if service_owner._repository_root == tmp_path:
+                assert resolution.validation is not None
+                assert resolution.validation.source_payload_equal is True
+                source_path.write_bytes(rebound_bytes)
+            return resolution
+
+        monkeypatch.setattr(
+            GovernedProjectionService,
+            "resolve_guarded_source",
+            resolve_then_switch,
+        )
+        switched = analyst.get(_PATH, headers=headers)
+        assert switched.status_code == 200, switched.text
+        switched_packet = switched.json()
+        assert switched_packet["availability"] == "invalid_source"
+        assert switched_packet["source_blocked_reason"] is None
+        assert "payload" not in switched_packet
+        assert "total_spend" not in switched_packet
+    finally:
+        analyst.app.dependency_overrides.pop(
+            _get_confidence_ledger_risk_spend_projection_service,
+            None,
+        )

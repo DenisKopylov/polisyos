@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 ATLAS_DIR = Path(__file__).resolve().parent
 CHECKER_PATH = ATLAS_DIR / "check_status_retirement_inventory.py"
 INVENTORY_PATH = ATLAS_DIR / "status-retirement-inventory.json"
@@ -58,6 +60,38 @@ def _artifacts() -> tuple[dict[str, object], dict[str, object]]:
     )
 
 
+def _receipt_report(errors: list[str] | None = None) -> dict[str, object]:
+    """Return the complete deciding census shape used by CLI boundary tests."""
+    return {
+        "errors": errors or [],
+        "summary": {"successful_input_read_count": 0},
+        "candidate_population": {
+            "total": 0,
+            "by_suffix": {".json": 0, ".toml": 0},
+            "path_sha256": "0" * 64,
+        },
+        "selection": {"kind": "git_ls_files", "selector_argv": []},
+        "input_receipts": {"successful_read_count": 0, "successful_reads": []},
+        "input_boundaries": [],
+    }
+
+
+def _scan_receipt() -> dict[str, object]:
+    """Provide a compact source-boundary receipt for CLI tests."""
+    return {
+        "sourceDenominators": {
+            "selection": {"included_roots": ["apps/runtime-dashboard/src/"]},
+            "statusInventorySources": {
+                "count": 1,
+                "files": [
+                    {"path": "apps/runtime-dashboard/src/api/validators.ts", "file_type": ".ts"}
+                ],
+                "path_sha256": "b" * 64,
+            },
+        }
+    }
+
+
 class StatusRetirementInventoryTests(unittest.TestCase):
     """Prove the guard recomputes ownership rather than trusting markers."""
 
@@ -71,10 +105,320 @@ class StatusRetirementInventoryTests(unittest.TestCase):
         assert "unauthorizedStatusOwners" not in scan
         assert "unauthorizedStatusSinks" not in scan
         assert isinstance(scan["authoritySinkDeclarations"], list)
+        source_receipt = scan["sourceDenominators"]
+        status_sources = source_receipt["statusInventorySources"]
+        assert status_sources["count"] == len(status_sources["files"])
+        assert len(status_sources["path_sha256"]) == len("sha256:") + 64
+        assert any(
+            row["path"] == "apps/runtime-dashboard/src/api/validators.ts"
+            and row["file_type"] == ".ts"
+            for row in status_sources["files"]
+        )
+        assert {
+            "path": "apps/runtime-dashboard/src/test/fixtures/controlPreAdmissionAttempt.ts",
+            "file_type": ".ts",
+        } in status_sources["files"]
+        assert source_receipt["selection"]["exclusion_rules"]
+        assert (
+            "do not exclude apps/runtime-dashboard/src/test/ directories as a whole"
+            in (source_receipt["selection"]["exclusion_rules"])
+        )
+        assert checker._validate_live_observations(inventory, scan) == []
         assert {
             key: checker._summary(inventory, debt)[key]
-            for key in ("current_authored", "ds1_rows", "semantic_retirement_debt")
-        } == {"current_authored": 12, "ds1_rows": 47, "semantic_retirement_debt": 0}
+            for key in (
+                "current_authored",
+                "ds1_rows",
+                "live_status_definitions",
+                "live_semantic_candidates",
+                "semantic_retirement_debt",
+            )
+        } == {
+            "current_authored": 10,
+            "ds1_rows": 47,
+            "live_status_definitions": 111,
+            "live_semantic_candidates": 31,
+            "semantic_retirement_debt": 0,
+        }
+
+    def test_authoritative_json_loader_rejects_duplicate_keys(self) -> None:
+        """Duplicate governed keys cannot collapse to Python's final value."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inventory.json"
+            path.write_text(
+                '{"live_status_definitions":[],"live_status_definitions":[{"id":"hidden"}]}',
+                encoding="utf-8",
+            )
+            with pytest.raises(checker._DuplicateJsonKeyError):
+                checker._load_json(path)
+
+    def test_live_observation_join_detects_addition_change_and_removal(self) -> None:
+        path = "apps/runtime-dashboard/src/shared/lib/domain/probe.ts"
+        fact = {
+            "kind": "const",
+            "path": path,
+            "startLine": 4,
+            "endLine": 8,
+            "declarationName": "ProbeStatus",
+            "fieldName": None,
+            "ownerName": "ProbeStatus",
+            "members": ["blocked", "ready"],
+            "typeExpression": '["ready", "blocked"] as const',
+            "unresolved": ["non_string_union_arm"],
+        }
+        row = {
+            "definition_kind": "const",
+            "source_span": {
+                "path": path,
+                "start_line": 4,
+                "end_line": 8,
+                "declaration_name": "ProbeStatus",
+            },
+            "literal_members": ["blocked", "ready"],
+            "type_expression": '["ready", "blocked"] as const',
+            "unresolved": ["non_string_union_arm"],
+            "owner": {
+                "kind": "local_declaration",
+                "module_path": path,
+                "symbol": "ProbeStatus",
+            },
+            "classification": "status_projection",
+            "rationale": "Probe source owns the locally declared status projection.",
+            "verification_refs": [
+                "architecture/atlas_surfaces/test_status_retirement_inventory.py"
+            ],
+            "does_not_change_ds1_denominator": True,
+        }
+        inventory = {
+            "entries": [],
+            "semantic_exemptions": [],
+            "live_status_definitions": [row],
+            "live_semantic_candidates": [],
+        }
+        scan = {
+            "definitions": [fact],
+            "authorityCandidates": [],
+        }
+        assert checker._validate_live_observations(inventory, scan) == []
+
+        changed = copy.deepcopy(scan)
+        changed["definitions"][0]["members"] = ["blocked", "ready", "warn"]
+        assert "live_status_observation_members_drift:ProbeStatus" in (
+            checker._validate_live_observations(inventory, changed)
+        )
+
+        unresolved_changed = copy.deepcopy(scan)
+        unresolved_changed["definitions"][0]["unresolved"] = []
+        assert "live_status_observation_unresolved_drift:ProbeStatus" in (
+            checker._validate_live_observations(inventory, unresolved_changed)
+        )
+
+        owner_changed = copy.deepcopy(inventory)
+        owner_changed["live_status_definitions"][0]["owner"]["symbol"] = "OtherOwner"
+        assert "live_status_observation_owner_drift:ProbeStatus" in (
+            checker._validate_live_observations(owner_changed, scan)
+        )
+
+        added = copy.deepcopy(scan)
+        added["definitions"].append(
+            {
+                **fact,
+                "startLine": 12,
+                "endLine": 12,
+                "declarationName": "AddedStatus",
+                "ownerName": "AddedStatus",
+            }
+        )
+        assert "live_status_observation_unregistered:AddedStatus" in (
+            checker._validate_live_observations(inventory, added)
+        )
+
+        removed = {"definitions": [], "authorityCandidates": []}
+        assert "live_status_observation_missing:ProbeStatus" in (
+            checker._validate_live_observations(inventory, removed)
+        )
+
+    def test_registered_open_status_projection_keeps_unresolved_scope_distinct(
+        self,
+    ) -> None:
+        """A joined display projection can stay open while unrelated candidates fail closed."""
+        path = "apps/runtime-dashboard/src/features/clerk/components/ControlFailurePanel.tsx"
+        status_fact = {
+            "kind": "inline",
+            "path": path,
+            "startLine": 100,
+            "endLine": 100,
+            "declarationName": None,
+            "ownerName": "ApprovalReadiness",
+            "fieldName": "qualityStatus",
+            "members": [],
+            "typeExpression": "string | null",
+            "unresolved": ["non_string_union_arm"],
+        }
+        status_row = {
+            "definition_kind": "inline",
+            "source_span": {
+                "path": path,
+                "start_line": 100,
+                "end_line": 100,
+                "field_name": "qualityStatus",
+            },
+            "literal_members": [],
+            "type_expression": "string | null",
+            "unresolved": ["non_string_union_arm"],
+            "owner": {
+                "kind": "presentation_projection",
+                "module_path": path,
+                "symbol": "ApprovalReadiness",
+            },
+            "classification": "status_projection",
+            "rationale": "The panel displays the quality label; eligibility is checked separately.",
+            "verification_refs": [
+                "architecture/atlas_surfaces/test_status_retirement_inventory.py"
+            ],
+            "does_not_change_ds1_denominator": True,
+        }
+        partial_fact = {
+            **status_fact,
+            "fieldName": "partialStatus",
+            "typeExpression": '"ready" | string',
+        }
+        partial_row = copy.deepcopy(status_row)
+        partial_row["source_span"]["field_name"] = "partialStatus"
+        partial_row["type_expression"] = '"ready" | string'
+        inventory = {
+            "entries": [],
+            "semantic_exemptions": [],
+            "live_status_definitions": [status_row, partial_row],
+            "live_semantic_candidates": [],
+        }
+        scan = {
+            "definitions": [status_fact, partial_fact],
+            "authorityCandidates": [
+                status_fact,
+                partial_fact,
+                {
+                    "kind": "named",
+                    "path": "apps/runtime-dashboard/src/shared/lib/domain/probe.ts",
+                    "startLine": 3,
+                    "endLine": 3,
+                    "declarationName": "ProbeSeverity",
+                    "ownerName": "ProbeSeverity",
+                    "fieldName": None,
+                    "members": [],
+                    "typeExpression": "BaseSeverity | string",
+                    "unresolved": ["non_string_union_arm"],
+                },
+            ],
+        }
+
+        status_scan = {
+            "definitions": [status_fact, partial_fact],
+            "authorityCandidates": [status_fact, partial_fact],
+        }
+        assert checker._validate_live_observations(inventory, status_scan) == []
+        semantic_inventory, _debt = _artifacts()
+        semantic_inventory["live_status_definitions"].extend([status_row, partial_row])
+        errors = checker._validate_semantic_candidates(semantic_inventory, scan)
+        assert "semantic_candidate_members_unresolved:qualityStatus" not in errors
+        assert "semantic_candidate_members_unresolved:partialStatus" in errors
+        assert "semantic_candidate_members_unresolved:ProbeSeverity" in errors
+
+        semantic_inventory["live_status_definitions"] = [
+            row
+            for row in semantic_inventory["live_status_definitions"]
+            if row["source_span"].get("field_name") not in {"qualityStatus", "partialStatus"}
+        ]
+        unregistered_errors = checker._validate_semantic_candidates(semantic_inventory, scan)
+        assert "semantic_candidate_members_unresolved:qualityStatus" in unregistered_errors
+
+    def test_cli_runs_corruption_probes_even_when_inventory_has_baseline_errors(self) -> None:
+        emitted: list[tuple[str, bool]] = []
+
+        def capture(value: object, *, stderr: bool = False) -> None:
+            emitted.append((str(value), stderr))
+
+        with (
+            mock.patch.object(checker, "validate_inventory", return_value=["baseline:red"]),
+            mock.patch.object(checker, "_scan", return_value=_scan_receipt()),
+            mock.patch.object(checker, "build_repository_report", return_value=_receipt_report()),
+            mock.patch.object(checker, "_corruption_probes", return_value=[]),
+            mock.patch.object(checker, "_emit_cli", side_effect=capture),
+        ):
+            result = checker.main(["--check", "--corruption-probes"])
+
+        assert result == 1
+        assert ("status-retirement corruption probes: PASS", False) in emitted
+        assert ("baseline:red", True) in emitted
+
+    def test_deciding_cli_report_exposes_generated_client_input_receipts(self) -> None:
+        emitted: list[tuple[str, bool]] = []
+        receipt_report = _receipt_report()
+        receipt_report["summary"] = {"successful_input_read_count": 1}
+        receipt_report["candidate_population"] = {
+            "total": 3,
+            "by_suffix": {".json": 2, ".toml": 1},
+            "path_sha256": "c" * 64,
+        }
+        receipt_report["selection"] = {
+            "kind": "git_ls_files",
+            "selector_argv": ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+        }
+        receipt_report["input_receipts"] = {
+            "successful_read_count": 1,
+            "successful_reads": [
+                {
+                    "path": "packages/runtime-api-client/types.ts",
+                    "file_type": ".ts",
+                    "bytes": 17,
+                    "sha256": "a" * 64,
+                }
+            ],
+            "excluded_candidates": [],
+        }
+        receipt_report["input_boundaries"] = [
+            {
+                "path": "artifacts/empty.stdout.json",
+                "outcome": "empty_captured_stdout",
+                "role_evidence": [
+                    {
+                        "artifact_path": "artifacts/run.json",
+                        "pointer": "/stdout",
+                        "role": "captured_stdout",
+                    }
+                ],
+            }
+        ]
+
+        with (
+            mock.patch.object(checker, "validate_inventory", return_value=[]),
+            mock.patch.object(checker, "_scan", return_value=_scan_receipt()),
+            mock.patch.object(checker, "build_repository_report", return_value=receipt_report),
+            mock.patch.object(
+                checker,
+                "_emit_cli",
+                side_effect=lambda value, stderr=False: emitted.append((str(value), stderr)),
+            ),
+        ):
+            result = checker.main(["--check"])
+
+        assert result == 0
+        assert len(emitted) == 1
+        report = json.loads(emitted[0][0])
+        assert report["generated_client_receipt_census"] == {
+            "summary": receipt_report["summary"],
+            "candidate_population": receipt_report["candidate_population"],
+            "selection": receipt_report["selection"],
+            "input_receipts": receipt_report["input_receipts"],
+            "input_boundaries": receipt_report["input_boundaries"],
+            "status_source_receipt": _scan_receipt()["sourceDenominators"],
+        }
+        assert (
+            report["generated_client_receipt_census"]["input_boundaries"][0]["role_evidence"][0][
+                "role"
+            ]
+            == "captured_stdout"
+        )
 
     def test_command_gate_rejects_an_incomplete_generated_receipt_population(
         self,
@@ -82,10 +426,11 @@ class StatusRetirementInventoryTests(unittest.TestCase):
         """The status command consumes the census instead of relying on manual use."""
         with (
             mock.patch.object(checker, "validate_inventory", return_value=[]),
+            mock.patch.object(checker, "_scan", return_value=_scan_receipt()),
             mock.patch.object(
                 checker,
                 "build_repository_report",
-                return_value={"errors": ["anchor_population_mismatch:probe"]},
+                return_value=_receipt_report(["anchor_population_mismatch:probe"]),
             ),
         ):
             self.assertEqual(1, checker.main([]))  # noqa: PT009
@@ -145,6 +490,133 @@ class StatusRetirementInventoryTests(unittest.TestCase):
             },
         )
         assert "local_authority_restatement:LocalDispute" in errors
+
+    def test_nested_status_family_survives_unrelated_non_string_metadata(self) -> None:
+        """A real status family remains visible beside non-status metadata."""
+        scan = checker._scan(
+            {
+                "apps/runtime-dashboard/src/test/evidence/semanticConstants.ts": (
+                    'export interface ObservedReviewState { status: "open" | "closed"; }\n'
+                    "export const REVIEW_STATUS_VOCABULARY = {\n"
+                    '  status: { pending: "pending", approved: "approved" },\n'
+                    '  metadata: { label: "unrelated", revision: 1 },\n'
+                    "} as const;\n"
+                )
+            }
+        )
+
+        matching = [
+            fact
+            for fact in scan["authorityCandidates"]
+            if fact.get("declarationName") == "REVIEW_STATUS_VOCABULARY"
+        ]
+        assert len(matching) == 1
+        assert matching[0]["ownerName"] == "REVIEW_STATUS_VOCABULARY"
+        inline = [
+            fact
+            for fact in scan["definitions"]
+            if fact.get("fieldName") == "status" and fact.get("ownerName") == "ObservedReviewState"
+        ]
+        assert len(inline) == 1
+        assert inline[0]["members"] == ["closed", "open"]
+        assert matching[0]["members"] == ["approved", "pending"]
+
+    def test_status_vocabularies_resolve_spreads_aliases_and_reject_partial_sets(
+        self,
+    ) -> None:
+        """Spread values resolve completely or the candidate is marked unresolved."""
+        inventory, _debt = _artifacts()
+        scan = checker._scan(
+            {
+                "apps/runtime-dashboard/src/test/evidence/statusAliases.ts": (
+                    'import type { InteractionState } from "@/shared/lib/domain/statusOwnership";\n'
+                    'const BASE_PHASES = ["queued", "running"] as const;\n'
+                    'const EXTRA_PHASES = ["failed"] as const;\n'
+                    'const BASE_STATES = { starting: "starting", complete: "complete" } as const;\n'
+                    'const { status: localStatus } = { status: "ready" };\n'
+                    "export const WORKFLOW_STATUS_VOCABULARY = {\n"
+                    '  status: [...BASE_PHASES, ...EXTRA_PHASES, "cancelled"],\n'
+                    '  state: { ...BASE_STATES, paused: "paused" },\n'
+                    '  metadata: { label: "workflow", revision: 1 },\n'
+                    "} as const;\n"
+                    'type BasePhase = "queued" | "running";\n'
+                    'type RuntimePhase = BasePhase | "failed";\n'
+                    "type JobStatus = RuntimePhase | string;\n"
+                    "export interface RuntimeRecord { status: RuntimePhase; }\n"
+                    'export interface GeneratedContract { status: "captured" | "rejected"; }\n'
+                    'type IndexedStatus = GeneratedContract["status"];\n'
+                    "export interface IndexedRecord { status: IndexedStatus; }\n"
+                    "export interface NullableRecord { inference_status: "
+                    '("unknown" | "calibrated") | null | undefined; }\n'
+                    'type WrappedState = InteractionState<"ready" | "loading">;\n'
+                    "export interface WrappedRecord { status: WrappedState; }\n"
+                    "declare const MissingStatusValues: readonly string[];\n"
+                    'export const INCOMPLETE_STATUS_VOCABULARY = ["ready", '
+                    "...MissingStatusValues] as const;\n"
+                )
+            }
+        )
+
+        complete = next(
+            fact
+            for fact in scan["authorityCandidates"]
+            if fact.get("declarationName") == "WORKFLOW_STATUS_VOCABULARY"
+        )
+        assert complete["members"] == [
+            "cancelled",
+            "complete",
+            "failed",
+            "paused",
+            "queued",
+            "running",
+            "starting",
+        ]
+        assert complete["unresolved"] == []
+
+        runtime_phase = next(
+            fact for fact in scan["definitions"] if fact.get("declarationName") == "RuntimePhase"
+        )
+        assert runtime_phase["members"] == ["failed", "queued", "running"]
+        assert not any(
+            fact.get("ownerName") == "RuntimeRecord" and fact.get("fieldName") == "status"
+            for fact in scan["definitions"]
+        )
+        job_status = next(
+            fact for fact in scan["definitions"] if fact.get("declarationName") == "JobStatus"
+        )
+        assert job_status["members"] == []
+        assert job_status["unresolved"]
+        assert "semantic_candidate_members_unresolved:JobStatus" in (
+            checker._validate_semantic_candidates(inventory, scan)
+        )
+        indexed_status = next(
+            fact for fact in scan["definitions"] if fact.get("declarationName") == "IndexedStatus"
+        )
+        assert indexed_status["members"] == ["captured", "rejected"]
+        nullable_status = next(
+            fact
+            for fact in scan["definitions"]
+            if fact.get("ownerName") == "NullableRecord"
+            and fact.get("fieldName") == "inference_status"
+        )
+        assert nullable_status["members"] == ["calibrated", "unknown"]
+        assert nullable_status.get("unresolved", []) == []
+        assert not any(
+            fact.get("declarationName") == "WrappedState" for fact in scan["authorityCandidates"]
+        )
+        assert not any(
+            fact.get("declarationName") == "WrappedRecord" for fact in scan["definitions"]
+        )
+        incomplete = next(
+            fact
+            for fact in scan["authorityCandidates"]
+            if fact.get("declarationName") == "INCOMPLETE_STATUS_VOCABULARY"
+        )
+        assert incomplete["members"] == []
+        assert incomplete["unresolved"] == ["uninitialized_reference"]
+        assert "semantic_candidate_members_unresolved:INCOMPLETE_STATUS_VOCABULARY" in (
+            checker._validate_semantic_candidates(inventory, scan)
+        )
 
     def test_rejects_a_sibling_interaction_consumer_in_an_authority_slot(self) -> None:
         inventory, debt = _artifacts()
@@ -240,7 +712,7 @@ class StatusRetirementInventoryTests(unittest.TestCase):
             for row in rows
             if row["candidate_id"] in C21_RETIRED_IDS
         )
-        assert len(rows) == 58
+        assert len(rows) == 59
         assert inventory["denominators"]["ds1_rows"] == 47
         live_c22_rows = {
             row["candidate_id"]
@@ -365,12 +837,100 @@ class StatusRetirementInventoryTests(unittest.TestCase):
                 "candidateId": row["candidate_id"],
                 "members": sorted(row["literal_members"]),
                 "paths": sorted(row["protected_source_paths"]),
+                "revivalContract": row.get("revival_contract"),
             }
             for row in mutation["semantic_exemptions"]
             if row["current_definition_state"] == "retired" and row.get("protected_source_paths")
         ]
 
         assert expected == checker._protected_semantic_definitions(mutation)
+
+    def test_retired_revival_contracts_separate_status_and_glyph_meaning_from_ui_state(
+        self,
+    ) -> None:
+        inventory, _debt = _artifacts()
+        mutation = copy.deepcopy(inventory)
+        protected_path = "apps/runtime-dashboard/src/synthetic/semantic-revival-probe.tsx"
+        for candidate_id in (
+            "semantic-status-run-badge-kind",
+            "semantic-glyph-glyph-intent",
+        ):
+            row = next(
+                entry
+                for entry in mutation["semantic_exemptions"]
+                if entry["candidate_id"] == candidate_id
+            )
+            row["protected_source_paths"] = [protected_path]
+
+        ui_state_source = """
+            declare const Glyph: (props: any) => any;
+            declare const OtherGlyph: (props: any) => any;
+            declare const Badge: (props: any) => any;
+            let MutableIntentGlyph = Glyph;
+            MutableIntentGlyph = OtherGlyph;
+            let mutableGlyphProps: Record<string, string> = { intent: "evidence" };
+            mutableGlyphProps = { name: "evidence" };
+            type ProbeProps = { target: { id: string } | null; className: string };
+            export function Probe({ target, className }: ProbeProps) {
+              const found = target ?? null;
+              const status: string = "loading";
+              const kind = status === "loading" ? "warn" : "ok";
+              const fakeRun: { run_id: string; source_kind: string; status: string } = {
+                run_id: "local", source_kind: "local", status: "loading"
+              };
+              const fakeKind = fakeRun.status === "loading" ? "warn" : "ok";
+              type AuthzContextValue = {
+                status: "error" | "loading" | "ready" | "unverified";
+              };
+              function mayOpenWorkspace(identityStatus: AuthzContextValue["status"]) {
+                return identityStatus === "ready" ? true : false;
+              }
+              const identityKind = mayOpenWorkspace("ready") ? "ok" : "warn";
+              if (!found) return false;
+              return <><Glyph name="evidence" className={className} />
+                <Glyph {...mutableGlyphProps} />
+                <MutableIntentGlyph name="evidence" intent="verified" />
+                <Badge kind={kind} />
+                <Badge kind={fakeKind} />
+                <Badge kind={identityKind} /></>;
+            }
+        """
+        unrelated = checker._scan(
+            {protected_path: ui_state_source},
+            inventory=mutation,
+        )
+        assert unrelated.get("protectedRevivals", []) == []
+
+        revived_source = """
+            import type { RunSummary } from "@polisyos/runtime-api-client";
+            declare const Badge: (props: any) => any;
+            declare const Glyph: (props: any) => any;
+            const IntentGlyph = Glyph;
+            export function Probe({ status }: { status: RunSummary["status"] }) {
+              const target = null as { id: string } | null;
+              const glyphProps = { intent: status === "completed" ? "verified" : "blocked" };
+              if (!target) return false;
+              const kind = status === "completed" ? "ok" : "warn";
+              return status === "failed"
+                ? <Badge kind="fail" />
+                : <><Badge kind={kind} />
+                    <IntentGlyph
+                      name="evidence"
+                      intent={status === "completed" ? "verified" : "blocked"}
+                    />
+                    <IntentGlyph {...glyphProps} /></>;
+            }
+        """
+        revived = checker._scan(
+            {protected_path: revived_source},
+            inventory=mutation,
+        )
+        revivals = revived.get("protectedRevivals", [])
+        assert {fact["candidateId"] for fact in revivals} == {
+            "semantic-status-run-badge-kind",
+            "semantic-glyph-glyph-intent",
+        }
+        assert sum(fact["candidateId"] == "semantic-glyph-glyph-intent" for fact in revivals) >= 2
 
     def test_c22_behavioral_scanner_rejects_record_map_conditional_synonym_and_fake_owner_import(
         self,
@@ -640,6 +1200,64 @@ class StatusRetirementInventoryTests(unittest.TestCase):
             ),
         }
 
+        validators_path = "apps/runtime-dashboard/src/api/validators.ts"
+        runs_list_path = "apps/runtime-dashboard/src/features/runs/routes/RunsListPage.tsx"
+        fake_zod_owner_path = (
+            "apps/runtime-dashboard/src/features/runs/domain/c22-fake-zod-owner.tsx"
+        )
+        fake_zod_consumer_path = (
+            "apps/runtime-dashboard/src/features/runs/domain/c22-fake-zod-consumer.tsx"
+        )
+        overrides[validators_path] = (
+            'import { z } from "zod";\n'
+            "const runSummarySchema = z.object({\n"
+            "  run_id: z.string(),\n"
+            '  source_kind: z.literal("core_run"),\n'
+            "  status: z.string(),\n"
+            "}).strict();\n"
+            "const runsListSchema = z.object({\n"
+            "  runs: z.array(runSummarySchema).optional(),\n"
+            "}).strict();\n"
+            "export type RunsListPayload = z.infer<typeof runsListSchema>;\n"
+        )
+        overrides[runs_list_path] = (
+            'import { Badge } from "@polisyos/atlas-ui";\n'
+            'import type { RunsListPayload } from "@/api/validators";\n'
+            "function project(status: string) {\n"
+            '  return status === "completed" ? "ok" : "neutral";\n'
+            "}\n"
+            'export function Probe({ runs }: { runs: RunsListPayload["runs"] }) {\n'
+            "  return <>{runs?.map((run) => (\n"
+            "    <Badge kind={project(run.status) as never}>run</Badge>\n"
+            "  ))}</>;\n"
+            "}\n"
+        )
+        overrides[fake_zod_owner_path] = (
+            'import { z } from "zod";\n'
+            "const runSummarySchema = z.object({\n"
+            "  run_id: z.string(),\n"
+            '  source_kind: z.literal("core_run"),\n'
+            "  status: z.string(),\n"
+            "}).strict();\n"
+            "const runsListSchema = z.object({\n"
+            "  runs: z.array(runSummarySchema).optional(),\n"
+            "}).strict();\n"
+            "export type FakeRunsListPayload = z.infer<typeof runsListSchema>;\n"
+        )
+        overrides[fake_zod_consumer_path] = (
+            'import { Badge } from "@polisyos/atlas-ui";\n'
+            'import type { FakeRunsListPayload } from "./c22-fake-zod-owner";\n'
+            "function project(status: string) {\n"
+            '  return status === "completed" ? "ok" : "neutral";\n'
+            "}\n"
+            'export function Probe({ runs }: { runs: FakeRunsListPayload["runs"] }) {\n'
+            "  return <>{runs?.map((run) => (\n"
+            "    <Badge kind={project(run.status) as never}>run</Badge>\n"
+            "  ))}</>;\n"
+            "}\n"
+        )
+
+        assert runs_list_path not in row["protected_source_paths"]
         scan = checker._scan(overrides, inventory=mutation)
         rejected_paths = {revival["path"] for revival in scan.get("protectedRevivals", [])}
         expected_consumers = {
@@ -647,7 +1265,214 @@ class StatusRetirementInventoryTests(unittest.TestCase):
             for name, path in paths.items()
             if name not in {"sibling-helper", "fake-owner", "helper-only"}
         }
+        expected_consumers.add(runs_list_path)
         assert expected_consumers == rejected_paths
+        assert fake_zod_consumer_path not in rejected_paths
+
+    def test_const_vocabulary_resolves_generated_theme_and_density_tokens(
+        self,
+    ) -> None:
+        density_path = "apps/runtime-dashboard/src/app/providers/DensityProvider.tsx"
+        theme_path = "apps/runtime-dashboard/src/app/providers/ThemeProvider.tsx"
+        fake_path = "apps/runtime-dashboard/src/app/providers/c22-fake-descriptors.ts"
+        scan = checker._scan(
+            {
+                density_path: (
+                    'import { densityModeDescriptors } from "@polisyos/atlas-ui";\n'
+                    "export const SUPPORTED_DENSITIES = [\n"
+                    "  densityModeDescriptors.comfortable.attribute,\n"
+                    "  densityModeDescriptors.compact.attribute,\n"
+                    "  densityModeDescriptors.condensed.attribute,\n"
+                    "] as const;\n"
+                ),
+                theme_path: (
+                    'import { themeModeDescriptors } from "@polisyos/atlas-ui";\n'
+                    "export const SUPPORTED_THEMES = [\n"
+                    "  themeModeDescriptors.light.attribute,\n"
+                    "  themeModeDescriptors.dark.attribute,\n"
+                    "  themeModeDescriptors.system.attribute,\n"
+                    "] as const;\n"
+                ),
+                fake_path: (
+                    "const localDescriptors = { compact: { attribute: 'fake' } } as const;\n"
+                    "export const SUPPORTED_FAKE = [localDescriptors.compact.attribute] as const;\n"
+                ),
+            }
+        )
+        facts = {
+            fact["declarationName"]: fact
+            for fact in scan.get("authorityCandidates", [])
+            if fact.get("declarationName")
+            in {
+                "SUPPORTED_DENSITIES",
+                "SUPPORTED_THEMES",
+                "SUPPORTED_FAKE",
+            }
+        }
+        assert facts["SUPPORTED_DENSITIES"]["members"] == [
+            "comfortable",
+            "compact",
+            "condensed",
+        ]
+        assert facts["SUPPORTED_DENSITIES"]["unresolved"] == []
+        assert facts["SUPPORTED_THEMES"]["members"] == [
+            "dark",
+            "light",
+            "system",
+        ]
+        assert facts["SUPPORTED_THEMES"]["unresolved"] == []
+        assert facts["SUPPORTED_FAKE"]["members"] == []
+        assert facts["SUPPORTED_FAKE"]["unresolved"] == ["unresolved_reference"]
+
+    def test_c22d_rejects_fake_launch_owner_and_allows_canonical_launch_owner(
+        self,
+    ) -> None:
+        inventory, _debt = _artifacts()
+        mutation = copy.deepcopy(inventory)
+        composer_id = "semantic-composer-resolve-launch-badge-kind"
+        launch_id = "semantic-launch-run-resolve-status-kind"
+        for candidate_id in (composer_id, launch_id):
+            row = next(
+                entry
+                for entry in mutation["semantic_exemptions"]
+                if entry["candidate_id"] == candidate_id
+            )
+            row["current_definition_state"] = "retired"
+
+        owner_path = "apps/runtime-dashboard/src/features/composer/domain/launchPresentation.ts"
+        composer_path = (
+            "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx"
+        )
+        launch_path = "apps/runtime-dashboard/src/features/composer/routes/LaunchRunPage.tsx"
+        badge = 'import { Badge } from "@polisyos/atlas-ui";\n'
+        fake_owner = (
+            "export interface LocalLaunchResponse { status: 'accepted' | 'rejected' }\n"
+            "export function launchStatusTone("
+            "status: LocalLaunchResponse['status']): 'ok' | 'fail' {\n"
+            "  return status === 'accepted' ? 'ok' : 'fail';\n"
+            "}\n"
+        )
+        fake_consumer = (
+            "import type { LocalLaunchResponse } from '../domain/launchPresentation';\n"
+            "import { launchStatusTone } from '../domain/launchPresentation';\n"
+            + badge
+            + "export const Probe = ({ status }: { status: LocalLaunchResponse['status'] }) => "
+            "<Badge kind={launchStatusTone(status)}>x</Badge>;\n"
+        )
+        fake = checker._scan(
+            {
+                owner_path: fake_owner,
+                composer_path: fake_consumer,
+                launch_path: fake_consumer,
+            },
+            inventory=mutation,
+        )
+        fake_revivals = {
+            (row["candidateId"], row["path"]) for row in fake.get("protectedRevivals", [])
+        }
+        assert (composer_id, composer_path) in fake_revivals
+        assert (launch_id, launch_path) in fake_revivals
+        assert ("semantic-status-run-badge-kind", composer_path) not in fake_revivals
+        assert ("semantic-status-run-badge-kind", launch_path) not in fake_revivals
+        assert (launch_id, composer_path) not in fake_revivals
+        assert (composer_id, launch_path) not in fake_revivals
+
+        same_name_owner = (
+            "export interface RunLaunchResponse { status: 'accepted' | 'rejected' }\n"
+            "export type BadgeTone = 'ok' | 'fail';\n"
+            "export function launchStatusTone(status: RunLaunchResponse['status']): BadgeTone {\n"
+            "  return status === 'accepted' ? 'ok' : 'fail';\n"
+            "}\n"
+        )
+        same_name_consumer = (
+            "import { launchStatusTone, type RunLaunchResponse } "
+            "from '../domain/launchPresentation';\n"
+            + badge
+            + "export const Probe = ({ status }: { status: RunLaunchResponse['status'] }) => "
+            "<Badge kind={launchStatusTone(status)}>x</Badge>;\n"
+        )
+        same_name = checker._scan(
+            {
+                owner_path: same_name_owner,
+                composer_path: same_name_consumer,
+                launch_path: same_name_consumer,
+            },
+            inventory=mutation,
+        )
+        same_name_revivals = {
+            (row["candidateId"], row["path"]) for row in same_name.get("protectedRevivals", [])
+        }
+        assert (composer_id, composer_path) in same_name_revivals
+        assert (launch_id, launch_path) in same_name_revivals
+
+        generated_owner = (
+            'import type { RunLaunchResponse } from "@polisyos/runtime-api-client";\n'
+            "export function launchStatusTone("
+            "status: RunLaunchResponse['status']): 'ok' | 'fail' {\n"
+            "  return status === 'accepted' ? 'ok' : 'fail';\n"
+            "}\n"
+        )
+        generated_consumer = (
+            'import type { RunLaunchResponse } from "@polisyos/runtime-api-client";\n'
+            "import { launchStatusTone } from '../domain/launchPresentation';\n"
+            + badge
+            + "export const Probe = ({ status }: { status: RunLaunchResponse['status'] }) => "
+            "<Badge kind={launchStatusTone(status)}>x</Badge>;\n"
+        )
+        generated = checker._scan(
+            {
+                owner_path: generated_owner,
+                composer_path: generated_consumer,
+                launch_path: generated_consumer,
+            },
+            inventory=mutation,
+        )
+        assert generated.get("protectedRevivals", []) == []
+
+        generated_alias_owner = (
+            'import type { RunLaunchResponse } from "@polisyos/runtime-api-client";\n'
+            "export type ApiLaunch = RunLaunchResponse;\n"
+            "export function launchStatusTone(status: ApiLaunch['status']): 'ok' | 'fail' {\n"
+            "  return status === 'accepted' ? 'ok' : 'fail';\n"
+            "}\n"
+        )
+        aliased_consumer = (
+            "import type { ApiLaunch } from '../domain/launchPresentation';\n"
+            "import { launchStatusTone } from '../domain/launchPresentation';\n"
+            + badge
+            + "export const Probe = ({ status }: { status: ApiLaunch['status'] }) => "
+            "<Badge kind={launchStatusTone(status)}>x</Badge>;\n"
+        )
+        generated_alias = checker._scan(
+            {
+                owner_path: generated_alias_owner,
+                composer_path: aliased_consumer,
+                launch_path: aliased_consumer,
+            },
+            inventory=mutation,
+        )
+        assert generated_alias.get("protectedRevivals", []) == []
+
+        local_alias_owner = (
+            "export interface LocalLaunchResponse { status: 'accepted' | 'rejected' }\n"
+            "export type ApiLaunch = LocalLaunchResponse;\n"
+            "export function launchStatusTone(status: ApiLaunch['status']): 'ok' | 'fail' {\n"
+            "  return status === 'accepted' ? 'ok' : 'fail';\n"
+            "}\n"
+        )
+        local_alias = checker._scan(
+            {
+                owner_path: local_alias_owner,
+                composer_path: aliased_consumer,
+                launch_path: aliased_consumer,
+            },
+            inventory=mutation,
+        )
+        local_alias_revivals = {
+            (row["candidateId"], row["path"]) for row in local_alias.get("protectedRevivals", [])
+        }
+        assert (composer_id, composer_path) in local_alias_revivals
+        assert (launch_id, launch_path) in local_alias_revivals
 
     def test_c22_behavioral_scanner_allows_generated_indexed_owner_types_and_badge_tone(
         self,
@@ -1019,6 +1844,26 @@ class StatusRetirementInventoryTests(unittest.TestCase):
         errors = checker._validate_live_scan(inventory, checker._scan())
 
         assert errors == []
+
+    def test_retired_generated_index_successor_does_not_restate_local_union(self) -> None:
+        """Generated indexed successors preserve source ownership across retirement."""
+        inventory, _debt = _artifacts()
+        retired = next(
+            entry
+            for entry in inventory["entries"]
+            if entry["unit_id"] == "status-inline-counterfactual-badge"
+        )
+        generated_fact = {
+            "path": retired["source_span"]["path"],
+            "typeExpression": 'ScenarioRef["status"]',
+        }
+        local_union_fact = {
+            **generated_fact,
+            "typeExpression": '"draft" | "computed" | "stale" | "failed"',
+        }
+
+        assert checker._fact_is_generated_indexed_replacement(generated_fact, retired)
+        assert not checker._fact_is_generated_indexed_replacement(local_union_fact, retired)
 
     def test_rejects_a_revived_retired_semantic_definition(self) -> None:
         inventory, debt = _artifacts()
@@ -1396,6 +2241,29 @@ class StatusRetirementInventoryTests(unittest.TestCase):
         )
 
         assert "unregistered_semantic_definition:DecisionGradeVocabulary" in errors
+
+    def test_const_semantic_candidates_require_flat_closed_value_sets(self) -> None:
+        """Nested schema/config literals do not masquerade as state vocabularies."""
+        scan = checker._scan(
+            {
+                "apps/runtime-dashboard/src/test/evidence/semanticConstants.ts": (
+                    "export const ATLAS_EVIDENCE_RECEIPT_SCHEMA = "
+                    '{ id: "receipt", version: "1.0.0" } as const;\n'
+                    "export const RUN_PAPER_AUTHORITY_NONRECEIPT_REQUIREMENTS = "
+                    '[{ field: "grounding", deniedUses: ["publication"] }] as const;\n'
+                    "export const PUBLISHABILITY_STATUS_KEYS = "
+                    '["blocked", "draft", "publishable"] as const;\n'
+                )
+            }
+        )
+
+        candidates = {
+            fact.get("declarationName") or fact.get("fieldName")
+            for fact in scan["authorityCandidates"]
+        }
+        assert "PUBLISHABILITY_STATUS_KEYS" in candidates
+        assert "ATLAS_EVIDENCE_RECEIPT_SCHEMA" not in candidates
+        assert "RUN_PAPER_AUTHORITY_NONRECEIPT_REQUIREMENTS" not in candidates
 
     def test_scan_rejects_aliased_interaction_factory_and_authority_sink(self) -> None:
         inventory, debt = _artifacts()

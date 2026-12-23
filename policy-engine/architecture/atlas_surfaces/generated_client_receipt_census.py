@@ -149,14 +149,140 @@ def _exact_targets(value: object, target_paths: frozenset[str]) -> frozenset[str
     )
 
 
-def _parse_structured(path: Path) -> object:
-    """Parse one JSON or TOML candidate without changing its bytes."""
+class _DuplicateJsonKeyError(ValueError):
+    """A JSON object repeated a key, so its binding is ambiguous."""
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Build JSON objects without Python's last-key-wins ambiguity."""
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateJsonKeyError(key)
+        result[key] = value
+    return result
+
+
+def _parse_structured(path: Path) -> tuple[object, bytes]:
+    """Parse one JSON or TOML candidate from the exact bytes being receipted."""
+    raw_bytes = path.read_bytes()
+    text = raw_bytes.decode("utf-8")
     if path.suffix == ".json":
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(text, object_pairs_hook=_reject_duplicate_json_keys), raw_bytes
     if path.suffix == ".toml":
-        with path.open("rb") as stream:
-            return tomllib.load(stream)
+        return tomllib.loads(text), raw_bytes
     raise ValueError(f"unsupported structured artifact: {path}")
+
+
+def _measured_source_text(
+    repo_root: Path,
+    source_path: str,
+    *,
+    successful_reads: dict[str, dict[str, object]],
+    source_cache: dict[str, str],
+    failed_reads: list[dict[str, object]],
+) -> str:
+    """Read one declared TypeScript source and bind the successful bytes."""
+    relative = Path(source_path).as_posix()
+    if relative in source_cache:
+        return source_cache[relative]
+    try:
+        source_file = _repo_file(repo_root, relative)
+        raw_bytes = source_file.read_bytes()
+        text = raw_bytes.decode("utf-8")
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        failed_reads.append(
+            {
+                "path": relative,
+                "file_type": Path(relative).suffix,
+                "outcome": "read_error",
+                "error": type(error).__name__,
+            }
+        )
+        raise
+    source_cache[relative] = text
+    successful_reads[relative] = {
+        "path": relative,
+        "file_type": Path(relative).suffix,
+        "bytes": len(raw_bytes),
+        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+    }
+    return text
+
+
+def _normalized_capture_path(raw_path: str, repo_root: Path) -> str | None:
+    """Resolve one repository-local output declaration without path guessing."""
+    candidate = Path(raw_path)
+    root = repo_root.resolve()
+    if candidate.is_absolute():
+        try:
+            return candidate.resolve(strict=False).relative_to(root).as_posix()
+        except ValueError:
+            return None
+    normalized = candidate.as_posix()
+    if normalized.startswith("policy-engine/") and root.name == "policy-engine":
+        normalized = normalized.removeprefix("policy-engine/")
+    candidate = Path(normalized)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        return None
+    return candidate.as_posix()
+
+
+def _declared_stdout_outputs(
+    value: object,
+    *,
+    artifact_path: str,
+    repo_root: Path,
+) -> list[dict[str, str]]:
+    """Find output roles independently declared by command or transport records."""
+    empty_sha256 = hashlib.sha256(b"").hexdigest()
+    declarations: list[dict[str, str]] = []
+    for pointer, node in _walk(value):
+        if not isinstance(node, Mapping):
+            continue
+        role: str | None = None
+        raw_path: object = None
+        output = node.get("output")
+        if (
+            isinstance(output, str)
+            and isinstance(node.get("command"), list)
+            and isinstance(node.get("exit_code"), int)
+        ):
+            role = "recorded_command_output"
+            raw_path = output
+        stdout = node.get("stdout")
+        if (
+            isinstance(stdout, str)
+            and isinstance(node.get("stderr"), str)
+            and isinstance(node.get("argv"), list)
+            and isinstance(node.get("exit_code"), int)
+        ):
+            role = "execution_receipt_stdout"
+            raw_path = stdout
+        transport_path = node.get("path")
+        if (
+            isinstance(transport_path, str)
+            and node.get("stored_bytes") == 0
+            and node.get("stored_sha256") == empty_sha256
+            and isinstance(node.get("roles"), list)
+            and node.get("roles")
+        ):
+            role = "empty_stdout_transport"
+            raw_path = transport_path
+        if not isinstance(raw_path, str) or not raw_path.endswith(".stdout.json"):
+            continue
+        normalized = _normalized_capture_path(raw_path, repo_root)
+        if normalized is None:
+            continue
+        declarations.append(
+            {
+                "artifact_path": artifact_path,
+                "pointer": _json_pointer(pointer),
+                "role": role or "declared_stdout",
+                "path": normalized,
+            }
+        )
+    return declarations
 
 
 def _repo_file(repo_root: Path, declared_path: str | Path) -> Path:
@@ -239,7 +365,7 @@ def _json_object_span_for_value(
         if end is None:
             raise ValueError(f"unterminated JSON object for anchor key: {key}")
         try:
-            observed = json.loads(source[start:end])
+            observed = json.loads(source[start:end], object_pairs_hook=_reject_duplicate_json_keys)
         except json.JSONDecodeError:
             continue
         if observed == value:
@@ -260,7 +386,7 @@ def emit_present_projection_anchor(
     if artifact.suffix != ".json":
         raise ValueError("identity emission supports JSON artifacts only")
     original = artifact.read_text(encoding="utf-8")
-    document = json.loads(original)
+    document = json.loads(original, object_pairs_hook=_reject_duplicate_json_keys)
     entry, anchor_key, anchor = _declared_anchor(document, record_id=record_id)
     anchor_kind = anchor.get("anchor_kind")
     if anchor_kind not in {"missing_export", "present_projection"}:
@@ -322,7 +448,7 @@ def emit_present_projection_anchor(
     rendered = json.dumps(new_anchor, ensure_ascii=False, indent=2).replace("\n", "\n" + indent)
     updated = original[:start] + rendered + original[end:]
     entry[anchor_key] = new_anchor
-    if json.loads(updated) != document:
+    if json.loads(updated, object_pairs_hook=_reject_duplicate_json_keys) != document:
         raise RuntimeError("identity emission surgical write changed unrelated JSON")
     if updated != original:
         artifact.write_text(updated, encoding="utf-8")
@@ -370,13 +496,27 @@ def _direct_navigation_references(
     return references
 
 
+def _anchor_binding_slots(candidate: Mapping[object, object]) -> frozenset[str]:
+    """Return canonical/schema slots explicitly named by one binding record."""
+    slots: set[str] = set()
+    for key, _value in _line_items(candidate):
+        stem = _binding_stem(key, "line")
+        if stem and stem[0] in {"canonical", "schema", "types"}:
+            slots.add(stem[0])
+    for key, _value in _identity_items(candidate):
+        stem = _binding_stem(key, "identity")
+        if stem and stem[0] in {"canonical", "schema", "types"}:
+            slots.add(stem[0])
+    return frozenset(slots)
+
+
 def _associated_targets(
     candidate: Mapping[object, object],
     *,
     document_targets: frozenset[str],
     target_paths: frozenset[str],
 ) -> frozenset[str]:
-    """Associate one coordinate record with regenerated target paths."""
+    """Associate one binding only from its own target or typed anchor shape."""
     direct_targets = frozenset(
         child for child in candidate.values() if isinstance(child, str) and child in target_paths
     )
@@ -389,7 +529,16 @@ def _associated_targets(
     )
     if direct_foreign_paths:
         return frozenset()
-    return document_targets
+    if candidate.get("anchor_kind") == "missing_export":
+        return document_targets
+    has_symbol = any(
+        isinstance(candidate.get(key), str) and bool(candidate.get(key))
+        for key in (*SYMBOL_KEYS, "type_name")
+    )
+    slots = _anchor_binding_slots(candidate)
+    if has_symbol and "canonical" in slots and bool(slots & {"schema", "types"}):
+        return document_targets
+    return frozenset()
 
 
 def _value_at_path(value: object, path: tuple[str, ...]) -> object:
@@ -509,6 +658,9 @@ def _validate_absence_bindings(
     *,
     repo_root: Path,
     errors: list[str],
+    successful_reads: dict[str, dict[str, object]] | None = None,
+    source_cache: dict[str, str] | None = None,
+    failed_reads: list[dict[str, object]] | None = None,
 ) -> None:
     """Recompute absence against complete canonical and schema-owner sets."""
     engine: object | None = None
@@ -526,8 +678,25 @@ def _validate_absence_bindings(
             absolute_path = repo_root / source_path
             if not absolute_path.is_file():
                 errors.append(f"anchor_absence_source_missing:{prefix}:{slot}")
+                if failed_reads is not None:
+                    failed_reads.append(
+                        {
+                            "path": Path(source_path).as_posix(),
+                            "file_type": Path(source_path).suffix,
+                            "outcome": "source_missing",
+                        }
+                    )
                 continue
-            sources[source_path] = absolute_path.read_text(encoding="utf-8")
+            try:
+                sources[source_path] = _measured_source_text(
+                    repo_root,
+                    source_path,
+                    successful_reads=successful_reads if successful_reads is not None else {},
+                    source_cache=source_cache if source_cache is not None else {},
+                    failed_reads=failed_reads if failed_reads is not None else [],
+                )
+            except (OSError, UnicodeDecodeError, ValueError):
+                errors.append(f"anchor_absence_source_unreadable:{prefix}:{slot}")
         if len(sources) != 2:
             continue
         if engine is None:
@@ -562,9 +731,13 @@ def _validate_identity_bindings(
     *,
     repo_root: Path,
     errors: list[str],
+    successful_reads: dict[str, dict[str, object]] | None = None,
+    source_cache: dict[str, str] | None = None,
+    failed_reads: list[dict[str, object]] | None = None,
 ) -> None:
     """Replay every discovered identity through the shared DS5 v1 engine."""
     identity_references: list[str] = []
+    identity_payloads: list[dict[str, object]] = []
     engine: object | None = None
     alias_rows: list[tuple[dict[str, object], dict[str, object]]] = []
     for binding in bindings:
@@ -611,6 +784,9 @@ def _validate_identity_bindings(
                 }
             )
             identity_references.append(encoded_identity)
+            identity_payloads.append(
+                engine._typescript_reference_identity_payload(encoded_identity)  # type: ignore[attr-defined]
+            )
         if set(slots) != {"canonical", "schema"}:
             errors.append(
                 f"anchor_identity_slot_set_drift:{binding['artifact_path']}:{binding['pointer']}"
@@ -636,14 +812,32 @@ def _validate_identity_bindings(
             )
         if isinstance(symbol, str) and isinstance(target_slots.get("canonical"), str):
             alias_rows.append((binding, slots["schema"]))
+    measured_reads = successful_reads if successful_reads is not None else {}
+    measured_cache = source_cache if source_cache is not None else {}
+    measured_failures = failed_reads if failed_reads is not None else []
     if engine is not None and alias_rows:
-        alias_sources = {
-            str(binding["target_slots"]["canonical"]): (
-                repo_root / str(binding["target_slots"]["canonical"])
-            ).read_text(encoding="utf-8")
-            for binding, _schema in alias_rows
-            if (repo_root / str(binding["target_slots"]["canonical"])).is_file()
-        }
+        alias_sources: dict[str, str] = {}
+        for binding, _schema in alias_rows:
+            source_path = str(binding["target_slots"]["canonical"])
+            if not (repo_root / source_path).is_file():
+                measured_failures.append(
+                    {
+                        "path": Path(source_path).as_posix(),
+                        "file_type": Path(source_path).suffix,
+                        "outcome": "source_missing",
+                    }
+                )
+                continue
+            try:
+                alias_sources[source_path] = _measured_source_text(
+                    repo_root,
+                    source_path,
+                    successful_reads=measured_reads,
+                    source_cache=measured_cache,
+                    failed_reads=measured_failures,
+                )
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
         alias_requests = [
             {
                 "sourcePath": binding["target_slots"]["canonical"],
@@ -688,14 +882,57 @@ def _validate_identity_bindings(
                     "anchor_identity_slot_drift:"
                     f"{binding['artifact_path']}:{binding['pointer']}:schema:construct"
                 )
-    if engine is not None:
-        errors.extend(
-            "typescript_identity_validation:" + error
-            for error in engine._typescript_identity_reference_errors(  # type: ignore[attr-defined]
-                identity_references,
-                source_root=repo_root,
-            )
+    if engine is not None and identity_payloads:
+        source_paths = sorted(
+            {
+                str(payload["source_path"])
+                for payload in identity_payloads
+                if isinstance(payload.get("source_path"), str)
+            }
         )
+        identity_sources: dict[str, str] = {}
+        for source_path in source_paths:
+            if not (repo_root / source_path).is_file():
+                measured_failures.append(
+                    {
+                        "path": Path(source_path).as_posix(),
+                        "file_type": Path(source_path).suffix,
+                        "outcome": "source_missing",
+                    }
+                )
+                continue
+            try:
+                identity_sources[source_path] = _measured_source_text(
+                    repo_root,
+                    source_path,
+                    successful_reads=measured_reads,
+                    source_cache=measured_cache,
+                    failed_reads=measured_failures,
+                )
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+        requests = [
+            {
+                "sourcePath": payload["source_path"],
+                "role": payload["role"],
+                "discriminator": payload["discriminator"],
+            }
+            for payload in identity_payloads
+        ]
+        facts_by_reference = engine._typescript_reference_construct_facts_batch(  # type: ignore[attr-defined]
+            identity_sources,
+            requests,
+            closed_universe=True,
+        )
+        for encoded_identity, payload, facts in zip(
+            identity_references,
+            identity_payloads,
+            facts_by_reference,
+            strict=True,
+        ):
+            error = engine._typescript_reference_match_error(payload, facts)  # type: ignore[attr-defined]
+            if error is not None:
+                errors.append(f"typescript_identity_validation:{error}:{encoded_identity}")
 
 
 _DocumentAnchorCensus = namedtuple(
@@ -844,16 +1081,28 @@ def build_report(
         fail-closed reconciliation errors.
     """
     normalized_targets = tuple(dict.fromkeys(str(path) for path in target_paths))
+    raw_candidates = tuple(sorted({Path(path) for path in candidate_paths}, key=str))
+    excluded_candidates = [
+        {
+            "path": path.as_posix(),
+            "file_type": path.suffix,
+            "reason": "unsupported_candidate_file_type",
+        }
+        for path in raw_candidates
+        if path.suffix not in STRUCTURED_SUFFIXES
+    ]
     normalized_candidates = tuple(
-        sorted(
-            {Path(path) for path in candidate_paths if Path(path).suffix in STRUCTURED_SUFFIXES},
-            key=str,
-        )
+        path for path in raw_candidates if path.suffix in STRUCTURED_SUFFIXES
     )
+    successful_reads: dict[str, dict[str, object]] = {}
+    source_cache: dict[str, str] = {}
+    failed_reads: list[dict[str, object]] = []
     artifacts: list[dict[str, object]] = []
     bindings: list[dict[str, object]] = []
     navigation_references: list[dict[str, object]] = []
     errors: list[str] = []
+    parse_failures: list[dict[str, object]] = []
+    stdout_declarations: dict[str, list[dict[str, str]]] = {}
     primary_total = 0
     independent_total = 0
     primary_lines_total = 0
@@ -864,12 +1113,46 @@ def build_report(
     navigation_line_hints_total = 0
 
     for relative_path in normalized_candidates:
-        absolute_path = repo_root / relative_path
+        absolute_path: Path | None = None
         try:
-            value = _parse_structured(absolute_path)
-        except (OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as error:
-            errors.append(f"parse_error:{relative_path.as_posix()}:{type(error).__name__}")
+            absolute_path = _repo_file(repo_root, relative_path)
+            value, raw_bytes = _parse_structured(absolute_path)
+        except (
+            OSError,
+            UnicodeDecodeError,
+            ValueError,
+            json.JSONDecodeError,
+            tomllib.TOMLDecodeError,
+        ) as error:
+            try:
+                raw_bytes = absolute_path.read_bytes() if absolute_path is not None else None
+            except OSError:
+                raw_bytes = None
+            parse_failures.append(
+                {
+                    "path": relative_path.as_posix(),
+                    "file_type": relative_path.suffix,
+                    "error": type(error).__name__,
+                    "bytes": len(raw_bytes) if raw_bytes is not None else None,
+                    "sha256": hashlib.sha256(raw_bytes).hexdigest()
+                    if raw_bytes is not None
+                    else None,
+                }
+            )
             continue
+        successful_reads[relative_path.as_posix()] = {
+            "path": relative_path.as_posix(),
+            "file_type": relative_path.suffix,
+            "bytes": len(raw_bytes),
+            "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        }
+
+        for declaration in _declared_stdout_outputs(
+            value,
+            artifact_path=relative_path.as_posix(),
+            repo_root=repo_root,
+        ):
+            stdout_declarations.setdefault(declaration["path"], []).append(declaration)
 
         document = _document_anchor_census(
             value,
@@ -914,8 +1197,44 @@ def build_report(
         legacy_line_bindings_total += legacy_line_bindings
         navigation_line_hints_total += navigation_line_hints
 
-    _validate_identity_bindings(bindings, repo_root=repo_root, errors=errors)
-    _validate_absence_bindings(bindings, repo_root=repo_root, errors=errors)
+    input_boundaries: list[dict[str, object]] = []
+    for failure in parse_failures:
+        path = str(failure["path"])
+        declarations = sorted(
+            stdout_declarations.get(path, []),
+            key=lambda item: (item["artifact_path"], item["pointer"], item["role"]),
+        )
+        is_empty_captured_stdout = (
+            failure["bytes"] == 0 and path.endswith(".stdout.json") and bool(declarations)
+        )
+        boundary = {
+            "path": path,
+            "outcome": "empty_captured_stdout" if is_empty_captured_stdout else "parse_error",
+            "error": failure["error"],
+            "bytes": failure["bytes"],
+            "sha256": failure["sha256"],
+            "role_evidence": declarations if is_empty_captured_stdout else [],
+        }
+        input_boundaries.append(boundary)
+        if not is_empty_captured_stdout:
+            errors.append(f"parse_error:{path}:{failure['error']}")
+
+    _validate_identity_bindings(
+        bindings,
+        repo_root=repo_root,
+        errors=errors,
+        successful_reads=successful_reads,
+        source_cache=source_cache,
+        failed_reads=failed_reads,
+    )
+    _validate_absence_bindings(
+        bindings,
+        repo_root=repo_root,
+        errors=errors,
+        successful_reads=successful_reads,
+        source_cache=source_cache,
+        failed_reads=failed_reads,
+    )
 
     by_suffix = {
         suffix: sum(path.suffix == suffix for path in normalized_candidates)
@@ -938,16 +1257,74 @@ def build_report(
         "legacy_line_bindings": legacy_line_bindings_total,
         "navigation_line_hints": navigation_line_hints_total,
         "navigation_references": len(navigation_references),
+        "input_boundary_count": len(input_boundaries),
+        "unresolved_input_count": sum(
+            boundary["outcome"] == "parse_error" for boundary in input_boundaries
+        ),
+        "successful_input_read_count": len(successful_reads),
+        "excluded_input_count": len(excluded_candidates),
+        "failed_input_read_count": len(parse_failures) + len(failed_reads),
+        "unread_target_count": sum(path not in successful_reads for path in normalized_targets),
+    }
+    unread_targets = [
+        {
+            "path": path,
+            "file_type": Path(path).suffix,
+            "reason": "not_read_by_discovered_anchor_validation",
+        }
+        for path in normalized_targets
+        if path not in successful_reads
+    ]
+    input_receipts = {
+        "successful_read_count": len(successful_reads),
+        "successful_reads": [successful_reads[path] for path in sorted(successful_reads)],
+        "excluded_candidate_count": len(excluded_candidates),
+        "excluded_candidates": excluded_candidates,
+        "unread_target_count": len(unread_targets),
+        "unread_targets": unread_targets,
+        "failed_read_count": len(parse_failures) + len(failed_reads),
+        "failed_reads": [
+            *[
+                {
+                    "path": failure["path"],
+                    "file_type": failure["file_type"],
+                    "outcome": "parse_error",
+                    "error": failure["error"],
+                    "bytes": failure["bytes"],
+                    "sha256": failure["sha256"],
+                }
+                for failure in parse_failures
+            ],
+            *failed_reads,
+        ],
+    }
+    candidate_path_sha256 = hashlib.sha256(candidate_manifest.encode("utf-8")).hexdigest()
+    selection = {
+        "kind": "explicit_candidate_paths",
+        "selector": "caller-provided candidate_paths, de-duplicated and sorted",
+        "suffix_allowlist": sorted(STRUCTURED_SUFFIXES),
+        "supplied_unique_path_count": len(raw_candidates),
+        "selected_path_count": len(normalized_candidates),
+        "excluded_path_count": len(excluded_candidates),
+        "path_sha256": candidate_path_sha256,
+        "exclusion_semantics": {
+            "unsupported_suffixes": (
+                "excluded before parsing and listed in input_receipts.excluded_candidates"
+            )
+        },
     }
     return {
         "schema_version": "generated-client-receipt-census.v3",
         "target_paths": list(normalized_targets),
         "candidate_population": {
             "total": len(normalized_candidates),
+            "paths": [path.as_posix() for path in normalized_candidates],
             "by_suffix": by_suffix,
-            "path_sha256": hashlib.sha256(candidate_manifest.encode("utf-8")).hexdigest(),
+            "path_sha256": candidate_path_sha256,
         },
+        "selection": selection,
         "summary": summary,
+        "input_receipts": input_receipts,
         "artifacts": sorted(artifacts, key=lambda artifact: str(artifact["path"])),
         "bindings": sorted(
             bindings,
@@ -963,6 +1340,7 @@ def build_report(
                 str(reference["pointer"]),
             ),
         ),
+        "input_boundaries": sorted(input_boundaries, key=lambda boundary: str(boundary["path"])),
         "errors": sorted(set(errors)),
     }
 
@@ -999,11 +1377,37 @@ def _repository_candidates(repo_root: Path) -> tuple[Path, ...]:
 def build_repository_report(*, repo_root: Path) -> dict[str, object]:
     """Build the live repository report without a remembered artifact list."""
     candidates = _repository_candidates(repo_root)
-    return build_report(
+    report = build_report(
         repo_root=repo_root,
         target_paths=DEFAULT_TARGET_PATHS,
         candidate_paths=candidates,
     )
+    population = report["candidate_population"]
+    report["selection"] = {
+        "kind": "git_ls_files",
+        "selector_argv": [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "*.json",
+            "*.toml",
+        ],
+        "included_paths": [
+            "Git-cached paths matching *.json or *.toml",
+            "untracked paths matching those suffixes unless ignored by Git",
+        ],
+        "excluded_paths": [
+            "Git-ignored paths excluded by --exclude-standard (including configured ignore rules)",
+            "paths not matching *.json or *.toml",
+        ],
+        "selected_path_count": population["total"],
+        "path_sha256": population["path_sha256"],
+    }
+    return report
 
 
 def main(argv: Sequence[str] | None = None) -> int:

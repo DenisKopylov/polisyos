@@ -99,10 +99,113 @@ C22_SUBCLUSTER_IDS = {
     ),
 }
 C22_REMAINDER_IDS = frozenset().union(*C22_SUBCLUSTER_IDS.values())
+C22_REVIVAL_CONTRACTS = {
+    "semantic-status-run-badge-kind": {
+        "kind": "run_status_projection",
+        "owner_fields": ["status", "state"],
+        "owner_type_refs": [
+            {
+                "module_path": "apps/runtime-dashboard/src/api/validators.ts",
+                "symbol": "RunDetailsView",
+            },
+            {
+                "module_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+                "symbol": "RunDetails",
+            },
+            {
+                "module_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+                "symbol": "RunSummary",
+            },
+            {
+                "module_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+                "symbol": "RunWorkflowNodeView",
+            },
+        ],
+        "owner_schema_refs": [
+            {
+                "module_path": "apps/runtime-dashboard/src/api/validators.ts",
+                "schema_symbol": "runSummarySchema",
+                "list_schema_symbol": "runsListSchema",
+                "payload_symbol": "RunsListPayload",
+                "collection_field": "runs",
+                "status_field": "status",
+            }
+        ],
+    },
+    "semantic-glyph-glyph-intent": {
+        "kind": "glyph_intent_sink",
+        "component": "Glyph",
+        "direct_props": ["intent", "data-glyph-intent", "data-intent"],
+        "projected_presentation_props": ["className", "style", "color"],
+    },
+    "semantic-composer-resolve-launch-badge-kind": {
+        "kind": "unverified_indexed_status_projection",
+        "owner_fields": ["status"],
+        "owner_type_refs": [
+            {
+                "module_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+                "symbol": "RunLaunchResponse",
+            }
+        ],
+    },
+    "semantic-launch-run-resolve-status-kind": {
+        "kind": "unverified_indexed_status_projection",
+        "owner_fields": ["status"],
+        "owner_type_refs": [
+            {
+                "module_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+                "symbol": "RunLaunchResponse",
+            }
+        ],
+    },
+}
+REQUIRED_HISTORICAL_SEMANTIC_ROWS = {
+    "semantic-decision-grade-presentation": {
+        "current_definition_state": "retired",
+        "source_path": (
+            "apps/runtime-dashboard/src/shared/ui/compounds/decisionGradePresentation.ts"
+        ),
+        "declaration_name": "decisionGradePresentationByOwnerGrade",
+        "literal_members": [
+            "advisory_admissible",
+            "decision_admissible",
+            "descriptive_only",
+            "unsupported",
+        ],
+        "type_expression": (
+            "{\n"
+            '  unsupported: "unsupported",\n'
+            '  descriptive_only: "descriptive_only",\n'
+            '  advisory_admissible: "advisory_admissible",\n'
+            '  decision_admissible: "decision_admissible",\n'
+            "} as const satisfies Record<DecisionGrade, DecisionGrade>"
+        ),
+        "disposition": "non_status_taxonomy",
+        "target_cluster": "C14",
+        "does_not_change_ds1_denominator": True,
+    },
+}
+
+
+class _DuplicateJsonKeyError(ValueError):
+    """A JSON object repeated a key, so its binding is ambiguous."""
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build JSON objects without Python's last-key-wins ambiguity."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateJsonKeyError(key)
+        result[key] = value
+    return result
 
 
 def _load_json(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=_reject_duplicate_json_keys,
+    )
 
 
 def _sha256(path: Path) -> str:
@@ -165,6 +268,7 @@ def _protected_semantic_definitions(
             "candidateId": row["candidate_id"],
             "members": sorted(row["literal_members"]),
             "paths": sorted(row["protected_source_paths"]),
+            "revivalContract": row.get("revival_contract"),
         }
         for row in inventory.get("semantic_exemptions", [])
         if row.get("current_definition_state") == "retired" and row.get("protected_source_paths")
@@ -438,6 +542,25 @@ def _resolve_local_generated_query(entry: Mapping[str, Any]) -> str | None:
     return f'{symbol}["{field}"]' if symbol else None
 
 
+def _fact_is_generated_indexed_replacement(
+    fact: Mapping[str, Any], retired_entry: Mapping[str, Any]
+) -> bool:
+    """Accept a retired slot only when its current type is its declared generated successor."""
+    owner = retired_entry.get("owner_type", {})
+    if not isinstance(owner, Mapping) or owner.get("kind") != "generated_indexed":
+        return False
+    expected_query = owner.get("query")
+    if not isinstance(expected_query, str):
+        return False
+    actual_query = _resolve_local_generated_query(
+        {
+            "source_span": {"path": fact.get("path")},
+            "type_expression": fact.get("typeExpression", ""),
+        }
+    )
+    return actual_query == expected_query
+
+
 def _validate_refs_and_removals(inventory: Mapping[str, Any]) -> list[str]:
     errors: list[str] = []
     for entry in inventory["entries"]:
@@ -476,6 +599,13 @@ def _validate_refs_and_removals(inventory: Mapping[str, Any]) -> list[str]:
         reference = str(row.get("authority_slot_barrier_ref", ""))
         if not reference or not (REPO_ROOT / reference.split("#", 1)[0]).exists():
             errors.append(f"authority_slot_barrier_ref_missing:{candidate_id}")
+    for collection_name in ("live_status_definitions", "live_semantic_candidates"):
+        for row in inventory.get(collection_name, []):
+            label = _observation_label(row)
+            for reference in row.get("verification_refs", []):
+                relative = str(reference).split("#", 1)[0].split(":", 1)[0]
+                if not (REPO_ROOT / relative).exists():
+                    errors.append(f"live_observation_verification_ref_missing:{label}:{reference}")
     return errors
 
 
@@ -536,6 +666,122 @@ def _validate_c21_partition(inventory: Mapping[str, Any]) -> list[str]:
             )
         ):
             errors.append(f"c22_remainder_disposition_drift:{candidate_id}")
+        expected_contract = C22_REVIVAL_CONTRACTS.get(candidate_id)
+        if expected_contract is not None and state == "retired":
+            if row.get("revival_contract") != expected_contract:
+                errors.append(f"c22_revival_contract_drift:{candidate_id}")
+        elif row.get("revival_contract") is not None:
+            errors.append(f"c22_revival_contract_unexpected:{candidate_id}")
+    return errors
+
+
+def _observation_label(fact: Mapping[str, Any]) -> str:
+    span = fact.get("source_span", {})
+    return str(
+        fact.get("declarationName")
+        or fact.get("fieldName")
+        or span.get("declaration_name")
+        or span.get("field_name")
+        or "unknown"
+    )
+
+
+def _live_observation_errors(
+    facts: Mapping[tuple[Any, ...], Mapping[str, Any]],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    label: str,
+) -> list[str]:
+    errors: list[str] = []
+    registered: dict[tuple[Any, ...], Mapping[str, Any]] = {}
+    for row in rows:
+        try:
+            key = _entry_key(row)
+        except (KeyError, TypeError):
+            errors.append(f"{label}_row_invalid")
+            continue
+        if key in registered:
+            errors.append(f"{label}_row_duplicate:{_observation_label(row)}")
+        registered[key] = row
+
+    for key in sorted(set(facts) - set(registered), key=str):
+        errors.append(f"{label}_unregistered:{_observation_label(facts[key])}")
+    for key in sorted(set(registered) - set(facts), key=str):
+        errors.append(f"{label}_missing:{_observation_label(registered[key])}")
+    for key in sorted(set(facts) & set(registered), key=str):
+        fact = facts[key]
+        row = registered[key]
+        name = _observation_label(fact)
+        span = row["source_span"]
+        if span.get("start_line") != fact.get("startLine") or span.get("end_line") != fact.get(
+            "endLine"
+        ):
+            errors.append(f"{label}_span_drift:{name}")
+        if row.get("definition_kind") != fact.get("kind"):
+            errors.append(f"{label}_kind_drift:{name}")
+        if row.get("unresolved", []) != fact.get("unresolved", []):
+            errors.append(f"{label}_unresolved_drift:{name}")
+        if row.get("literal_members") != fact.get("members"):
+            errors.append(f"{label}_members_drift:{name}")
+        if row.get("type_expression") != fact.get("typeExpression"):
+            errors.append(f"{label}_type_drift:{name}")
+        owner = row.get("owner", {})
+        fact_owner = fact.get("ownerName") or fact.get("declarationName") or fact.get("fieldName")
+        if (
+            owner.get("module_path") != fact.get("path")
+            or owner.get("symbol") != fact_owner
+            or (
+                owner.get("kind") == "generated_contract_alias"
+                and owner.get("contract_ref") != fact.get("typeExpression")
+            )
+        ):
+            errors.append(f"{label}_owner_drift:{name}")
+    return errors
+
+
+def _validate_live_observations(inventory: Mapping[str, Any], scan: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    all_status_facts = {_entry_key_from_fact(fact): fact for fact in scan.get("definitions", [])}
+    present_status_keys = {
+        _entry_key(entry)
+        for entry in inventory["entries"]
+        if entry["current_definition_state"] == "present"
+    }
+    retired_status_identities = {
+        _definition_identity(entry)
+        for entry in inventory["entries"]
+        if entry["current_definition_state"] == "retired"
+    }
+    supplemental_status_facts = {
+        key: fact
+        for key, fact in all_status_facts.items()
+        if key not in present_status_keys and _fact_identity(fact) not in retired_status_identities
+    }
+    errors.extend(
+        _live_observation_errors(
+            supplemental_status_facts,
+            inventory.get("live_status_definitions", []),
+            label="live_status_observation",
+        )
+    )
+
+    all_semantic_facts = {
+        _entry_key_from_fact(fact): fact for fact in scan.get("authorityCandidates", [])
+    }
+    status_keys = set(all_status_facts)
+    semantic_exemption_keys = {_entry_key(row) for row in inventory.get("semantic_exemptions", [])}
+    supplemental_semantic_facts = {
+        key: fact
+        for key, fact in all_semantic_facts.items()
+        if key not in status_keys and key not in semantic_exemption_keys
+    }
+    errors.extend(
+        _live_observation_errors(
+            supplemental_semantic_facts,
+            inventory.get("live_semantic_candidates", []),
+            label="live_semantic_candidate",
+        )
+    )
     return errors
 
 
@@ -545,6 +791,7 @@ def _validate_live_scan(
     errors: list[str] = []
     if scan is None:
         scan = _scan(inventory=inventory)
+    errors.extend(_validate_live_observations(inventory, scan))
     facts = {_entry_key_from_fact(fact): fact for fact in scan["definitions"]}
     present_entries = {
         _entry_key(entry): entry
@@ -556,14 +803,27 @@ def _validate_live_scan(
         for entry in inventory["entries"]
         if entry["current_definition_state"] == "retired"
     }
-    retired_fact_keys = {
-        key for key, fact in facts.items() if _fact_identity(fact) in retired_entries
+    generated_replacement_keys = {
+        key
+        for key, fact in facts.items()
+        if (retired_entry := retired_entries.get(_fact_identity(fact))) is not None
+        and _fact_is_generated_indexed_replacement(fact, retired_entry)
     }
+    retired_fact_keys = {
+        key
+        for key, fact in facts.items()
+        if _fact_identity(fact) in retired_entries and key not in generated_replacement_keys
+    }
+    live_status_keys = {_entry_key(row) for row in inventory.get("live_status_definitions", [])}
     for key in sorted(retired_fact_keys, key=str):
         entry = retired_entries[_fact_identity(facts[key])]
         errors.append(f"retired_status_definition_survives:{entry['unit_id']}")
     for key in sorted(
-        set(facts) - set(present_entries) - retired_fact_keys,
+        set(facts)
+        - set(present_entries)
+        - retired_fact_keys
+        - live_status_keys
+        - generated_replacement_keys,
         key=str,
     ):
         fact = facts[key]
@@ -582,8 +842,9 @@ def _validate_live_scan(
         if _consumer_set(fact["consumers"]) != _consumer_set(entry["consumers"]):
             errors.append(f"status_consumers_drift:{unit_id}")
 
-    named = sum(fact["kind"] == "named" for fact in facts.values())
-    inline = sum(fact["kind"] == "inline" for fact in facts.values())
+    ds1_facts = {key: fact for key, fact in facts.items() if key in present_entries}
+    named = sum(fact["kind"] == "named" for fact in ds1_facts.values())
+    inline = sum(fact["kind"] == "inline" for fact in ds1_facts.values())
     denominators = inventory["denominators"]
     if (named, inline, named + inline) != (
         denominators["current_named"],
@@ -610,10 +871,12 @@ def _validate_semantic_candidates(
         scan = _scan()
 
     status_keys = {_entry_key_from_fact(fact) for fact in scan.get("definitions", [])}
+    live_candidate_keys = {_entry_key(row) for row in inventory.get("live_semantic_candidates", [])}
     candidates = {
         _entry_key_from_fact(fact): fact
         for fact in scan.get("authorityCandidates", [])
         if _entry_key_from_fact(fact) not in status_keys
+        and _entry_key_from_fact(fact) not in live_candidate_keys
     }
     registered_rows = inventory.get("semantic_exemptions", [])
     if not isinstance(registered_rows, list):
@@ -644,6 +907,63 @@ def _validate_semantic_candidates(
     for candidate_id, count in sorted(candidate_ids.items()):
         if count > 1:
             errors.append(f"semantic_candidate_id_duplicate:{candidate_id}:{count}")
+    for candidate_id, expected in REQUIRED_HISTORICAL_SEMANTIC_ROWS.items():
+        matches = [
+            row
+            for row in registered_rows
+            if isinstance(row, Mapping) and row.get("candidate_id") == candidate_id
+        ]
+        if not matches:
+            errors.append("unregistered_semantic_definition:" + expected["declaration_name"])
+            continue
+        row = matches[0]
+        span = row.get("source_span", {})
+        if (
+            row.get("current_definition_state") != expected["current_definition_state"]
+            or span.get("path") != expected["source_path"]
+            or span.get("declaration_name") != expected["declaration_name"]
+            or row.get("type_expression") != expected["type_expression"]
+            or row.get("disposition") != expected["disposition"]
+            or row.get("target_cluster") != expected["target_cluster"]
+            or row.get("does_not_change_ds1_denominator")
+            is not expected["does_not_change_ds1_denominator"]
+        ):
+            errors.append(f"historical_semantic_retirement_drift:{candidate_id}")
+        if row.get("literal_members") != expected["literal_members"]:
+            errors.append(f"semantic_literal_members_drift:{candidate_id}")
+    registered_status_rows = {
+        _entry_key(row): row for row in inventory.get("live_status_definitions", [])
+    }
+    definition_keys = {_entry_key_from_fact(fact) for fact in scan.get("definitions", [])}
+    for fact in scan.get("authorityCandidates", []):
+        unresolved = fact.get("unresolved")
+        key = _entry_key_from_fact(fact)
+        row = registered_status_rows.get(key)
+        expression_arms = {arm.strip() for arm in str(fact.get("typeExpression", "")).split("|")}
+        open_scalar_status = (
+            key in definition_keys
+            and isinstance(row, Mapping)
+            and fact.get("kind") == "inline"
+            and not fact.get("members")
+            and unresolved == ["non_string_union_arm"]
+            and len(expression_arms & {"string", "number"}) == 1
+            and bool(expression_arms & {"null", "undefined"})
+            and expression_arms <= {"string", "number", "null", "undefined"}
+            and row.get("definition_kind") == "inline"
+            and row.get("classification")
+            in {
+                "status_projection",
+                "interaction_transport_status",
+                "epoch_freshness_status",
+                "evidence_calculation_status",
+                "test_protocol_status",
+            }
+            and row.get("literal_members") == []
+            and row.get("type_expression") == fact.get("typeExpression")
+            and row.get("unresolved") == unresolved
+        )
+        if unresolved and not open_scalar_status:
+            errors.append(f"semantic_candidate_members_unresolved:{_semantic_name(fact)}")
 
     retired_identities = {_definition_identity(row): row for row in retired.values()}
     retired_candidate_keys = {
@@ -774,6 +1094,7 @@ def validate_inventory(
     *,
     source_overrides: Mapping[str, str] | None = None,
     live_probes: bool = True,
+    live_scan: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Return deterministic errors for artifact, source, and authority drift."""
     errors = [
@@ -802,13 +1123,18 @@ def validate_inventory(
     errors.extend(_validate_c21_partition(inventory))
     errors.extend(_validate_waist_debt(debt))
     if live_probes:
-        errors.extend(_validate_live_scan(inventory))
+        errors.extend(_validate_live_scan(inventory, live_scan))
     if source_overrides is not None:
         errors.extend(_validate_source_overrides(inventory, source_overrides))
     return sorted(set(errors))
 
 
-def _corruption_probes(inventory: Mapping[str, Any], debt: Mapping[str, Any]) -> list[str]:
+def _corruption_probes(
+    inventory: Mapping[str, Any],
+    debt: Mapping[str, Any],
+    *,
+    outcomes: list[dict[str, Any]] | None = None,
+) -> list[str]:
     escaped: list[str] = []
     probes = {
         "renamed-authority-union": (
@@ -894,20 +1220,46 @@ def _corruption_probes(inventory: Mapping[str, Any], debt: Mapping[str, Any]) ->
     }
     for name, (sources, expected) in probes.items():
         errors = validate_inventory(inventory, debt, source_overrides=sources, live_probes=False)
-        if expected not in errors:
+        rejected = expected in errors
+        if outcomes is not None:
+            outcomes.append(
+                {
+                    "probe": name,
+                    "outcome": "rejected" if rejected else "escaped",
+                    "expected_diagnostic": expected,
+                }
+            )
+        if not rejected:
             escaped.append(name)
 
     missing = copy.deepcopy(inventory)
     missing["entries"].pop()
-    if not any(
-        error.startswith("ds1_status_join_missing:")
-        for error in validate_inventory(missing, debt, live_probes=False)
-    ):
+    missing_errors = validate_inventory(missing, debt, live_probes=False)
+    missing_rejected = any(error.startswith("ds1_status_join_missing:") for error in missing_errors)
+    if outcomes is not None:
+        outcomes.append(
+            {
+                "probe": "missing-ds1-join",
+                "outcome": "rejected" if missing_rejected else "escaped",
+                "expected_diagnostic": "ds1_status_join_missing:*",
+            }
+        )
+    if not missing_rejected:
         escaped.append("missing-ds1-join")
     fourth = copy.deepcopy(debt)
     fourth["entries"].append(copy.deepcopy(fourth["entries"][0]))
     fourth["entries"][-1]["debt_id"] = "ds4-waist-fourth-probe"
-    if "waist_debt_count:4" not in validate_inventory(inventory, fourth, live_probes=False):
+    fourth_errors = validate_inventory(inventory, fourth, live_probes=False)
+    fourth_rejected = "waist_debt_count:4" in fourth_errors
+    if outcomes is not None:
+        outcomes.append(
+            {
+                "probe": "fourth-waist-row",
+                "outcome": "rejected" if fourth_rejected else "escaped",
+                "expected_diagnostic": "waist_debt_count:4",
+            }
+        )
+    if not fourth_rejected:
         escaped.append("fourth-waist-row")
     return escaped
 
@@ -928,11 +1280,33 @@ def _summary(inventory: Mapping[str, Any], debt: Mapping[str, Any]) -> dict[str,
         "current_authored": (inventory["denominators"]["current_total"] - retired_c22_definitions),
         "ds1_rows": inventory["denominators"]["ds1_rows"],
         "semantic_exemptions": len(inventory["semantic_exemptions"]),
+        "live_status_definitions": len(inventory.get("live_status_definitions", [])),
+        "live_semantic_candidates": len(inventory.get("live_semantic_candidates", [])),
         "semantic_retirement_debt": sum(
             row["disposition"] == "retirement_debt" and row["current_definition_state"] == "present"
             for row in inventory["semantic_exemptions"]
         ),
         "waist_debt_rows": len(debt["entries"]),
+    }
+
+
+def _receipt_decision_payload(
+    receipt_report: Mapping[str, Any],
+    status_source_receipt: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Expose exact source and artifact boundaries plus compact populations."""
+    population = receipt_report["candidate_population"]
+    return {
+        "summary": receipt_report["summary"],
+        "candidate_population": {
+            "total": population["total"],
+            "by_suffix": population["by_suffix"],
+            "path_sha256": population["path_sha256"],
+        },
+        "selection": receipt_report["selection"],
+        "input_receipts": receipt_report["input_receipts"],
+        "input_boundaries": receipt_report["input_boundaries"],
+        "status_source_receipt": status_source_receipt,
     }
 
 
@@ -943,20 +1317,51 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     inventory = _load_json(INVENTORY_PATH)
     debt = _load_json(WAIST_DEBT_PATH)
-    errors = validate_inventory(inventory, debt)
+    live_scan = _scan(inventory=inventory)
+    errors = validate_inventory(inventory, debt, live_scan=live_scan)
     receipt_report = build_repository_report(repo_root=REPO_ROOT)
     errors.extend(f"generated_client_receipt_census:{error}" for error in receipt_report["errors"])
+    escaped: list[str] = []
+    probe_outcomes: list[dict[str, Any]] = []
+    if args.corruption_probes:
+        escaped = _corruption_probes(inventory, debt, outcomes=probe_outcomes)
+        if escaped:
+            errors.append("corruption probes escaped: " + ", ".join(escaped))
+        else:
+            _emit_cli("status-retirement corruption probes: PASS")
     if errors:
         for error in errors:
             _emit_cli(error, stderr=True)
+        _emit_cli(
+            json.dumps(
+                {
+                    "gate_status": "failed",
+                    "errors": sorted(set(errors)),
+                    **(
+                        {"corruption_probe_outcomes": probe_outcomes}
+                        if args.corruption_probes
+                        else {}
+                    ),
+                    "generated_client_receipt_census": _receipt_decision_payload(
+                        receipt_report,
+                        live_scan["sourceDenominators"],
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            stderr=True,
+        )
         return 1
+    summary = _summary(inventory, debt)
+    summary["gate_status"] = "passed"
     if args.corruption_probes:
-        escaped = _corruption_probes(inventory, debt)
-        if escaped:
-            _emit_cli("corruption probes escaped: " + ", ".join(escaped), stderr=True)
-            return 1
-        _emit_cli("status-retirement corruption probes: PASS")
-    _emit_cli(json.dumps(_summary(inventory, debt), indent=2, sort_keys=True))
+        summary["corruption_probe_outcomes"] = probe_outcomes
+    summary["generated_client_receipt_census"] = _receipt_decision_payload(
+        receipt_report,
+        live_scan["sourceDenominators"],
+    )
+    _emit_cli(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 
 

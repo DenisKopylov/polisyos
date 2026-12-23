@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -223,6 +224,155 @@ class GeneratedClientReceiptCensusTests(unittest.TestCase):
             }
         ]
 
+    def test_repository_selector_includes_new_untracked_bindings_and_exposes_exclusions(
+        self,
+    ) -> None:
+        """The Git selector discovers binding artifacts and excludes ignored/out-of-scope files."""
+        census = _load_census()
+        canonical = "packages/runtime-api-client/canonicalRuntimeApiClient.ts"
+        types = "packages/runtime-api-client/types.ts"
+        json_path = "architecture/new-binding.json"
+        toml_path = "architecture/new-binding.toml"
+        ignored_path = "architecture/ignored-binding.json"
+        outside_suffix_path = "architecture/outside-selector.yaml"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(  # noqa: S603 - fixed system git executable
+                ["/usr/bin/git", "init", "-q", str(root)],
+                check=True,
+                capture_output=True,
+            )
+            (root / ".gitignore").write_text("architecture/ignored-*.json\n", encoding="utf-8")
+            (root / "architecture").mkdir()
+            json_document = {
+                "sources": {
+                    "generated_client": {
+                        "canonical_path": canonical,
+                        "types_path": types,
+                    }
+                },
+                "entries": [
+                    {
+                        "unit_id": "new-json",
+                        "generated_anchor": {
+                            "export_symbol": "NewJson",
+                            "canonical_line": 10,
+                            "schema_line": 20,
+                        },
+                    }
+                ],
+            }
+            (root / json_path).write_text(json.dumps(json_document), encoding="utf-8")
+            (root / toml_path).write_text(
+                "[sources.generated_client]\n"
+                f'canonical_path = "{canonical}"\n'
+                f'types_path = "{types}"\n'
+                "\n[[entries]]\n"
+                'unit_id = "new-toml"\n'
+                "\n[entries.generated_anchor]\n"
+                'export_symbol = "NewToml"\n'
+                "canonical_line = 30\n"
+                "schema_line = 40\n",
+                encoding="utf-8",
+            )
+            (root / ignored_path).write_text(json.dumps(json_document), encoding="utf-8")
+            (root / outside_suffix_path).write_text(json.dumps(json_document), encoding="utf-8")
+            ignored = subprocess.run(  # noqa: S603 - fixed system git executable
+                ["/usr/bin/git", "-C", str(root), "check-ignore", "--quiet", ignored_path],
+                check=False,
+                capture_output=True,
+            )
+            assert ignored.returncode == 0
+
+            report = census.build_repository_report(repo_root=root)
+
+        assert report["errors"] == []
+        expected_paths = [json_path, toml_path]
+        assert report["candidate_population"]["paths"] == expected_paths
+        assert report["candidate_population"]["total"] == 2
+        assert (
+            report["candidate_population"]["path_sha256"]
+            == hashlib.sha256("\n".join(expected_paths).encode("utf-8")).hexdigest()
+        )
+        assert [binding["record_id"] for binding in report["bindings"]] == [
+            "new-json",
+            "new-toml",
+        ]
+        assert report["summary"]["independent_anchor_records"] == 2
+        assert ignored_path not in report["candidate_population"]["paths"]
+        assert outside_suffix_path not in report["candidate_population"]["paths"]
+        assert report["selection"]["selected_path_count"] == 2
+        assert report["selection"]["path_sha256"] == report["candidate_population"]["path_sha256"]
+        assert "--exclude-standard" in report["selection"]["selector_argv"]
+        assert "paths not matching *.json or *.toml" in report["selection"]["excluded_paths"]
+
+    def test_candidate_reads_reject_parent_paths_and_outside_symlinks(self) -> None:
+        """Candidate reads cannot escape the repository while remaining in its denominator."""
+        census = _load_census()
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root = parent / "repo"
+            root.mkdir()
+            outside = parent / "outside.json"
+            outside.write_text('{"should_not_be_read": true}', encoding="utf-8")
+            (root / "linked.json").symlink_to(outside)
+            report = census.build_report(
+                repo_root=root,
+                target_paths=("generated/canonical.ts",),
+                candidate_paths=(Path("../outside.json"), Path("linked.json")),
+            )
+
+        assert report["candidate_population"]["paths"] == [
+            "../outside.json",
+            "linked.json",
+        ]
+        assert report["summary"]["successful_input_read_count"] == 0
+        assert report["summary"]["unresolved_input_count"] == 2
+        assert {row["path"]: row["outcome"] for row in report["input_boundaries"]} == {
+            "../outside.json": "parse_error",
+            "linked.json": "parse_error",
+        }
+        assert all(error.endswith(":ValueError") for error in report["errors"])
+        assert not report["input_receipts"]["successful_reads"]
+        assert {row["path"] for row in report["input_receipts"]["failed_reads"]} == {
+            "../outside.json",
+            "linked.json",
+        }
+
+    def test_duplicate_json_keys_are_unresolved_receipt_inputs(self) -> None:
+        """Duplicate receipt keys cannot hide a conflicting anchor shape."""
+        census = _load_census()
+        duplicate = "architecture/duplicate.json"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "architecture").mkdir()
+            (root / duplicate).write_text(
+                '{"generated_anchor":{"canonical_line":1},"generated_anchor":{"schema_line":2}}',
+                encoding="utf-8",
+            )
+            report = census.build_report(
+                repo_root=root,
+                target_paths=("generated/canonical.ts", "generated/types.ts"),
+                candidate_paths=(Path(duplicate),),
+            )
+
+        assert report["summary"]["successful_input_read_count"] == 0
+        assert report["summary"]["unresolved_input_count"] == 1
+        assert report["input_boundaries"] == [
+            {
+                "path": duplicate,
+                "outcome": "parse_error",
+                "error": "_DuplicateJsonKeyError",
+                "bytes": 78,
+                "sha256": hashlib.sha256(
+                    b'{"generated_anchor":{"canonical_line":1},'
+                    b'"generated_anchor":{"schema_line":2}}'
+                ).hexdigest(),
+                "role_evidence": [],
+            }
+        ]
+        assert f"parse_error:{duplicate}:_DuplicateJsonKeyError" in report["errors"]
+
     def test_fails_closed_when_the_independent_population_finds_a_new_shape(
         self,
     ) -> None:
@@ -262,6 +412,206 @@ class GeneratedClientReceiptCensusTests(unittest.TestCase):
             "anchor_population_mismatch:architecture/future.json:"
             "/future_binding:primary=absent:independent=present"
         ) in report["errors"]
+
+    def test_document_level_client_paths_do_not_capture_unrelated_line_fields(self) -> None:
+        """Generic evidence coordinates are not client anchors by proximity."""
+        census = _load_census()
+        canonical = "generated/canonical.ts"
+        types = "generated/types.ts"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidate = root / "architecture/audit.json"
+            candidate.parent.mkdir(parents=True)
+            candidate.write_text(
+                json.dumps(
+                    {
+                        "sources": {
+                            "generated_client": {
+                                "canonical_path": canonical,
+                                "types_path": types,
+                            }
+                        },
+                        "observations": [
+                            {"line": 1821, "expression": "checkpoint evidence"},
+                            {"line": 4454, "expression": "byte comparison"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            report = census.build_report(
+                repo_root=root,
+                target_paths=(canonical, types),
+                candidate_paths=(Path("architecture/audit.json"),),
+            )
+
+        assert report["errors"] == []
+        assert report["summary"]["primary_anchor_records"] == 0
+        assert report["summary"]["independent_anchor_records"] == 0
+        assert report["candidate_population"]["paths"] == ["architecture/audit.json"]
+
+    def test_empty_stdout_capture_requires_an_independent_output_role(self) -> None:
+        """Only manifest-bound zero-byte stdout files are non-JSON captures."""
+        census = _load_census()
+        transport = "evidence/artifact-transports.json"
+        check_report = "evidence/check-report.json"
+        launcher = "outputs/launcher.stdout.json"
+        admission = "outputs/admission-resume.stdout.json"
+        empty_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "outputs").mkdir()
+            (root / launcher).write_bytes(b"")
+            (root / admission).write_bytes(b"")
+            (root / transport).parent.mkdir(parents=True)
+            (root / transport).write_text(
+                json.dumps(
+                    {
+                        "files": [
+                            {
+                                "path": launcher,
+                                "stored_bytes": 0,
+                                "stored_sha256": empty_sha256,
+                                "roles": ["worker/launch"],
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / check_report).write_text(
+                json.dumps(
+                    {
+                        "checks": [
+                            {
+                                "command": ["python", "doctor.py"],
+                                "output": admission,
+                                "exit_code": 1,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            report = census.build_report(
+                repo_root=root,
+                target_paths=("generated/canonical.ts", "generated/types.ts"),
+                candidate_paths=tuple(
+                    Path(path) for path in (launcher, admission, transport, check_report)
+                ),
+            )
+
+        assert report["errors"] == []
+        boundaries = {row["path"]: row for row in report["input_boundaries"]}
+        assert set(boundaries) == {launcher, admission}
+        assert all(row["outcome"] == "empty_captured_stdout" for row in boundaries.values())
+        assert boundaries[launcher]["role_evidence"][0]["artifact_path"] == transport
+        assert boundaries[admission]["role_evidence"][0]["artifact_path"] == check_report
+        assert report["candidate_population"]["total"] == 4
+
+    def test_successful_reads_are_hash_bound_and_exclusions_are_explicit(self) -> None:
+        """The report names actual parsed inputs and every excluded selector member."""
+        census = _load_census()
+        json_path = "architecture/receipt.json"
+        toml_path = "architecture/receipt.toml"
+        excluded_path = "architecture/notes.md"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "architecture").mkdir()
+            json_bytes = b'{"version": 1}\n'
+            toml_bytes = b"version = 1\n"
+            (root / json_path).write_bytes(json_bytes)
+            (root / toml_path).write_bytes(toml_bytes)
+
+            def report() -> dict[str, object]:
+                return census.build_report(
+                    repo_root=root,
+                    target_paths=("generated/canonical.ts",),
+                    candidate_paths=(
+                        Path(json_path),
+                        Path(toml_path),
+                        Path(excluded_path),
+                    ),
+                )
+
+            first = report()
+            receipts = first["input_receipts"]
+            successful = {row["path"]: row for row in receipts["successful_reads"]}
+            assert set(successful) == {json_path, toml_path}
+            assert successful[json_path] == {
+                "path": json_path,
+                "file_type": ".json",
+                "bytes": len(json_bytes),
+                "sha256": hashlib.sha256(json_bytes).hexdigest(),
+            }
+            assert successful[toml_path]["file_type"] == ".toml"
+            assert successful[toml_path]["sha256"] == hashlib.sha256(toml_bytes).hexdigest()
+            assert receipts["excluded_candidates"] == [
+                {
+                    "path": excluded_path,
+                    "file_type": ".md",
+                    "reason": "unsupported_candidate_file_type",
+                }
+            ]
+            assert receipts["unread_targets"] == [
+                {
+                    "path": "generated/canonical.ts",
+                    "file_type": ".ts",
+                    "reason": "not_read_by_discovered_anchor_validation",
+                }
+            ]
+            assert first["summary"]["successful_input_read_count"] == 2
+            assert first["summary"]["excluded_input_count"] == 1
+            assert first["summary"]["unread_target_count"] == 1
+            assert first["candidate_population"]["total"] == 2
+            assert first["selection"] == {
+                "kind": "explicit_candidate_paths",
+                "selector": "caller-provided candidate_paths, de-duplicated and sorted",
+                "suffix_allowlist": [".json", ".toml"],
+                "supplied_unique_path_count": 3,
+                "selected_path_count": 2,
+                "excluded_path_count": 1,
+                "path_sha256": first["candidate_population"]["path_sha256"],
+                "exclusion_semantics": {
+                    "unsupported_suffixes": (
+                        "excluded before parsing and listed in input_receipts.excluded_candidates"
+                    )
+                },
+            }
+
+            changed_bytes = b'{"version": 2}\n'
+            (root / json_path).write_bytes(changed_bytes)
+            changed = report()
+            changed_successful = {
+                row["path"]: row for row in changed["input_receipts"]["successful_reads"]
+            }
+            assert (
+                changed_successful[json_path]["sha256"] == hashlib.sha256(changed_bytes).hexdigest()
+            )
+            assert changed_successful[json_path]["sha256"] != successful[json_path]["sha256"]
+
+    def test_unverified_empty_and_malformed_receipts_remain_fail_closed(self) -> None:
+        """An empty file alone and a malformed nonempty receipt stay unresolved."""
+        census = _load_census()
+        empty = "outputs/unverified.stdout.json"
+        malformed = "architecture/receipt.json"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "outputs").mkdir()
+            (root / empty).write_bytes(b"")
+            (root / "architecture").mkdir()
+            (root / malformed).write_text('{"entries": [', encoding="utf-8")
+            report = census.build_report(
+                repo_root=root,
+                target_paths=("generated/canonical.ts", "generated/types.ts"),
+                candidate_paths=(Path(empty), Path(malformed)),
+            )
+
+        assert f"parse_error:{empty}:JSONDecodeError" in report["errors"]
+        assert f"parse_error:{malformed}:JSONDecodeError" in report["errors"]
+        boundaries = {row["path"]: row for row in report["input_boundaries"]}
+        assert boundaries[empty]["outcome"] == "parse_error"
+        assert boundaries[malformed]["outcome"] == "parse_error"
 
     def test_identity_mode_consumes_owner_qualified_role_and_rejects_mixed_mode(
         self,
@@ -684,6 +1034,12 @@ class GeneratedClientReceiptCensusTests(unittest.TestCase):
                 "legacy_line_bindings": 0,
                 "navigation_line_hints": 0,
                 "navigation_references": 0,
+                "input_boundary_count": 0,
+                "unresolved_input_count": 0,
+                "successful_input_read_count": 3,
+                "excluded_input_count": 0,
+                "failed_input_read_count": 0,
+                "unread_target_count": 0,
             }
             binding = report["bindings"][0]
             assert binding["binding_mode"] == "recomputed_absence"
@@ -878,6 +1234,30 @@ class GeneratedClientReceiptCensusTests(unittest.TestCase):
         assert candidate_population["by_suffix"][".json"] > 0
         assert candidate_population["by_suffix"][".toml"] > 0
         assert len(candidate_population["path_sha256"]) == 64
+        selection = report["selection"]
+        assert selection["kind"] == "git_ls_files"
+        assert selection["selector_argv"] == [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "*.json",
+            "*.toml",
+        ]
+        assert selection["selected_path_count"] == candidate_population["total"]
+        assert selection["path_sha256"] == candidate_population["path_sha256"]
+        assert any("ignored paths" in excluded for excluded in selection["excluded_paths"])
+        receipt_files = {row["path"]: row for row in report["input_receipts"]["successful_reads"]}
+        for source_path in (
+            "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+            "packages/runtime-api-client/types.ts",
+        ):
+            raw = (REPO_ROOT / source_path).read_bytes()
+            assert receipt_files[source_path]["file_type"] == ".ts"
+            assert receipt_files[source_path]["sha256"] == hashlib.sha256(raw).hexdigest()
 
     def test_live_waist_receipts_replay_task6_and_reject_semantic_drift(
         self,

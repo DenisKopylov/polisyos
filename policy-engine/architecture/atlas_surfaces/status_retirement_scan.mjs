@@ -28,6 +28,23 @@ function relativePath(fileName) {
   return path.relative(repoRoot, fileName).split(path.sep).join("/");
 }
 
+function sourceFileSetReceipt(sourceFiles) {
+  const files = sourceFiles
+    .map((sourceFile) => ({
+      path: relativePath(sourceFile.fileName),
+      file_type: path.extname(sourceFile.fileName).toLowerCase(),
+    }))
+    .sort((left, right) => left.path.localeCompare(right.path));
+  const manifest = files
+    .map((file) => `${file.path}\t${file.file_type}`)
+    .join("\n");
+  return {
+    count: files.length,
+    files,
+    path_sha256: textSha256(manifest),
+  };
+}
+
 function isGeneratedDefinitionSource(fileName) {
   return relativePath(fileName) === "apps/runtime-dashboard/src/api/types.ts";
 }
@@ -115,6 +132,387 @@ function stringLiteralTypeMembers(typeNode) {
   return stringUnionMembers(typeNode);
 }
 
+const INTERACTION_STATE_OWNER_PATH =
+  "apps/runtime-dashboard/src/shared/lib/domain/statusOwnership.ts";
+
+function isInteractionStateSymbol(symbol) {
+  return Boolean(
+    symbol?.getName() === "InteractionState" &&
+      (symbol.declarations ?? []).some(
+        (declaration) =>
+          ts.isTypeAliasDeclaration(declaration) &&
+          relativePath(declaration.getSourceFile().fileName) ===
+            INTERACTION_STATE_OWNER_PATH,
+      ),
+  );
+}
+
+function typeNodeResolvesToInteractionState(
+  typeNode,
+  checker,
+  seen = new Set(),
+) {
+  if (!typeNode || seen.has(typeNode)) return false;
+  seen.add(typeNode);
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return typeNodeResolvesToInteractionState(typeNode.type, checker, seen);
+  }
+  if (ts.isUnionTypeNode(typeNode)) {
+    const concreteArms = typeNode.types.filter(
+      (arm) =>
+        !(
+          (ts.isLiteralTypeNode(arm) &&
+            arm.literal.kind === ts.SyntaxKind.NullKeyword) ||
+          arm.kind === ts.SyntaxKind.UndefinedKeyword
+        ),
+    );
+    return (
+      concreteArms.length > 0 &&
+      concreteArms.every((arm) =>
+        typeNodeResolvesToInteractionState(arm, checker, new Set(seen)),
+      )
+    );
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    const symbol = symbolIdentity(checker, typeNode.typeName);
+    if (isInteractionStateSymbol(symbol)) return true;
+    if (!symbol) return false;
+    return (symbol.declarations ?? []).some(
+      (declaration) =>
+        ts.isTypeAliasDeclaration(declaration) &&
+        typeNodeResolvesToInteractionState(
+          declaration.type,
+          checker,
+          new Set(seen),
+        ),
+    );
+  }
+  if (ts.isTypeOperatorNode(typeNode)) {
+    return typeNodeResolvesToInteractionState(typeNode.type, checker, seen);
+  }
+  return false;
+}
+
+function isInteractionStateDeclaration(node, checker) {
+  return (
+    ts.isTypeAliasDeclaration(node) &&
+    isInteractionStateSymbol(symbolIdentity(checker, node.name))
+  );
+}
+
+function typeNodeReferencedSymbol(checker, typeNode) {
+  if (!typeNode) return undefined;
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return typeNodeReferencedSymbol(checker, typeNode.type);
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    return symbolIdentity(checker, typeNode.typeName);
+  }
+  if (ts.isTypeQueryNode(typeNode)) {
+    return symbolIdentity(checker, typeNode.exprName);
+  }
+  return typeRootSymbol(checker, typeNode);
+}
+
+function typeNodeResolvesToOwnerTypeRef(
+  checker,
+  typeNode,
+  ownerTypeRefs,
+  seen = new Set(),
+) {
+  if (!typeNode) return false;
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return typeNodeResolvesToOwnerTypeRef(
+      checker,
+      typeNode.type,
+      ownerTypeRefs,
+      seen,
+    );
+  }
+  if (!ts.isTypeReferenceNode(typeNode)) return false;
+  const symbol = symbolIdentity(checker, typeNode.typeName);
+  if (!symbol) return false;
+  if (symbolMatchesOwnerTypeRef(symbol, ownerTypeRefs)) return true;
+  if (seen.has(symbol)) return false;
+  seen.add(symbol);
+  const aliases = (symbol.declarations ?? []).filter(
+    ts.isTypeAliasDeclaration,
+  );
+  return (
+    aliases.length > 0 &&
+    aliases.every((declaration) =>
+      typeNodeResolvesToOwnerTypeRef(
+        checker,
+        declaration.type,
+        ownerTypeRefs,
+        new Set(seen),
+      ),
+    )
+  );
+}
+
+function typeNodeClaimsOwnerField(
+  checker,
+  typeNode,
+  ownerFields,
+  ownerTypeRefs,
+  seen = new Set(),
+) {
+  if (!typeNode || seen.has(typeNode)) return false;
+  seen.add(typeNode);
+  if (ts.isIndexedAccessTypeNode(typeNode)) {
+    const indexType = checker.getTypeFromTypeNode(typeNode.indexType);
+    const indexMembers = indexType.isUnion?.() ? indexType.types : [indexType];
+    const selectsOwnerField = indexMembers.some(
+      (member) =>
+        (member.flags & ts.TypeFlags.StringLiteral) !== 0 &&
+        ownerFields.includes(member.value),
+    );
+    const ownerSymbol = typeNodeReferencedSymbol(checker, typeNode.objectType);
+    const expectedOwnerName = ownerTypeRefs.some(
+      (reference) => ownerSymbol?.getName() === reference.symbol,
+    );
+    const unresolvedOwner = !ownerSymbol || (ownerSymbol.declarations ?? []).length === 0;
+    if (selectsOwnerField && (expectedOwnerName || unresolvedOwner)) return true;
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    const symbol = symbolIdentity(checker, typeNode.typeName);
+    for (const declaration of symbol?.declarations ?? []) {
+      if (
+        ts.isTypeAliasDeclaration(declaration) &&
+        typeNodeClaimsOwnerField(
+          checker,
+          declaration.type,
+          ownerFields,
+          ownerTypeRefs,
+          new Set(seen),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  let found = false;
+  ts.forEachChild(typeNode, (child) => {
+    if (
+      !found &&
+      typeNodeClaimsOwnerField(
+        checker,
+        child,
+        ownerFields,
+        ownerTypeRefs,
+        new Set(seen),
+      )
+    ) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function typeNodeClaimsNonCanonicalOwnerField(
+  checker,
+  typeNode,
+  ownerFields,
+  ownerTypeRefs,
+  seen = new Set(),
+) {
+  if (!typeNode || seen.has(typeNode)) return false;
+  seen.add(typeNode);
+  if (ts.isIndexedAccessTypeNode(typeNode)) {
+    const indexType = checker.getTypeFromTypeNode(typeNode.indexType);
+    const indexMembers = indexType.isUnion?.() ? indexType.types : [indexType];
+    const selectsOwnerField = indexMembers.some(
+      (member) =>
+        (member.flags & ts.TypeFlags.StringLiteral) !== 0 &&
+        ownerFields.includes(member.value),
+    );
+    const isCanonicalOwner = typeNodeResolvesToOwnerTypeRef(
+      checker,
+      typeNode.objectType,
+      ownerTypeRefs,
+    );
+    if (selectsOwnerField && !isCanonicalOwner) return true;
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    const symbol = symbolIdentity(checker, typeNode.typeName);
+    for (const declaration of symbol?.declarations ?? []) {
+      if (
+        ts.isTypeAliasDeclaration(declaration) &&
+        typeNodeClaimsNonCanonicalOwnerField(
+          checker,
+          declaration.type,
+          ownerFields,
+          ownerTypeRefs,
+          new Set(seen),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  let found = false;
+  ts.forEachChild(typeNode, (child) => {
+    if (
+      !found &&
+      typeNodeClaimsNonCanonicalOwnerField(
+        checker,
+        child,
+        ownerFields,
+        ownerTypeRefs,
+        new Set(seen),
+      )
+    ) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function checkerFiniteStringMembers(typeNode, checker) {
+  let resolvedType;
+  try {
+    resolvedType = checker.getTypeFromTypeNode(typeNode);
+  } catch {
+    return null;
+  }
+  const members = [];
+  let sawStringLiteral = false;
+  const constituents = resolvedType.isUnion?.() ? resolvedType.types : [resolvedType];
+  for (const constituent of constituents) {
+    if (
+      constituent.flags &
+      (ts.TypeFlags.Null |
+        ts.TypeFlags.Undefined |
+        ts.TypeFlags.Void |
+        ts.TypeFlags.Never)
+    ) {
+      continue;
+    }
+    if ((constituent.flags & ts.TypeFlags.StringLiteral) !== 0) {
+      members.push(constituent.value);
+      sawStringLiteral = true;
+      continue;
+    }
+    return { members: [], unresolved: ["non_finite_checker_type"] };
+  }
+  return sawStringLiteral
+    ? { members: [...new Set(members)].sort(), unresolved: [] }
+    : null;
+}
+
+function resolvedStringUnionMembers(
+  typeNode,
+  checker,
+  { localSource = null, seen = new Set(), unionArm = false } = {},
+) {
+  if (typeNodeResolvesToInteractionState(typeNode, checker)) return null;
+  if (
+    ts.isLiteralTypeNode(typeNode) &&
+    typeNode.literal.kind === ts.SyntaxKind.NullKeyword
+  ) {
+    return unionArm ? { members: [], unresolved: [] } : null;
+  }
+  if (
+    typeNode.kind === ts.SyntaxKind.UndefinedKeyword ||
+    typeNode.kind === ts.SyntaxKind.VoidKeyword
+  ) {
+    return unionArm ? { members: [], unresolved: [] } : null;
+  }
+  if (
+    ts.isLiteralTypeNode(typeNode) &&
+    ts.isStringLiteral(typeNode.literal)
+  ) {
+    return { members: [typeNode.literal.text], unresolved: [] };
+  }
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return resolvedStringUnionMembers(typeNode.type, checker, {
+      localSource,
+      seen,
+      unionArm,
+    });
+  }
+  if (ts.isUnionTypeNode(typeNode)) {
+    const members = [];
+    const unresolved = [];
+    for (const arm of typeNode.types) {
+      const resolved = resolvedStringUnionMembers(arm, checker, {
+        localSource,
+        seen: new Set(seen),
+        unionArm: true,
+      });
+      if (!resolved) {
+        unresolved.push("unresolved_union_arm");
+        continue;
+      }
+      members.push(...resolved.members);
+      unresolved.push(...resolved.unresolved);
+    }
+    return {
+      members: [...new Set(members)].sort(),
+      unresolved: [...new Set(unresolved)].sort(),
+    };
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    const symbol = symbolIdentity(checker, typeNode.typeName);
+    if (!symbol) {
+      return { members: [], unresolved: ["unresolved_type_reference"] };
+    }
+    if (seen.has(symbol)) {
+      return { members: [], unresolved: ["cyclic_status_type_alias"] };
+    }
+    const aliases = (symbol.declarations ?? []).filter(ts.isTypeAliasDeclaration);
+    if (aliases.length === 0) {
+      const checkerResolved = checkerFiniteStringMembers(typeNode, checker);
+      if (checkerResolved?.members.length) return checkerResolved;
+      if (unionArm) {
+        return checkerResolved ?? {
+          members: [],
+          unresolved: ["non_closed_union_reference"],
+        };
+      }
+      return null;
+    }
+    if (
+      localSource &&
+      aliases.every((declaration) => declaration.getSourceFile() !== localSource)
+    ) {
+      return unionArm
+        ? { members: [], unresolved: ["external_union_reference_unresolved"] }
+        : null;
+    }
+    const nextSeen = new Set(seen);
+    nextSeen.add(symbol);
+    const outcomes = aliases.map((declaration) =>
+      resolvedStringUnionMembers(declaration.type, checker, {
+        localSource,
+        seen: nextSeen,
+        unionArm: false,
+      }),
+    );
+    const resolvedOutcomes = outcomes.filter((outcome) => outcome !== null);
+    if (resolvedOutcomes.length === 0) {
+      return { members: [], unresolved: ["non_finite_status_type_alias"] };
+    }
+    return {
+      members: [...new Set(resolvedOutcomes.flatMap((outcome) => outcome.members))].sort(),
+      unresolved: [...new Set(resolvedOutcomes.flatMap((outcome) => outcome.unresolved))].sort(),
+    };
+  }
+  if (ts.isIndexedAccessTypeNode(typeNode)) {
+    const checkerResolved = checkerFiniteStringMembers(typeNode, checker);
+    if (
+      checkerResolved &&
+      (checkerResolved.members.length > 0 || unionArm)
+    ) {
+      return checkerResolved;
+    }
+    return null;
+  }
+  return unionArm
+    ? { members: [], unresolved: ["non_string_union_arm"] }
+    : null;
+}
 function importBindings(importDeclaration) {
   const bindings = [];
   const clause = importDeclaration.importClause;
@@ -941,15 +1339,126 @@ function enumMembers(node) {
   return [...new Set(members)].sort();
 }
 
+function containingDeclarationName(node) {
+  for (let current = node.parent; current; current = current.parent) {
+    if (
+      ts.isTypeAliasDeclaration(current) ||
+      ts.isInterfaceDeclaration(current) ||
+      ts.isClassDeclaration(current) ||
+      ts.isFunctionDeclaration(current) ||
+      ts.isMethodDeclaration(current) ||
+      ts.isGetAccessorDeclaration(current) ||
+      ts.isVariableDeclaration(current)
+    ) {
+      return propertyNameText(current.name) ?? null;
+    }
+  }
+  return null;
+}
+
+function enclosingTypeDeclaration(node) {
+  for (let current = node.parent; current; current = current.parent) {
+    if (
+      ts.isTypeAliasDeclaration(current) ||
+      ts.isInterfaceDeclaration(current)
+    ) {
+      return current;
+    }
+  }
+  return null;
+}
+
+function associateUnionOwner(fact, declaration) {
+  if (
+    !declaration ||
+    !ts.isTypeAliasDeclaration(declaration) ||
+    !ts.isUnionTypeNode(declaration.type)
+  ) {
+    return fact;
+  }
+  Object.defineProperty(fact, "__unionOwner", {
+    value: declaration,
+    enumerable: false,
+  });
+  return fact;
+}
+
+function aggregateUnionOwnerFacts(facts, checker) {
+  const direct = [];
+  const grouped = new Map();
+  for (const fact of facts) {
+    const declaration = fact.__unionOwner;
+    if (!declaration || !fact.fieldName) {
+      direct.push(fact);
+      continue;
+    }
+    const key = `${fact.path}:${fact.ownerName}:${fact.fieldName}`;
+    const rows = grouped.get(key) ?? [];
+    rows.push(fact);
+    grouped.set(key, rows);
+  }
+
+  for (const rows of grouped.values()) {
+    if (rows.length < 2) {
+      direct.push(rows[0]);
+      continue;
+    }
+    const first = rows[0];
+    const declaration = first.__unionOwner;
+    const sourceFile = declaration.getSourceFile();
+    const members = [...new Set(rows.flatMap((row) => row.members ?? []))].sort();
+    const unresolved = [
+      ...new Set(rows.flatMap((row) => row.unresolved ?? [])),
+    ].sort();
+    const ownerType = checker.getTypeAtLocation(declaration.name);
+    const property = checker.getPropertyOfType(ownerType, first.fieldName);
+    const typeExpression = property
+      ? checker.typeToString(
+          checker.getTypeOfSymbolAtLocation(property, declaration.name),
+          declaration,
+          ts.TypeFormatFlags.NoTruncation,
+        )
+      : [...new Set(rows.map((row) => row.typeExpression))].join(" | ");
+    const aggregate = {
+      ...first,
+      startLine: Math.min(...rows.map((row) => row.startLine)),
+      endLine: Math.max(...rows.map((row) => row.endLine)),
+      members,
+      ...(unresolved.length > 0 ? { unresolved } : {}),
+      typeExpression,
+      ...(Object.hasOwn(first, "symbol")
+        ? {
+            symbol: symbolIdentity(checker, declaration.name),
+            symbolNode: declaration.name,
+          }
+        : {}),
+    };
+    associateUnionOwner(aggregate, declaration);
+    direct.push(aggregate);
+  }
+
+  return direct.sort((left, right) =>
+    `${left.path}:${String(left.startLine).padStart(8, "0")}:${left.kind}:${left.ownerName}:${left.fieldName ?? ""}`.localeCompare(
+      `${right.path}:${String(right.startLine).padStart(8, "0")}:${right.kind}:${right.ownerName}:${right.fieldName ?? ""}`,
+    ),
+  );
+}
+
 function inlineOwner(node) {
   const parent = node.parent;
+  if (!parent) return null;
   if (
     (ts.isPropertySignature(parent) ||
       ts.isPropertyDeclaration(parent) ||
       ts.isParameter(parent)) &&
     parent.type === node
   ) {
-    return { fieldName: propertyNameText(parent.name), declaration: parent };
+    return {
+      fieldName: propertyNameText(parent.name),
+      declaration: parent,
+      ownerName: containingDeclarationName(parent),
+      typeDeclaration: enclosingTypeDeclaration(parent),
+    };
   }
   return null;
 }
@@ -959,6 +1468,63 @@ function isInlineStatusField(name) {
     typeof name === "string" &&
     (name === "status" || name.endsWith("_status") || name.endsWith("Status"))
   );
+}
+
+function statusAliasReferenceSymbol(typeNode, checker) {
+  let current = typeNode;
+  while (ts.isParenthesizedTypeNode(current)) current = current.type;
+  return ts.isTypeReferenceNode(current)
+    ? symbolIdentity(checker, current.typeName)
+    : null;
+}
+
+function statusFieldUsesOnlyNamedAliases(typeNode, checker, aliasSymbols) {
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return statusFieldUsesOnlyNamedAliases(typeNode.type, checker, aliasSymbols);
+  }
+  if (ts.isUnionTypeNode(typeNode)) {
+    let sawAlias = false;
+    for (const arm of typeNode.types) {
+      if (
+        (ts.isLiteralTypeNode(arm) && arm.literal.kind === ts.SyntaxKind.NullKeyword) ||
+        arm.kind === ts.SyntaxKind.UndefinedKeyword
+      ) {
+        continue;
+      }
+      const symbol = statusAliasReferenceSymbol(arm, checker);
+      if (!symbol || !aliasSymbols.has(symbol)) return false;
+      sawAlias = true;
+    }
+    return sawAlias;
+  }
+  const symbol = statusAliasReferenceSymbol(typeNode, checker);
+  return Boolean(symbol && aliasSymbols.has(symbol));
+}
+
+function collectReferencedStatusAliases(sourceFiles, checker) {
+  const localSources = new Set(sourceFiles);
+  const aliases = new Set();
+  for (const sourceFile of sourceFiles) {
+    const visit = (node) => {
+      const owner = inlineOwner(node);
+      if (owner && isInlineStatusField(owner.fieldName)) {
+        const symbol = statusAliasReferenceSymbol(node, checker);
+        if (
+          symbol &&
+          (symbol.declarations ?? []).some(
+            (declaration) =>
+              ts.isTypeAliasDeclaration(declaration) &&
+              localSources.has(declaration.getSourceFile()),
+          )
+        ) {
+          aliases.add(symbol);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  return aliases;
 }
 
 function semanticName(name) {
@@ -1531,61 +2097,302 @@ function constAssertionOperand(node, sourceFile) {
   return null;
 }
 
-function constVocabularyMembers(node) {
+function generatedTokenPropertyLiteral(checker, expression) {
+  if (!ts.isPropertyAccessExpression(expression)) return null;
+  const symbol = symbolIdentity(checker, expression);
+  const declarations = symbol?.declarations ?? [];
+  if (
+    declarations.length === 0 ||
+    !declarations.every(
+      (declaration) =>
+        declarationPath(declaration) === "packages/atlas-ui/src/generated/tokens.ts" &&
+        ts.isPropertyAssignment(declaration),
+    )
+  ) {
+    return null;
+  }
+  for (const declaration of declarations) {
+    let owner = declaration.parent;
+    while (owner && !ts.isVariableDeclaration(owner)) owner = owner.parent;
+    if (
+      !owner ||
+      !ts.isVariableDeclarationList(owner.parent) ||
+      (owner.parent.flags & ts.NodeFlags.Const) === 0 ||
+      !owner.initializer ||
+      !constAssertionOperand(owner.initializer, owner.getSourceFile())
+    ) {
+      return null;
+    }
+  }
+  const resolved = checker.getTypeAtLocation(expression);
+  const members = resolved.isUnion?.() ? resolved.types : [resolved];
+  const literalMembers = members.filter(
+    (member) => (member.flags & ts.TypeFlags.StringLiteral) !== 0,
+  );
+  if (
+    literalMembers.length !== 1 ||
+    literalMembers.length !== members.length
+  ) {
+    return null;
+  }
+  return literalMembers[0].value;
+}
+
+function constVocabularyMembers(
+  node,
+  { statusFamily = false, checker = null } = {},
+) {
   const members = [];
-  const visit = (current) => {
-    current = unwrapExpression(current);
+  const unresolved = [];
+  const activeSymbols = new Set();
+  let candidateShape = false;
+  const addUnresolved = (reason) => unresolved.push(reason);
+  const addString = (value) => {
+    members.push(value);
+    candidateShape = true;
+  };
+
+  const visit = (rawNode, mode) => {
+    const current = unwrapExpression(rawNode);
     if (
       ts.isStringLiteral(current) ||
       ts.isNoSubstitutionTemplateLiteral(current)
     ) {
-      members.push(current.text);
+      addString(current.text);
       return;
     }
+
+    if (
+      ts.isIdentifier(current) ||
+      ts.isPropertyAccessExpression(current) ||
+      ts.isElementAccessExpression(current)
+    ) {
+      candidateShape = true;
+      if (!checker) {
+        addUnresolved("unresolved_reference");
+        return;
+      }
+      const generatedLiteral = generatedTokenPropertyLiteral(checker, current);
+      if (generatedLiteral !== null) {
+        addString(generatedLiteral);
+        return;
+      }
+      const symbol = symbolIdentity(checker, current);
+      if (!symbol) {
+        addUnresolved("unresolved_reference");
+        return;
+      }
+      if (activeSymbols.has(symbol)) {
+        addUnresolved("cyclic_reference");
+        return;
+      }
+      const declaration =
+        symbol.valueDeclaration ??
+        symbol.declarations?.find((item) => ts.isVariableDeclaration(item));
+      if (declaration && ts.isEnumMember(declaration)) {
+        const constant = checker.getConstantValue(declaration);
+        if (typeof constant === "string") addString(constant);
+        else addUnresolved("non_string_enum_member");
+        return;
+      }
+      if (!declaration || !ts.isVariableDeclaration(declaration)) {
+        addUnresolved("unresolved_reference");
+        return;
+      }
+      if ((declaration.parent.flags & ts.NodeFlags.Const) === 0) {
+        addUnresolved("mutable_reference");
+        return;
+      }
+      if (!declaration.initializer) {
+        addUnresolved("uninitialized_reference");
+        return;
+      }
+      activeSymbols.add(symbol);
+      visit(declaration.initializer, mode);
+      activeSymbols.delete(symbol);
+      return;
+    }
+
     if (ts.isArrayLiteralExpression(current)) {
-      for (const element of current.elements) visit(element);
-      return;
-    }
-    if (ts.isObjectLiteralExpression(current)) {
-      for (const property of current.properties) {
-        if (
-          ts.isPropertyAssignment(property) ||
-          ts.isShorthandPropertyAssignment(property)
-        ) {
-          visit(
-            ts.isPropertyAssignment(property)
-              ? property.initializer
-              : property.name,
-          );
+      for (const element of current.elements) {
+        if (ts.isSpreadElement(element)) {
+          candidateShape = true;
+          visit(element.expression, mode === "root" ? "root" : "domain");
+        } else if (mode === "root") {
+          const value = unwrapExpression(element);
+          if (
+            ts.isStringLiteral(value) ||
+            ts.isNoSubstitutionTemplateLiteral(value)
+          ) {
+            addString(value.text);
+          } else if (ts.isObjectLiteralExpression(value)) {
+            visit(value, "root");
+          } else if (
+            ts.isIdentifier(value) ||
+            ts.isPropertyAccessExpression(value) ||
+            ts.isElementAccessExpression(value)
+          ) {
+            candidateShape = true;
+            visit(value, "domain");
+          } else {
+            addUnresolved("unsupported_status_family_array_member");
+          }
+        } else if (mode === "plain") {
+          const value = unwrapExpression(element);
+          if (
+            ts.isStringLiteral(value) ||
+            ts.isNoSubstitutionTemplateLiteral(value)
+          ) {
+            addString(value.text);
+          } else if (
+            ts.isIdentifier(value) ||
+            ts.isPropertyAccessExpression(value) ||
+            ts.isElementAccessExpression(value)
+          ) {
+            candidateShape = true;
+            visit(value, "domain");
+          } else {
+            addUnresolved("unsupported_flat_array_member");
+          }
+        } else {
+          visit(element, "domain");
         }
       }
+      return;
     }
+
+    if (ts.isObjectLiteralExpression(current)) {
+      if (mode === "root") {
+        for (const property of current.properties) {
+          if (ts.isSpreadAssignment(property)) {
+            candidateShape = true;
+            visit(property.expression, "root");
+            continue;
+          }
+          if (!ts.isPropertyAssignment(property)) {
+            addUnresolved("unsupported_status_family_property");
+            continue;
+          }
+          const name = propertyNameText(property.name) ?? "";
+          const value = unwrapExpression(property.initializer);
+          if (
+            ts.isStringLiteral(value) ||
+            ts.isNoSubstitutionTemplateLiteral(value)
+          ) {
+            addString(value.text);
+          } else if (/(?:status|state)/iu.test(name)) {
+            candidateShape = true;
+            visit(property.initializer, "domain");
+          } else if (
+            ts.isObjectLiteralExpression(value) ||
+            ts.isNumericLiteral(value) ||
+            value.kind === ts.SyntaxKind.TrueKeyword ||
+            value.kind === ts.SyntaxKind.FalseKeyword
+          ) {
+            // Non-status object/primitive metadata cannot add finite status members.
+            continue;
+          } else {
+            // An identifier, array, call, or other value might contribute members.
+            candidateShape = true;
+            visit(property.initializer, "domain");
+          }
+        }
+        return;
+      }
+      if (mode === "plain") {
+        for (const property of current.properties) {
+          if (ts.isSpreadAssignment(property)) {
+            candidateShape = true;
+            visit(property.expression, "plain");
+            continue;
+          }
+          if (!ts.isPropertyAssignment(property)) {
+            addUnresolved("unsupported_flat_object_property");
+            continue;
+          }
+          const value = unwrapExpression(property.initializer);
+          if (
+            ts.isStringLiteral(value) ||
+            ts.isNoSubstitutionTemplateLiteral(value)
+          ) {
+            addString(value.text);
+          } else if (
+            ts.isIdentifier(value) ||
+            ts.isPropertyAccessExpression(value) ||
+            ts.isElementAccessExpression(value)
+          ) {
+            candidateShape = true;
+            visit(value, "domain");
+          } else {
+            addUnresolved("unsupported_flat_object_value");
+          }
+        }
+        return;
+      }
+      for (const property of current.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          visit(property.expression, "domain");
+        } else if (ts.isPropertyAssignment(property)) {
+          visit(property.initializer, "domain");
+        } else if (ts.isShorthandPropertyAssignment(property)) {
+          visit(property.name, "domain");
+        } else {
+          addUnresolved("unsupported_status_domain_property");
+        }
+      }
+      return;
+    }
+
+    addUnresolved("unsupported_status_vocabulary_value");
   };
-  visit(node);
-  const unique = [...new Set(members)].sort();
-  return unique.length > 1 ? unique : null;
+
+  visit(node, statusFamily ? "root" : "plain");
+  return {
+    candidateShape,
+    members: [...new Set(members)].sort(),
+    unresolved: [...new Set(unresolved)].sort(),
+  };
 }
 
-function constVocabularyFact(node, sourceFile, pathName) {
+function semanticConstName(name) {
+  if (
+    /schema/iu.test(name) &&
+    !/(?:status|state)/iu.test(name)
+  ) {
+    return false;
+  }
+  return /(?:status|state|verdict|grade|disposition|freshness|readiness|authority|closure|verification|dispute|terminal|admissib|publishab|support|confidence|severity|risk|trust|tone|intent|level|badgekind)/iu.test(
+    name,
+  );
+}
+
+function constVocabularyFact(node, sourceFile, pathName, checker) {
   if (
     !ts.isVariableDeclaration(node) ||
     !ts.isIdentifier(node.name) ||
-    !semanticName(node.name.text) ||
+    !semanticConstName(node.name.text) ||
     !node.initializer
   ) {
     return null;
   }
   const operand = constAssertionOperand(node.initializer, sourceFile);
-  const members = operand ? constVocabularyMembers(operand) : null;
-  if (!members) return null;
+  if (!operand) return null;
+  const result = constVocabularyMembers(operand, {
+    statusFamily: /(?:status|state)/iu.test(node.name.text),
+    checker,
+  });
+  if (!result.candidateShape) return null;
+  if (result.unresolved.length === 0 && result.members.length < 2) return null;
   return {
     kind: "const",
     path: pathName,
     startLine: lineOf(sourceFile, node),
     endLine: endLineOf(sourceFile, node),
     declarationName: node.name.text,
+    ownerName: node.name.text,
     fieldName: null,
-    members,
+    members: result.unresolved.length === 0 ? result.members : [],
+    unresolved: result.unresolved,
     typeExpression: node.initializer.getText(sourceFile),
   };
 }
@@ -1630,6 +2437,7 @@ function semanticReturnFact(node, sourceFile, pathName) {
     startLine: lineOf(sourceFile, node),
     endLine: endLineOf(sourceFile, node),
     declarationName,
+    ownerName: declarationName,
     fieldName: null,
     members,
     typeExpression: node.type.getText(sourceFile),
@@ -1686,12 +2494,21 @@ function returnedStringMembers(node) {
   return unique.length > 1 ? unique : null;
 }
 
-function genericVocabularyMembers(node, sourceFile) {
+function genericVocabularyMembers(node, sourceFile, checker) {
   if (ts.isUnionTypeNode(node)) return stringUnionMembers(node);
   if (ts.isEnumDeclaration(node)) return enumMembers(node);
   if (ts.isVariableDeclaration(node) && node.initializer) {
     const operand = constAssertionOperand(node.initializer, sourceFile);
-    return operand ? constVocabularyMembers(operand) : null;
+    if (!operand) return null;
+    const result = constVocabularyMembers(operand, {
+      statusFamily: /(?:status|state)/iu.test(propertyNameText(node.name) ?? ""),
+      checker,
+    });
+    return result.candidateShape &&
+      result.unresolved.length === 0 &&
+      result.members.length > 1
+      ? result.members
+      : null;
   }
   return returnedStringMembers(node);
 }
@@ -1786,6 +2603,8 @@ function collectThresholdPresentationRevivals(
   matching,
   relative,
   checker,
+  runStatusEvidence,
+  unverifiedStatusEvidence,
 ) {
   const staticFacts = new Map();
   const functionFacts = new Map();
@@ -2023,14 +2842,18 @@ function collectThresholdPresentationRevivals(
         const attributeName = propertyNameText(property.name);
         const fact = expressionFact(property.initializer);
         if (attributeName && fact && fact.thresholdMembers.size > 0) {
-          entries.push({ attributeName, fact });
+          entries.push({ attributeName, fact, expression: property.initializer });
         }
         continue;
       }
       if (ts.isShorthandPropertyAssignment(property)) {
         const fact = expressionFact(property.name);
         if (fact && fact.thresholdMembers.size > 0) {
-          entries.push({ attributeName: property.name.text, fact });
+          entries.push({
+            attributeName: property.name.text,
+            fact,
+            expression: property.name,
+          });
         }
       }
     }
@@ -2064,7 +2887,7 @@ function collectThresholdPresentationRevivals(
   }
 
   const sinkFacts = [];
-  const addSink = (attributeName, fact, node) => {
+  const addSink = (attributeName, fact, node, expression) => {
     if (
       !PRESENTATION_SINK_ATTRIBUTES.has(attributeName) ||
       !fact ||
@@ -2074,7 +2897,13 @@ function collectThresholdPresentationRevivals(
     ) {
       return;
     }
-    sinkFacts.push({ fact, line: lineOf(sourceFile, node) });
+    sinkFacts.push({
+      fact,
+      line: lineOf(sourceFile, node),
+      node,
+      attributeName,
+      expression,
+    });
   };
   const discoverSinks = (node) => {
     if (
@@ -2086,7 +2915,7 @@ function collectThresholdPresentationRevivals(
       const attributeName = propertyNameText(node.name);
       if (attributeName === "style") {
         for (const entry of objectEntries(node.initializer.expression)) {
-          addSink(entry.attributeName, entry.fact, node);
+          addSink(entry.attributeName, entry.fact, node, entry.expression);
         }
       }
       if (attributeName) {
@@ -2094,25 +2923,40 @@ function collectThresholdPresentationRevivals(
           attributeName,
           expressionFact(node.initializer.expression),
           node,
+          node.initializer.expression,
         );
       }
     }
     if (ts.isJsxSpreadAttribute(node)) {
       for (const entry of objectEntries(node.expression)) {
-        addSink(entry.attributeName, entry.fact, node);
+        addSink(entry.attributeName, entry.fact, node, entry.expression);
       }
     }
     ts.forEachChild(node, discoverSinks);
   };
   discoverSinks(sourceFile);
 
-  return sinkFacts.flatMap(({ fact, line }) =>
+  return sinkFacts.flatMap(({ fact, line, node, attributeName, expression }) =>
     matching
-      .filter(
-        (descriptor) =>
-          Array.isArray(descriptor.members) &&
-          descriptor.members.length === fact.thresholdMembers.size,
-      )
+      .filter((descriptor) => {
+        if (
+          !Array.isArray(descriptor.members) ||
+          descriptor.members.length !== fact.thresholdMembers.size
+        ) {
+          return false;
+        }
+        const contract = descriptor.revivalContract;
+        if (contract?.kind === "run_status_projection") {
+          return runStatusEvidence(expression);
+        }
+        if (contract?.kind === "unverified_indexed_status_projection") {
+          return unverifiedStatusEvidence(expression);
+        }
+        if (contract?.kind === "glyph_intent_sink") {
+          return glyphIntentSink(contract, node, attributeName, checker, true);
+        }
+        return true;
+      })
       .map((descriptor) => ({
         candidateId: descriptor.candidateId,
         path: relative,
@@ -2619,24 +3463,871 @@ function expressionStringMembers(checker, node, seen = new Set()) {
   return new Set();
 }
 
+function symbolMatchesOwnerTypeRef(symbol, ownerTypeRefs) {
+  if (!symbol || !Array.isArray(ownerTypeRefs)) return false;
+  return ownerTypeRefs.some(
+    (reference) =>
+      reference &&
+      symbol.getName() === reference.symbol &&
+      (symbol.declarations ?? []).some(
+        (declaration) =>
+          relativePath(declaration.getSourceFile().fileName) ===
+          reference.module_path,
+      ),
+  );
+}
+
+function typeHasOwnerTypeRefs(checker, type, ownerTypeRefs) {
+  if (!Array.isArray(ownerTypeRefs) || ownerTypeRefs.length === 0) return false;
+  const constituents = type.isUnion?.() ? type.types : [type];
+  const concrete = constituents.filter(
+    (constituent) =>
+      (constituent.flags &
+        (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Never)) ===
+      0,
+  );
+  return (
+    concrete.length > 0 &&
+    concrete.every((constituent) => {
+      const symbols = [constituent.aliasSymbol, constituent.symbol];
+      if (typeof constituent.getSymbol === "function") {
+        symbols.push(constituent.getSymbol());
+      }
+      return symbols.some((symbol) =>
+        symbolMatchesOwnerTypeRef(symbol, ownerTypeRefs),
+      );
+    })
+  );
+}
+
+function runOwnerZodObjectFields(expression) {
+  let current = unwrapExpression(expression);
+  while (ts.isCallExpression(current)) {
+    if (
+      ts.isPropertyAccessExpression(current.expression) &&
+      current.expression.name.text === "object"
+    ) {
+      const argument = current.arguments[0]
+        ? unwrapExpression(current.arguments[0])
+        : null;
+      return argument && ts.isObjectLiteralExpression(argument)
+        ? argument
+        : null;
+    }
+    if (ts.isPropertyAccessExpression(current.expression)) {
+      current = unwrapExpression(current.expression.expression);
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+function runOwnerNamedVariable(sourceFile, name) {
+  let result = null;
+  const visit = (node) => {
+    if (
+      !result &&
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name
+    ) {
+      result = node;
+    }
+    if (!result) ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return result;
+}
+
+function runOwnerArrayUsesSchema(checker, expression, schemaDeclaration) {
+  const schemaSymbol = symbolIdentity(checker, schemaDeclaration.name);
+  if (!schemaSymbol) return false;
+  let found = false;
+  const visit = (node) => {
+    if (
+      !found &&
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "array" &&
+      node.arguments.some(
+        (argument) => symbolIdentity(checker, argument) === schemaSymbol,
+      )
+    ) {
+      found = true;
+    }
+    if (!found) ts.forEachChild(node, visit);
+  };
+  visit(expression);
+  return found;
+}
+
+function runOwnerPayloadQueriesList(checker, typeNode, listSchemaDeclaration) {
+  const listSchemaSymbol = symbolIdentity(checker, listSchemaDeclaration.name);
+  if (!listSchemaSymbol) return false;
+  let found = false;
+  const visit = (node) => {
+    if (
+      !found &&
+      ts.isTypeQueryNode(node) &&
+      ts.isIdentifier(node.exprName) &&
+      symbolIdentity(checker, node.exprName) === listSchemaSymbol
+    ) {
+      found = true;
+    }
+    if (!found) ts.forEachChild(node, visit);
+  };
+  visit(typeNode);
+  return found;
+}
+
+function runOwnerSchemaRefIsValid(sourceFiles, checker, reference) {
+  if (
+    !reference ||
+    typeof reference.module_path !== "string" ||
+    typeof reference.schema_symbol !== "string" ||
+    typeof reference.list_schema_symbol !== "string" ||
+    typeof reference.payload_symbol !== "string" ||
+    typeof reference.collection_field !== "string" ||
+    typeof reference.status_field !== "string"
+  ) {
+    return false;
+  }
+  const sourceFile = sourceFiles.find(
+    (candidate) => relativePath(candidate.fileName) === reference.module_path,
+  );
+  if (!sourceFile) return false;
+  const schemaDeclaration = runOwnerNamedVariable(
+    sourceFile,
+    reference.schema_symbol,
+  );
+  const listSchemaDeclaration = runOwnerNamedVariable(
+    sourceFile,
+    reference.list_schema_symbol,
+  );
+  let payloadDeclaration = null;
+  const findPayload = (node) => {
+    if (
+      !payloadDeclaration &&
+      ts.isTypeAliasDeclaration(node) &&
+      node.name.text === reference.payload_symbol
+    ) {
+      payloadDeclaration = node;
+    }
+    if (!payloadDeclaration) ts.forEachChild(node, findPayload);
+  };
+  findPayload(sourceFile);
+  if (
+    !schemaDeclaration?.initializer ||
+    !listSchemaDeclaration?.initializer ||
+    !payloadDeclaration ||
+    (schemaDeclaration.parent.flags & ts.NodeFlags.Const) === 0 ||
+    (listSchemaDeclaration.parent.flags & ts.NodeFlags.Const) === 0
+  ) {
+    return false;
+  }
+  const schemaObject = runOwnerZodObjectFields(schemaDeclaration.initializer);
+  const listObject = runOwnerZodObjectFields(listSchemaDeclaration.initializer);
+  const statusProperty = schemaObject?.properties.find(
+    (property) =>
+      ts.isPropertyAssignment(property) &&
+      propertyNameText(property.name) === reference.status_field,
+  );
+  const collectionProperty = listObject?.properties.find(
+    (property) =>
+      ts.isPropertyAssignment(property) &&
+      propertyNameText(property.name) === reference.collection_field,
+  );
+  return Boolean(
+    statusProperty &&
+      collectionProperty &&
+      runOwnerArrayUsesSchema(
+        checker,
+        collectionProperty.initializer,
+        schemaDeclaration,
+      ) &&
+      runOwnerPayloadQueriesList(
+        checker,
+        payloadDeclaration.type,
+        listSchemaDeclaration,
+      ),
+  );
+}
+
+function declarationWithinRunOwnerSchema(declaration, reference, schemaDeclaration) {
+  if (
+    !ts.isPropertyAssignment(declaration) ||
+    propertyNameText(declaration.name) !== reference.status_field ||
+    relativePath(declaration.getSourceFile().fileName) !== reference.module_path
+  ) {
+    return false;
+  }
+  let current = declaration.parent;
+  while (current) {
+    if (
+      ts.isVariableDeclaration(current) &&
+      ts.isIdentifier(current.name) &&
+      current.name.text === reference.schema_symbol
+    ) {
+      return current === schemaDeclaration;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+function typeHasRunOwnerSchemaStatus(
+  sourceFiles,
+  checker,
+  type,
+  ownerSchemaRefs,
+  proofCache,
+) {
+  if (!Array.isArray(ownerSchemaRefs) || ownerSchemaRefs.length === 0) return false;
+  const constituents = type.isUnion?.() ? type.types : [type];
+  const concrete = constituents.filter(
+    (constituent) =>
+      (constituent.flags &
+        (ts.TypeFlags.Null | ts.TypeFlags.Undefined | ts.TypeFlags.Void | ts.TypeFlags.Never)) ===
+      0,
+  );
+  return (
+    concrete.length > 0 &&
+    concrete.every((constituent) =>
+      ownerSchemaRefs.some((reference) => {
+        const cacheKey = JSON.stringify(reference);
+        let proof = proofCache.get(cacheKey);
+        if (proof === undefined) {
+          const sourceFile = sourceFiles.find(
+            (candidate) =>
+              relativePath(candidate.fileName) === reference.module_path,
+          );
+          const schemaDeclaration = sourceFile
+            ? runOwnerNamedVariable(sourceFile, reference.schema_symbol)
+            : null;
+          proof = schemaDeclaration &&
+            runOwnerSchemaRefIsValid(sourceFiles, checker, reference)
+            ? schemaDeclaration
+            : null;
+          proofCache.set(cacheKey, proof);
+        }
+        if (!proof) return false;
+        const property = checker.getPropertyOfType(
+          constituent,
+          reference.status_field,
+        );
+        const declarations =
+          property?.declarations ??
+          (property?.valueDeclaration ? [property.valueDeclaration] : []);
+        return declarations.some((declaration) =>
+          declarationWithinRunOwnerSchema(declaration, reference, proof),
+        );
+      }),
+    )
+  );
+}
+
+function typeNodeHasOwnerTypeRefs(checker, typeNode, ownerTypeRefs, seen = new Set()) {
+  if (!typeNode || seen.has(typeNode)) return false;
+  seen.add(typeNode);
+  if (ts.isParenthesizedTypeNode(typeNode)) {
+    return typeNodeHasOwnerTypeRefs(
+      checker,
+      typeNode.type,
+      ownerTypeRefs,
+      seen,
+    );
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    return symbolMatchesOwnerTypeRef(
+      symbolIdentity(checker, typeNode.typeName),
+      ownerTypeRefs,
+    );
+  }
+  if (ts.isIndexedAccessTypeNode(typeNode)) {
+    return typeNodeHasOwnerTypeRefs(
+      checker,
+      typeNode.objectType,
+      ownerTypeRefs,
+      seen,
+    );
+  }
+  if (ts.isTypeOperatorNode(typeNode)) {
+    return typeNodeHasOwnerTypeRefs(
+      checker,
+      typeNode.type,
+      ownerTypeRefs,
+      seen,
+    );
+  }
+  if (ts.isUnionTypeNode(typeNode)) {
+    const concreteArms = typeNode.types.filter(
+      (arm) =>
+        !(
+          (ts.isLiteralTypeNode(arm) && arm.literal.kind === ts.SyntaxKind.NullKeyword) ||
+          arm.kind === ts.SyntaxKind.UndefinedKeyword
+        ),
+    );
+    return (
+      concreteArms.length > 0 &&
+      concreteArms.every((arm) =>
+        typeNodeHasOwnerTypeRefs(checker, arm, ownerTypeRefs, new Set(seen)),
+      )
+    );
+  }
+  return false;
+}
+
+function typeNodeSelectsOwnerField(
+  checker,
+  typeNode,
+  ownerFields,
+  ownerTypeRefs,
+  seen = new Set(),
+) {
+  if (!typeNode || seen.has(typeNode)) return false;
+  seen.add(typeNode);
+  if (ts.isIndexedAccessTypeNode(typeNode)) {
+    const indexType = checker.getTypeFromTypeNode(typeNode.indexType);
+    const indexMembers = indexType.isUnion?.() ? indexType.types : [indexType];
+    const selectsOwnerField = indexMembers.some(
+      (member) =>
+        (member.flags & ts.TypeFlags.StringLiteral) !== 0 &&
+        ownerFields.includes(member.value),
+    );
+    if (
+      selectsOwnerField &&
+      typeNodeHasOwnerTypeRefs(
+        checker,
+        typeNode.objectType,
+        ownerTypeRefs,
+      )
+    ) {
+      return true;
+    }
+  }
+  if (ts.isTypeReferenceNode(typeNode)) {
+    const symbol = symbolIdentity(checker, typeNode.typeName);
+    for (const declaration of symbol?.declarations ?? []) {
+      if (
+        ts.isTypeAliasDeclaration(declaration) &&
+        typeNodeSelectsOwnerField(
+          checker,
+          declaration.type,
+          ownerFields,
+          ownerTypeRefs,
+          seen,
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  let found = false;
+  ts.forEachChild(typeNode, (child) => {
+    if (
+      !found &&
+      typeNodeSelectsOwnerField(
+        checker,
+        child,
+        ownerFields,
+        ownerTypeRefs,
+        seen,
+      )
+    ) {
+      found = true;
+    }
+  });
+  return found;
+}
+function createRunStatusEvidence(sourceFiles, checker, contract) {
+  if (contract?.kind !== "run_status_projection") return () => false;
+  const ownerFields = contract.owner_fields;
+  const ownerTypeRefs = contract.owner_type_refs;
+  const ownerSchemaRefs = contract.owner_schema_refs ?? [];
+  const ownerSchemaProofCache = new Map();
+  const values = new Set();
+  const functions = new Map();
+  const capturedFunctions = new Set();
+  const objectEntries = new Map();
+  const variables = [];
+  const assignments = [];
+  const functionNodes = sourceFunctionNodes(sourceFiles);
+
+  for (const sourceFile of sourceFiles) {
+    const visit = (node) => {
+      if (ts.isVariableDeclaration(node) || ts.isParameter(node)) variables.push(node);
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+        assignments.push(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+
+  const runOwnerTypeAt = (node) => {
+    if (!node) return false;
+    const type = checker.getTypeAtLocation(node);
+    return (
+      typeHasOwnerTypeRefs(checker, type, ownerTypeRefs) ||
+      typeHasRunOwnerSchemaStatus(
+        sourceFiles,
+        checker,
+        type,
+        ownerSchemaRefs,
+        ownerSchemaProofCache,
+      )
+    );
+  };
+  const directSource = (node) => {
+    const current = unwrapExpression(node);
+    if (
+      ts.isPropertyAccessExpression(current) &&
+      ownerFields.includes(current.name.text) &&
+      runOwnerTypeAt(current.expression) &&
+      typeCanCarryOpenLabel(checker.getTypeAtLocation(current))
+    ) {
+      return true;
+    }
+    if (
+      ts.isElementAccessExpression(current) &&
+      current.argumentExpression &&
+      (ts.isStringLiteral(current.argumentExpression) ||
+        ts.isNoSubstitutionTemplateLiteral(current.argumentExpression)) &&
+      ownerFields.includes(current.argumentExpression.text) &&
+      runOwnerTypeAt(current.expression) &&
+      typeCanCarryOpenLabel(checker.getTypeAtLocation(current))
+    ) {
+      return true;
+    }
+    return false;
+  };
+  const bindingHasOwnerStatusType = (declaration, identifier) => {
+    const declaredType = declaredBindingTypeNode(checker, declaration, identifier);
+    if (
+      typeNodeSelectsOwnerField(
+        checker,
+        declaredType,
+        ownerFields,
+        ownerTypeRefs,
+      ) ||
+      // An indexed status claim with an unresolved or fake owner is still a
+      // suspect revival input; it cannot establish a valid generated owner.
+      typeNodeClaimsOwnerField(
+        checker,
+        declaredType,
+        ownerFields,
+        ownerTypeRefs,
+      )
+    ) {
+      return true;
+    }
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer) {
+      if (directSource(declaration.initializer)) return true;
+      if (
+        ts.isObjectBindingPattern(declaration.name) &&
+        runOwnerTypeAt(declaration.initializer)
+      ) {
+        const element = declaration.name.elements.find((candidate) =>
+          bindingNames(candidate.name).includes(identifier),
+        );
+        const field = element
+          ? propertyNameText(element.propertyName ?? element.name)
+          : null;
+        if (
+          field &&
+          ownerFields.includes(field) &&
+          typeCanCarryOpenLabel(checker.getTypeAtLocation(identifier))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (const declaration of variables) {
+    for (const identifier of bindingNames(declaration.name)) {
+      if (bindingHasOwnerStatusType(declaration, identifier)) {
+        const symbol = symbolIdentity(checker, identifier);
+        if (symbol) values.add(symbol);
+      }
+    }
+  }
+
+  const expressionHasRunStatus = (node, seen = new Set()) => {
+    if (!node) return false;
+    const current = unwrapExpression(node);
+    if (seen.has(current)) return false;
+    seen.add(current);
+    if (directSource(current)) return true;
+    const symbol = symbolIdentity(checker, current);
+    if (symbol && values.has(symbol)) return true;
+    if (ts.isIdentifier(current) && (objectEntries.get(symbol)?.size ?? 0) > 0) {
+      return true;
+    }
+    if (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) {
+      const object = symbolIdentity(checker, current.expression);
+      const property = ts.isPropertyAccessExpression(current)
+        ? current.name.text
+        : current.argumentExpression &&
+            (ts.isStringLiteral(current.argumentExpression) ||
+              ts.isNoSubstitutionTemplateLiteral(current.argumentExpression))
+          ? current.argumentExpression.text
+          : null;
+      if (property && objectEntries.get(object)?.has(property)) return true;
+    }
+    if (ts.isCallExpression(current)) {
+      const callee = symbolIdentity(checker, unwrapExpression(current.expression));
+      if (callee && capturedFunctions.has(callee)) return true;
+      const controls = callee ? functions.get(callee) : undefined;
+      if (
+        controls &&
+        [...controls].some(
+          (index) =>
+            index >= 0 &&
+            current.arguments[index] &&
+            expressionHasRunStatus(current.arguments[index], seen),
+        )
+      ) {
+        return true;
+      }
+    }
+    if (ts.isFunctionLike(current)) return false;
+    let found = false;
+    ts.forEachChild(current, (child) => {
+      if (!found && expressionHasRunStatus(child, seen)) found = true;
+    });
+    return found;
+  };
+
+  const functionReturnsRunStatus = (node) => {
+    for (const returnNode of nodesInsideFunction(node).returns) {
+      if (expressionHasRunStatus(returnNode.expression)) return true;
+      for (
+        let current = returnNode.parent;
+        current && current !== node.body;
+        current = current.parent
+      ) {
+        if (
+          (ts.isIfStatement(current) || ts.isSwitchStatement(current)) &&
+          expressionHasRunStatus(current.expression)
+        ) {
+          return true;
+        }
+      }
+    }
+    return Boolean(node.body && !ts.isBlock(node.body) && expressionHasRunStatus(node.body));
+  };
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of functionNodes) {
+      const symbol = functionSymbol(checker, node);
+      if (!symbol) continue;
+      const { dependenciesOf, parameters } = parameterDependencies(checker, node);
+      const returnDependencies = new Set();
+      for (const expression of functionReturnExpressions(node)) {
+        for (const dependency of dependenciesOf(expression)) returnDependencies.add(dependency);
+      }
+      const controlledParameters = new Set(
+        directProjectionControls(checker, node).parameters.map((parameter) =>
+          symbolIdentity(checker, bindingNames(parameter.name)[0]),
+        ),
+      );
+      const indexes = new Set();
+      for (const [parameterSymbol, parameter] of parameters) {
+        if (returnDependencies.has(parameterSymbol) || controlledParameters.has(parameterSymbol)) {
+          const index = node.parameters.indexOf(parameter);
+          if (index >= 0) indexes.add(index);
+        }
+      }
+      if (indexes.size > 0) {
+        const prior = functions.get(symbol) ?? new Set();
+        const next = new Set([...prior, ...indexes]);
+        if (next.size !== prior.size) {
+          functions.set(symbol, next);
+          changed = true;
+        }
+      }
+      if (functionReturnsRunStatus(node) && !capturedFunctions.has(symbol)) {
+        capturedFunctions.add(symbol);
+        changed = true;
+      }
+    }
+    for (const declaration of variables) {
+      if (declaration.initializer && expressionHasRunStatus(declaration.initializer)) {
+        changed = addBindingSymbols(checker, declaration.name, values) || changed;
+      }
+    }
+    for (const assignment of assignments) {
+      if (!expressionHasRunStatus(assignment.right)) continue;
+      const left = unwrapExpression(assignment.left);
+      if (ts.isIdentifier(left)) {
+        changed = addBindingSymbols(checker, left, values) || changed;
+      } else if (ts.isPropertyAccessExpression(left)) {
+        const object = symbolIdentity(checker, left.expression);
+        if (object) {
+          const properties = objectEntries.get(object) ?? new Set();
+          if (!properties.has(left.name.text)) {
+            properties.add(left.name.text);
+            objectEntries.set(object, properties);
+            changed = true;
+          }
+        }
+      } else if (
+        ts.isElementAccessExpression(left) &&
+        left.argumentExpression &&
+        (ts.isStringLiteral(left.argumentExpression) ||
+          ts.isNoSubstitutionTemplateLiteral(left.argumentExpression))
+      ) {
+        const object = symbolIdentity(checker, left.expression);
+        if (object) {
+          const properties = objectEntries.get(object) ?? new Set();
+          if (!properties.has(left.argumentExpression.text)) {
+            properties.add(left.argumentExpression.text);
+            objectEntries.set(object, properties);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  expressionHasRunStatus.isDirectSource = directSource;
+  expressionHasRunStatus.isOwnerTypeNode = (typeNode) =>
+    typeNodeSelectsOwnerField(
+      checker,
+      typeNode,
+      ownerFields,
+      ownerTypeRefs,
+    ) ||
+    typeNodeClaimsOwnerField(
+      checker,
+      typeNode,
+      ownerFields,
+      ownerTypeRefs,
+    );
+  return expressionHasRunStatus;
+}
+function createUnverifiedIndexedStatusEvidence(sourceFiles, checker, contract) {
+  if (contract?.kind !== "unverified_indexed_status_projection") return () => false;
+  const ownerFields = contract.owner_fields;
+  const ownerTypeRefs = contract.owner_type_refs;
+  const values = new Set();
+  const objectProperties = new Map();
+  const variables = [];
+  const assignments = [];
+  for (const sourceFile of sourceFiles) {
+    const visit = (node) => {
+      if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
+        variables.push(node);
+        for (const identifier of bindingNames(node.name)) {
+          const declaredType = declaredBindingTypeNode(checker, node, identifier);
+          if (typeNodeClaimsNonCanonicalOwnerField(checker, declaredType, ownerFields, ownerTypeRefs)) {
+            const symbol = symbolIdentity(checker, identifier);
+            if (symbol) values.add(symbol);
+          }
+        }
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) assignments.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  const expressionIsUnverified = (node, seen = new Set()) => {
+    if (!node) return false;
+    const current = unwrapExpression(node);
+    if (seen.has(current)) return false;
+    seen.add(current);
+    const symbol = symbolIdentity(checker, current);
+    if (symbol && values.has(symbol)) return true;
+    if (ts.isPropertyAccessExpression(current)) {
+      const object = symbolIdentity(checker, current.expression);
+      if (object && objectProperties.get(object)?.has(current.name.text)) return true;
+    }
+    if (ts.isElementAccessExpression(current) && current.argumentExpression &&
+        (ts.isStringLiteral(current.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(current.argumentExpression))) {
+      const object = symbolIdentity(checker, current.expression);
+      if (object && objectProperties.get(object)?.has(current.argumentExpression.text)) return true;
+    }
+    if (ts.isFunctionLike(current)) return false;
+    let found=false;
+    ts.forEachChild(current, (child) => {
+      if (!found && expressionIsUnverified(child, seen)) found=true;
+    });
+    return found;
+  };
+  let changed=true;
+  while (changed) {
+    changed=false;
+    for (const declaration of variables) {
+      if (declaration.initializer && expressionIsUnverified(declaration.initializer)) {
+        changed=addBindingSymbols(checker, declaration.name, values) || changed;
+      }
+    }
+    for (const assignment of assignments) {
+      if (!expressionIsUnverified(assignment.right)) continue;
+      const left=unwrapExpression(assignment.left);
+      if (ts.isIdentifier(left)) {
+        changed=addBindingSymbols(checker, left, values) || changed;
+      } else if (ts.isPropertyAccessExpression(left)) {
+        const object=symbolIdentity(checker, left.expression);
+        if (object) {
+          const properties=objectProperties.get(object) ?? new Set();
+          if (!properties.has(left.name.text)) {
+            properties.add(left.name.text); objectProperties.set(object, properties); changed=true;
+          }
+        }
+      } else if (ts.isElementAccessExpression(left) && left.argumentExpression &&
+          (ts.isStringLiteral(left.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(left.argumentExpression))) {
+        const object=symbolIdentity(checker, left.expression);
+        if (object) {
+          const properties=objectProperties.get(object) ?? new Set();
+          if (!properties.has(left.argumentExpression.text)) {
+            properties.add(left.argumentExpression.text); objectProperties.set(object, properties); changed=true;
+          }
+        }
+      }
+    }
+  }
+  expressionIsUnverified.isOwnerTypeNode = (typeNode) =>
+    typeNodeClaimsNonCanonicalOwnerField(
+      checker,
+      typeNode,
+      ownerFields,
+      ownerTypeRefs,
+    );
+  return expressionIsUnverified;
+}
+
+function isConstVariableDeclaration(declaration) {
+  return (
+    ts.isVariableDeclaration(declaration) &&
+    ts.isVariableDeclarationList(declaration.parent) &&
+    (declaration.parent.flags & ts.NodeFlags.Const) !== 0
+  );
+}
+
+function valueSymbolThroughConstAliases(checker, node, seen = new Set()) {
+  let symbol = symbolIdentity(checker, unwrapExpression(node));
+  if (!symbol || seen.has(symbol)) return symbol;
+  seen.add(symbol);
+  const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+  if (
+    declaration &&
+    isConstVariableDeclaration(declaration) &&
+    declaration.initializer
+  ) {
+    const initializer = unwrapExpression(declaration.initializer);
+    if (
+      ts.isIdentifier(initializer) ||
+      ts.isPropertyAccessExpression(initializer) ||
+      ts.isElementAccessExpression(initializer)
+    ) {
+      const target = symbolIdentity(checker, initializer);
+      if (target && target !== symbol) {
+        symbol = valueSymbolThroughConstAliases(checker, initializer, seen);
+      }
+    }
+  }
+  return symbol;
+}
+
+function jsxTagName(checker, node) {
+  let current = node;
+  while (
+    current &&
+    !ts.isJsxOpeningElement(current) &&
+    !ts.isJsxSelfClosingElement(current)
+  ) {
+    current = current.parent;
+  }
+  if (!current) return "";
+  const symbol = valueSymbolThroughConstAliases(checker, current.tagName);
+  return symbol?.name ?? current.tagName.getText(current.getSourceFile());
+}
+
+function resolvedObjectPropertyNames(checker, expression, seen = new Set()) {
+  const current = unwrapExpression(expression);
+  if (ts.isObjectLiteralExpression(current)) {
+    const names = new Set();
+    for (const property of current.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        for (const name of resolvedObjectPropertyNames(
+          checker,
+          property.expression,
+          seen,
+        )) {
+          names.add(name);
+        }
+      } else if (ts.isPropertyAssignment(property)) {
+        const name = propertyNameText(property.name);
+        if (name) names.add(name);
+      } else if (ts.isShorthandPropertyAssignment(property)) {
+        names.add(property.name.text);
+      } else {
+        const name = propertyNameText(property.name);
+        if (name) names.add(name);
+      }
+    }
+    return names;
+  }
+  if (
+    !ts.isIdentifier(current) &&
+    !ts.isPropertyAccessExpression(current) &&
+    !ts.isElementAccessExpression(current)
+  ) {
+    return new Set();
+  }
+  const symbol = symbolIdentity(checker, current);
+  if (!symbol || seen.has(symbol)) return new Set();
+  seen.add(symbol);
+  const names = new Set();
+  for (const declaration of symbol.declarations ?? []) {
+    if (isConstVariableDeclaration(declaration) && declaration.initializer) {
+      for (const name of resolvedObjectPropertyNames(
+        checker,
+        declaration.initializer,
+        seen,
+      )) {
+        names.add(name);
+      }
+    }
+  }
+  return names;
+}
+
+function glyphIntentSink(contract, node, attributeName, checker, projected) {
+  if (jsxTagName(checker, node) !== contract.component) return false;
+  if (contract.direct_props?.includes(attributeName)) return true;
+  return projected && contract.projected_presentation_props?.includes(attributeName);
+}
+
+function glyphIntentPropType(checker, expression, contract) {
+  const type = checker.getTypeAtLocation(expression);
+  return (contract.direct_props ?? []).some((property) =>
+    checker.getPropertyOfType(type, property),
+  );
+}
+
 function collectAuthoredProjectionRevivals(
   sourceFiles,
   protectedDefinitions,
   pathOf,
   checker,
   governedPaths,
+  runStatusEvidence,
+  unverifiedStatusEvidence,
 ) {
   const descriptors = Array.isArray(protectedDefinitions)
     ? protectedDefinitions
     : [];
-  const descriptorsByPath = new Map();
-  for (const descriptor of descriptors) {
-    for (const protectedPath of descriptor.paths ?? []) {
-      const values = descriptorsByPath.get(protectedPath) ?? [];
-      values.push(descriptor);
-      descriptorsByPath.set(protectedPath, values);
-    }
-  }
+  const revivalDescriptors = descriptors.filter(
+    (descriptor) => descriptor.revivalContract,
+  );
 
   const functions = sourceFunctionNodes(sourceFiles);
   const projectedFunctions = new Map();
@@ -2669,6 +4360,21 @@ function collectAuthoredProjectionRevivals(
     for (const identifier of bindingNames(node.name)) {
       const bindingType = declaredBindingTypeNode(checker, node, identifier);
       if (!hasIndexedAccessType(checker, bindingType)) continue;
+      const relative = relativePath(identifier.getSourceFile().fileName);
+      const runOwnerType =
+        typeof runStatusEvidence.isOwnerTypeNode === "function" &&
+        runStatusEvidence.isOwnerTypeNode(bindingType);
+      const unverifiedOwnerPath = revivalDescriptors.some(
+        (descriptor) =>
+          descriptor.revivalContract?.kind ===
+            "unverified_indexed_status_projection" &&
+          descriptor.paths.includes(relative),
+      );
+      const unverifiedOwnerType =
+        unverifiedOwnerPath &&
+        typeof unverifiedStatusEvidence.isOwnerTypeNode === "function" &&
+        unverifiedStatusEvidence.isOwnerTypeNode(bindingType);
+      if (!runOwnerType && !unverifiedOwnerType) continue;
       if (!typeCanCarryOpenLabel(checker.getTypeAtLocation(identifier))) {
         continue;
       }
@@ -2679,6 +4385,12 @@ function collectAuthoredProjectionRevivals(
 
   const expressionIsOwnerDerived = (node, seen = new Set()) => {
     const current = unwrapExpression(node);
+    if (
+      typeof runStatusEvidence.isDirectSource === "function" &&
+      runStatusEvidence.isDirectSource(current)
+    ) {
+      return true;
+    }
     if (seen.has(current)) return false;
     seen.add(current);
     const symbol = symbolIdentity(checker, current);
@@ -3290,9 +5002,18 @@ function collectAuthoredProjectionRevivals(
   }
 
   const revivals = [];
-  const addRevival = (sourceFile, node) => {
+  const addRevival = (sourceFile, node, evidence = {}) => {
     const relative = pathOf(sourceFile);
-    for (const descriptor of descriptorsByPath.get(relative) ?? []) {
+    for (const descriptor of revivalDescriptors) {
+      const contract = descriptor.revivalContract;
+      if (contract?.kind === "run_status_projection" && !evidence.runStatus) continue;
+      if (contract?.kind === "glyph_intent_sink" && !evidence.glyphSink) continue;
+      if (
+        contract?.kind === "unverified_indexed_status_projection" &&
+        (!evidence.unverifiedStatus || !descriptor.paths.includes(relative))
+      ) {
+        continue;
+      }
       revivals.push({
         candidateId: descriptor.candidateId,
         path: relative,
@@ -3416,39 +5137,88 @@ function collectAuthoredProjectionRevivals(
   };
 
   for (const sourceFile of sourceFiles) {
-    if (!descriptorsByPath.has(pathOf(sourceFile))) continue;
     const visit = (node) => {
-      if (
-        ts.isJsxAttribute(node) &&
-        node.initializer &&
-        ts.isJsxExpression(node.initializer) &&
-        node.initializer.expression
-      ) {
+      if (ts.isJsxAttribute(node)) {
         const attributeName = propertyNameText(node.name);
-        if (
-          attributeName &&
-          (projectedPresentationSink(
-            attributeName,
-            node.initializer.expression,
-          ) ||
-            (LIFECYCLE_SINK_ATTRIBUTES.has(attributeName) &&
-              (expressionIsProjected(node.initializer.expression) ||
-                expressionIsOwnerDerived(node.initializer.expression))))
-        ) {
-          addRevival(sourceFile, node);
+        if (attributeName) {
+          const matching = revivalDescriptors;
+          const directGlyphSink = matching.some((descriptor) =>
+            descriptor.revivalContract?.kind === "glyph_intent_sink" &&
+            glyphIntentSink(
+              descriptor.revivalContract,
+              node,
+              attributeName,
+              checker,
+              false,
+            ),
+          );
+          if (directGlyphSink) {
+            addRevival(sourceFile, node, { glyphSink: true });
+          }
+          if (
+            node.initializer &&
+            ts.isJsxExpression(node.initializer) &&
+            node.initializer.expression
+          ) {
+            const projected =
+              projectedPresentationSink(attributeName, node.initializer.expression) ||
+              (LIFECYCLE_SINK_ATTRIBUTES.has(attributeName) &&
+                (expressionIsProjected(node.initializer.expression) ||
+                  expressionIsOwnerDerived(node.initializer.expression)));
+            const glyphSink = matching.some((descriptor) =>
+              descriptor.revivalContract?.kind === "glyph_intent_sink" &&
+              glyphIntentSink(
+                descriptor.revivalContract,
+                node,
+                attributeName,
+                checker,
+                projected,
+              ),
+            );
+            if (projected || glyphSink) {
+              addRevival(sourceFile, node, {
+                runStatus: runStatusEvidence(node.initializer.expression),
+                unverifiedStatus: unverifiedStatusEvidence(node.initializer.expression),
+                glyphSink,
+              });
+            }
+          }
         }
       }
       if (ts.isJsxSpreadAttribute(node)) {
         const entries = projectedObjectEntries(node.expression);
-        if (
+        const projected =
           expressionIsProjected(node.expression) ||
           [...entries].some(
             (entry) =>
               PRESENTATION_SINK_ATTRIBUTES.has(entry) ||
               LIFECYCLE_SINK_ATTRIBUTES.has(entry),
-          )
-        ) {
-          addRevival(sourceFile, node);
+          );
+        const explicitEntries = resolvedObjectPropertyNames(
+          checker,
+          node.expression,
+        );
+        const matching = revivalDescriptors;
+        const glyphSink = matching.some((descriptor) => {
+          const contract = descriptor.revivalContract;
+          if (contract?.kind !== "glyph_intent_sink") return false;
+          return (
+            [...explicitEntries].some((entry) =>
+              glyphIntentSink(contract, node, entry, checker, false),
+            ) ||
+            [...entries].some((entry) =>
+              glyphIntentSink(contract, node, entry, checker, true),
+            ) ||
+            (jsxTagName(checker, node) === contract.component &&
+              glyphIntentPropType(checker, node.expression, contract))
+          );
+        });
+        if (projected || glyphSink) {
+          addRevival(sourceFile, node, {
+            runStatus: runStatusEvidence(node.expression),
+            unverifiedStatus: unverifiedStatusEvidence(node.expression),
+            glyphSink,
+          });
         }
       }
       if (
@@ -3464,7 +5234,14 @@ function collectAuthoredProjectionRevivals(
           expressionIsProjected(node.condition) &&
           branchControlIsLifecycle(node))
       ) {
-        addRevival(sourceFile, node);
+        const controlExpression =
+          ts.isConditionalExpression(node) || ts.isForStatement(node)
+            ? node.condition
+            : node.expression;
+        addRevival(sourceFile, node, {
+          runStatus: runStatusEvidence(controlExpression),
+          unverifiedStatus: unverifiedStatusEvidence(controlExpression),
+        });
       }
       if (
         ts.isBinaryExpression(node) &&
@@ -3474,7 +5251,10 @@ function collectAuthoredProjectionRevivals(
           ts.isJsxSelfClosingElement(unwrapExpression(node.right)) ||
           (isReturnedValue(node) && isNonStringScalar(node.right)))
       ) {
-        addRevival(sourceFile, node);
+        addRevival(sourceFile, node, {
+          runStatus: runStatusEvidence(node.left),
+          unverifiedStatus: unverifiedStatusEvidence(node.left),
+        });
       }
       ts.forEachChild(node, visit);
     };
@@ -3493,6 +5273,23 @@ function collectProtectedRevivals(
   const descriptors = Array.isArray(protectedDefinitions)
     ? protectedDefinitions
     : [];
+  const runStatusContract = descriptors.find(
+    (descriptor) => descriptor.revivalContract?.kind === "run_status_projection",
+  )?.revivalContract;
+  const runStatusEvidence = createRunStatusEvidence(
+    sourceFiles,
+    checker,
+    runStatusContract,
+  );
+  const unverifiedStatusContract = descriptors.find(
+    (descriptor) =>
+      descriptor.revivalContract?.kind === "unverified_indexed_status_projection",
+  )?.revivalContract;
+  const unverifiedStatusEvidence = createUnverifiedIndexedStatusEvidence(
+    sourceFiles,
+    checker,
+    unverifiedStatusContract,
+  );
   const revivals = new Map();
   for (const fact of collectAuthoredProjectionRevivals(
     sourceFiles,
@@ -3500,28 +5297,46 @@ function collectProtectedRevivals(
     pathOf,
     checker,
     governedPaths,
+    runStatusEvidence,
+    unverifiedStatusEvidence,
   )) {
     revivals.set(`${fact.candidateId}:${fact.path}:${fact.line}`, fact);
   }
   for (const sourceFile of sourceFiles) {
     const relative = pathOf(sourceFile);
-    const matching = descriptors.filter(
+    const pathMatching = descriptors.filter(
       (descriptor) =>
         Array.isArray(descriptor.paths) && descriptor.paths.includes(relative),
     );
+    const contractMatching = descriptors.filter(
+      (descriptor) =>
+        descriptor.revivalContract &&
+        (descriptor.revivalContract.kind !== "unverified_indexed_status_projection" ||
+          descriptor.paths.includes(relative)),
+    );
+    const matching = [
+      ...new Map(
+        [...pathMatching, ...contractMatching].map((descriptor) => [
+          descriptor.candidateId,
+          descriptor,
+        ]),
+      ).values(),
+    ];
     if (matching.length === 0) continue;
     for (const fact of collectThresholdPresentationRevivals(
       sourceFile,
       matching,
       relative,
       checker,
+      runStatusEvidence,
+      unverifiedStatusEvidence,
     )) {
       revivals.set(`${fact.candidateId}:${fact.path}:${fact.line}`, fact);
     }
     const visit = (node) => {
-      const members = genericVocabularyMembers(node, sourceFile);
+      const members = genericVocabularyMembers(node, sourceFile, checker);
       if (members) {
-        for (const descriptor of matching) {
+        for (const descriptor of pathMatching) {
           const expected = Array.isArray(descriptor.members)
             ? [...descriptor.members].sort()
             : [];
@@ -5988,6 +7803,20 @@ function collectProgramFacts(
   const statusInventorySources = definitionSources.filter((sourceFile) =>
     isDashboardStatusInventorySource(sourceFile.fileName),
   );
+  const atlasUiProductionSources = definitionSources.filter((sourceFile) =>
+    relativePath(sourceFile.fileName).startsWith("packages/atlas-ui/src/"),
+  );
+  const dashboardProductionSources = definitionSources.filter((sourceFile) =>
+    relativePath(sourceFile.fileName).startsWith(DASHBOARD_SOURCE_PREFIX),
+  );
+  const definitionSourceReceipt = sourceFileSetReceipt(definitionSources);
+  const atlasUiSourceReceipt = sourceFileSetReceipt(atlasUiProductionSources);
+  const dashboardSourceReceipt = sourceFileSetReceipt(dashboardProductionSources);
+  const statusInventorySourceReceipt = sourceFileSetReceipt(statusInventorySources);
+  const statusAliasSymbols = collectReferencedStatusAliases(
+    statusInventorySources,
+    checker,
+  );
 
   for (const sourceFile of statusInventorySources) {
     const visit = (node) => {
@@ -5995,6 +7824,7 @@ function collectProgramFacts(
         node,
         sourceFile,
         relativePath(sourceFile.fileName),
+        checker,
       );
       if (constFact) {
         const key = JSON.stringify(constFact);
@@ -6015,22 +7845,46 @@ function collectProgramFacts(
           authorityCandidates.push(returnFact);
         }
       }
+      const interactionWrapperAlias =
+        ts.isTypeAliasDeclaration(node) &&
+        (isInteractionStateDeclaration(node, checker) ||
+          typeNodeResolvesToInteractionState(node.type, checker));
       if (
+        !interactionWrapperAlias &&
         (ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) &&
-        semanticName(node.name.text)
+        (semanticName(node.name.text) ||
+          statusAliasSymbols.has(symbolIdentity(checker, node.name)))
       ) {
-        const candidateMembers = ts.isTypeAliasDeclaration(node)
-          ? (stringUnionMembers(node.type) ?? [])
-          : enumMembers(node);
-        if (candidateMembers.length > 0) {
+        const namedStatusAlias =
+          ts.isTypeAliasDeclaration(node) &&
+          (node.name.text.endsWith("Status") ||
+            statusAliasSymbols.has(symbolIdentity(checker, node.name)));
+        const resolvedStatus = namedStatusAlias
+          ? resolvedStringUnionMembers(node.type, checker)
+          : null;
+        const candidateUnresolved = namedStatusAlias
+          ? resolvedStatus?.unresolved ?? ["non_finite_status_alias"]
+          : [];
+        const candidateMembers = namedStatusAlias
+          ? candidateUnresolved.length === 0
+            ? resolvedStatus.members
+            : []
+          : ts.isTypeAliasDeclaration(node)
+            ? (stringUnionMembers(node.type) ?? [])
+            : enumMembers(node);
+        if (candidateMembers.length > 0 || candidateUnresolved.length > 0) {
           const candidate = {
             kind: "named",
             path: relativePath(sourceFile.fileName),
             startLine: lineOf(sourceFile, node),
             endLine: endLineOf(sourceFile, node),
             declarationName: node.name.text,
+            ownerName: node.name.text,
             fieldName: null,
             members: candidateMembers,
+            ...(candidateUnresolved.length > 0
+              ? { unresolved: candidateUnresolved }
+              : {}),
             typeExpression: ts.isTypeAliasDeclaration(node)
               ? node.type.getText(sourceFile)
               : node.getText(sourceFile),
@@ -6042,14 +7896,30 @@ function collectProgramFacts(
           }
         }
       }
-      if (
+      const namedStatusDeclaration =
+        !interactionWrapperAlias &&
         (ts.isTypeAliasDeclaration(node) ||
           ts.isEnumDeclaration(node) ||
           ts.isInterfaceDeclaration(node)) &&
-        node.name.text.endsWith("Status")
-      ) {
+        (node.name.text.endsWith("Status") ||
+          statusAliasSymbols.has(symbolIdentity(checker, node.name)));
+      if (namedStatusDeclaration) {
+        const aliasUsesStatusClosure =
+          ts.isTypeAliasDeclaration(node) &&
+          (node.name.text.endsWith("Status") ||
+            statusAliasSymbols.has(symbolIdentity(checker, node.name)));
+        const resolvedStatus = aliasUsesStatusClosure
+          ? resolvedStringUnionMembers(node.type, checker)
+          : null;
+        const unresolvedStatus = aliasUsesStatusClosure
+          ? resolvedStatus?.unresolved ?? ["non_finite_status_alias"]
+          : [];
         const members = ts.isTypeAliasDeclaration(node)
-          ? (stringUnionMembers(node.type) ?? [])
+          ? aliasUsesStatusClosure
+            ? unresolvedStatus.length === 0
+              ? resolvedStatus.members
+              : []
+            : (stringUnionMembers(node.type) ?? [])
           : ts.isEnumDeclaration(node)
             ? enumMembers(node)
             : [];
@@ -6061,8 +7931,10 @@ function collectProgramFacts(
           startLine: lineOf(sourceFile, node),
           endLine: endLineOf(sourceFile, node),
           declarationName: node.name.text,
+          ownerName: node.name.text,
           fieldName: null,
           members,
+          ...(unresolvedStatus.length > 0 ? { unresolved: unresolvedStatus } : {}),
           typeExpression: ts.isTypeAliasDeclaration(node)
             ? node.type.getText(sourceFile)
             : node.getText(sourceFile),
@@ -6071,47 +7943,88 @@ function collectProgramFacts(
         });
       }
 
-      const members = stringUnionMembers(node);
-      const owner = members ? inlineOwner(node) : null;
-      if (owner && semanticName(owner.fieldName ?? "")) {
-        const candidate = {
-          kind: "inline",
-          path: relativePath(sourceFile.fileName),
-          startLine: lineOf(sourceFile, owner.declaration),
-          endLine: endLineOf(sourceFile, owner.declaration),
-          declarationName: null,
-          fieldName: owner.fieldName,
-          members,
-          typeExpression: node.getText(sourceFile),
-        };
+      const owner = inlineOwner(node);
+      const statusField = owner && isInlineStatusField(owner.fieldName);
+      const aliasesOwnStatusDefinition =
+        statusField &&
+        statusFieldUsesOnlyNamedAliases(node, checker, statusAliasSymbols);
+      const statusResolution = statusField
+        ? resolvedStringUnionMembers(node, checker, { localSource: sourceFile })
+        : null;
+      const unresolvedStatus = statusResolution?.unresolved ?? [];
+      const members = statusResolution
+        ? unresolvedStatus.length === 0
+          ? statusResolution.members
+          : []
+        : statusField
+          ? null
+          : stringUnionMembers(node);
+      const hasVocabularyFact = members !== null || unresolvedStatus.length > 0;
+      if (
+        owner &&
+        semanticName(owner.fieldName ?? "") &&
+        hasVocabularyFact &&
+        !aliasesOwnStatusDefinition
+      ) {
+        const candidate = associateUnionOwner(
+          {
+            kind: "inline",
+            path: relativePath(sourceFile.fileName),
+            startLine: lineOf(sourceFile, owner.declaration),
+            endLine: endLineOf(sourceFile, owner.declaration),
+            declarationName: null,
+            ownerName: owner.ownerName,
+            fieldName: owner.fieldName,
+            members,
+            ...(unresolvedStatus.length > 0
+              ? { unresolved: unresolvedStatus }
+              : {}),
+            typeExpression: node.getText(sourceFile),
+          },
+          owner.typeDeclaration,
+        );
         const key = JSON.stringify(candidate);
         if (!authorityCandidateKeys.has(key)) {
           authorityCandidateKeys.add(key);
           authorityCandidates.push(candidate);
         }
       }
-      if (owner && isInlineStatusField(owner.fieldName)) {
+      if (statusField && hasVocabularyFact && !aliasesOwnStatusDefinition) {
         const nameNode = owner.declaration.name;
         definitionNodes.add(nameNode);
-        definitions.push({
-          kind: "inline",
-          path: relativePath(sourceFile.fileName),
-          startLine: lineOf(sourceFile, owner.declaration),
-          endLine: endLineOf(sourceFile, owner.declaration),
-          declarationName: null,
-          fieldName: owner.fieldName,
-          members,
-          typeExpression: node.getText(sourceFile),
-          symbol: symbolIdentity(checker, nameNode),
-          symbolNode: nameNode,
-        });
+        definitions.push(
+          associateUnionOwner(
+            {
+              kind: "inline",
+              path: relativePath(sourceFile.fileName),
+              startLine: lineOf(sourceFile, owner.declaration),
+              endLine: endLineOf(sourceFile, owner.declaration),
+              declarationName: null,
+              ownerName: owner.ownerName,
+              fieldName: owner.fieldName,
+              members,
+              ...(unresolvedStatus.length > 0
+                ? { unresolved: unresolvedStatus }
+                : {}),
+              typeExpression: node.getText(sourceFile),
+              symbol: symbolIdentity(checker, nameNode),
+              symbolNode: nameNode,
+            },
+            owner.typeDeclaration,
+          ),
+        );
       }
       ts.forEachChild(node, visit);
     };
     visit(sourceFile);
   }
 
-  for (const definition of definitions) {
+  const aggregatedDefinitions = aggregateUnionOwnerFacts(definitions, checker);
+  const aggregatedAuthorityCandidates = aggregateUnionOwnerFacts(
+    authorityCandidates,
+    checker,
+  );
+  for (const definition of aggregatedDefinitions) {
     const consumers = new Map();
     if (definition.symbol) {
       for (const sourceFile of program.getSourceFiles()) {
@@ -6228,19 +8141,30 @@ function collectProgramFacts(
     .map((sourceFile) => relativePath(sourceFile.fileName))
     .sort();
   return {
-    authorityCandidates,
-    definitions,
+    authorityCandidates: aggregatedAuthorityCandidates,
+    definitions: aggregatedDefinitions,
     interactionLeaks,
     protectedRevivals,
     sourceDenominators: {
-      atlasUiProduction: definitionSources.filter((sourceFile) =>
-        relativePath(sourceFile.fileName).startsWith("packages/atlas-ui/src/"),
-      ).length,
-      dashboardProduction: definitionSources.filter((sourceFile) =>
-        relativePath(sourceFile.fileName).startsWith(
+      atlasUiProduction: atlasUiSourceReceipt.count,
+      atlasUiProductionSources: atlasUiSourceReceipt,
+      dashboardProduction: dashboardSourceReceipt.count,
+      dashboardProductionSources: dashboardSourceReceipt,
+      definitionSources: definitionSourceReceipt,
+      statusInventorySources: statusInventorySourceReceipt,
+      selection: {
+        included_roots: [
           "apps/runtime-dashboard/src/",
-        ),
-      ).length,
+          "packages/atlas-ui/src/",
+        ],
+        exclusion_rules: [
+          "exclude apps/runtime-dashboard/src/api/types.ts as generated definitions",
+          "exclude TypeScript files matching .test, .spec, .a11y.test, .a11y.spec, or .stories suffix patterns",
+          "do not exclude apps/runtime-dashboard/src/test/ directories as a whole",
+        ],
+        status_inventory_scope:
+          "dashboard src TypeScript sources selected by isDashboardStatusInventorySource, including selected src/test protocol and fixture files",
+      },
     },
     authoritySinkDeclarations: collectAuthoritySinkDeclarations(
       definitionSources,
@@ -6478,13 +8402,16 @@ function collectOverrideFacts(
       );
   }
   const checker = program.getTypeChecker();
-  const sourceFiles = [];
-  for (const relative of Object.keys(overrides)) {
+  const sourceFiles = Object.keys(overrides).map((relative) => {
     const sourceFile = program.getSourceFile(path.resolve(repoRoot, relative));
     if (!sourceFile) throw new Error(`missing override source: ${relative}`);
-    sourceFiles.push(sourceFile);
+    return sourceFile;
+  });
+  const statusAliasSymbols = collectReferencedStatusAliases(sourceFiles, checker);
+  for (const sourceFile of sourceFiles) {
+    const relative = relativePath(sourceFile.fileName);
     const visit = (node) => {
-      const constFact = constVocabularyFact(node, sourceFile, relative);
+      const constFact = constVocabularyFact(node, sourceFile, relative, checker);
       if (constFact) {
         facts.authorityCandidates.push(constFact);
       }
@@ -6492,59 +8419,113 @@ function collectOverrideFacts(
       if (returnFact) {
         facts.authorityCandidates.push(returnFact);
       }
-      if (ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
-        const members = ts.isTypeAliasDeclaration(node)
-          ? (stringUnionMembers(node.type) ?? [])
-          : enumMembers(node);
+      const interactionWrapperAlias =
+        ts.isTypeAliasDeclaration(node) &&
+        (isInteractionStateDeclaration(node, checker) ||
+          typeNodeResolvesToInteractionState(node.type, checker));
+      if (
+        !interactionWrapperAlias &&
+        (ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node))
+      ) {
+        const namedStatusAlias =
+          ts.isTypeAliasDeclaration(node) &&
+          (node.name.text.endsWith("Status") ||
+            statusAliasSymbols.has(symbolIdentity(checker, node.name)));
+        const statusResolution = namedStatusAlias
+          ? resolvedStringUnionMembers(node.type, checker)
+          : null;
+        const unresolved = namedStatusAlias
+          ? statusResolution?.unresolved ?? ["non_finite_status_alias"]
+          : [];
+        const members = namedStatusAlias
+          ? unresolved.length === 0
+            ? statusResolution.members
+            : []
+          : ts.isTypeAliasDeclaration(node)
+            ? (stringUnionMembers(node.type) ?? [])
+            : enumMembers(node);
+        const typeExpression = ts.isTypeAliasDeclaration(node)
+          ? node.type.getText(sourceFile)
+          : node.getText(sourceFile);
         if (
-          members.length > 0 &&
-          (semanticName(node.name.text) || members.length > 1)
+          (members.length > 0 || unresolved.length > 0) &&
+          (semanticName(node.name.text) || members.length > 1 || unresolved.length > 0)
         ) {
           facts.definitions.push({
             kind: "named",
             path: relative,
             startLine: lineOf(sourceFile, node),
             declarationName: node.name.text,
+            ownerName: node.name.text,
             fieldName: null,
             members,
+            ...(unresolved.length > 0 ? { unresolved } : {}),
           });
         }
-        if (members.length > 0 && semanticName(node.name.text)) {
+        if (
+          (members.length > 0 || unresolved.length > 0) &&
+          (semanticName(node.name.text) || unresolved.length > 0)
+        ) {
           facts.authorityCandidates.push({
             kind: "named",
             path: relative,
             startLine: lineOf(sourceFile, node),
             endLine: endLineOf(sourceFile, node),
             declarationName: node.name.text,
+            ownerName: node.name.text,
             fieldName: null,
             members,
-            typeExpression: ts.isTypeAliasDeclaration(node)
-              ? node.type.getText(sourceFile)
-              : node.getText(sourceFile),
+            ...(unresolved.length > 0 ? { unresolved } : {}),
+            typeExpression,
           });
         }
       }
-      const members = stringUnionMembers(node);
-      const owner = members ? inlineOwner(node) : null;
-      if (owner && semanticName(owner.fieldName ?? "")) {
+      const owner = inlineOwner(node);
+      const statusField = owner && isInlineStatusField(owner.fieldName);
+      const aliasesOwnStatusDefinition =
+        statusField &&
+        statusFieldUsesOnlyNamedAliases(node, checker, statusAliasSymbols);
+      const statusResolution = statusField
+        ? resolvedStringUnionMembers(node, checker, { localSource: sourceFile })
+        : null;
+      const unresolved = statusResolution?.unresolved ?? [];
+      const members = statusField
+        ? statusResolution
+          ? unresolved.length === 0
+            ? statusResolution.members
+            : []
+          : stringUnionMembers(node)
+        : stringUnionMembers(node);
+      const hasVocabularyFact = members !== null || unresolved.length > 0;
+      if (
+        owner &&
+        semanticName(owner.fieldName ?? "") &&
+        !aliasesOwnStatusDefinition
+      ) {
         facts.authorityCandidates.push({
           kind: "inline",
           path: relative,
           startLine: lineOf(sourceFile, owner.declaration),
           endLine: endLineOf(sourceFile, owner.declaration),
           declarationName: null,
+          ownerName: owner.ownerName,
           fieldName: owner.fieldName,
           members,
+          ...(unresolved.length > 0 ? { unresolved } : {}),
           typeExpression: node.getText(sourceFile),
         });
-        facts.definitions.push({
-          kind: "inline",
-          path: relative,
-          startLine: lineOf(sourceFile, owner.declaration),
-          declarationName: null,
-          fieldName: owner.fieldName,
-          members,
-        });
+        if (hasVocabularyFact && !aliasesOwnStatusDefinition) {
+          facts.definitions.push({
+            kind: "inline",
+            path: relative,
+            startLine: lineOf(sourceFile, owner.declaration),
+            declarationName: null,
+            ownerName: owner.ownerName,
+            fieldName: owner.fieldName,
+            members,
+            ...(unresolved.length > 0 ? { unresolved } : {}),
+          });
+        }
       }
       ts.forEachChild(node, visit);
     };

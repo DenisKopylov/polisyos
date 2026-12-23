@@ -13,21 +13,42 @@
     "sources",
     "denominators",
     "entries",
-    "semantic_exemptions"
+    "semantic_exemptions",
+    "live_status_definitions",
+    "live_semantic_candidates"
   ],
   "properties": {
-    "$schema": { "const": "./status-retirement-inventory.schema.json" },
-    "schema_version": { "const": "1.3" },
-    "inventory_id": { "const": "atlas-ds4-status-retirement" },
-    "as_of": { "type": "string", "format": "date-time" },
-    "authority": { "$ref": "#/$defs/authority" },
+    "$schema": {
+      "const": "./status-retirement-inventory.schema.json"
+    },
+    "schema_version": {
+      "const": "1.5"
+    },
+    "inventory_id": {
+      "const": "atlas-ds4-status-retirement"
+    },
+    "as_of": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "authority": {
+      "$ref": "#/$defs/authority"
+    },
     "sources": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["ds1", "ds19", "generated_client"],
+      "required": [
+        "ds1",
+        "ds19",
+        "generated_client"
+      ],
       "properties": {
-        "ds1": { "$ref": "#/$defs/source" },
-        "ds19": { "$ref": "#/$defs/source" },
+        "ds1": {
+          "$ref": "#/$defs/source"
+        },
+        "ds19": {
+          "$ref": "#/$defs/source"
+        },
         "generated_client": {
           "type": "object",
           "additionalProperties": false,
@@ -38,10 +59,18 @@
             "types_sha256"
           ],
           "properties": {
-            "canonical_path": { "$ref": "#/$defs/path" },
-            "canonical_sha256": { "$ref": "#/$defs/sha256" },
-            "types_path": { "$ref": "#/$defs/path" },
-            "types_sha256": { "$ref": "#/$defs/sha256" }
+            "canonical_path": {
+              "$ref": "#/$defs/path"
+            },
+            "canonical_sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "types_path": {
+              "$ref": "#/$defs/path"
+            },
+            "types_sha256": {
+              "$ref": "#/$defs/sha256"
+            }
           }
         }
       }
@@ -60,86 +89,172 @@
         "already_deleted"
       ],
       "properties": {
-        "ds1_rows": { "const": 47 },
-        "ds1_named": { "const": 23 },
-        "ds1_inline": { "const": 24 },
-        "current_named": { "type": "integer", "minimum": 0, "maximum": 23 },
-        "current_inline": { "type": "integer", "minimum": 0, "maximum": 24 },
-        "current_total": { "type": "integer", "minimum": 0, "maximum": 47 },
+        "ds1_rows": {
+          "const": 47
+        },
+        "ds1_named": {
+          "const": 23
+        },
+        "ds1_inline": {
+          "const": 24
+        },
+        "current_named": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        },
+        "current_inline": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "current_total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 47
+        },
         "retired_definitions": {
           "type": "integer",
           "minimum": 0,
           "maximum": 47
         },
-        "already_deleted": { "type": "integer", "minimum": 1, "maximum": 47 }
+        "already_deleted": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 47
+        }
       }
     },
     "entries": {
       "type": "array",
       "minItems": 47,
       "maxItems": 47,
-      "items": { "$ref": "#/$defs/entry" }
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
     },
     "semantic_exemptions": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/semanticExemption" }
+      "items": {
+        "$ref": "#/$defs/semanticExemption"
+      }
+    },
+    "live_status_definitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/liveObservation"
+      }
+    },
+    "live_semantic_candidates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/liveObservation"
+      }
     }
   },
   "$defs": {
-    "nonEmpty": { "type": "string", "minLength": 1 },
+    "nonEmpty": {
+      "type": "string",
+      "minLength": 1
+    },
     "path": {
       "type": "string",
       "minLength": 1,
       "pattern": "^(?!/)(?!.*\\.\\./).+$"
     },
-    "sha256": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
     "authority": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["authoritative_for", "may_not_use_for"],
+      "required": [
+        "authoritative_for",
+        "may_not_use_for"
+      ],
       "properties": {
         "authoritative_for": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/nonEmpty" }
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
         },
         "may_not_use_for": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/nonEmpty" }
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
         }
       }
     },
     "source": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "ledger_id", "sha256"],
+      "required": [
+        "path",
+        "ledger_id",
+        "sha256"
+      ],
       "properties": {
-        "path": { "$ref": "#/$defs/path" },
-        "ledger_id": { "$ref": "#/$defs/nonEmpty" },
-        "sha256": { "$ref": "#/$defs/sha256" }
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "ledger_id": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
       }
     },
     "sourceSpan": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "start_line", "end_line"],
+      "required": [
+        "path",
+        "start_line",
+        "end_line"
+      ],
       "properties": {
-        "path": { "$ref": "#/$defs/path" },
-        "start_line": { "type": "integer", "minimum": 1 },
-        "end_line": { "type": "integer", "minimum": 1 },
-        "declaration_name": { "$ref": "#/$defs/nonEmpty" },
-        "field_name": { "$ref": "#/$defs/nonEmpty" }
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "declaration_name": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "field_name": {
+          "$ref": "#/$defs/nonEmpty"
+        }
       }
     },
     "consumer": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "line", "kind"],
+      "required": [
+        "path",
+        "line",
+        "kind"
+      ],
       "properties": {
-        "path": { "$ref": "#/$defs/path" },
-        "line": { "type": "integer", "minimum": 1 },
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
         "kind": {
           "enum": [
             "import",
@@ -157,13 +272,23 @@
     "ownerType": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind"],
+      "required": [
+        "kind"
+      ],
       "properties": {
         "kind": {
-          "enum": ["generated_indexed", "interaction_wrapper", "none"]
+          "enum": [
+            "generated_indexed",
+            "interaction_wrapper",
+            "none"
+          ]
         },
-        "module": { "$ref": "#/$defs/nonEmpty" },
-        "query": { "$ref": "#/$defs/nonEmpty" }
+        "module": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "query": {
+          "$ref": "#/$defs/nonEmpty"
+        }
       }
     },
     "generatedAnchor": {
@@ -177,27 +302,54 @@
         "schema_identity"
       ],
       "properties": {
-        "export_symbol": { "$ref": "#/$defs/nonEmpty" },
-        "canonical_line": { "type": "integer", "minimum": 1 },
-        "canonical_identity": { "$ref": "#/$defs/nonEmpty" },
-        "schema_line": { "type": "integer", "minimum": 1 },
-        "schema_identity": { "$ref": "#/$defs/nonEmpty" },
-        "field": { "$ref": "#/$defs/nonEmpty" }
+        "export_symbol": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "canonical_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canonical_identity": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "schema_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "schema_identity": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "field": {
+          "$ref": "#/$defs/nonEmpty"
+        }
       }
     },
     "removalEvidence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["reason", "verification_ref"],
+      "required": [
+        "reason",
+        "verification_ref"
+      ],
       "properties": {
-        "reason": { "$ref": "#/$defs/nonEmpty" },
-        "verification_ref": { "$ref": "#/$defs/nonEmpty" },
-        "deletion_commit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+        "reason": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "verification_ref": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "deletion_commit": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        },
         "pre_deletion_commit": {
           "type": "string",
           "pattern": "^[a-f0-9]{40}$"
         },
-        "git_blob": { "type": "string", "pattern": "^[a-f0-9]{40}$" }
+        "git_blob": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
+        }
       }
     },
     "semanticExemption": {
@@ -221,16 +373,34 @@
           "type": "string",
           "pattern": "^semantic-[a-z0-9-]+$"
         },
-        "current_definition_state": { "enum": ["present", "retired"] },
-        "definition_kind": { "enum": ["named", "inline", "const", "return"] },
-        "source_span": { "$ref": "#/$defs/sourceSpan" },
+        "current_definition_state": {
+          "enum": [
+            "present",
+            "retired"
+          ]
+        },
+        "definition_kind": {
+          "enum": [
+            "named",
+            "inline",
+            "const",
+            "return"
+          ]
+        },
+        "source_span": {
+          "$ref": "#/$defs/sourceSpan"
+        },
         "literal_members": {
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/nonEmpty" }
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
         },
-        "type_expression": { "$ref": "#/$defs/nonEmpty" },
+        "type_expression": {
+          "$ref": "#/$defs/nonEmpty"
+        },
         "disposition": {
           "enum": [
             "boundary_guard",
@@ -265,35 +435,229 @@
             "C23"
           ]
         },
-        "rationale": { "$ref": "#/$defs/nonEmpty" },
+        "rationale": {
+          "$ref": "#/$defs/nonEmpty"
+        },
         "verification_refs": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/nonEmpty" }
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
         },
         "protected_source_paths": {
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/path" }
+          "items": {
+            "$ref": "#/$defs/path"
+          }
         },
-        "authority_slot_barrier_ref": { "$ref": "#/$defs/nonEmpty" },
-        "does_not_change_ds1_denominator": { "const": true }
+        "authority_slot_barrier_ref": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "does_not_change_ds1_denominator": {
+          "const": true
+        },
+        "revival_contract": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "owner_fields",
+                "owner_type_refs",
+                "owner_schema_refs"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "run_status_projection"
+                },
+                "owner_fields": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "status",
+                      "state"
+                    ]
+                  }
+                },
+                "owner_type_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "module_path",
+                      "symbol"
+                    ],
+                    "properties": {
+                      "module_path": {
+                        "$ref": "#/$defs/path"
+                      },
+                      "symbol": {
+                        "$ref": "#/$defs/nonEmpty"
+                      }
+                    }
+                  }
+                },
+                "owner_schema_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "module_path",
+                      "schema_symbol",
+                      "list_schema_symbol",
+                      "payload_symbol",
+                      "collection_field",
+                      "status_field"
+                    ],
+                    "properties": {
+                      "module_path": {
+                        "$ref": "#/$defs/path"
+                      },
+                      "schema_symbol": {
+                        "$ref": "#/$defs/nonEmpty"
+                      },
+                      "list_schema_symbol": {
+                        "$ref": "#/$defs/nonEmpty"
+                      },
+                      "payload_symbol": {
+                        "$ref": "#/$defs/nonEmpty"
+                      },
+                      "collection_field": {
+                        "$ref": "#/$defs/nonEmpty"
+                      },
+                      "status_field": {
+                        "$ref": "#/$defs/nonEmpty"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "component",
+                "direct_props",
+                "projected_presentation_props"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "glyph_intent_sink"
+                },
+                "component": {
+                  "const": "Glyph"
+                },
+                "direct_props": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/nonEmpty"
+                  }
+                },
+                "projected_presentation_props": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/nonEmpty"
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "owner_fields",
+                "owner_type_refs"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "unverified_indexed_status_projection"
+                },
+                "owner_fields": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "enum": [
+                      "status"
+                    ]
+                  }
+                },
+                "owner_type_refs": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "module_path",
+                      "symbol"
+                    ],
+                    "properties": {
+                      "module_path": {
+                        "$ref": "#/$defs/path"
+                      },
+                      "symbol": {
+                        "$ref": "#/$defs/nonEmpty"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
       },
       "allOf": [
         {
           "if": {
-            "properties": { "disposition": { "const": "interaction_state" } }
+            "properties": {
+              "disposition": {
+                "const": "interaction_state"
+              }
+            }
           },
-          "then": { "required": ["authority_slot_barrier_ref"] }
+          "then": {
+            "required": [
+              "authority_slot_barrier_ref"
+            ]
+          }
         },
         {
           "if": {
             "properties": {
-              "current_definition_state": { "const": "retired" },
-              "disposition": { "const": "retirement_debt" },
+              "current_definition_state": {
+                "const": "retired"
+              },
+              "disposition": {
+                "const": "retirement_debt"
+              },
               "target_cluster": {
-                "enum": ["C21", "C22b", "C22c", "C22d"]
+                "enum": [
+                  "C21",
+                  "C22b",
+                  "C22c",
+                  "C22d"
+                ]
               }
             },
             "required": [
@@ -302,7 +666,35 @@
               "target_cluster"
             ]
           },
-          "then": { "required": ["protected_source_paths"] }
+          "then": {
+            "required": [
+              "protected_source_paths"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "candidate_id": {
+                "enum": [
+                  "semantic-status-run-badge-kind",
+                  "semantic-glyph-glyph-intent"
+                ]
+              },
+              "current_definition_state": {
+                "const": "retired"
+              }
+            },
+            "required": [
+              "candidate_id",
+              "current_definition_state"
+            ]
+          },
+          "then": {
+            "required": [
+              "revival_contract"
+            ]
+          }
         }
       ]
     },
@@ -325,28 +717,57 @@
         "verification_refs"
       ],
       "properties": {
-        "unit_id": { "type": "string", "pattern": "^status-[a-z0-9-]+$" },
-        "definition_kind": { "enum": ["named", "inline", "deleted"] },
+        "unit_id": {
+          "type": "string",
+          "pattern": "^status-[a-z0-9-]+$"
+        },
+        "definition_kind": {
+          "enum": [
+            "named",
+            "inline",
+            "deleted"
+          ]
+        },
         "current_definition_state": {
           "description": "A present generated binding requires a live source; a retired historical definition may retain its generated anchor after its source was deleted.",
-          "enum": ["present", "retired", "deleted"]
+          "enum": [
+            "present",
+            "retired",
+            "deleted"
+          ]
         },
-        "source_span": { "$ref": "#/$defs/sourceSpan" },
+        "source_span": {
+          "$ref": "#/$defs/sourceSpan"
+        },
         "literal_members": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "$ref": "#/$defs/nonEmpty" }
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
         },
-        "type_expression": { "$ref": "#/$defs/nonEmpty" },
+        "type_expression": {
+          "$ref": "#/$defs/nonEmpty"
+        },
         "consumers": {
           "type": "array",
-          "items": { "$ref": "#/$defs/consumer" }
+          "items": {
+            "$ref": "#/$defs/consumer"
+          }
         },
-        "owner_type": { "$ref": "#/$defs/ownerType" },
+        "owner_type": {
+          "$ref": "#/$defs/ownerType"
+        },
         "classification": {
-          "enum": ["lattice_derived", "interaction_state", "removed"]
+          "enum": [
+            "lattice_derived",
+            "interaction_state",
+            "removed"
+          ]
         },
-        "replacement": { "$ref": "#/$defs/nonEmpty" },
+        "replacement": {
+          "$ref": "#/$defs/nonEmpty"
+        },
         "authority_purpose": {
           "enum": [
             "authority",
@@ -388,60 +809,251 @@
         "verification_refs": {
           "type": "array",
           "minItems": 1,
-          "items": { "$ref": "#/$defs/nonEmpty" }
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
         },
-        "authority_slot_barrier_ref": { "$ref": "#/$defs/nonEmpty" },
-        "generated_anchor": { "$ref": "#/$defs/generatedAnchor" },
-        "removal_evidence": { "$ref": "#/$defs/removalEvidence" }
+        "authority_slot_barrier_ref": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "generated_anchor": {
+          "$ref": "#/$defs/generatedAnchor"
+        },
+        "removal_evidence": {
+          "$ref": "#/$defs/removalEvidence"
+        }
       },
       "allOf": [
         {
           "if": {
-            "properties": { "classification": { "const": "lattice_derived" } }
-          },
-          "then": {
-            "required": ["generated_anchor"],
             "properties": {
-              "owner_type": {
-                "properties": {
-                  "kind": { "const": "generated_indexed" },
-                  "module": { "const": "@polisyos/runtime-api-client" }
-                },
-                "required": ["module", "query"]
-              },
-              "authority_purpose": { "const": "authority" }
+              "classification": {
+                "const": "lattice_derived"
+              }
             }
-          }
-        },
-        {
-          "if": {
-            "properties": { "classification": { "const": "interaction_state" } }
           },
           "then": {
-            "required": ["authority_slot_barrier_ref"],
+            "required": [
+              "generated_anchor"
+            ],
             "properties": {
               "owner_type": {
                 "properties": {
-                  "kind": { "const": "interaction_wrapper" },
-                  "module": { "const": "@/shared/lib/domain/statusOwnership" },
-                  "query": { "const": "InteractionState" }
+                  "kind": {
+                    "const": "generated_indexed"
+                  },
+                  "module": {
+                    "const": "@polisyos/runtime-api-client"
+                  }
                 },
-                "required": ["module", "query"]
+                "required": [
+                  "module",
+                  "query"
+                ]
+              },
+              "authority_purpose": {
+                "const": "authority"
               }
             }
           }
         },
         {
-          "if": { "properties": { "classification": { "const": "removed" } } },
-          "then": {
-            "required": ["removal_evidence"],
+          "if": {
             "properties": {
-              "owner_type": { "properties": { "kind": { "const": "none" } } },
-              "authority_purpose": { "const": "none" }
+              "classification": {
+                "const": "interaction_state"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "authority_slot_barrier_ref"
+            ],
+            "properties": {
+              "owner_type": {
+                "properties": {
+                  "kind": {
+                    "const": "interaction_wrapper"
+                  },
+                  "module": {
+                    "const": "@/shared/lib/domain/statusOwnership"
+                  },
+                  "query": {
+                    "const": "InteractionState"
+                  }
+                },
+                "required": [
+                  "module",
+                  "query"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "classification": {
+                "const": "removed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "removal_evidence"
+            ],
+            "properties": {
+              "owner_type": {
+                "properties": {
+                  "kind": {
+                    "const": "none"
+                  }
+                }
+              },
+              "authority_purpose": {
+                "const": "none"
+              }
             }
           }
         }
       ]
+    },
+    "liveOwner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "module_path",
+        "symbol"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "local_declaration",
+            "generated_contract_alias",
+            "presentation_projection",
+            "test_fixture",
+            "test_protocol"
+          ]
+        },
+        "module_path": {
+          "$ref": "#/$defs/path"
+        },
+        "symbol": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "contract_ref": {
+          "$ref": "#/$defs/nonEmpty"
+        }
+      }
+    },
+    "liveObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "definition_kind",
+        "current_definition_state",
+        "source_span",
+        "literal_members",
+        "type_expression",
+        "owner",
+        "classification",
+        "rationale",
+        "verification_refs",
+        "does_not_change_ds1_denominator"
+      ],
+      "properties": {
+        "definition_kind": {
+          "enum": [
+            "named",
+            "inline",
+            "const",
+            "return"
+          ]
+        },
+        "source_span": {
+          "$ref": "#/$defs/sourceSpan"
+        },
+        "literal_members": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
+        },
+        "type_expression": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "unresolved": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
+        },
+        "owner": {
+          "$ref": "#/$defs/liveOwner"
+        },
+        "classification": {
+          "enum": [
+            "generated_contract_alias",
+            "evidence_calculation_status",
+            "status_projection",
+            "trust_evidence_status",
+            "profile_binding_status",
+            "epoch_freshness_status",
+            "document_lifecycle_status",
+            "interaction_transport_status",
+            "artifact_resolution_status",
+            "agent_settlement_status",
+            "test_fixture_status",
+            "test_protocol_status",
+            "method_profile_id",
+            "admissibility_disposition",
+            "runtime_profile_metadata",
+            "execution_projection_status",
+            "terminal_decision_projection",
+            "trust_dispute_state",
+            "executor_release_state",
+            "constraint_status",
+            "authority_recognition",
+            "presentation_tone_mapping",
+            "governance_blocker_status",
+            "workspace_read_mode",
+            "candidate_acquisition_intent",
+            "publishability_status",
+            "generated_status_label_mapping",
+            "support_predicate_set",
+            "executable_closure_prefixes",
+            "trust_copy_key_set",
+            "trust_audience_set",
+            "confidence_ledger_variant",
+            "confidence_safety_reason",
+            "authority_purpose",
+            "confidence_protected_answer",
+            "report_disposition"
+          ]
+        },
+        "rationale": {
+          "$ref": "#/$defs/nonEmpty"
+        },
+        "verification_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/nonEmpty"
+          }
+        },
+        "does_not_change_ds1_denominator": {
+          "const": true
+        },
+        "current_definition_state": {
+          "const": "present"
+        }
+      }
     }
+  },
+  "schema_version": {
+    "const": "1.5"
   }
 }

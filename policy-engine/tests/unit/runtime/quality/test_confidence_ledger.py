@@ -12,12 +12,14 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 import types
 from collections.abc import Callable
+from contextlib import suppress
 from fractions import Fraction
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -58,6 +60,16 @@ def _require_posix_fork() -> None:
     if os.name != "posix" or not callable(getattr(os, "fork", None)):
         pytest.fail(
             "supported Linux/macOS runtime must provide POSIX fork",
+            pytrace=False,
+        )
+
+
+def _require_posix_process_group() -> None:
+    """Require process-group signaling for isolated authority workers."""
+
+    if os.name != "posix":
+        pytest.fail(
+            "confidence-ledger authority worker requires POSIX process groups",
             pytrace=False,
         )
 
@@ -413,6 +425,132 @@ def _wait_for_children(pids: tuple[int, ...], *, timeout_seconds: float = 5.0) -
         pytest.fail(f"child processes did not finish: {sorted(pending)}")
 
 
+def _confidence_ledger_process_probe_command(
+    *,
+    action: str,
+    state_root: Path,
+    sync_root: Path,
+) -> list[str]:
+    """Build the locked-wheel authority command used by the import-order probe."""
+
+    host = sys.__dict__.get("_polisyos_loaded_host_v1")
+    assert type(host) is dict
+    assert host.get("native_capture_profile") == "locked_wheel_providers"
+    selector = host.get("external_source_selector")
+    assert selector is not None
+    wheel_directory = getattr(selector, "_wheel_directory", None)
+    read_limit_bytes = getattr(selector, "_read_limit_bytes", None)
+    assert isinstance(wheel_directory, Path) and wheel_directory.is_dir()
+    assert type(read_limit_bytes) is int and read_limit_bytes > 0
+    assert read_limit_bytes % (1024 * 1024) == 0
+
+    probe = (
+        REPO_ROOT / "tests/unit/runtime/quality/confidence_ledger_owner_invocation_process_probe.py"
+    )
+    assert probe.is_file()
+    return [
+        str(REPO_ROOT / "tools/authority"),
+        "--wheel-dir",
+        str(wheel_directory),
+        "--native-profile",
+        "locked-wheel-providers",
+        "--local-wheel-read-mib",
+        str(read_limit_bytes // (1024 * 1024)),
+        "test",
+        "-q",
+        "-s",
+        "--assert=plain",
+        "--noconftest",
+        "-p",
+        "tests.unit.runtime.quality.confidence_ledger_owner_invocation_process_probe",
+        "--confidence-ledger-worker-action",
+        action,
+        "--confidence-ledger-worker-root",
+        str(state_root),
+        "--confidence-ledger-worker-sync-root",
+        str(sync_root),
+        f"{probe}::test_confidence_ledger_owner_invocation_worker",
+    ]
+
+
+def _start_confidence_ledger_process_probe(
+    *,
+    action: str,
+    state_root: Path,
+    sync_root: Path,
+) -> subprocess.Popen[str]:
+    """Start one fresh authority-host worker in an isolated process group."""
+
+    return subprocess.Popen(
+        _confidence_ledger_process_probe_command(
+            action=action,
+            state_root=state_root,
+            sync_root=sync_root,
+        ),
+        cwd=REPO_ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+
+
+def _new_confidence_ledger_probe_sync_root(tmp_path: Path) -> Path:
+    """Create an explicit test-owned coordination directory outside the repo."""
+
+    sync_root = tmp_path / "sync"
+    sync_root.mkdir()
+    (sync_root / ".test-owned-case").write_text(
+        "confidence-ledger-process-probe.v1", encoding="utf-8"
+    )
+    return sync_root
+
+
+def _wait_for_probe_marker(
+    process: subprocess.Popen[str], marker_path: Path, *, timeout_seconds: float = 240.0
+) -> None:
+    """Wait for a worker's durable boundary marker or fail with its output."""
+
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if marker_path.is_file():
+            return
+        if process.poll() is not None:
+            output, _ = process.communicate()
+            pytest.fail(
+                f"authority probe exited before {marker_path.name}: {output}",
+                pytrace=False,
+            )
+        time.sleep(0.01)
+    _stop_confidence_ledger_process_probe(process)
+    pytest.fail(f"authority probe did not reach {marker_path.name}", pytrace=False)
+
+
+def _stop_confidence_ledger_process_probe(process: subprocess.Popen[str]) -> str:
+    """Terminate the isolated host and its owned worker process tree."""
+
+    if process.poll() is None:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    try:
+        output, _ = process.communicate(timeout=10.0)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        with suppress(ProcessLookupError):
+            process.kill()
+        output, _ = process.communicate(timeout=10.0)
+    return output
+
+
+def _finish_confidence_ledger_process_probe(process: subprocess.Popen[str]) -> str:
+    """Collect a normally completed host worker's output and assert success."""
+
+    output, _ = process.communicate(timeout=300.0)
+    assert process.returncode == 0, output
+    return output
+
+
 def test_locked_verification_read_is_session_local_and_expires_at_unlock(
     sessions: _SessionFactory,
 ) -> None:
@@ -581,66 +719,34 @@ def test_multi_transition_session_performs_only_one_full_cas_reconciliation(
 
 def test_open_session_recovers_writer_killed_after_event_cas_before_journal_commit(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _require_posix_fork()
-    factory = _SessionFactory(tmp_path)
-    writer = factory()
-    prepared = _prepare(writer)
+    _require_posix_process_group()
+    factory = _SessionFactory(tmp_path / "ledger")
     already_open = factory()
-    ready_read, ready_write = os.pipe()
-    release_read, release_write = os.pipe()
-    real_commit = ConfidenceLedgerSession._append_scope_journal_commit
-
-    def stop_before_started_commit(
-        current: ConfidenceLedgerSession,
-        *,
-        artifact_kind: str,
-        artifact_ref: str,
-    ) -> None:
-        if artifact_kind == "event" and current is writer:
-            os.write(ready_write, b"1")
-            readable, _, _ = select.select([release_read], [], [], 5.0)
-            if not readable:
-                raise RuntimeError("test journal release timed out")
-            os.read(release_read, 1)
-        real_commit(
-            current,
-            artifact_kind=artifact_kind,
-            artifact_ref=artifact_ref,
-        )
-
-    monkeypatch.setattr(
-        ConfidenceLedgerSession,
-        "_append_scope_journal_commit",
-        stop_before_started_commit,
+    assert already_open.receipt().events == ()
+    sync_root = _new_confidence_ledger_probe_sync_root(tmp_path)
+    worker = _start_confidence_ledger_process_probe(
+        action="start-cas",
+        state_root=factory.root,
+        sync_root=sync_root,
     )
-    pid = os.fork()
-    if pid == 0:
-        os.close(ready_read)
-        os.close(release_write)
-        try:
-            writer.start_check(prepared)
-        except BaseException:
-            os._exit(2)
-        os._exit(0)
-    os.close(ready_write)
-    os.close(release_read)
     try:
-        readable, _, _ = select.select([ready_read], [], [], 5.0)
-        assert readable, "writer did not reach the post-CAS journal boundary"
-        assert os.read(ready_read, 1) == b"1"
-        os.kill(pid, 9)
-        os.waitpid(pid, 0)
-
-        recovered = already_open.receipt()
+        _wait_for_probe_marker(worker, sync_root / "paused-after-start-cas")
+        _stop_confidence_ledger_process_probe(worker)
+        assert worker.returncode is not None and worker.returncode != 0
     finally:
-        os.close(release_write)
-        os.close(ready_read)
+        if worker.poll() is None:
+            _stop_confidence_ledger_process_probe(worker)
 
-    assert recovered.checks[0].outcome == "started"
-    assert recovered.total_spend.fraction > 0
-    assert len(recovered.events) == 2
+    orphaned = already_open.receipt()
+    assert orphaned.checks[0].outcome == "started"
+    assert orphaned.total_spend.fraction > 0
+    assert len(orphaned.events) == 2
+    recovered = already_open.recover_started(orphaned.checks[0])
+
+    assert recovered.outcome == "recovered_crash"
+    assert already_open.receipt().checks[0].outcome == "recovered_crash"
+    assert already_open.receipt().total_spend == orphaned.total_spend
 
 
 def _append_and_fsync(path: Path, payload: bytes) -> None:
@@ -5456,32 +5562,21 @@ def test_scope_wal_rejects_wrong_manifest_kind_for_every_contract(
 def test_cross_process_negative_scope_membership_is_never_cached(
     tmp_path: Path,
 ) -> None:
-    _require_posix_fork()
-    factory = _SessionFactory(tmp_path)
+    _require_posix_process_group()
+    factory = _SessionFactory(tmp_path / "ledger")
     factory(scope=_scope(owner_scope_key="design-problem:cache-primer"))
     target_scope = _scope(owner_scope_key="design-problem:cross-process-target")
-    pid = os.fork()
-    if pid == 0:
-        try:
-            child_factory = _SessionFactory(tmp_path)
-            child = child_factory(scope=target_scope)
-            child.execute_check(_prepare(child))
-            receipt = child.receipt()
-            for artifact_ref in (
-                ledger_module._cas_json_artifact_ref(child._scope_anchor_payload()),
-                receipt.ledger_root_ref,
-            ):
-                blob, manifest = child._artifact_store._paths(
-                    ArtifactID.model_validate(artifact_ref)
-                )
-                blob.unlink()
-                manifest.unlink()
-            child._head_path.unlink()
-            child._scope_tombstone_path.unlink()
-        except BaseException:
-            os._exit(2)
-        os._exit(0)
-    _wait_for_children((pid,))
+    sync_root = _new_confidence_ledger_probe_sync_root(tmp_path)
+    worker = _start_confidence_ledger_process_probe(
+        action="erase",
+        state_root=factory.root,
+        sync_root=sync_root,
+    )
+    try:
+        _finish_confidence_ledger_process_probe(worker)
+    finally:
+        if worker.poll() is None:
+            _stop_confidence_ledger_process_probe(worker)
 
     with pytest.raises(ConfidenceLedgerError, match="ledger_head_reset_detected"):
         factory(scope=target_scope.model_copy(update={"owner_projection_hash": _HASH_2}))
@@ -5665,102 +5760,54 @@ def test_recursive_same_thread_recovery_observes_live_invocation(
 def test_cross_process_recovery_cannot_close_a_live_owner_invocation(
     tmp_path: Path,
 ) -> None:
-    _require_posix_fork()
-    ready_read, ready_write = os.pipe()
-    release_read, release_write = os.pipe()
-
-    def resolver(check: ConfidenceLedgerCheck) -> OwnerCertificateEvidence:
-        os.write(ready_write, b"1")
-        readable, _, _ = select.select([release_read], [], [], 5.0)
-        if not readable:
-            raise RuntimeError("test resolver release timed out")
-        os.read(release_read, 1)
-        return _deterministic_evidence(check.claim_execution_binding_hash)
-
-    factory = _SessionFactory(tmp_path)
-    claimant = factory(resolver=resolver, verifier=_deterministic_verification)
-    started = claimant.start_check(
-        _prepare(
-            claimant,
-            obligation_class=PromotionObligationClass.DATA,
-            instrument_id="deterministic_owner_proof",
-            certificate_ref="certificate://deterministic/1",
-            certificate_class="owner_data_gap",
-            claim=_claim(role="refusal", polarity="confident_wrong_refusal"),
-        )
+    _require_posix_process_group()
+    factory = _SessionFactory(tmp_path / "ledger")
+    observer = factory()
+    sync_root = _new_confidence_ledger_probe_sync_root(tmp_path)
+    worker = _start_confidence_ledger_process_probe(
+        action="owner",
+        state_root=factory.root,
+        sync_root=sync_root,
     )
-    pid = os.fork()
-    if pid == 0:
-        os.close(ready_read)
-        os.close(release_write)
-        try:
-            claimant.execute_check(started)
-        except BaseException:
-            os._exit(2)
-        os._exit(0)
-    os.close(ready_write)
-    os.close(release_read)
     try:
-        readable, _, _ = select.select([ready_read], [], [], 5.0)
-        assert readable, "owner resolver did not start"
-        assert os.read(ready_read, 1) == b"1"
+        _wait_for_probe_marker(worker, sync_root / "owner-entered")
+        started = ConfidenceLedgerCheck.model_validate_json(
+            (sync_root / "started.json").read_bytes()
+        )
         with pytest.raises(ConfidenceLedgerError, match="owner_invocation_still_live"):
-            factory(
-                resolver=resolver,
-                verifier=_deterministic_verification,
-            ).recover_started(started)
+            observer.recover_started(started)
+        (sync_root / "release").touch()
+        _finish_confidence_ledger_process_probe(worker)
     finally:
-        os.write(release_write, b"1")
-        os.close(release_write)
-        os.close(ready_read)
-        _wait_for_children((pid,))
+        (sync_root / "release").touch()
+        if worker.poll() is None:
+            _stop_confidence_ledger_process_probe(worker)
 
-    assert factory().receipt().checks[0].outcome == "supported"
+    assert observer.receipt().checks[0].outcome == "supported"
+    assert (sync_root / "owner-calls.log").read_text(encoding="utf-8").splitlines() == ["called"]
 
 
 def test_replaced_lock_for_crash_open_claim_fails_closed(tmp_path: Path) -> None:
-    _require_posix_fork()
-    ready_read, ready_write = os.pipe()
-    release_read, release_write = os.pipe()
-
-    def resolver(check: ConfidenceLedgerCheck) -> OwnerCertificateEvidence:
-        os.write(ready_write, b"1")
-        readable, _, _ = select.select([release_read], [], [], 5.0)
-        if not readable:
-            raise RuntimeError("test resolver release timed out")
-        os.read(release_read, 1)
-        return _deterministic_evidence(check.claim_execution_binding_hash)
-
-    factory = _SessionFactory(tmp_path)
-    claimant = factory(resolver=resolver, verifier=_deterministic_verification)
-    started = claimant.start_check(
-        _prepare(
-            claimant,
-            obligation_class=PromotionObligationClass.DATA,
-            instrument_id="deterministic_owner_proof",
-            certificate_ref="certificate://deterministic/1",
-            certificate_class="owner_data_gap",
-            claim=_claim(role="refusal", polarity="confident_wrong_refusal"),
-        )
+    _require_posix_process_group()
+    factory = _SessionFactory(tmp_path / "ledger")
+    observer = factory()
+    sync_root = _new_confidence_ledger_probe_sync_root(tmp_path)
+    worker = _start_confidence_ledger_process_probe(
+        action="owner",
+        state_root=factory.root,
+        sync_root=sync_root,
     )
-    pid = os.fork()
-    if pid == 0:
-        os.close(ready_read)
-        os.close(release_write)
-        try:
-            claimant.execute_check(started)
-        except BaseException:
-            os._exit(2)
-        os._exit(0)
-    os.close(ready_write)
-    os.close(release_read)
-    readable, _, _ = select.select([ready_read], [], [], 5.0)
-    assert readable, "owner resolver did not start"
-    assert os.read(ready_read, 1) == b"1"
-    os.kill(pid, 9)
-    os.waitpid(pid, 0)
-    os.close(release_write)
-    os.close(ready_read)
+    try:
+        _wait_for_probe_marker(worker, sync_root / "owner-entered")
+        started = ConfidenceLedgerCheck.model_validate_json(
+            (sync_root / "started.json").read_bytes()
+        )
+        assert started.execution_id is not None
+        output = _stop_confidence_ledger_process_probe(worker)
+        assert worker.returncode is not None and worker.returncode != 0, output
+    finally:
+        if worker.poll() is None:
+            _stop_confidence_ledger_process_probe(worker)
     execution_hex = started.execution_id.rsplit(":", 1)[-1]
     lock_path = factory.state_root / "owner_invocations" / f"{execution_hex}.lock"
     assert lock_path.exists()
@@ -5768,10 +5815,9 @@ def test_replaced_lock_for_crash_open_claim_fails_closed(tmp_path: Path) -> None
     lock_path.touch(mode=0o600)
 
     with pytest.raises(ConfidenceLedgerError, match="owner_invocation_lock_invalid"):
-        factory(
-            resolver=resolver,
-            verifier=_deterministic_verification,
-        ).recover_started(started)
+        observer.recover_started(started)
+    assert observer.receipt().checks[0].outcome == "started"
+    assert (sync_root / "owner-calls.log").read_text(encoding="utf-8").splitlines() == ["called"]
 
 
 def test_started_check_retry_cannot_invoke_owner_twice(
@@ -5881,9 +5927,7 @@ def test_fork_contenders_share_one_durable_owner_invocation_claim(
     _wait_for_children(tuple(pids))
 
     with os.fdopen(results_read, "rb") as result_stream:
-        inherited_child_results = [
-            json.loads(line) for line in result_stream.read().splitlines()
-        ]
+        inherited_child_results = [json.loads(line) for line in result_stream.read().splitlines()]
     assert len(inherited_child_results) == 2
     assert all(
         result

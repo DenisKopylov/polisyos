@@ -579,6 +579,109 @@ def test_historical_n4_capture_validation_uses_frozen_trace_l6_identity(
     )
 
 
+@pytest.mark.parametrize("relabel_current", [False, True])
+def test_current_n10a_entry_rejects_archived_capture_without_replay(
+    monkeypatch: pytest.MonkeyPatch, relabel_current: bool
+) -> None:
+    """The current N10a entry rejects frozen N4 bytes before owner reads."""
+
+    frozen = second_domain_pack._load_frozen_bundle(REPO_ROOT)
+    capture = copy.deepcopy(frozen["cycle_trace"]["n4_owner_capture"])
+    if relabel_current:
+        capture["recording_source"] = "live_gateway_journal_replayed_through_current_n4_owner"
+    owner_reads: list[Path] = []
+
+    def record_owner_read(root: Path, **kwargs: object) -> dict[str, Path]:
+        owner_reads.append(root)
+        raise AssertionError("current capture was rejected after reading owners")
+
+    monkeypatch.setattr(second_domain_pack, "_owner_paths", record_owner_read)
+    with pytest.raises(ValueError, match="education_n4_current_capture_source_invalid"):
+        second_domain_pack.build_live_bundle(
+            REPO_ROOT,
+            current_n4_capture=capture,
+        )
+
+    assert owner_reads == []
+
+
+def test_current_n10a_inputs_use_live_owners_without_archive_or_n7(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Current N10a inputs are independently derived without archived N7."""
+
+    def reject_archive(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("current N10a input mode read the historical archive")
+
+    monkeypatch.setattr(second_domain_pack, "_load_frozen_bundle", reject_archive)
+    monkeypatch.setattr(second_domain_pack, "_load_historical_n7_attempt", reject_archive)
+    monkeypatch.setattr(second_domain_pack, "_run_n7_live_attempt", reject_archive)
+    result = second_domain_pack.build_live_bundle(
+        REPO_ROOT,
+        current_n10a_inputs_only=True,
+    )
+
+    problem = DesignProblem.model_validate(result["smoke_problem"]["design_problem"])
+    context = result["cycle_substrate_context"]
+    assert context.design_problem_ref == gy_content_hash(problem.model_dump(mode="json"))
+    assert set(result) == {"census", "smoke_problem", "cycle_substrate_context"}
+
+
+def test_current_n10a_mode_does_not_fallback_after_capture_rebind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rebound archive response stops at the journal binding in current mode."""
+
+    frozen = second_domain_pack._load_frozen_bundle(REPO_ROOT)
+    capture = copy.deepcopy(frozen["cycle_trace"]["n4_owner_capture"])
+    capture["recording_source"] = "live_gateway_journal_replayed_through_current_n4_owner"
+    capture.pop("historical_replay_receipt")
+    capture["recording_content_hash"] = second_domain_pack._hash(
+        {key: value for key, value in capture.items() if key != "recording_content_hash"}
+    )
+
+    async def reject_historical_fallback(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("current N10a attempted historical replay")
+
+    monkeypatch.setattr(
+        second_domain_pack,
+        "_replay_historical_n4_owner_capture",
+        reject_historical_fallback,
+    )
+    with pytest.raises(ValueError, match="education_n4_current_capture_invalid") as refusal:
+        second_domain_pack.build_live_bundle(
+            REPO_ROOT,
+            current_n4_capture=capture,
+            expected_source_freeze=_source_freeze(),
+        )
+    assert "n4_owner_capture_journal_prompt_binding_mismatch" in str(refusal.value)
+
+
+def test_current_n10a_trace_requires_current_context_before_any_archive_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Current mode refuses without supplied current owners before archive access."""
+
+    archive_reads: list[Path] = []
+
+    def reject_archive_read(path: Path) -> dict[str, object]:
+        archive_reads.append(path)
+        raise AssertionError("current mode consulted the historical archive")
+
+    monkeypatch.setattr(second_domain_pack, "_load_frozen_bundle", reject_archive_read)
+    with pytest.raises(ValueError, match="education_n4_current_capture_required"):
+        second_domain_pack._build_cycle_trace(
+            REPO_ROOT,
+            {},
+            n4_owner_capture={
+                "recording_source": "live_gateway_journal_replayed_through_current_n4_owner"
+            },
+            allow_historical_n4_replay=False,
+        )
+
+    assert archive_reads == []
+
+
 def test_historical_n4_replay_rejects_rehashed_non_identity_drift(
     live_bundle: dict[str, object],
 ) -> None:

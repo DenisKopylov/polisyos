@@ -608,9 +608,11 @@ def build_live_bundle(
     expected_source_freeze: str | None = None,
     allow_live_n4_capture: bool = False,
     n4_capture_journal: Path | None = None,
+    current_n4_capture: Mapping[str, Any] | None = None,
+    current_n10a_inputs_only: bool = False,
     source_context: CandidateSubstrateSourceContext | None = None,
 ) -> dict[str, Any]:
-    """Re-derive the pack under one declared retrieval environment."""
+    """Re-derive the pack, current N10a inputs, or an offline trace from current N4."""
 
     with _temporary_environment(_CONTROLLED_N7_ENV):
         return _build_live_bundle(
@@ -618,6 +620,8 @@ def build_live_bundle(
             expected_source_freeze=expected_source_freeze,
             allow_live_n4_capture=allow_live_n4_capture,
             n4_capture_journal=n4_capture_journal,
+            current_n4_capture=current_n4_capture,
+            current_n10a_inputs_only=current_n10a_inputs_only,
             source_context=source_context,
         )
 
@@ -628,12 +632,24 @@ def _build_live_bundle(
     expected_source_freeze: str | None = None,
     allow_live_n4_capture: bool = False,
     n4_capture_journal: Path | None = None,
+    current_n4_capture: Mapping[str, Any] | None = None,
+    current_n10a_inputs_only: bool = False,
     source_context: CandidateSubstrateSourceContext | None = None,
 ) -> dict[str, Any]:
-    """Re-derive the complete pack from DCAT, SKG, S0/L6, and N6 owners."""
+    """Re-derive the pack, or current N10a inputs or trace, from source owners."""
 
     started = time.monotonic()
     root = repo_root.resolve()
+    if current_n4_capture is not None and (
+        current_n4_capture.get("recording_source")
+        != "live_gateway_journal_replayed_through_current_n4_owner"
+        or "historical_replay_receipt" in current_n4_capture
+    ):
+        raise ValueError("education_n4_current_capture_source_invalid")
+    if current_n10a_inputs_only and (
+        current_n4_capture is not None or allow_live_n4_capture or n4_capture_journal is not None
+    ):
+        raise ValueError("education_n4_current_input_mode_conflict")
     owner_root = (
         source_context.require_source_owner_root(root) if source_context is not None else root
     )
@@ -647,10 +663,11 @@ def _build_live_bundle(
         query_timings,
         source_context=source_context,
     )
-    source_facts["n7_attempt"] = _load_historical_n7_attempt(
-        root,
-        source_facts,
-    ) or _run_n7_live_attempt(root, source_facts)
+    if current_n4_capture is None and not current_n10a_inputs_only:
+        source_facts["n7_attempt"] = _load_historical_n7_attempt(
+            root,
+            source_facts,
+        ) or _run_n7_live_attempt(root, source_facts)
     substrate_input = _build_cycle_substrate_input_projection(census, source_facts)
     smoke_problem = _build_smoke_problem(census, source_facts)
     problem = DesignProblem.model_validate(smoke_problem["design_problem"])
@@ -661,15 +678,25 @@ def _build_live_bundle(
         design_problem=problem,
         source_context=source_context,
     )
+    if current_n10a_inputs_only:
+        return {
+            "census": census,
+            "smoke_problem": smoke_problem,
+            "cycle_substrate_context": cycle_substrate_context,
+        }
     cycle_trace = _build_cycle_trace(
         root,
         smoke_problem,
         cycle_substrate_context=cycle_substrate_context,
         expected_source_freeze=expected_source_freeze,
         allow_live_n4_capture=allow_live_n4_capture,
+        allow_historical_n4_replay=current_n4_capture is None,
         n4_capture_journal=n4_capture_journal,
+        n4_owner_capture=current_n4_capture,
         source_context=source_context,
     )
+    if current_n4_capture is not None:
+        return {"census": census, "smoke_problem": smoke_problem, "cycle_trace": cycle_trace}
     gaps = _build_gap_report(
         root,
         source_facts,
@@ -2817,11 +2844,14 @@ def _build_cycle_trace(
     cycle_substrate_context: CycleSubstrateContext | None = None,
     n4_owner_capture: Mapping[str, Any] | None = None,
     allow_live_n4_capture: bool = False,
+    allow_historical_n4_replay: bool = True,
     n4_capture_journal: Path | None = None,
     source_context: CandidateSubstrateSourceContext | None = None,
 ) -> dict[str, Any]:
     """Run the real N4->N6 route from one content-bound capture or live attempt."""
 
+    if not allow_historical_n4_replay and not (cycle_substrate_context and n4_owner_capture):
+        raise ValueError("education_n4_current_capture_required")
     problem = DesignProblem.model_validate(smoke_problem["design_problem"])
     workspace_root = source_context.workspace_root if source_context is not None else root
     if source_context is not None:
@@ -2846,6 +2876,8 @@ def _build_cycle_trace(
         raise ValueError("education_cycle_context_problem_mismatch")
     if allow_live_n4_capture and n4_capture_journal is not None:
         raise ValueError("education_n4_capture_actions_conflict")
+    if not allow_historical_n4_replay and (allow_live_n4_capture or n4_capture_journal):
+        raise ValueError("education_n4_current_capture_required")
     if not allow_live_n4_capture and n4_capture_journal is None and not n4_owner_capture:
         raise ValueError("education_n4_owner_capture_missing")
 
@@ -2866,7 +2898,8 @@ def _build_cycle_trace(
         capture_hash,
         source_profile_key,
     )
-    if not allow_live_n4_capture and n4_capture_journal is None and cache_key in _CYCLE_TRACE_CACHE:
+    cacheable = allow_historical_n4_replay and not (allow_live_n4_capture or n4_capture_journal)
+    if cacheable and cache_key in _CYCLE_TRACE_CACHE:
         return copy.deepcopy(_CYCLE_TRACE_CACHE[cache_key])
 
     async def run() -> tuple[
@@ -2904,21 +2937,25 @@ def _build_cycle_trace(
                 workspace_root=workspace_root,
                 source_context=source_context,
             )
-        elif _n4_owner_capture_issues(
-            active_capture,
-            problem=problem,
-            cycle_substrate_context=cycle_substrate_context,
-        ):
-            (
+        else:
+            issues = _n4_owner_capture_issues(
                 active_capture,
-                capture_metrics,
-                captured_organ_run,
-            ) = await _replay_historical_n4_owner_capture(
-                root,
-                capture=active_capture,
                 problem=problem,
                 cycle_substrate_context=cycle_substrate_context,
             )
+            if issues and not allow_historical_n4_replay:
+                raise ValueError("education_n4_current_capture_invalid:" + ",".join(issues))
+            if issues:
+                (
+                    active_capture,
+                    capture_metrics,
+                    captured_organ_run,
+                ) = await _replay_historical_n4_owner_capture(
+                    root,
+                    capture=active_capture,
+                    problem=problem,
+                    cycle_substrate_context=cycle_substrate_context,
+                )
         _require_valid_n4_owner_capture(
             active_capture,
             problem=problem,
@@ -3109,7 +3146,7 @@ def _build_cycle_trace(
         "trace_content_hash",
         excluded_fields=("runtime_metrics",),
     )
-    if not allow_live_n4_capture and n4_capture_journal is None:
+    if cacheable:
         _CYCLE_TRACE_CACHE[cache_key] = copy.deepcopy(trace)
     return trace
 

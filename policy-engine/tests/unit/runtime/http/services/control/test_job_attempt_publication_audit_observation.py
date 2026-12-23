@@ -124,6 +124,33 @@ def test_control_attempt_binds_actual_provider_and_consumer_profile(
     assert context.audit_sink_calls[-1].consumer is profile.selection.consumer
 
 
+def test_control_attempt_refuses_a_provider_replaced_after_public_resolution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The original public binding must match the provider Core actually constructed."""
+    import polisyos.core.security as security
+    import polisyos.core.security.audit_sink as sink_module
+
+    _clear_audit_environment(monkeypatch)
+    monkeypatch.setenv("POLISYOS_AUDIT_CHAIN_ENABLED", "1")
+    assert security.ChainedAuditSink is sink_module.ChainedAuditSink is ChainedAuditSink
+    closed: list[ChainedAuditSink] = []
+
+    class Replacement(ChainedAuditSink):
+        def close(self) -> None:
+            super().close()
+            closed.append(self)
+
+    job = _job()
+    host = _AttemptHost(tmp_path, job)
+    monkeypatch.setattr(sink_module, "ChainedAuditSink", Replacement)
+    with pytest.raises(ValueError, match="control_job_audit_sink_provider_not_established"):
+        host._start_generation_run_context(job=job, execution_scope=_scope())
+    assert len(closed) == 1
+    assert type(closed[0]) is Replacement
+
+
 def test_control_attempt_refuses_changed_consumer_before_trace_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -243,6 +243,7 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
 ) -> None:
     """Exercise exact over-spend and source-swap behavior through the protected route."""
     import hashlib
+    from dataclasses import replace
 
     from tools.quality.validation import check_layer3_gy_confidence_ledger as n11_owner
 
@@ -270,6 +271,34 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
         assert available.status_code == 200, available.text
         assert available.json()["availability"] == "available"
 
+        actual = GovernedProjectionService.resolve_guarded_source
+
+        def resolve_without_receipt(service_owner, projection_id, *args, **kwargs):
+            resolution = actual(service_owner, projection_id, *args, **kwargs)
+            if service_owner._repository_root != tmp_path:
+                return resolution
+            assert resolution.source is not None and resolution.validation is not None
+            assert resolution.validation.worker_validation_receipt_hash is not None
+            validation = resolution.validation.model_copy(
+                update={"worker_validation_receipt_hash": None}
+            )
+            source = resolution.source.model_copy(update={"validation": validation})
+            return replace(resolution, validation=validation, source=source)
+
+        def check_missing_receipt() -> None:
+            with monkeypatch.context() as removal:
+                removal.setattr(
+                    GovernedProjectionService, "resolve_guarded_source", resolve_without_receipt
+                )
+                missing = analyst.get(_PATH, headers=headers)
+            assert missing.status_code == 200, missing.text
+            packet = missing.json()
+            assert packet["availability"] == "invalid_source"
+            assert packet["source_blocked_reason"] is None
+            assert packet.get("worker_validation_receipt_hash") is None
+            assert "payload" not in packet and "total_spend" not in packet
+
+        check_missing_receipt()
         cases = (
             coherent_over_spend_artifact(0, source_artifact=baseline),
             coherent_over_spend_artifact(1, source_artifact=baseline),
@@ -295,6 +324,7 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
             assert "total_spend" not in packet
             assert "spend_numerator" not in packet
 
+        check_missing_receipt()
         rebound = coherent_over_spend_artifact(
             2,
             stale_total=True,
@@ -320,7 +350,6 @@ def test_confidence_ledger_risk_spend_http_consumes_owner_document(
         assert "total_spend" not in rejected_packet
 
         source_path.write_bytes(baseline_bytes)
-        actual = GovernedProjectionService.resolve_guarded_source
 
         def resolve_then_switch(service_owner, projection_id, *args, **kwargs):
             resolution = actual(service_owner, projection_id, *args, **kwargs)

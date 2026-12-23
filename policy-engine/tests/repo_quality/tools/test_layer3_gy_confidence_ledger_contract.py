@@ -553,6 +553,15 @@ def test_both_n13b_stores_fence_content_but_not_empty_coordination_files(
         foreign.touch()
         assert adapter._directory_fence(directory, repo_root=tmp_path) != before
         foreign.unlink()
+        alias = directory.parent / f"{directory.name}.alias"
+        alias.hardlink_to(lock)
+        assert adapter._directory_fence(directory, repo_root=tmp_path) != before
+        lock.unlink()
+        lock.symlink_to(alias)
+        assert adapter._directory_fence(directory, repo_root=tmp_path) != before
+        lock.unlink()
+        alias.unlink()
+        assert adapter._directory_fence(directory, repo_root=tmp_path) == before
         content.write_bytes(b"after")
         assert adapter._directory_fence(directory, repo_root=tmp_path) != before
 

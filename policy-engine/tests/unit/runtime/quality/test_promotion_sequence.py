@@ -7815,16 +7815,41 @@ def _cg2_contract_bind(
     return reference, GroundingDecisionCertificate.model_validate(payload)
 
 
-def test_cg2_contract_bind_rejects_stale_and_rehashed_strangle_receipts() -> None:
+@pytest.mark.parametrize("force_unknown", [False, True], ids=["current", "unknown"])
+def test_cg2_contract_bind_rejects_stale_and_rehashed_strangle_receipts(
+    monkeypatch: pytest.MonkeyPatch, force_unknown: bool
+) -> None:
+    if force_unknown:
+        from polisyos.runtime.quality.grounding_relation import ProposalHypothesis, _SolverResult
+
+        def unknown_attempt(
+            _engine: GroundingRelationEngine, _hypothesis: ProposalHypothesis
+        ) -> _SolverResult:
+            return _SolverResult(
+                status="UNKNOWN",
+                unsat_core=("cp_sat_timeout_or_unknown",),
+                cross_modal_witnesses={"solver": "ortools_cp_sat", "status": "forced-unknown"},
+            )
+
+        monkeypatch.setattr(GroundingRelationEngine, "_solve_joint_cross_modal", unknown_attempt)
     reference, certificate = _cg2_contract_bind()
     source = _cg2_contract_source(reference)
     assert source.decision == "abstain"
     obligations = {row.obligation_id: row for row in source.obligations}
-    assert set(source.open_obligations) == {"admissibility_closed"}
     assert obligations["admissibility_closed"].status == "open"
     assert obligations["admissibility_closed"].evidence["admissibility"] == "reference_contested"
-    assert "l3_l6_consistency" in source.closed_obligations
-    assert obligations["l3_l6_consistency"].status == "closed"
+    consistency = obligations["l3_l6_consistency"]
+    solver = consistency.evidence["solver_status"]
+    assert solver in {"SAT", "UNSAT", "UNKNOWN"}
+    if force_unknown:
+        assert solver == "UNKNOWN"
+    established = solver == "SAT" and not consistency.evidence["unsat_core_if_any"]
+    assert consistency.status == ("closed" if established else "open")
+    assert ("l3_l6_consistency" in source.closed_obligations) is established
+    expected_open = {"admissibility_closed"}
+    if not established:
+        expected_open.add("l3_l6_consistency")
+    assert set(source.open_obligations) == expected_open
     assert source.admission_strangle is not None
     assert certificate.obligations == source.obligations
     assert certificate.authority_scope == "contract_testing"

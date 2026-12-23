@@ -1257,6 +1257,12 @@ const PRESENTATION_ADDITIONS = new Set([
   "epochChrome.decisionValidityStatus.superseded",
   "epochChrome.decisionValidityStatus.warning",
   "epochChrome.decisionValidityStatus.withdrawn",
+  "epochChrome.reportedSourceTime",
+  "epochChrome.sourceFileModifiedAt",
+  "epochChrome.sourceTimeBasis",
+  "epochChrome.sourceTimeBasisValue.filesystem_mtime",
+  "epochChrome.sourceTimeBasisValue.request_observation",
+  "epochChrome.sourceTimeBasisValue.source_timestamp",
   "epochChrome.unrecognizedDecisionValidityStatus",
   "epochChrome.valueUnknown",
   "labels.runStatuses.cancelled",
@@ -4371,7 +4377,7 @@ describe("locale catalogs", () => {
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
     expect(hashPathSet(PRESENTATION_ADDITIONS)).toBe(
-      "6a1e907f38cb53ec4578b826f049c383040178b8335010fee9e5b11f81007cc7",
+      "f3f08fecfc91bbc22201f39f5cc6d615e1ab11cb2dbb2a624a770984493fcef2",
     );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
       "8cebdd80be727efff27ca937f5e9cd04fe3fb31a97e53b2519596cd0af477e60",

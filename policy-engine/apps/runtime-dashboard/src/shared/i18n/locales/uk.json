@@ -241,6 +241,14 @@
     "txAt": "Знання станом на tx",
     "payloadAsOf": "Payload станом на",
     "sourceAsOf": "Джерело станом на",
+    "reportedSourceTime": "Вказаний час джерела (не підтверджено)",
+    "sourceFileModifiedAt": "Файл джерела змінено",
+    "sourceTimeBasis": "Підстава часу джерела",
+    "sourceTimeBasisValue": {
+      "source_timestamp": "Мітка часу, надана джерелом",
+      "filesystem_mtime": "Час зміни файла не встановлює, коли основні дані набули чинності.",
+      "request_observation": "Час спостереження запиту не встановлює, коли основні дані набули чинності."
+    },
     "observedAt": "Спостережено",
     "sourceState": "Стан джерела",
     "asOf": "Твердження станом на",

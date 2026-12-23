@@ -241,6 +241,14 @@
     "txAt": "Knowledge tx at",
     "payloadAsOf": "Payload as of",
     "sourceAsOf": "Source as of",
+    "reportedSourceTime": "Reported source time (unverified)",
+    "sourceFileModifiedAt": "Source file modified at",
+    "sourceTimeBasis": "Source time basis",
+    "sourceTimeBasisValue": {
+      "source_timestamp": "Source-provided timestamp",
+      "filesystem_mtime": "The file modification time does not establish when the underlying data became valid.",
+      "request_observation": "The request observation time does not establish when the underlying data became valid."
+    },
     "observedAt": "Observed at",
     "sourceState": "Source state",
     "asOf": "Claim as of",

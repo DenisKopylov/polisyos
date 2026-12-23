@@ -61,6 +61,22 @@ function asOfReasonLabel(
     : reason;
 }
 
+function sourceTimeBasisLabel(
+  basis: ProjectionFreshness["basis"] | null | undefined,
+  t: Translate,
+): string | null {
+  switch (basis) {
+    case "source_timestamp":
+      return t("epochChrome.sourceTimeBasisValue.source_timestamp");
+    case "filesystem_mtime":
+      return t("epochChrome.sourceTimeBasisValue.filesystem_mtime");
+    case "request_observation":
+      return t("epochChrome.sourceTimeBasisValue.request_observation");
+    default:
+      return null;
+  }
+}
+
 export type TimeSemanticsLabelProps = {
   cacheAgeLabel?: unknown;
   children?: ReactNode;
@@ -97,6 +113,22 @@ export function TimeSemanticsLabel({
   const validityLabel =
     validity.label ?? t("epochChrome.status.not_established");
   const asOfLabel = epoch.asOf ?? asOfReasonLabel(epoch.asOfReason, t);
+  const reportedOnly =
+    freshness?.basis === "request_observation" &&
+    freshness.state === "observed" &&
+    Boolean(freshness.source_as_of);
+  const sourceAsOfLabel =
+    freshness?.basis === "filesystem_mtime"
+      ? t("epochChrome.sourceFileModifiedAt")
+      : reportedOnly
+        ? t("epochChrome.reportedSourceTime")
+        : t("epochChrome.sourceAsOf");
+  const sourceAsOfValue =
+    freshness?.basis === "source_timestamp" ||
+    freshness?.basis === "filesystem_mtime" ||
+    reportedOnly
+      ? freshness.source_as_of
+      : null;
 
   return (
     <dl
@@ -130,9 +162,15 @@ export function TimeSemanticsLabel({
         value={payloadAsOf}
       />
       <TimeEntry
-        label={t("epochChrome.sourceAsOf")}
+        label={sourceAsOfLabel}
         testId="source-as-of"
-        value={freshness?.source_as_of}
+        value={sourceAsOfValue}
+      />
+      <TimeEntry
+        label={t("epochChrome.sourceTimeBasis")}
+        testId="source-time-basis"
+        value={sourceTimeBasisLabel(freshness?.basis, t)}
+        rawValue={freshness?.basis}
       />
       <TimeEntry
         label={t("epochChrome.observedAt")}

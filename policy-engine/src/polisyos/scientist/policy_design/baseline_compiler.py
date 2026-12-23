@@ -149,6 +149,7 @@ class BaselineComparisonCompiler:
             claim=claim,
             buckets=buckets,
             evidence=comparison_evidence,
+            limitations=comparison_limitation_refs,
             producer_refs=producer_refs,
         )
         self._collect_foundry_evidence(
@@ -312,8 +313,10 @@ class BaselineComparisonCompiler:
         claim: ClaimRecord,
         buckets: dict[str, _OptionEvidence],
         evidence: list[ComparisonEvidenceRef],
+        limitations: set[str],
         producer_refs: set[str],
     ) -> None:
+        counts: dict[tuple[str, str], tuple[int, int | None]] = {}
         for row in _rows(item.scholar_evidence_report, "support_links"):
             if not _claim_matches(row, claim.claim_id):
                 continue
@@ -326,12 +329,31 @@ class BaselineComparisonCompiler:
             if not ref:
                 continue
             producer_refs.add("scholar_support")
-            effective = _int(row.get("effective_support_count"))
-            raw = _int(row.get("raw_support_count")) or (1 if ref else 0)
-            buckets[option_ref].scholar_refs.add(ref)
-            buckets[option_ref].evidence_refs.add(ref)
-            buckets[option_ref].raw_support_count += raw
-            buckets[option_ref].effective_support_count += effective or min(raw, 1)
+            effective = _reported_support_count(row.get("effective_support_count"))
+            raw = _reported_support_count(row.get("raw_support_count"))
+            if raw is None:
+                # One observed raw link, without inferring any independent support.
+                raw = 1
+            if effective is not None and effective > raw:
+                raise ValueError("effective Scholar support exceeds raw support")
+            key = (option_ref, ref)
+            if key in counts:
+                if counts[key] != (raw, effective):
+                    raise ValueError("conflicting Scholar counts for one comparison reference")
+                continue
+            counts[key] = (raw, effective)
+            bucket = buckets[option_ref]
+            bucket.scholar_refs.add(ref)
+            bucket.evidence_refs.add(ref)
+            bucket.raw_support_count += raw
+            # The producer reports support within its own evidence set. This
+            # input has no verified split between selection and confirmation.
+            # Keep that report on the evidence row without promoting its count.
+            limitation = _stable_ref(
+                "comparison-selection-independence-unverified", claim.claim_id, option_ref
+            )
+            bucket.limitation_refs.add(limitation)
+            limitations.add(limitation)
             evidence.append(
                 _comparison_evidence(
                     ref,
@@ -575,7 +597,6 @@ class BaselineComparisonCompiler:
             rejected_reasons=set(rejected_reasons),
             dominance_status=dominance_status,
             metric_values=dict(item.option_metric_values.get(option_ref, {})),
-            effective_independent_support_count=bucket.effective_support_count,
             raw_support_count=bucket.raw_support_count,
             metadata={"claim_id": claim.claim_id},
         )
@@ -620,7 +641,6 @@ class _OptionEvidence:
     ir_analytics_refs: set[str] = field(default_factory=set)
     limitation_refs: set[str] = field(default_factory=set)
     raw_support_count: int = 0
-    effective_support_count: int = 0
 
 
 def _option_kind(
@@ -783,13 +803,14 @@ def _to_trimmed_text(value: object) -> str:
     return str(value or "").strip()
 
 
-def _int(value: object) -> int:
+def _reported_support_count(value: object) -> int | None:
     if value is None or value == "":
-        return 0
-    try:
+        return None
+    if type(value) is int and value >= 0:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
         return int(value)
-    except (TypeError, ValueError):
-        return 0
+    raise ValueError("invalid Scholar support count")
 
 
 __all__ = [

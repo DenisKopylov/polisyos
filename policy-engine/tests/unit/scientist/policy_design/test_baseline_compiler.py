@@ -4,6 +4,8 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING
 
+import pytest
+
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.runtime.quality.claim_registry import build_runtime_claim_registry
 from polisyos.scientist.evidence.claims.export import (
@@ -233,6 +235,79 @@ def test_compiler_emits_full_comparison_records_and_claim_registry_refs(
     ref = _persist_claim_ledger(store, compiled)
     loaded = _load_claim_ledger(store, ref)
     assert loaded.comparison_records == compiled.comparison_records
+
+
+def test_repeated_selection_support_does_not_establish_independent_confirmation(
+    tmp_path: Path,
+) -> None:
+    """Preserve producer counts without assuming a holdout for a chosen option."""
+    ledger = _claim_ledger()
+    claim = next(row for row in ledger.claims if row.claim_use is ClaimUse.SUPERIORITY)
+    selected = "selected:guarantee"
+    ref = "study:used-for-selection"
+    link = {"claim_id": claim.claim_id, "option_ref": selected, "support_ref": ref}
+    rows = [
+        {**link, "raw_support_count": 2, "effective_support_count": 1},
+        {**link, "support_ref": "study:zero", "raw_support_count": 0, "effective_support_count": 0},
+        {**link, "support_ref": "study:unresolved"},
+    ]
+    compiled = BaselineComparisonCompiler().compile(
+        BaselineComparisonInput(
+            claim_ledger=ledger,
+            selected_option_ref=selected,
+            selected_option_label="Guarantee",
+            selected_option_evidence_refs={ref},
+            foundry_method_report={"methods": [{"method_id": "effect:contrast"}]},
+            scholar_evidence_report={"support_links": [*rows, rows[0]]},
+        )
+    )
+    store = FileSystemCAS(tmp_path)
+    reopened = _load_claim_ledger(store, _persist_claim_ledger(store, compiled))
+    record = next(row for row in reopened.comparison_records if row.claim_id == claim.claim_id)
+    option = next(row for row in record.option_comparisons if row.option_ref == selected)
+    assert option.raw_support_count == 3
+    assert option.effective_independent_support_count == 0
+    assert record.comparison_status == "limited"
+    limits = set(option.limitation_refs) & set(record.comparison_limitation_refs)
+    assert any(ref.startswith("comparison-selection-independence-unverified:") for ref in limits)
+    reported = {row.evidence_ref: row.effective_support_count for row in record.comparison_evidence}
+    assert reported[ref] == 1
+    assert reported["study:zero"] == 0
+    assert reported["study:unresolved"] is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"raw_support_count": 3},
+        {"effective_support_count": 2},
+        {"effective_support_count": 3},
+        {"effective_support_count": True},
+        {"raw_support_count": -1},
+    ],
+)
+def test_conflicting_or_invalid_comparison_counts_are_not_silently_reconciled(
+    change: dict[str, int],
+) -> None:
+    ledger = _claim_ledger()
+    claim = next(row for row in ledger.claims if row.claim_use is ClaimUse.SUPERIORITY)
+    link = {
+        "claim_id": claim.claim_id,
+        "option_ref": "selected:guarantee",
+        "support_ref": "study:reused",
+        "raw_support_count": 2,
+        "effective_support_count": 1,
+    }
+    with pytest.raises(ValueError, match="Scholar"):
+        BaselineComparisonCompiler().compile(
+            BaselineComparisonInput(
+                claim_ledger=ledger,
+                selected_option_ref="selected:guarantee",
+                selected_option_label="Guarantee",
+                foundry_method_report={"methods": [{"method_id": "effect:contrast"}]},
+                scholar_evidence_report={"support_links": [link, {**link, **change}]},
+            )
+        )
 
 
 def test_superiority_publication_and_registry_fail_without_w8c_comparison_record() -> None:

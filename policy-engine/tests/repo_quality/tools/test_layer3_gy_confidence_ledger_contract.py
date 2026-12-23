@@ -2642,6 +2642,12 @@ def test_closeout_writer_creates_missing_artifact_from_two_identical_passes(
 
 
 def _warm_bundle(monkeypatch: pytest.MonkeyPatch) -> adapter.OwnerEvidenceBundle:
+    """Exercise accounting with recorded owners and a test-only file-based cache key.
+
+    Both owner derivations below are doubles. A live source observation must
+    reject those substitutions. The separate locked-host census test exercises
+    that refusal and the actual source closure before any cache lookup.
+    """
     from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
         N13bAcquisitionExecutorContract,
     )
@@ -2652,6 +2658,18 @@ def _warm_bundle(monkeypatch: pytest.MonkeyPatch) -> adapter.OwnerEvidenceBundle
     n13b = N13bAcquisitionExecutorContract.model_validate_json(
         (POLICY_ENGINE_ROOT / adapter.DEFAULT_N13B_CONTRACT).read_bytes()
     )
+
+    def recorded_inputs(root: Path, *, catalog_path: Path, l5_path: Path) -> object:
+        records = adapter._owner_cache_fence_records(
+            root, catalog_path=catalog_path, l5_path=l5_path
+        )
+        return _sealed_owner_inputs(
+            adapter._content_sha256(records),
+            member_id="test-only:recorded-accounting-inputs",
+            member_kind="artifact",
+        )
+
+    monkeypatch.setattr(adapter, "_owner_consumed_input_set", recorded_inputs)
     monkeypatch.setattr(adapter, "_recompute_n10_capstone", lambda _root: capstone)
     monkeypatch.setattr(
         adapter,

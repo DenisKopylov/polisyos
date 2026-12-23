@@ -202,7 +202,9 @@ def _current_candidate_report(
             currentness.model_dump(mode="json") if currentness is not None else None
         ),
         "current_payload_content_hash": payload.get("contract_content_hash"),
-        "current_run_ref": gy_content_hash(run) if run is not None else None,
+        # Bind the persisted JSON. Model validation can insert defaults that were
+        # never part of the producer's published run.
+        "current_run_ref": gy_content_hash(payload["generation_cycle_run"]) if run else None,
         "typed_strangle_limitation": (
             {
                 "status": run.strangle_receipt.status,

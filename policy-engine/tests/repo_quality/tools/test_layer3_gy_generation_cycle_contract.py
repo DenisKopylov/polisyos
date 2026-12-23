@@ -306,7 +306,7 @@ def test_current_verification_json_separates_candidate_and_release_results() -> 
     run = current_payload["generation_cycle_run"]
 
     assert run["synthetic"] is True
-    assert report["candidate_validation"]["status"] == "pass"
+    assert report["candidate_validation"]["status"] == "pass", report["candidate_validation"]
     assert report["existing_current_owner_validation"] == owner_report
     assert report["authority_provenance"] == "verification"
     assert report["consumer_promotable"] is False

@@ -617,22 +617,25 @@ def test_historical_n4_capture_inner_raw_hash_survives_outer_rehash() -> None:
 
     frozen = second_domain_pack._load_frozen_bundle(REPO_ROOT)
     problem = DesignProblem.model_validate(frozen["smoke_problem"]["design_problem"])
-    context = second_domain_pack._build_frozen_cycle_substrate_context(
+    original = frozen["cycle_trace"]["n4_owner_capture"]
+    assert not second_domain_pack._historical_n4_owner_capture_issues(
         REPO_ROOT,
         bundle=frozen,
-        design_problem=problem,
+        capture=original,
+        problem=problem,
     )
-    corrupted = copy.deepcopy(frozen["cycle_trace"]["n4_owner_capture"])
+    corrupted = copy.deepcopy(original)
     corrupted["responses"][0]["raw_response"] += " "
     corrupted["responses"][0]["raw_llm_response"] += " "
     corrupted["recording_content_hash"] = second_domain_pack._hash(
         {key: value for key, value in corrupted.items() if key != "recording_content_hash"}
     )
 
-    issues = second_domain_pack._n4_owner_capture_issues(
-        corrupted,
+    issues = second_domain_pack._historical_n4_owner_capture_issues(
+        REPO_ROOT,
+        bundle=frozen,
+        capture=corrupted,
         problem=problem,
-        cycle_substrate_context=context,
     )
 
     assert "n4_owner_capture_raw_response_hash_mismatch" in issues

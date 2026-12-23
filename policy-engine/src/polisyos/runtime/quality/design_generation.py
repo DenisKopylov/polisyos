@@ -2029,7 +2029,9 @@ def _recognized_confidence_layer_vintage(
 
     try:
         payload = json.loads(str(error))
-        declared = payload.get("confidence_layer_vintage")
+        if not isinstance(payload, dict) or set(payload) != {"confidence_layer_vintage"}:
+            return None
+        declared = payload["confidence_layer_vintage"]
         if not isinstance(declared, dict):
             return None
         from polisyos.data_forge.read_api.academic import (
@@ -2625,6 +2627,7 @@ async def _generate_design_candidate_bundle_under_a(
         ).as_organ_run()
 
     reference: CredalReference | None = None
+    reference_vintage: ConfidenceLayerVintage | None = None
     if candidate_proposal_only and cycle_substrate_context is None:
         lever_space_prompt_slice = LeverSpacePromptSlice(
             status="unavailable",
@@ -2670,12 +2673,12 @@ async def _generate_design_candidate_bundle_under_a(
                 status="unavailable",
                 failure_reason=f"credal_reference_unavailable:{type(exc).__name__}",
             )
+            reference_vintage = _recognized_confidence_layer_vintage(exc)
             if candidate_scenario_reference_capture is not None:
-                vintage = _recognized_confidence_layer_vintage(exc)
-                candidate_scenario_reference_capture.l2_confidence_vintage = vintage
+                candidate_scenario_reference_capture.l2_confidence_vintage = reference_vintage
                 candidate_scenario_reference_capture.k_ref_limitation_code = (
                     "historical_l2_confidence_withheld"
-                    if vintage is not None
+                    if reference_vintage is not None
                     else "full_credal_reference_not_established"
                 )
         else:
@@ -2776,6 +2779,7 @@ async def _generate_design_candidate_bundle_under_a(
                 status="generation_unavailable",
                 reason="cg1_index_prewarm_reference_unavailable",
                 organ="grounding_relation",
+                reference_vintage=reference_vintage,
                 min_diverse_candidates=min_diverse_candidates,
                 llm_calls=tuple(recording_client.calls),
                 lever_space_prompt_slice=lever_space_prompt_slice,
@@ -6098,13 +6102,23 @@ def _terminal_result(
     llm_calls: tuple[LLMGenerationCall, ...] = (),
     lever_space_prompt_slice: LeverSpacePromptSlice | None = None,
     effective_runtime_config: EffectiveGenerationRuntimeConfig | None = None,
+    reference_vintage: ConfidenceLayerVintage | None = None,
 ) -> GenerationUnderAResult:
+    details: dict[str, str] = {}
+    if reference_vintage is not None:
+        # Record the reason and source identity, never the withheld measurements.
+        details = {
+            "limitation_code": "historical_l2_confidence_withheld",
+            "snapshot_sha256": reference_vintage.snapshot_sha256,
+        }
     return GenerationUnderAResult(
         status=status,
         design_problem_ref=design_problem_ref,
         model_id=model_id,
         preflight=preflight,
-        degraded_artifacts=(DegradedGenerationArtifact(reason=reason, organ=organ),),
+        degraded_artifacts=(
+            DegradedGenerationArtifact(reason=reason, organ=organ, details=details),
+        ),
         diversity_report=GenerationDiversityReport(
             min_required=min_diverse_candidates,
             candidate_count=0,

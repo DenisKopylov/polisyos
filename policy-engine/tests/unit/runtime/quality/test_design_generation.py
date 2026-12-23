@@ -4024,6 +4024,80 @@ def test_n4_cli_preserves_verified_confidence_refusal_without_overwriting(
     assert target.read_bytes() == b"prior output"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["registered", "tampered", "unrelated", "mixed"])
+async def test_second_domain_replay_keeps_grounding_stop_before_model_calls(
+    source: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An unavailable reference cannot turn into a recording-count failure."""
+    from polisyos.data_forge.read_api.academic import confidence_layer_vintage_for_snapshot_digest
+
+    digest = "583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967"
+    vintage = confidence_layer_vintage_for_snapshot_digest(digest)
+    assert vintage is not None
+    declaration = vintage.to_payload()
+    cause: object = {"confidence_layer_vintage": declaration}
+    if source == "tampered":
+        declaration["measurement_basis"] = "consumer_asserted"
+    elif source == "unrelated":
+        cause = ["unavailable"]
+    elif source == "mixed":
+        cause = {"confidence_layer_vintage": declaration, "another_error": True}
+
+    def withheld(*args: object, **kwargs: object) -> None:
+        raise ValueError(json.dumps(cause))
+
+    problem, context = _historical_education_prompt_context()
+    assert isinstance(context, CycleSubstrateContext)
+    monkeypatch.setattr(dg, "build_credal_reference", withheld)
+    recording = copy.deepcopy(_recordings()[0])
+    with contract._recorded_runtime_environment(recording) as config:
+        assert config.cg1_index_prewarm_enabled
+        run = await dg.generate_design_candidate_bundle_under_a(
+            problem,
+            cycle_substrate_context=context,
+            model_id=str(recording["model_id"]),
+            llm_client=contract.RecordedGenerationReplayClient(copy.deepcopy(recording)),
+            repo_root=REPO_ROOT,
+        )
+
+    assert run.result.status == "generation_unavailable"
+    assert not run.result.llm_calls and not run.result.candidates
+    (blocker,) = run.result.degraded_artifacts
+    assert blocker.reason == "cg1_index_prewarm_reference_unavailable"
+    message = "education_n4_blocked_before_calls:" + blocker.reason
+    if source == "registered":
+        assert blocker.details == {
+            "limitation_code": "historical_l2_confidence_withheld",
+            "snapshot_sha256": digest,
+        }
+        message += ":historical_l2_confidence_withheld"
+    else:
+        assert blocker.details == {}
+    journal = tmp_path / "missing.jsonl"
+    with pytest.raises(ValueError) as refusal:
+        second_domain_pack._n4_owner_capture_from_organ_run(
+            run,
+            problem=problem,
+            cycle_substrate_context=context,
+            journal_path=journal,
+            recording_source="live_gateway_real_n4_owner_journal_first",
+            capture_environment={},
+        )
+    assert str(refusal.value) == message
+    assert not journal.exists()
+    with pytest.raises(ValueError) as reassembly:
+        second_domain_pack._assemble_n4_owner_capture(
+            run,
+            problem=problem,
+            cycle_substrate_context=context,
+            journal_receipt={},
+            recording_source="live_gateway_real_n4_owner_journal_first",
+            capture_environment={},
+        )
+    assert str(reassembly.value) == message
+
+
 def test_recognized_confidence_vintage_round_trips_exact_owner_json() -> None:
     """JSON array decoding must retain the exact tuple-backed owner limitation."""
 

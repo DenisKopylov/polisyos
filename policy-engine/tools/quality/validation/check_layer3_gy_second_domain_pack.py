@@ -3361,6 +3361,7 @@ def _assemble_n4_owner_capture(
 ) -> dict[str, Any]:
     """Build one path-independent capture from verified owner and journal evidence."""
 
+    _require_n4_capture_attempt(organ_run)
     projection = _n4_owner_result_projection(organ_run)
     projection_issues = _n4_owner_projection_issues(
         projection,
@@ -3423,6 +3424,24 @@ def _assemble_n4_owner_capture(
     return capture
 
 
+def _require_n4_capture_attempt(organ_run: DesignGenerationOrganRun) -> None:
+    """Keep the upstream stop ahead of journal or replay count diagnostics."""
+    result = organ_run.result
+    if result.llm_calls or result.status == "generated":
+        return
+    reason: str = result.status
+    for artifact in result.degraded_artifacts:
+        if (
+            artifact.organ == "grounding_relation"
+            and artifact.reason == "cg1_index_prewarm_reference_unavailable"
+        ):
+            reason = artifact.reason
+            if artifact.details.get("limitation_code") == "historical_l2_confidence_withheld":
+                reason += ":historical_l2_confidence_withheld"
+            break
+    raise ValueError(f"education_n4_blocked_before_calls:{reason}")
+
+
 def _n4_owner_capture_from_organ_run(
     organ_run: DesignGenerationOrganRun,
     *,
@@ -3437,6 +3456,7 @@ def _n4_owner_capture_from_organ_run(
 
     if source_context is not None:
         journal_path = source_context.require_workspace_path(journal_path)
+    _require_n4_capture_attempt(organ_run)
     journal_receipt = _n4_call_journal_receipt(journal_path)
     capture = _assemble_n4_owner_capture(
         organ_run,
@@ -3673,6 +3693,7 @@ async def _replay_historical_n4_owner_capture(
             min_diverse_candidates=3,
             cycle_substrate_context=cycle_substrate_context,
         )
+    _require_n4_capture_attempt(organ_run)
     journal_receipt = copy.deepcopy(_mapping(capture.get("journal_receipt")))
     replay_receipt = _historical_n4_replay_receipt(
         capture=capture,

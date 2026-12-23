@@ -294,6 +294,59 @@ def current_owner_emission():
         yield payload, context.comparison_plan
 
 
+def test_current_verification_json_separates_candidate_and_release_results() -> None:
+    """Real current bytes retain release blockers and cannot replace the archive."""
+
+    stored_path = POLICY_ENGINE_ROOT / checker.OUTPUT_PATH
+    original = stored_path.read_bytes()
+    current_text = checker.build_current_verification_json(POLICY_ENGINE_ROOT)
+    current_payload = json.loads(current_text)
+    owner_report = checker.validate_payload(current_payload, repo_root=POLICY_ENGINE_ROOT)
+    report = checker.validate_current_verification_json(POLICY_ENGINE_ROOT, current_text)
+    run = current_payload["generation_cycle_run"]
+
+    assert run["synthetic"] is True
+    assert report["candidate_validation"]["status"] == "pass"
+    assert report["existing_current_owner_validation"] == owner_report
+    assert report["authority_provenance"] == "verification"
+    assert report["consumer_promotable"] is False
+    assert report["historical_equivalence"] == "not_established"
+    assert report["current_payload_content_hash"] == current_payload["contract_content_hash"]
+    assert report["current_run_ref"] == checker.gy_content_hash(run)
+    assert report["typed_strangle_limitation"]["production_single_pass_callers"] == []
+    assert report["typed_strangle_limitation"]["parse_errors"] == []
+    receipts = run["promotion_port"]["receipts"]
+    assert receipts
+    assert all(not receipt["promoted"] for receipt in receipts)
+    assert all(not receipt["consumer_promotable"] for receipt in receipts)
+    assert all(
+        receipt["confidence_ledger_projection"]["authority_provenance"] == "verification"
+        for receipt in receipts
+    )
+    assert stored_path.read_bytes() == original
+
+    current_run = copy.deepcopy(run)
+    current_run["deployment_identity_status"] = "not_established"
+    current_run["deployment_identity"] = None
+    current_run["deployment_identity_reason"] = "canonical_loaded_runtime_mismatch"
+    changed_payload = copy.deepcopy(current_payload)
+    changed_payload["generation_cycle_run"] = current_run
+    changed_payload["contract_content_hash"] = checker._contract_content_hash(changed_payload)
+    changed_text = json.dumps(changed_payload, sort_keys=True)
+    changed_owner_report = checker.validate_payload(
+        changed_payload,
+        repo_root=POLICY_ENGINE_ROOT,
+    )
+    changed_report = checker.validate_current_verification_json(
+        POLICY_ENGINE_ROOT,
+        changed_text,
+    )
+    assert changed_report["existing_current_owner_validation"] == changed_owner_report
+    assert changed_report["historical_equivalence"] == "not_established"
+    assert changed_report["consumer_promotable"] is False
+    assert stored_path.read_bytes() == original
+
+
 def test_current_v3_requires_authorized_reissue_and_preserves_old_bytes(
     current_owner_emission, tmp_path
 ):

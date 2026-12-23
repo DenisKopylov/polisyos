@@ -83,6 +83,7 @@ from polisyos.runtime.quality.generation_cycle import (
     currentness_for_generation_cycle_run,
     enforce_no_retry_without_new_grammar,
     inspect_n6_source_census,
+    validate_generation_cycle_candidate_run,
     validate_generation_cycle_run,
     validate_generation_cycle_run_history,
 )
@@ -1593,6 +1594,177 @@ def build_contract_json_for_write(repo_root: Path) -> str:
     )
 
 
+def build_current_verification_json(repo_root: Path) -> str:
+    """Build current-owner N6 verification bytes without archived write admission.
+
+    The artifact records the real current controller and N9 verification receipts.
+    It preserves the synthetic verification scope and does not reconcile or replace
+    the frozen owner artifact. Call :func:`validate_current_verification_json` to
+    retain current-owner findings and check the non-promotion boundary.
+    """
+    with _inspection_workspace("gy-n6-current-verification-") as temp_dir:
+        payload, context = asyncio.run(
+            _build_live_payload_in_verification_namespace(
+                repo_root,
+                state_root=temp_dir,
+            )
+        )
+    normalized = _prepare_canonical_contract_payload(payload, context.comparison_plan)
+    return json.dumps(normalized, indent=2, sort_keys=True) + "\n"
+
+
+def validate_current_verification_json(
+    repo_root: Path,
+    current_text: str | bytes,
+) -> dict[str, Any]:
+    """Verify current N6 candidate semantics and retain the complete owner report.
+
+    Candidate verification permits the typed unavailable source receipt only when
+    it carries explicit limitations and names no parse errors or active production
+    single-pass callers. The separate release report preserves every existing
+    blocking finding unchanged.
+    """
+    try:
+        decoded = current_text.decode("utf-8") if isinstance(current_text, bytes) else current_text
+        payload = json.loads(decoded)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        issue = {
+            "code": "n6_current_verification_json_invalid",
+            "error_type": type(exc).__name__,
+        }
+        return {
+            "candidate_validation": {"status": "fail", "issues": [issue]},
+            "existing_current_owner_validation": {
+                "status": "fail",
+                "issues": [{"code": "generation_cycle_contract_invalid_json"}],
+            },
+            "scope": "verification_only_current_candidate",
+            "authority_provenance": "verification",
+            "consumer_promotable": False,
+            "historical_equivalence": "not_established",
+        }
+    if not isinstance(payload, dict):
+        issue = {"code": "n6_current_verification_object_invalid"}
+        return {
+            "candidate_validation": {"status": "fail", "issues": [issue]},
+            "existing_current_owner_validation": {"status": "fail", "issues": [issue]},
+            "scope": "verification_only_current_candidate",
+            "authority_provenance": "verification",
+            "consumer_promotable": False,
+            "historical_equivalence": "not_established",
+        }
+
+    current_owner_report = validate_payload(payload, repo_root=repo_root)
+    issues: list[dict[str, Any]] = []
+    if payload.get("schema_version") != GENERATION_CYCLE_CONTRACT_SCHEMA_VERSION:
+        issues.append({"code": "schema_version_drift"})
+    if payload.get("denominators") != _denominators():
+        issues.append({"code": "full_denominator_curated_subset"})
+    run_payload = payload.get("generation_cycle_run")
+    run: GenerationCycleRun | None = None
+    if not isinstance(run_payload, dict):
+        issues.append({"code": "generation_cycle_run_missing"})
+    else:
+        try:
+            run = GenerationCycleRun.model_validate(run_payload)
+        except ValidationError as exc:
+            issues.append(
+                {
+                    "code": "generation_cycle_run_invalid",
+                    "error_type": type(exc).__name__,
+                    "detail": str(exc),
+                }
+            )
+    if run is not None:
+        issues.extend(validate_generation_cycle_candidate_run(run))
+        if payload.get("synthetic") is not True or run.synthetic is not True:
+            issues.append({"code": "n6_current_verification_scope_invalid"})
+        if payload.get("positive_gate") != _positive_gate(run):
+            issues.append({"code": "n6_current_positive_gate_drift"})
+        strangle = run.strangle_receipt
+        if strangle.status == "drift":
+            issues.append({"code": "n6_current_verification_strangle_drift"})
+        if strangle.parse_errors or strangle.production_single_pass_callers:
+            issues.append({"code": "n6_current_verification_strangle_receipt_not_candidate_safe"})
+        if strangle.status == "not_established" and not strangle.limitation_refs:
+            issues.append({"code": "n6_current_verification_strangle_limitations_missing"})
+        receipt_issues = _promotion_receipt_denominator_issue(run)
+        if receipt_issues is not None:
+            issues.append(receipt_issues)
+        for index, raw_receipt in enumerate(run.promotion_port.receipts):
+            try:
+                receipt = CanonicalPromotionReceipt.model_validate(raw_receipt)
+            except (TypeError, ValueError, ValidationError):
+                issues.append(
+                    {
+                        "code": "n6_current_verification_receipt_invalid",
+                        "receipt_index": index,
+                    }
+                )
+                continue
+            if (
+                receipt.promoted
+                or receipt.consumer_promotable
+                or receipt.non_promotable_reason != "verification_only_replay"
+                or receipt.confidence_ledger_projection.authority_provenance != "verification"
+                or receipt.confidence_ledger_semantic_projection is None
+                or receipt.confidence_ledger_semantic_projection.authority_provenance
+                != "verification"
+            ):
+                issues.append(
+                    {
+                        "code": "n6_current_verification_authority_boundary_invalid",
+                        "receipt_index": index,
+                    }
+                )
+        if not run.promotion_port.receipts:
+            issues.append({"code": "n6_current_verification_receipts_missing"})
+    issues.extend(_evidence_issues(payload))
+    currentness = currentness_for_generation_cycle_run(run) if run is not None else None
+    return {
+        "candidate_validation": {
+            "status": "pass" if not issues else "fail",
+            "issues": issues,
+            "predicate_provenance": "recomputed",
+        },
+        "existing_current_owner_validation": current_owner_report,
+        "scope": "verification_only_current_candidate",
+        "authority_provenance": "verification",
+        "consumer_promotable": False,
+        "historical_equivalence": "not_established",
+        "current_run_currentness": (
+            currentness.model_dump(mode="json") if currentness is not None else None
+        ),
+        "current_payload_content_hash": payload.get("contract_content_hash"),
+        "current_run_ref": gy_content_hash(run) if run is not None else None,
+        "typed_strangle_limitation": (
+            {
+                "status": run.strangle_receipt.status,
+                "source_state": run.strangle_receipt.source_state,
+                "limitation_refs": list(run.strangle_receipt.limitation_refs),
+                "production_single_pass_callers": list(
+                    run.strangle_receipt.production_single_pass_callers
+                ),
+                "parse_errors": list(run.strangle_receipt.parse_errors),
+            }
+            if run is not None
+            else None
+        ),
+    }
+
+
+def _prepare_canonical_contract_payload(
+    payload: dict[str, Any],
+    comparison_plan: GyComparisonProjectionPlan,
+) -> dict[str, Any]:
+    """Normalize current owner bytes before write admission or candidate comparison."""
+    normalized = copy.deepcopy(payload)
+    normalized.pop("capture_wall_time_seconds", None)
+    _set_comparison_identity(normalized, comparison_plan)
+    normalized["contract_content_hash"] = _contract_content_hash(normalized)
+    return normalized
+
+
 def _canonical_contract_json(
     payload: dict[str, Any],
     *,
@@ -1601,10 +1773,7 @@ def _canonical_contract_json(
 ) -> str:
     """Render the one canonical UTF-8 JSON representation used for byte checks."""
 
-    normalized = copy.deepcopy(payload)
-    normalized.pop("capture_wall_time_seconds", None)
-    _set_comparison_identity(normalized, comparison_plan)
-    normalized["contract_content_hash"] = _contract_content_hash(normalized)
+    normalized = _prepare_canonical_contract_payload(payload, comparison_plan)
     normalized = _reconcile_frozen_contract(repo_root, normalized, comparison_plan)
     return json.dumps(normalized, indent=2, sort_keys=True) + "\n"
 

@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -130,6 +131,7 @@ class _HistoryAccess:
     """
 
     def __init__(self, root: Path) -> None:
+        self.root = root.resolve(strict=True)
         self.identities: set[tuple[int, int]] = set()
         for path in (root, *root.rglob("*")):
             info = path.stat()
@@ -145,10 +147,23 @@ class _HistoryAccess:
             "os.scandir",
         }:
             return
-        target = args[0]
+        target = "." if args[0] is None else args[0]
+        if event == "sqlite3.connect" and isinstance(target, str) and target.startswith("file:"):
+            target = unquote(urlsplit(target).path)
         try:
-            info = os.stat("." if target is None else target)
+            if not isinstance(target, int):
+                path = Path(os.fsdecode(target))
+                if path.absolute().is_relative_to(self.root):
+                    self.attempts.append(event)
+                    return
+            info = os.stat(target)
         except (OSError, ValueError, TypeError):
+            if not isinstance(target, int):
+                try:
+                    if Path(os.fsdecode(target)).resolve().is_relative_to(self.root):
+                        self.attempts.append(event)
+                except (OSError, RuntimeError, ValueError, TypeError):
+                    pass
             return
         if (info.st_dev, info.st_ino) in self.identities:
             self.attempts.append(event)
@@ -344,9 +359,21 @@ def _run_n9_owner(product_root: Path, *, current: bool = False) -> tuple[bytes, 
     return output, verification, non_promotable, lineage
 
 
-def _run_n6_owner(product_root: Path) -> tuple[bytes, int, int, int]:
+def _run_n6_owner(product_root: Path, *, current: bool = False) -> tuple[bytes, int, int, int]:
     from tools.quality.validation import check_layer3_gy_generation_cycle_contract as owner
 
+    if current:
+        before = (product_root / owner.OUTPUT_PATH).read_bytes()
+        output = owner.build_current_verification_json(product_root).encode("utf-8")
+        report = owner.validate_current_verification_json(product_root, output)
+        assert report["candidate_validation"]["status"] == "pass", report["candidate_validation"]
+        assert report["authority_provenance"] == "verification"
+        assert report["consumer_promotable"] is False
+        assert report["historical_equivalence"] == "not_established"
+        assert before == (product_root / owner.OUTPUT_PATH).read_bytes()
+        payload = json.loads(output)
+        receipts = tuple(payload["generation_cycle_run"]["promotion_port"]["receipts"])
+        return output, *_validated_promotion_receipt_counts(receipts)
     try:
         output = owner.build_contract_json_for_write(product_root).encode("utf-8")
     except owner._N6VerificationReplayUnavailableError as exc:
@@ -553,6 +580,8 @@ def _run_owner(
     product_root: Path, producer_id: str, *, current: bool
 ) -> tuple[bytes, int, int, int]:
     if current:
+        if producer_id == "n6-generation-cycle":
+            return _run_n6_owner(product_root, current=True)
         if producer_id == "n9-promotion":
             return _run_n9_owner(product_root, current=True)
         raise ValueError(f"current_verification_unavailable:{producer_id}")
@@ -1039,7 +1068,7 @@ def test_real_governed_owner_bytes_ignore_incompatible_durable_history(
     _check_history_pair(case, tmp_path, pytestconfig, current=False)
 
 
-_CURRENT_PRODUCERS = frozenset({"n9-promotion"})
+_CURRENT_PRODUCERS = frozenset({"n6-generation-cycle", "n9-promotion"})
 
 
 @pytest.mark.parametrize(
@@ -1140,6 +1169,12 @@ def test_history_observer_detects_unchanged_read_via_alias(tmp_path: Path) -> No
     unrelated.write_bytes(source.read_bytes())
     alias = tmp_path / "link"
     alias.symlink_to(source)
+    import sqlite3
+
+    db = root / "ledger db.sqlite"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE events (amount INTEGER)")
+    connection.close()
     before = _tree_digest(root)
     observer = _observe_history(root)
     observer.active = True
@@ -1148,6 +1183,19 @@ def test_history_observer_detects_unchanged_read_via_alias(tmp_path: Path) -> No
         observer.require_unread()
         assert alias.read_bytes() == b"history"
         with pytest.raises(AssertionError, match="installed_history_access"):
+            observer.require_unread()
+        observer.attempts.clear()
+        with pytest.raises(FileNotFoundError):
+            (root / "absent").read_bytes()
+        with pytest.raises(AssertionError, match="installed_history_access"):
+            observer.require_unread()
+        observer.attempts.clear()
+        reader = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        try:
+            assert reader.execute("SELECT * FROM events").fetchall() == []
+        finally:
+            reader.close()
+        with pytest.raises(AssertionError, match=r"sqlite3\.connect"):
             observer.require_unread()
     finally:
         observer.active = False

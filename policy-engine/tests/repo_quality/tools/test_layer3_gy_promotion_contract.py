@@ -46,6 +46,48 @@ def test_n9_contract_input_preserves_actual_cg2_producer_output(
     assert returned.production_promotable is False
 
 
+def test_n9_solver_attempts_do_not_close_legal_admissibility(
+    monkeypatch: pytest.MonkeyPatch, record_property: Any
+) -> None:
+    """Trace the actual CG1 attempt selected by CG2 without treating SAT as authority."""
+    from polisyos.runtime.quality.grounding_relation import GroundingRelationCertificate
+
+    relations: dict[str, GroundingRelationCertificate] = {}
+    original = checker.GroundingRelationEngine.certificate_for
+
+    def observe(*args: Any, **kwargs: Any) -> GroundingRelationCertificate:
+        relation = original(*args, **kwargs)
+        relations[relation.certificate_id] = relation
+        return relation
+
+    monkeypatch.setattr(checker.GroundingRelationEngine, "certificate_for", observe)
+    _, decision = checker._cg2_contract_bind()
+    relation = relations[decision.cg1_certificate_id]
+    record_property(
+        "cg1_attempts",
+        json.dumps(
+            {
+                "certificate_id": relation.certificate_id,
+                "validator": relation.validator_version,
+                "solver_status": relation.solver_status,
+                "attempts": [
+                    attempt.model_dump(mode="json") for attempt in relation.solver_attempts
+                ],
+                "open_obligations": decision.open_obligations,
+                "decision": decision.decision,
+            },
+            sort_keys=True,
+        ),
+    )
+    assert relation.solver_attempts
+    if relation.solver_status == "SAT":
+        assert any(attempt.solver_status == "SAT" for attempt in relation.solver_attempts)
+        assert "l3_l6_consistency" in decision.closed_obligations
+    assert "admissibility_closed" in decision.open_obligations
+    assert decision.decision == "abstain"
+    assert decision.production_promotable is False
+
+
 def _historical_credal_v1_contract_bytes() -> bytes:
     recorded = (
         Path(__file__).parent / "fixtures/layer3_gy_promotion_contract_credal_v1.json"

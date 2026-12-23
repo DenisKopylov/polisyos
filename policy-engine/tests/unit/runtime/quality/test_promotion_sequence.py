@@ -2340,11 +2340,7 @@ def test_relabelled_code_owned_owner_and_verifier_fail_before_spend(
 
 def test_same_class_unrelated_claim_cannot_satisfy_compiled_obligation() -> None:
     promotion_input = _promotion_input()
-    session = _ledger_session(binding=promotion_input.design_problem_binding)
-    receipt = run_canonical_promotion_sequence(
-        promotion_input,
-        confidence_ledger_session=session,
-    )
+    session, receipt = _verify_obligation_receipt(promotion_input)
     data_check = next(
         item
         for item in session.receipt().checks
@@ -3347,11 +3343,7 @@ def test_real_dependent_independence_graph_refuses_legacy_true(
     )
     bridged_input = promotion_input.model_copy(update={"producer_root_refs": (bridge_ref,)})
 
-    receipt = run_canonical_promotion_sequence(
-        bridged_input,
-        confidence_ledger_session=_ledger_session(binding=bridged_input.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, receipt = _verify_obligation_receipt(bridged_input, resolver=repository)
     rows = tuple(
         row
         for row in receipt.obligations
@@ -3383,11 +3375,7 @@ def test_empty_independence_graph_cannot_establish_promotion_evidence(
     )
     bridged_input = promotion_input.model_copy(update={"producer_root_refs": (bridge_ref,)})
 
-    receipt = run_canonical_promotion_sequence(
-        bridged_input,
-        confidence_ledger_session=_ledger_session(binding=bridged_input.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, receipt = _verify_obligation_receipt(bridged_input, resolver=repository)
     row = next(
         item
         for item in receipt.obligations
@@ -6076,7 +6064,7 @@ def test_supported_n5_coupling_path_satisfies_coupling() -> None:
 
 
 def test_effective_independence_missing_is_explicit_decisive_nonreceipt() -> None:
-    receipt = _run(_promotion_input())
+    _, receipt = _verify_obligation_receipt(_promotion_input())
 
     rows = tuple(
         row
@@ -7298,6 +7286,17 @@ def test_promotion_comparison_refuses_v2_without_open_world_owner_fact() -> None
     legacy_owner.pop("epoch_validity_projection")
     legacy_owner["effective_independence"] = True
     legacy_owner["admissibility"] = True
+    # A v2 receipt uses the P0 wire shape. Keep the lossy input as a distinct refusal.
+    summary_type = promotion_sequence_module._HistoricalCandidateSummaryP0
+    summary = legacy_owner["candidate_summary"]
+    with pytest.raises(ValueError, match="n9_historical_candidate_summary_payload_not_lossless"):
+        promotion_sequence_module._parse_lossless_historical_summary(
+            summary, allowed_profiles=(summary_type,)
+        )
+    keys = promotion_sequence_module._historical_summary_wire_keys(summary_type)
+    legacy_owner["candidate_summary"] = summary_type.model_validate(
+        {key: summary[key] for key in keys}
+    ).model_dump(mode="json")
     legacy_owner["projection_hash"] = gy_content_hash(
         {key: value for key, value in legacy_owner.items() if key != "projection_hash"}
     )
@@ -7380,6 +7379,24 @@ def _verification_ledger_session(
         certificate_resolver=resolver,
         certificate_verifier=verifier,
     )
+
+
+def _verify_obligation_receipt(
+    promotion_input: CanonicalPromotionInput,
+    *,
+    resolver: promotion_sequence_module.N9PromotionEvidenceBridgeRepository | None = None,
+) -> tuple[ConfidenceLedgerSession, CanonicalPromotionReceipt]:
+    """Evaluate evidence against a real isolated ledger with no write authority."""
+    session = _verification_ledger_session(binding=promotion_input.design_problem_binding)
+    receipt = promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
+        promotion_input,
+        confidence_ledger_session=session,
+        promotion_evidence_resolver=resolver,
+    )
+    assert receipt.confidence_ledger_projection.authority_provenance == "verification"
+    assert receipt.consumer_promotable is False
+    assert receipt.non_promotable_reason == "verification_only_replay"
+    return session, receipt
 
 
 def _run(promotion_input: CanonicalPromotionInput) -> CanonicalPromotionReceipt:
@@ -7802,7 +7819,12 @@ def test_cg2_contract_bind_rejects_stale_and_rehashed_strangle_receipts() -> Non
     reference, certificate = _cg2_contract_bind()
     source = _cg2_contract_source(reference)
     assert source.decision == "abstain"
-    assert set(source.open_obligations) == {"admissibility_closed", "l3_l6_consistency"}
+    obligations = {row.obligation_id: row for row in source.obligations}
+    assert set(source.open_obligations) == {"admissibility_closed"}
+    assert obligations["admissibility_closed"].status == "open"
+    assert obligations["admissibility_closed"].evidence["admissibility"] == "reference_contested"
+    assert "l3_l6_consistency" in source.closed_obligations
+    assert obligations["l3_l6_consistency"].status == "closed"
     assert source.admission_strangle is not None
     assert certificate.obligations == source.obligations
     assert certificate.authority_scope == "contract_testing"

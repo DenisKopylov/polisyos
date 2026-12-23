@@ -6,6 +6,9 @@ import os
 import re
 from typing import TYPE_CHECKING
 
+from polisyos.scientist.evidence.claims._comparison import (
+    _superiority_comparison_violations,
+)
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
     ClaimPublishability,
@@ -72,7 +75,7 @@ def is_fail_on_naked_claims_enabled(params: Mapping[str, object] | None = None) 
 
 
 def validate_claim_ledger_for_publication(ledger: ClaimLedger) -> ClaimValidationResult:
-    """Reject ledgers that contain blocked claims or unresolved review requirements."""
+    """Reject blocked claims and superiority claims without complete comparison support."""
 
     violations: list[str] = []
     for claim in ledger.claims:
@@ -80,17 +83,7 @@ def validate_claim_ledger_for_publication(ledger: ClaimLedger) -> ClaimValidatio
             violations.append(f"blocked_claim:{claim.claim_id}")
         elif claim.publishability is ClaimPublishability.REVIEW_REQUIRED:
             violations.append(f"review_required_claim:{claim.claim_id}")
-        if claim.claim_use is ClaimUse.SUPERIORITY and not claim.comparison_refs:
-            violations.append(f"superiority_comparison_missing:{claim.claim_id}")
-    known_comparison_ids = {record.comparison_id for record in ledger.comparison_records}
-    for claim in ledger.claims:
-        if claim.claim_use is not ClaimUse.SUPERIORITY:
-            continue
-        missing = sorted(set(claim.comparison_refs) - known_comparison_ids)
-        violations.extend(
-            f"superiority_comparison_unknown:{claim.claim_id}:{comparison_id}"
-            for comparison_id in missing
-        )
+        violations.extend(_superiority_comparison_violations(claim, ledger.comparison_records))
     return ClaimValidationResult(
         passed=not violations,
         status="ok" if not violations else "blocked",

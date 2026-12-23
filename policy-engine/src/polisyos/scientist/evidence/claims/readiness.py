@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from polisyos.scientist.evidence.claims.export import _claim_publication_ready
+from polisyos.scientist.evidence.claims.export import _claim_ledger_summary, _claims_for_release
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
     ClaimPublishability,
@@ -133,7 +133,7 @@ def normalize_claim_readiness(claim: ClaimRecord) -> ClaimRecord:
 def ledger_publishability_counts(ledger: ClaimLedger) -> dict[str, int]:
     """Return counts by claim publishability for dashboards and gates."""
 
-    counts = Counter(claim.publishability.value for claim in ledger.claims)
+    counts = Counter(claim.publishability.value for claim in _claims_for_release(ledger))
     return {item.value: counts.get(item.value, 0) for item in ClaimPublishability}
 
 
@@ -146,36 +146,25 @@ def ledger_has_publication_blockers(ledger: ClaimLedger) -> bool:
             ClaimPublishability.BLOCKED,
             ClaimPublishability.REVIEW_REQUIRED,
         }
-        for claim in ledger.claims
+        for claim in _claims_for_release(ledger)
     )
 
 
 def summarize_ledger_readiness(ledger: ClaimLedger) -> dict[str, object]:
     """Build the compact claim-spine status surface for packets and reports."""
 
-    blocked = [
-        claim.claim_id
-        for claim in ledger.claims
-        if claim.publishability is ClaimPublishability.BLOCKED
-    ]
-    review_required = [
-        claim.claim_id
-        for claim in ledger.claims
-        if claim.publishability is ClaimPublishability.REVIEW_REQUIRED
-    ]
-    publishability_counts = ledger_publishability_counts(ledger)
+    summary = _claim_ledger_summary(ledger)
     return {
-        "schema_version": ledger.schema_version,
-        "run_id": ledger.run_id,
-        "claim_count": len(ledger.claims),
-        "publishability_counts": publishability_counts,
-        "blocked_claim_ids": blocked,
-        "review_required_claim_ids": review_required,
-        "publication_ready": _claim_publication_ready(
-            publishability_counts,
-            blocked_claim_ids=blocked,
-            review_required_claim_ids=review_required,
-        ),
+        key: summary[key]
+        for key in (
+            "schema_version",
+            "run_id",
+            "claim_count",
+            "publishability_counts",
+            "blocked_claim_ids",
+            "review_required_claim_ids",
+            "publication_ready",
+        )
     }
 
 

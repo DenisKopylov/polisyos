@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from polisyos.scientist.evidence.claims._comparison import _selected_dominance_deltas
 from polisyos.scientist.evidence.claims.models import (
     AlternativeRecord,
     AlternativeRejectionReason,
@@ -232,6 +233,10 @@ class BaselineComparisonCompiler:
             or any(option.status is ComparisonOptionStatus.LIMITED for option in option_records)
             else BaselineComparisonStatus.COMPLETE
         )
+        metadata = dict(item.metadata)
+        metadata.pop("objective_directions", None)
+        if any(record.evidence_refs for record in dominated):
+            metadata["objective_directions"] = dict(item.objective_directions)
         return BaselineComparisonRecord(
             comparison_id=_stable_id(
                 "baseline_comparison",
@@ -260,10 +265,10 @@ class BaselineComparisonCompiler:
             producer_refs=producer_refs,
             authority_boundary=baseline_comparison_authority_boundary(),
             metadata={
+                **metadata,
                 "compiler": "polisyos.scientist.policy_design.baseline_compiler",
                 "pattern_guards": ["P10", "P14"],
                 "source_claim_use": claim.claim_use.value if claim.claim_use else None,
-                **dict(item.metadata),
             },
         )
 
@@ -694,31 +699,6 @@ def _comparison_evidence(
         effective_support_count=effective_support_count,
         raw_support_count=raw_support_count,
     )
-
-
-def _selected_dominance_deltas(
-    selected: Mapping[str, float],
-    option: Mapping[str, float],
-    directions: Mapping[str, ObjectiveDirection],
-) -> dict[str, float]:
-    common_metrics = sorted(set(selected) & set(option))
-    if not common_metrics:
-        return {}
-    deltas: dict[str, float] = {}
-    strictly_better = False
-    for metric in common_metrics:
-        direction = directions.get(metric, "maximize")
-        selected_value = float(selected[metric])
-        option_value = float(option[metric])
-        delta = selected_value - option_value
-        if direction == "minimize":
-            delta = option_value - selected_value
-        if delta < 0:
-            return {}
-        if delta > 0:
-            strictly_better = True
-        deltas[metric] = delta
-    return deltas if strictly_better else {}
 
 
 def _rows(payload: Mapping[str, Any], *keys: str) -> list[Mapping[str, Any]]:

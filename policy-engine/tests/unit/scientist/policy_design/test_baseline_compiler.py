@@ -237,6 +237,94 @@ def test_compiler_emits_full_comparison_records_and_claim_registry_refs(
     assert loaded.comparison_records == compiled.comparison_records
 
 
+@pytest.mark.parametrize(
+    ("selected", "alternative", "directions", "dominates"),
+    [
+        (
+            {"benefit": 4, "cost": 2},
+            {"benefit": 3, "cost": 2},
+            {"benefit": "maximize", "cost": "minimize"},
+            True,
+        ),
+        (
+            {"benefit": 4, "cost": 2},
+            {"benefit": 3},
+            {"benefit": "maximize", "cost": "minimize"},
+            False,
+        ),
+        (
+            {"benefit": 4},
+            {"benefit": 3, "cost": 2},
+            {"benefit": "maximize", "cost": "minimize"},
+            False,
+        ),
+        ({"benefit": 4}, {"benefit": 3}, {"benefit": "maximize", "cost": "minimize"}, False),
+        ({"cost": 4}, {"cost": 3}, {}, False),
+        ({"benefit": 1e308}, {"benefit": -1e308}, {"benefit": "maximize"}, False),
+        (
+            {"benefit": 4, "cost": 3},
+            {"benefit": 3, "cost": 2},
+            {"benefit": "maximize", "cost": "minimize"},
+            False,
+        ),
+    ],
+)
+def test_superiority_needs_all_objectives_for_both_options(
+    selected: dict[str, float],
+    alternative: dict[str, float],
+    directions: dict[str, str],
+    dominates: bool,
+) -> None:
+    """A missing cost or objective direction cannot prove a winning proposal."""
+    ledger = _claim_ledger()
+    result = BaselineComparisonCompiler().compile(
+        {
+            "claim_ledger": ledger,
+            "selected_option_ref": "selected:guarantee",
+            "selected_option_label": "Guarantee",
+            "selected_option_evidence_refs": ["study:guarantee"],
+            "foundry_method_report": {
+                "methods": [
+                    {
+                        "method_id": "effect:contrast",
+                        "option_ref": "alt_direct_grants",
+                        "method_output_ref": "contrast:grants",
+                    }
+                ]
+            },
+            "option_metric_values": {
+                "selected:guarantee": selected,
+                "alt_direct_grants": alternative,
+            },
+            "objective_directions": directions,
+            "metadata": {
+                "objective_directions": {"cost": "maximize"},
+                "compiler": "caller",
+                "pattern_guards": [],
+                "source_claim_use": "context_only",
+                "annotation": "keep",
+            },
+        }
+    )
+    comparison = result.comparison_records[0]
+    dominated = {row.dominated_option_ref for row in comparison.dominated_frontier_records}
+    exclusions = {
+        row.option_ref
+        for row in comparison.rejected_option_reasons
+        if row.reason is AlternativeRejectionReason.DOMINATED_FRONTIER
+    }
+    assert comparison.metadata["compiler"] == "polisyos.scientist.policy_design.baseline_compiler"
+    assert comparison.metadata["source_claim_use"] == ClaimUse.SUPERIORITY.value
+    assert comparison.metadata["pattern_guards"] == ["P10", "P14"]
+    assert comparison.metadata["annotation"] == "keep"
+    assert ("alt_direct_grants" in dominated) is dominates
+    assert ("alt_direct_grants" in exclusions) is dominates
+    if dominates:
+        assert comparison.metadata["objective_directions"] == directions
+    else:
+        assert "objective_directions" not in comparison.metadata
+
+
 def test_repeated_selection_support_does_not_establish_independent_confirmation(
     tmp_path: Path,
 ) -> None:

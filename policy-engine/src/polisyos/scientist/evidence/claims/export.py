@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.scientist.evidence.claims._comparison import _superiority_comparison_violations
 from polisyos.scientist.evidence.claims.audit import (
     _append_only_audit_summary,
     _retention_window_for_export,
@@ -196,7 +197,7 @@ def _claim_ledger_summary(
 ) -> dict[str, Any]:
     """Return the packet-level ledger summary used by DecisionPacket v3.x."""
 
-    claims = _claims(ledger)
+    claims = _claims_for_release(ledger)
     blocked = [
         claim.claim_id for claim in claims if claim.publishability is ClaimPublishability.BLOCKED
     ]
@@ -289,7 +290,7 @@ def _format_resolved_claim_ledger(
     }
     exported_claims: list[ClaimLedgerExportClaim] = []
     omitted: list[str] = []
-    for claim in _claims(ledger):
+    for claim in _claims_for_release(ledger):
         unavailable = claim.claim_id in unresolved_sources
         if unavailable:
             # This projection can only narrow the original release. Lifecycle
@@ -413,6 +414,26 @@ def _claims(ledger: ClaimLedger | AppendOnlyClaimLedger) -> list[ClaimRecord]:
     if isinstance(ledger, AppendOnlyClaimLedger):
         return list(ledger.current_claims)
     return list(ledger.claims)
+
+
+def _claims_for_release(ledger: ClaimLedger | AppendOnlyClaimLedger) -> list[ClaimRecord]:
+    """Narrow unsupported publication claims without changing the stored ledger."""
+    comparisons = _comparison_records(ledger)
+    result: list[ClaimRecord] = []
+    for claim in _claims(ledger):
+        if claim.publishability is ClaimPublishability.PUBLISHABLE:
+            violations = _superiority_comparison_violations(claim, comparisons)
+            if violations:
+                claim = claim.model_copy(
+                    update={
+                        "publishability": ClaimPublishability.REVIEW_REQUIRED,
+                        "support_status": ClaimSupportStatus.NOT_EVALUABLE,
+                        "readiness_level": DecisionReadiness.RESEARCH_ARTIFACT,
+                        "blocked_reasons": [*claim.blocked_reasons, *violations],
+                    }
+                )
+        result.append(claim)
+    return result
 
 
 def _event_claim_ids(

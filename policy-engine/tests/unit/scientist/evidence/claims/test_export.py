@@ -17,13 +17,22 @@ from polisyos.scientist.evidence.claims.lifecycle import (
     ClaimLifecycleEvent,
 )
 from polisyos.scientist.evidence.claims.models import (
+    AlternativeRecord,
+    BaselineRecord,
+    BaselineType,
     ClaimLedger,
     ClaimPublishability,
     ClaimRecord,
     ClaimSupportStatus,
     ClaimType,
+    ClaimUse,
 )
-from polisyos.scientist.evidence.claims.readiness import normalize_claim_readiness
+from polisyos.scientist.evidence.claims.readiness import (
+    ledger_has_publication_blockers,
+    ledger_publishability_counts,
+    normalize_claim_readiness,
+    summarize_ledger_readiness,
+)
 from polisyos.scientist.methods.search.readiness import DecisionReadiness
 
 
@@ -171,6 +180,69 @@ def test_packet_summary_requires_publishable_claims_without_missing_sources() ->
     assert mixed["publishability_counts"]["publishable"] == 1
     assert source_unresolved["publication_ready"] is False
     assert source_unresolved["review_required_claim_ids"] == ["claim_unresolved_source"]
+
+
+def test_missing_comparison_narrows_only_the_superiority_claim_in_both_ledger_versions() -> None:
+    plain = _claim("budget", publishability=ClaimPublishability.PUBLISHABLE)
+    distinct = ClaimRecord(
+        claim_id="cheapest",
+        run_id=plain.run_id,
+        claim_type=ClaimType.WELFARE,
+        claim_use=ClaimUse.SUPERIORITY,
+        text="This is the cheapest option.",
+        support_status=ClaimSupportStatus.SUPPORTED,
+        publishability=ClaimPublishability.PUBLISHABLE,
+        readiness_level=DecisionReadiness.ANALYST_ADVISORY,
+        evidence_refs=[_ref("2")],
+        baseline_refs=["unchanged"],
+        alternative_refs=["grant"],
+    )
+    snapshot = ClaimLedger(
+        run_id=plain.run_id,
+        claims=[plain, distinct],
+        baseline_records=[
+            BaselineRecord(
+                run_id=plain.run_id,
+                baseline_id="unchanged",
+                baseline_type=BaselineType.STATUS_QUO,
+                label="Status quo",
+                description="Keep the current policy",
+            )
+        ],
+        alternative_records=[
+            AlternativeRecord(
+                run_id=plain.run_id,
+                alternative_id="grant",
+                label="Grant",
+                description="Pay a grant",
+            )
+        ],
+    )
+    assert ledger_has_publication_blockers(snapshot)
+    assert ledger_publishability_counts(snapshot)["review_required"] == 1
+    assert summarize_ledger_readiness(snapshot)["publication_ready"] is False
+    history = AppendOnlyClaimLedger(run_id=plain.run_id, current_claims=snapshot.claims)
+    pending = ClaimBridgePendingProjection(completed_batch_denominator_established=True)
+    for ledger in (snapshot, history):
+        before = ledger.model_dump_json()
+        summary = _claim_ledger_summary(ledger)
+        assert summary["publication_ready"] is False
+        assert summary["review_required_claim_ids"] == [distinct.claim_id]
+        assert summary["publishability_counts"]["publishable"] == 1
+        public = _format_resolved_claim_ledger(
+            ledger, audience=ClaimExportAudience.PUBLIC, pending_projection=pending
+        )
+        assert public.omitted_claim_ids == [distinct.claim_id]
+        assert public.claims[0].visible and public.claims[0].text == plain.text
+        assert public.claims[1].text == ""
+        assert public.claims[1].blocked_reasons == []
+        audit = _format_resolved_claim_ledger(
+            ledger, audience=ClaimExportAudience.MACHINE, pending_projection=pending
+        )
+        assert audit.claims[1].publishability == ClaimPublishability.REVIEW_REQUIRED.value
+        assert audit.claims[1].text == distinct.text
+        assert "superiority_comparison_missing:cheapest" in audit.claims[1].blocked_reasons
+        assert ledger.model_dump_json() == before
 
 
 def test_packet_summaries_include_blocked_claims_and_lifecycle_status() -> None:

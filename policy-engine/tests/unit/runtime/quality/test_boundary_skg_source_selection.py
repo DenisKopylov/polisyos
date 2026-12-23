@@ -364,9 +364,10 @@ def test_portable_boundary_wmr_reads_only_its_selected_actual_skg(
         assert selected.profile.source_snapshot_ref.startswith("duckdb://")
         assert selected.profile.skg_causal_prior_ref == world.skg_causal_prior_ref
         assert selected.profile.world_model_record_content_hash == original_hash
-        assert selected.profile.source_snapshot_sha256 == hashlib.sha256(
-            selected_db.read_bytes()
-        ).hexdigest()
+        assert (
+            selected.profile.source_snapshot_sha256
+            == hashlib.sha256(selected_db.read_bytes()).hexdigest()
+        )
         assert selected.version == entry.data_version
 
     assert world.content_hash == original_hash
@@ -427,14 +428,10 @@ def test_portable_boundary_wmr_reads_only_its_selected_actual_skg(
     unrelated_db = root / "unrelated" / "other-skg.duckdb"
     unrelated_db.parent.mkdir(parents=True)
     shutil.copyfile(selected_db, unrelated_db)
-    unrelated_ref = (
-        "repo://" + unrelated_db.relative_to(root).as_posix() + "#table_counts"
-    )
+    unrelated_ref = "repo://" + unrelated_db.relative_to(root).as_posix() + "#table_counts"
     unrelated_selection = _rehash_world(
         world,
-        skg_prior=world.skg_causal_prior_ref.model_copy(
-            update={"skg_snapshot_ref": unrelated_ref}
-        ),
+        skg_prior=world.skg_causal_prior_ref.model_copy(update={"skg_snapshot_ref": unrelated_ref}),
     )
     with (
         pytest.raises(WorldModelRecordError) as raised,

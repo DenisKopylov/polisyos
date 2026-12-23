@@ -408,6 +408,124 @@ describe("ControlFailurePanel", () => {
     ).not.toBeInTheDocument();
   });
 
+  function renderReadyQuality(
+    qualityStatus: string | null,
+    runtimeState: "pending" | "completed",
+  ) {
+    renderWithProviders(
+      <ControlFailurePanel
+        job={{
+          meta: { request_id: `req-quality-${qualityStatus ?? "missing"}` },
+          job_id: `job-quality-${qualityStatus ?? "missing"}`,
+          kind: "natural_language_run",
+          state: runtimeState,
+          effective_execution_profile: "production",
+          quality_status: qualityStatus,
+          projection_source: {
+            source_surface: "runtime.control_job",
+            source_detail: "control_store_progress",
+            authority_level: "projection_only",
+            projection_policy: "projection_only",
+          },
+          approval_projection: {
+            eligible: true,
+            state: "approval_ready",
+            reasons: [],
+            source_surface: "runtime.control_job",
+            authority_level: "projection_only",
+          },
+          progress: {
+            quality_scorecard: {
+              approval_state: "approval_ready",
+              approval_ready: true,
+              approval_eligibility: {
+                eligible: true,
+                state: "approval_ready",
+              },
+            },
+          },
+        }}
+      />,
+    );
+  }
+
+  it("preserves a recognized quality alias for a completed job", () => {
+    renderReadyQuality("success", "completed");
+    const panel = screen.getByRole("region", { name: "Control approval" });
+    expect(within(panel).getByText("approval-ready")).toBeInTheDocument();
+  });
+
+  it("does not show approval while the pending job has no quality status", () => {
+    renderReadyQuality(null, "pending");
+    expect(
+      screen.queryByRole("region", { name: "Control approval" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("blocks completed serious jobs with unknown or missing quality status", () => {
+    for (const qualityStatus of [
+      "future_quality_status",
+      null,
+      "   ",
+    ] as const) {
+      const view = renderWithProviders(
+        <ControlFailurePanel
+          job={{
+            meta: {
+              request_id: `req-terminal-quality-${qualityStatus ?? "missing"}`,
+            },
+            job_id: `job-terminal-quality-${qualityStatus ?? "missing"}`,
+            kind: "natural_language_run",
+            state: "completed",
+            effective_execution_profile: "production",
+            quality_status: qualityStatus,
+            projection_source: {
+              source_surface: "runtime.control_job",
+              source_detail: "control_store_progress",
+              authority_level: "projection_only",
+              projection_policy: "projection_only",
+            },
+            approval_projection: {
+              eligible: true,
+              state: "approval_ready",
+              reasons: [],
+              source_surface: "runtime.control_job",
+              authority_level: "projection_only",
+            },
+            progress: {
+              quality_scorecard: {
+                approval_state: "approval_ready",
+                approval_ready: true,
+                approval_eligibility: {
+                  eligible: true,
+                  state: "approval_ready",
+                },
+              },
+            },
+          }}
+        />,
+      );
+
+      const approvalPanel = screen.getByRole("region", {
+        name: "Control approval",
+      });
+      const expectedState =
+        typeof qualityStatus === "string" && qualityStatus.trim()
+          ? "quality_status_unrecognized"
+          : "quality_status_missing";
+      expect(
+        within(approvalPanel).getByText(`approval ${expectedState}`),
+      ).toBeInTheDocument();
+      expect(
+        within(approvalPanel).getByText("not approval-ready"),
+      ).toBeInTheDocument();
+      expect(
+        within(approvalPanel).getByText(expectedState),
+      ).toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
   it("does not let projection-only approval_ready hide failed serious blockers", () => {
     renderWithProviders(
       <ControlFailurePanel

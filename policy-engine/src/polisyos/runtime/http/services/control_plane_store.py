@@ -1117,7 +1117,10 @@ def _derive_quality_summary(
         quality_status = _status_or_none(scorecard.get("quality_status"))
         if failures:
             quality_status = "fail"
-        elif any(gate.status == "warn" for gate in gates):
+        elif any(gate.status == "warn" for gate in gates) and not (
+            record.effective_execution_profile in _SERIOUS_EXECUTION_PROFILES
+            and quality_status not in {None, "pass", "warn"}
+        ):
             quality_status = "warn"
         elif quality_status is None:
             if failures:

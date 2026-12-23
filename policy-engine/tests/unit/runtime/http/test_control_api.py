@@ -670,6 +670,90 @@ class TestCapabilities:
         assert body["unresolved_authority_gaps"][0]["next_diagnostic_command"] == (next_command)
         assert next_command in body["next_diagnostic_commands"]
 
+    @pytest.mark.parametrize(
+        ("quality_status", "gate_status", "expected_quality_status"),
+        [
+            ("future_quality_status", "warn", "future_quality_status"),
+            ("fail", "warn", "fail"),
+            ("pass", "warn", "warn"),
+            ("success", None, "pass"),
+            (None, None, None),
+            ("   ", None, None),
+        ],
+        ids=[
+            "unknown-plus-warning-remains-blocked",
+            "fail-plus-warning-remains-failed",
+            "pass-plus-warning-remains-warning",
+            "success-alias-remains-supported",
+            "missing-status-remains-unchanged",
+            "blank-status-remains-absent",
+        ],
+    )
+    def test_api_projection_preserves_quality_status_precedence_for_serious_profiles(
+        self,
+        runtime_api_env,
+        quality_status,
+        gate_status,
+        expected_quality_status,
+    ):
+        service = runtime_api_env["app"].state._control_service
+        service._worker.stop()
+        store = service._control_store
+        job_id = "job_quality_status_projection_fixture"
+        quality_gates = (
+            [
+                {
+                    "name": "projection_warning",
+                    "code": "projection_warning",
+                    "status": gate_status,
+                    "layer": "runtime",
+                    "phase": "quality",
+                    "message": "A non-blocking quality warning.",
+                    "next_action": "Review the warning.",
+                    "blocking": False,
+                }
+            ]
+            if gate_status is not None
+            else []
+        )
+        store.create_job(
+            job_id=job_id,
+            kind="natural_language_run",
+            run_id="R_quality_status_projection_fixture",
+            pipeline_id=None,
+            requested_execution_profile="production",
+            effective_execution_profile="production",
+            policy_flags={},
+            capability_manifest_ref=None,
+            payload_ref=None,
+            submitted_by="tester",
+            initial_progress={
+                "quality_scorecard": {
+                    "execution_status": "pending",
+                    "quality_status": quality_status,
+                    "quality_gates": quality_gates,
+                    "approval_state": "approval_ready",
+                    "approval_eligibility": {
+                        "eligible": True,
+                        "state": "approval_ready",
+                    },
+                }
+            },
+        )
+
+        response = runtime_api_env["client"].get(f"/api/v1/control/jobs/{job_id}")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["quality_status"] == expected_quality_status
+        projection = body["approval_projection"]
+        if quality_status == "future_quality_status":
+            assert projection["eligible"] is False
+            assert projection["state"] == "quality_status_unrecognized"
+            assert "quality_status_unrecognized" in projection["reasons"]
+            gap_codes = {gap["code"] for gap in body["unresolved_authority_gaps"]}
+            assert "authority_surface_signal_missing" in gap_codes
+
     def test_api_projection_source_truth_conflict_blocks_approval_ready_shape(
         self,
         runtime_api_env,

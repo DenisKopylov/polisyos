@@ -446,11 +446,31 @@ def _approval_projection(
     if state == "approval_projection_only":
         reasons.append("DS9-RAW-APPROVAL-NOT-AUTHORITY")
     serious = getattr(record, "effective_execution_profile", None) in (_SERIOUS_EXECUTION_PROFILES)
-    if serious and (quality_status == "fail" or authority_gaps):
+    quality_status_unrecognized = (
+        serious and quality_status is not None and quality_status not in {"pass", "warn", "fail"}
+    )
+    quality_status_missing = (
+        serious and getattr(record, "state", None) == "completed" and quality_status is None
+    )
+    if serious and (
+        quality_status == "fail"
+        or quality_status_unrecognized
+        or quality_status_missing
+        or authority_gaps
+    ):
         eligible = False
         if state in {None, "approval_ready"}:
-            state = "quality_failed"
-        if quality_status == "fail" and not reasons:
+            if quality_status_unrecognized:
+                state = "quality_status_unrecognized"
+            elif quality_status_missing:
+                state = "quality_status_missing"
+            else:
+                state = "quality_failed"
+        if quality_status_unrecognized and "quality_status_unrecognized" not in reasons:
+            reasons.append("quality_status_unrecognized")
+        elif quality_status_missing and "quality_status_missing" not in reasons:
+            reasons.append("quality_status_missing")
+        elif quality_status == "fail" and not reasons:
             reasons.append("quality_not_passing")
     return ControlApprovalProjection(
         state=state,

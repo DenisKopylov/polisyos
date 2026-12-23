@@ -18,6 +18,19 @@ import { Badge } from "@polisyos/atlas-ui";
 type ControlFailureEnvelope = components["schemas"]["ControlFailureEnvelope"];
 type ControlJobResponse = components["schemas"]["ControlJobResponse"];
 
+const QUALITY_STATUS_CANONICAL: Record<string, "pass" | "warn" | "fail"> = {
+  pass: "pass",
+  passed: "pass",
+  success: "pass",
+  ok: "pass",
+  warn: "warn",
+  warning: "warn",
+  degraded: "warn",
+  fail: "fail",
+  failed: "fail",
+  error: "fail",
+};
+
 type ControlFailurePanelProps = {
   failure?: ControlFailureEnvelope | null;
   job?: ControlJobResponse | null;
@@ -498,15 +511,36 @@ function approvalReadinessFromJob(
   const seriousProfile = ["governed", "production", "research"].includes(
     job?.effective_execution_profile ?? "",
   );
+  const normalizedQualityStatus =
+    stringFromUnknown(job?.quality_status)?.toLowerCase() ?? null;
+  const canonicalQualityStatus =
+    normalizedQualityStatus !== null &&
+    Object.hasOwn(QUALITY_STATUS_CANONICAL, normalizedQualityStatus)
+      ? QUALITY_STATUS_CANONICAL[normalizedQualityStatus]
+      : null;
+  const unrecognizedSeriousQualityStatus =
+    seriousProfile &&
+    normalizedQualityStatus !== null &&
+    canonicalQualityStatus === null;
+  const missingSeriousQualityStatus =
+    seriousProfile &&
+    job?.state === "completed" &&
+    normalizedQualityStatus === null;
   const failedSeriousProjection =
     seriousProfile &&
-    (job?.quality_status === "fail" ||
+    (canonicalQualityStatus === "fail" ||
+      unrecognizedSeriousQualityStatus ||
+      missingSeriousQualityStatus ||
       (job?.blocking_quality_failures?.length ?? 0) > 0 ||
       authorityGaps.length > 0);
   const failClosedEligible = failedSeriousProjection ? false : eligible;
   const failClosedState =
     failedSeriousProjection && (!state || state === "approval_ready")
-      ? "quality_failed"
+      ? unrecognizedSeriousQualityStatus
+        ? "quality_status_unrecognized"
+        : missingSeriousQualityStatus
+          ? "quality_status_missing"
+          : "quality_failed"
       : state;
   const reasons = [
     ...(stringsFromUnknown(approvalProjection?.reasons).length > 0
@@ -517,8 +551,18 @@ function approvalReadinessFromJob(
     ...gapReasons,
   ];
   if (
+    unrecognizedSeriousQualityStatus &&
+    !reasons.includes("quality_status_unrecognized")
+  ) {
+    reasons.push("quality_status_unrecognized");
+  } else if (
+    missingSeriousQualityStatus &&
+    !reasons.includes("quality_status_missing")
+  ) {
+    reasons.push("quality_status_missing");
+  } else if (
     failedSeriousProjection &&
-    job?.quality_status === "fail" &&
+    canonicalQualityStatus === "fail" &&
     reasons.length === 0
   ) {
     reasons.push("quality_not_passing");

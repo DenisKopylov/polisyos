@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import threading
+import tomllib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -31,23 +32,31 @@ from polisyos.runtime.quality.authority import (
     assert_consumed_input_reuse,
     seal_consumed_input_set,
 )
+from tools.quality.validation.metadata_lineage import metadata_lineage_path
 
 DEFAULT_N10_CAPSTONE = Path(
     "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json"
 )
-DEFAULT_N13B_CONTRACT = Path(
-    "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json"
+# N11 consumes the reviewed metadata lineage. The unversioned contract remains
+# historical; a new registry selection requires its own accounting review.
+_N13B_LINEAGE = 2
+DEFAULT_N13B_CONTRACT = metadata_lineage_path(
+    Path("architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json"),
+    _N13B_LINEAGE,
 )
-DEFAULT_N13B_REENTRY_TRACE = Path(
-    "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json"
+DEFAULT_N13B_REENTRY_TRACE = metadata_lineage_path(
+    Path("architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json"), _N13B_LINEAGE
 )
 DEFAULT_N13B_REGISTRY = Path(
     "architecture/policy_design_case/layer3_gy_n13b_acquisition_registry.json"
 )
-DEFAULT_N13B_JOURNAL = Path(
-    "architecture/policy_design_case/layer3_gy_acquisition_raw_journal.jsonl"
+DEFAULT_N13B_JOURNAL = metadata_lineage_path(
+    Path("architecture/policy_design_case/layer3_gy_acquisition_raw_journal.jsonl"), _N13B_LINEAGE
 )
+# Raw responses and passport payloads stay in the shared store. Only the
+# acceptance case and its derived artifacts use the versioned store.
 DEFAULT_N13B_CAS = Path("architecture/policy_design_case/layer3_gy_acquisition_cas")
+_N13B_ACCEPTANCE_CAS = metadata_lineage_path(DEFAULT_N13B_CAS, _N13B_LINEAGE)
 DEFAULT_GENERATED_ARTIFACTS = Path("architecture/generated_artifacts.toml")
 _OWNER_INPUT_SCHEMA_VERSION = "policyos.layer3.gy.n11.consumed_inputs.v1"
 _OWNER_SOURCE_ENTRY_MODULES = (
@@ -494,6 +503,28 @@ def _extract_n10_route_projection(payload: Mapping[str, Any]) -> object:
         raise OwnerProjectionError("n10_route_projection_invalid", str(exc)) from exc
 
 
+def _require_n13b_lineage(repo_root: Path) -> None:
+    """Reject a different custody epoch before opening either accounting source."""
+    from tools.quality.validation.evidence_journal_custody import (
+        _n13b_commands_select_lineage,
+        _n13b_lifecycle_families,
+    )
+
+    try:
+        registered = tomllib.loads((repo_root / DEFAULT_GENERATED_ARTIFACTS).read_text("utf-8"))
+        active, frozen = _n13b_lifecycle_families(registered)
+        selected = _n13b_commands_select_lineage(active, _N13B_LINEAGE)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise OwnerProjectionError("n13b_lineage_registry_invalid", str(exc)) from exc
+    if (
+        not selected
+        or DEFAULT_N13B_CONTRACT.as_posix() not in active["outputs"]
+        or DEFAULT_N13B_REENTRY_TRACE.as_posix() not in frozen["outputs"]
+        or DEFAULT_N13B_JOURNAL.as_posix() not in frozen["outputs"]
+    ):
+        raise OwnerProjectionError("n13b_lineage_selection_mismatch")
+
+
 def _recompute_n13b_contract(
     repo_root: Path,
     *,
@@ -507,6 +538,7 @@ def _recompute_n13b_contract(
         derive_n13b_acquisition_executor_contract,
     )
 
+    _require_n13b_lineage(repo_root)
     path = Path(repo_root) / DEFAULT_N13B_CONTRACT
     try:
         stored = N13bAcquisitionExecutorContract.model_validate_json(path.read_bytes())
@@ -515,6 +547,7 @@ def _recompute_n13b_contract(
             baseline_sha256=_file_sha256(catalog_path),
             l5_sha256=_file_sha256(l5_path),
             baseline_path=catalog_path,
+            metadata_lineage_ordinal=_N13B_LINEAGE,
         )
     except OwnerProjectionError:
         raise
@@ -1541,7 +1574,10 @@ def _owner_record_member_kind(member_id: str) -> str:
 
     if member_id.endswith(".py") or member_id.startswith("n10_source_ref:"):
         return "source"
-    if "/layer3_gy_acquisition_cas/" in member_id:
+    if any(
+        member_id.startswith(f"{root.as_posix()}/")
+        for root in (DEFAULT_N13B_CAS, _N13B_ACCEPTANCE_CAS)
+    ):
         return "filesystem"
     return "artifact"
 
@@ -1553,6 +1589,7 @@ def _owner_cache_fence_records(
     l5_path: Path,
 ) -> tuple[tuple[str, str], ...]:
     n10_path = repo_root / DEFAULT_N10_CAPSTONE
+    _require_n13b_lineage(repo_root)
     n13b_path = repo_root / DEFAULT_N13B_CONTRACT
     n10_payload = _read_json_mapping(n10_path, owner="n10_capstone_cache_fence")
     n13b_payload = _read_json_mapping(n13b_path, owner="n13b_contract_cache_fence")
@@ -1619,7 +1656,8 @@ def _owner_cache_fence_records(
     for relative in sorted(declared_paths):
         path = _resolve_relative_owner_path(repo_root, relative)
         records.append((relative, _file_sha256_or_missing(path)))
-    records.extend(_directory_fence(repo_root / DEFAULT_N13B_CAS, repo_root=repo_root))
+    for store in (DEFAULT_N13B_CAS, _N13B_ACCEPTANCE_CAS):
+        records.extend(_directory_fence(repo_root / store, repo_root=repo_root))
     overlay_ref = _overlay_ref_from_reentry(repo_root)
     overlay_path = _resolve_repo_ref(repo_root, overlay_ref)
     records.append((overlay_ref, _file_sha256_or_missing(overlay_path)))
@@ -1704,8 +1742,19 @@ def _directory_fence(directory: Path, *, repo_root: Path) -> tuple[tuple[str, st
         return ((directory.relative_to(repo_root).as_posix(), "missing"),)
     if not directory.is_dir():
         raise OwnerProjectionError("n13b_cas_owner_invalid")
+    # Opening CAS for readback can create empty coordination files. They carry
+    # no evidence. Include any nonempty, linked or out-of-layout names.
+    transaction_root = directory / "artifacts/ownership/transactions"
+    empty_locks = {transaction_root / "root.lock"}
+    empty_locks.update(
+        transaction_root / "locks" / f"stripe-{stripe:02d}.lock" for stripe in range(64)
+    )
     rows: list[tuple[str, str]] = []
     for path in sorted(item for item in directory.rglob("*") if item.is_file()):
+        if path in empty_locks and path.resolve() == path:
+            details = path.stat()
+            if details.st_size == 0 and details.st_nlink == 1:
+                continue
         rows.append((path.relative_to(repo_root).as_posix(), _file_sha256(path)))
     return tuple(rows)
 

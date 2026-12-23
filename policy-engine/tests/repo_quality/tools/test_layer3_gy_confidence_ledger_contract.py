@@ -111,12 +111,11 @@ def test_real_owner_bundle_projects_narrow_n10_and_n13b_evidence_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
-        DEFAULT_N13B_CONTRACT,
         N13bAcquisitionExecutorContract,
     )
 
     capstone_path = POLICY_ENGINE_ROOT / adapter.DEFAULT_N10_CAPSTONE
-    n13b_path = POLICY_ENGINE_ROOT / DEFAULT_N13B_CONTRACT
+    n13b_path = POLICY_ENGINE_ROOT / adapter.DEFAULT_N13B_CONTRACT
     capstone = json.loads(capstone_path.read_text(encoding="utf-8"))
     n13b = N13bAcquisitionExecutorContract.model_validate_json(n13b_path.read_bytes())
     calls = {"n10": 0, "n13b": 0}
@@ -190,10 +189,10 @@ def test_real_owner_bundle_projects_narrow_n10_and_n13b_evidence_once(
     assert first.n10.owner_data_gap_count == 0
     assert first.n13b.baseline_sha256 == adapter._file_sha256(CATALOG_PATH)
     assert first.n13b.l5_measurement_registry_sha256 == adapter._file_sha256(L5_PATH)
-    assert first.n13b.journal_event_count == 44
-    assert first.n13b.journal_request_count == 5
-    assert first.n13b.live_attempt_count == 5
-    assert first.n13b.raw_response_count == 2
+    assert first.n13b.journal_event_count == 52
+    assert first.n13b.journal_request_count == 6
+    assert first.n13b.live_attempt_count == 6
+    assert first.n13b.raw_response_count == 3
     assert first.n13b.response_admitted_count == 0
     assert first.n13b.overlay_admitted_observation_count == 0
     assert first.n13b.passport_count == 0
@@ -489,6 +488,75 @@ def test_n10_recomputation_ignores_fields_outside_the_declared_route_projection(
     }
 
 
+def test_current_n13b_selection_rejects_historical_inputs_and_command_drift(
+    tmp_path: Path,
+) -> None:
+    """Do not silently interpret the first attempt as current accounting."""
+    from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
+        DEFAULT_N13B_CONTRACT,
+        N13bAcquisitionExecutorContract,
+    )
+
+    adapter._require_n13b_lineage(POLICY_ENGINE_ROOT)
+    historical = N13bAcquisitionExecutorContract.model_validate_json(
+        (POLICY_ENGINE_ROOT / DEFAULT_N13B_CONTRACT).read_bytes()
+    )
+    assert historical.journal.request_count == 5
+    assert historical.journal.raw_response_count == 2
+    current = N13bAcquisitionExecutorContract.model_validate_json(
+        (POLICY_ENGINE_ROOT / adapter.DEFAULT_N13B_CONTRACT).read_bytes()
+    )
+    assert current.journal.journal_ref == f"repo://{adapter.DEFAULT_N13B_JOURNAL.as_posix()}"
+    assert current.journal.request_count == 6
+    assert current.journal.raw_response_count == 3
+    assert current.journal.response_admitted_count == 0
+    trace = adapter._read_reentry_trace(POLICY_ENGINE_ROOT)
+    capstone = json.loads((POLICY_ENGINE_ROOT / adapter.DEFAULT_N10_CAPSTONE).read_bytes())
+    routes = adapter._project_n10(capstone)
+    adapter._require_n13b_projection_coherence(contract=current, trace=trace, n10=routes)
+    with pytest.raises(adapter.OwnerProjectionError, match="n13b_reentry_projection_drift"):
+        adapter._require_n13b_projection_coherence(contract=historical, trace=trace, n10=routes)
+
+    registry = tmp_path / adapter.DEFAULT_GENERATED_ARTIFACTS
+    registry.parent.mkdir(parents=True)
+    original = (POLICY_ENGINE_ROOT / adapter.DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+    altered = original.replace(
+        b"--write --metadata-lineage-ordinal 2", b"--write --metadata-lineage-ordinal 1"
+    )
+    assert altered != original
+    registry.write_bytes(altered)
+    with pytest.raises(adapter.OwnerProjectionError, match="n13b_lineage_selection_mismatch"):
+        adapter._recompute_n13b_contract(tmp_path, catalog_path=CATALOG_PATH, l5_path=L5_PATH)
+
+
+def test_both_n13b_stores_fence_content_but_not_empty_coordination_files(
+    tmp_path: Path,
+) -> None:
+    """Opening a CAS cannot age the seal. Unrelated files and nonempty locks still do."""
+    for store in (adapter.DEFAULT_N13B_CAS, adapter._N13B_ACCEPTANCE_CAS):
+        directory = tmp_path / store
+        root = directory / "artifacts/ownership/transactions"
+        (root / "locks").mkdir(parents=True)
+        content = directory / "payload"
+        content.write_bytes(b"before")
+        before = adapter._directory_fence(directory, repo_root=tmp_path)
+        assert len(before) == 1
+        assert adapter._owner_record_member_kind(before[0][0]) == "filesystem"
+        lock = root / "locks/stripe-16.lock"
+        lock.touch()
+        (root / "root.lock").touch()
+        assert adapter._directory_fence(directory, repo_root=tmp_path) == before
+        lock.write_bytes(b"nonempty")
+        assert adapter._directory_fence(directory, repo_root=tmp_path) != before
+        lock.write_bytes(b"")
+        foreign = root / "locks/stripe-64.lock"
+        foreign.touch()
+        assert adapter._directory_fence(directory, repo_root=tmp_path) != before
+        foreign.unlink()
+        content.write_bytes(b"after")
+        assert adapter._directory_fence(directory, repo_root=tmp_path) != before
+
+
 def test_n13b_recomputation_ignores_fields_outside_declared_accounting_projection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -761,8 +829,8 @@ def test_real_capstone_and_admission_denominator_are_accounted(
     assert contract.accounted_run.owner_acquisition_route_count == 2
     assert contract.accounted_run.estimand_binding_refusal_count == 1
     assert contract.accounted_run.owner_data_gap_count == 0
-    assert contract.accounted_run.n13b_attempt_count == 5
-    assert contract.accounted_run.n13b_raw_response_count == 2
+    assert contract.accounted_run.n13b_attempt_count == 6
+    assert contract.accounted_run.n13b_raw_response_count == 3
     assert contract.accounted_run.n13b_admission_count == 0
     assert contract.accounted_run.n13b_passport_count == 0
     assert len(contract.accounted_run.evidence_rows) == 3
@@ -2566,7 +2634,6 @@ def test_closeout_writer_creates_missing_artifact_from_two_identical_passes(
 
 def _warm_bundle(monkeypatch: pytest.MonkeyPatch) -> adapter.OwnerEvidenceBundle:
     from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
-        DEFAULT_N13B_CONTRACT,
         N13bAcquisitionExecutorContract,
     )
 
@@ -2574,7 +2641,7 @@ def _warm_bundle(monkeypatch: pytest.MonkeyPatch) -> adapter.OwnerEvidenceBundle
         (POLICY_ENGINE_ROOT / adapter.DEFAULT_N10_CAPSTONE).read_text(encoding="utf-8")
     )
     n13b = N13bAcquisitionExecutorContract.model_validate_json(
-        (POLICY_ENGINE_ROOT / DEFAULT_N13B_CONTRACT).read_bytes()
+        (POLICY_ENGINE_ROOT / adapter.DEFAULT_N13B_CONTRACT).read_bytes()
     )
     monkeypatch.setattr(adapter, "_recompute_n10_capstone", lambda _root: capstone)
     monkeypatch.setattr(
@@ -2684,6 +2751,9 @@ def _stub_n13b_recomputation(
     contract_path = tmp_path / adapter.DEFAULT_N13B_CONTRACT
     contract_path.parent.mkdir(parents=True)
     contract_path.write_bytes(b"stored-n13b-contract")
+    (tmp_path / adapter.DEFAULT_GENERATED_ARTIFACTS).write_bytes(
+        (POLICY_ENGINE_ROOT / adapter.DEFAULT_GENERATED_ARTIFACTS).read_bytes()
+    )
     (tmp_path / "catalog.duckdb").write_bytes(b"catalog")
     (tmp_path / "l5.json").write_bytes(b"l5")
     monkeypatch.setattr(
@@ -2691,11 +2761,12 @@ def _stub_n13b_recomputation(
         "model_validate_json",
         classmethod(lambda _cls, _payload: stored),
     )
-    monkeypatch.setattr(
-        n13b_owner,
-        "derive_n13b_acquisition_executor_contract",
-        lambda **_kwargs: recomputed,
-    )
+
+    def derive(**kwargs: object) -> SimpleNamespace:
+        assert kwargs["metadata_lineage_ordinal"] == 2
+        return recomputed
+
+    monkeypatch.setattr(n13b_owner, "derive_n13b_acquisition_executor_contract", derive)
 
 
 def test_n11_owner_projection_retains_nested_runtime_failure_detail(

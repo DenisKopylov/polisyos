@@ -220,6 +220,17 @@ def _superiority_comparison_violations(
                 if not evidenced_dominance:
                     unresolved_options.add(option_ref)
 
+        # W8.C binds the arithmetic to declared directions, but carries no
+        # claim-bound objective authority. Neither a COMPLETE summary nor a
+        # metadata assertion can establish what this policy should optimize.
+        if any(
+            record.dominance_status is DominanceStatus.SELECTED_DOMINATES
+            for record in comparison.dominated_frontier_records
+        ):
+            violations.append(
+                "superiority_comparison_objective_authority_unverified:"
+                f"{claim.claim_id}:{comparison_id}"
+            )
         if scholar_support_is_unverified:
             violations.append(
                 "superiority_comparison_selection_independence_unverified:"

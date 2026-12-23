@@ -5,6 +5,11 @@ from collections.abc import Iterable
 from polisyos.scientist.evidence.claims._comparison import (
     _superiority_comparison_violations,
 )
+from polisyos.scientist.evidence.claims.export import (
+    ClaimExportAudience,
+    _format_resolved_claim_ledger,
+)
+from polisyos.scientist.evidence.claims.head_index import ClaimBridgePendingProjection
 from polisyos.scientist.evidence.claims.models import (
     AlternativeRecord,
     AlternativeRejectionReason,
@@ -257,7 +262,7 @@ def test_publication_rejects_limited_alternative_even_if_summary_says_complete()
     )
 
 
-def test_complete_typed_comparison_proves_every_option_and_removal_refuses() -> None:
+def test_complete_arithmetic_still_needs_objective_authority_and_removal_loses_coverage() -> None:
     claim = _claim("claim:superiority", comparison_refs=("comparison:w8c",))
     comparison = _comparison(claim_id=claim.claim_id)
 
@@ -273,12 +278,61 @@ def test_complete_typed_comparison_proves_every_option_and_removal_refuses() -> 
     )
     removed = validate_claim_ledger_for_publication(_ledger(claim, without_alternative_dominance))
 
-    assert complete.passed
+    assert not complete.passed
+    assert complete.violations == [
+        "superiority_comparison_objective_authority_unverified:claim:superiority:comparison:w8c"
+    ]
     assert not removed.passed
     assert (
         "superiority_comparison_options_unresolved:"
         "claim:superiority:comparison:w8c:alternative:grant" in removed.violations
     )
+
+
+def test_reversing_the_declared_objective_cannot_authorize_a_losing_option() -> None:
+    claim = _claim("claim:superiority", comparison_refs=("comparison:w8c",))
+    comparison = _comparison(claim_id=claim.claim_id)
+    # The option has a lower outcome. Reversing the direction makes every delta
+    # positive again, but W8.C carries no independent mandate for that objective.
+    reversed_objective = comparison.model_copy(
+        update={
+            "option_comparisons": [
+                option.model_copy(
+                    update={
+                        "metric_values": {
+                            "outcome": 0.0
+                            if option.option_ref == comparison.selected_option_ref
+                            else 1.0
+                        }
+                    }
+                )
+                for option in comparison.option_comparisons
+            ],
+            "metadata": {
+                "objective_directions": {"outcome": "minimize"},
+                "objective_authority": "independently_reconciled",
+            },
+        }
+    )
+    snapshot = _ledger(claim, reversed_objective)
+    before = snapshot.model_dump_json()
+    reason = (
+        "superiority_comparison_objective_authority_unverified:claim:superiority:comparison:w8c"
+    )
+    result = validate_claim_ledger_for_publication(snapshot)
+    assert not result.passed
+    assert result.violations == [reason]
+    pending = ClaimBridgePendingProjection(completed_batch_denominator_established=True)
+    public = _format_resolved_claim_ledger(
+        snapshot, audience=ClaimExportAudience.PUBLIC, pending_projection=pending
+    )
+    audit = _format_resolved_claim_ledger(
+        snapshot, audience=ClaimExportAudience.MACHINE, pending_projection=pending
+    )
+    assert public.omitted_claim_ids == [claim.claim_id]
+    assert audit.claims[0].publishability == ClaimPublishability.REVIEW_REQUIRED.value
+    assert reason in audit.claims[0].blocked_reasons
+    assert snapshot.model_dump_json() == before
 
 
 def test_dominance_rejects_adverse_zero_nonfinite_and_unbound_methods() -> None:

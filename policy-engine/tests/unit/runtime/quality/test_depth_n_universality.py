@@ -1720,7 +1720,10 @@ def test_native_depth_cold_capture_cli_uses_selected_roots_and_candidate_output(
         },
     )
 
-    async def capture(root: Path, *, source_context: Any) -> dict[str, Any]:
+    async def capture(
+        root: Path, *, source_context: Any, compiler_model_plan: list[str] | None
+    ) -> dict[str, Any]:
+        assert compiler_model_plan == ["owner-selected-compiler-model"]
         observed["capture"] = (root, source_context)
         return {"recordings": "controlled fixture only"}
 
@@ -1750,6 +1753,8 @@ def test_native_depth_cold_capture_cli_uses_selected_roots_and_candidate_output(
     exit_code = validator.main(
         [
             "--capture-proof-runs",
+            "--compiler-model",
+            "owner-selected-compiler-model",
             "--repo-root",
             str(code_root),
             "--source-owner-root",
@@ -2112,7 +2117,7 @@ def _change_all_operational_clocks(value: object) -> None:
 
 
 def _verification_lineage_variant(recording: dict[str, Any]) -> dict[str, Any]:
-    """Return a strictly valid recording with only session lineage and clocks changed."""
+    """Rehash changed session lineage and clocks without renewing historical authority."""
 
     changed = copy.deepcopy(recording)
     promotion = import_module("polisyos.runtime.quality.promotion_sequence")
@@ -2302,16 +2307,31 @@ def test_controlled_recording_rejects_self_rehashed_detached_receipt(
     )
     frozen_admissions = _manual_receipt_comparison_admissions(frozen)
     forged = _verification_lineage_variant(frozen)
+    # The historical cost-basis exception is bound to the original recursive run.
+    with pytest.raises(ValueError, match="controlled_recording_compiled_run_invalid") as early:
+        validator._admit_controlled_recording_for_comparison(
+            forged, role="first_vertical", receipt_proofs=frozen_admissions
+        )
+    assert "recursive_run_leaf_terminal_not_owner_derived" in str(early.value.__cause__)
 
+    # Keep the historical parent valid and present proofs derived from the altered
+    # receipts. Otherwise the earlier terminal refusal would mask the binding check.
+    detached = _manual_receipt_comparison_admissions(forged)
+    assert len(detached) == len(frozen_admissions)
+    with pytest.raises(ValueError, match="gy_comparison_live_admission_unbound"):
+        build_gy_comparison_projection_plan(forged["compiled_run"], admissions=frozen_admissions)
+    bound = build_gy_comparison_projection_plan(
+        frozen["compiled_run"], admissions=frozen_admissions
+    )
+    assert len(bound.manifest) == len(frozen_admissions) > 0
     with pytest.raises(
         ValueError,
         match="controlled_recording_receipt_admission_denominator_invalid",
-    ):
+    ) as failure:
         validator._admit_controlled_recording_for_comparison(
-            forged,
-            role="first_vertical",
-            receipt_proofs=frozen_admissions,
+            frozen, role="first_vertical", receipt_proofs=detached
         )
+    assert str(failure.value.__cause__) == "gy_comparison_live_admission_unbound"
 
 
 def test_controlled_recording_rejects_manually_minted_receipt_admission() -> None:
@@ -3300,7 +3320,9 @@ async def test_proof_capture_reuses_successful_local_owner_recordings(
         *,
         role: str,
         recording: dict[str, str],
+        source_context: Any,
     ) -> dict[str, str]:
+        assert source_context is None
         assert repo_root == tmp_path
         assert recording["role"] == role
         return {"role": role}
@@ -3394,7 +3416,11 @@ async def test_proof_capture_advances_model_once_after_typed_compiler_refusal(
         role: str,
         compiler_recording: dict[str, Any],
         problem: SimpleNamespace,
+        source_context: Any,
+        workspace_root: Path,
     ) -> dict[str, Any]:
+        assert workspace_root == tmp_path
+        assert source_context is None
         assert repo_root == tmp_path
         assert problem.role == role
         return {
@@ -3408,7 +3434,9 @@ async def test_proof_capture_advances_model_once_after_typed_compiler_refusal(
         *,
         role: str,
         recording: dict[str, Any],
+        source_context: Any,
     ) -> dict[str, Any]:
+        assert source_context is None
         assert repo_root == tmp_path
         assert recording["role"] == role
         return {"role": role}
@@ -3466,6 +3494,7 @@ async def test_proof_capture_resumes_without_second_cold_closeout_start(
 
     validator = _universality_contract_validator()
     monkeypatch.setattr(validator, "_PROOF_CAPTURE_JOURNAL_DIR", "capture-cache")
+    monkeypatch.setattr(validator, "PROOF_COMPILER_MODEL_PLAN", ("cached-compiler",))
     roles = tuple(_PLAIN_LANGUAGE_PROOF_REQUESTS)
     for role, raw_request in _PLAIN_LANGUAGE_PROOF_REQUESTS.items():
         validator._write_local_recording(
@@ -3506,7 +3535,11 @@ async def test_proof_capture_resumes_without_second_cold_closeout_start(
         role: str,
         compiler_recording: dict[str, Any],
         problem: SimpleNamespace,
+        source_context: Any,
+        workspace_root: Path,
     ) -> dict[str, Any]:
+        assert workspace_root == tmp_path
+        assert source_context is None
         assert repo_root == tmp_path
         assert compiler_recording["role"] == problem.role == role
         return {"role": role, "recording_content_hash": "sha256:" + "5" * 64}
@@ -3516,7 +3549,9 @@ async def test_proof_capture_resumes_without_second_cold_closeout_start(
         *,
         role: str,
         recording: dict[str, Any],
+        source_context: Any,
     ) -> dict[str, Any]:
+        assert source_context is None
         assert repo_root == tmp_path
         assert recording["role"] == role
         return {"role": role}

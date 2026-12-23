@@ -30,7 +30,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, get_args
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -83,11 +83,9 @@ from polisyos.runtime.quality.generation_cycle import (
     currentness_for_generation_cycle_run,
     enforce_no_retry_without_new_grammar,
     inspect_n6_source_census,
-    validate_generation_cycle_candidate_run,
     validate_generation_cycle_run,
     validate_generation_cycle_run_history,
 )
-from polisyos.runtime.quality.grounding_disposition_vocab import GroundingDispositionKind
 from polisyos.runtime.quality.promotion_sequence import (
     CanonicalN9PromotionPort,
     CanonicalPromotionReceipt,
@@ -98,7 +96,6 @@ from polisyos.runtime.quality.promotion_sequence import (
     confidence_risk_scope_for_problem,
     parse_canonical_promotion_history_receipt,
 )
-from polisyos.scientist.methods.search.voi_scheduler import SchedulingDecision
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from tools.lib.fs import (
     measure_file_reads,
@@ -107,6 +104,11 @@ from tools.lib.fs import (
     measured_read_text,
 )
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
+from tools.quality.validation.layer3_gy_generation_cycle_verification import (
+    _current_candidate_report,
+    _denominators,
+    _positive_gate,
+)
 
 OUTPUT_PATH = "architecture/policy_design_case/layer3_gy_generation_cycle_contract.json"
 _FIXED_GENERATED_AT = datetime(2026, 7, 5, tzinfo=UTC)
@@ -1614,143 +1616,15 @@ def build_current_verification_json(repo_root: Path) -> str:
 
 
 def validate_current_verification_json(
-    repo_root: Path,
-    current_text: str | bytes,
+    repo_root: Path, current_text: str | bytes
 ) -> dict[str, Any]:
-    """Verify current N6 candidate semantics and retain the complete owner report.
-
-    Candidate verification permits the typed unavailable source receipt only when
-    it carries explicit limitations and names no parse errors or active production
-    single-pass callers. The separate release report preserves every existing
-    blocking finding unchanged.
-    """
+    """Recompute strict owner and verification-only results on the same N6 bytes."""
     try:
-        decoded = current_text.decode("utf-8") if isinstance(current_text, bytes) else current_text
-        payload = json.loads(decoded)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        issue = {
-            "code": "n6_current_verification_json_invalid",
-            "error_type": type(exc).__name__,
-        }
-        return {
-            "candidate_validation": {"status": "fail", "issues": [issue]},
-            "existing_current_owner_validation": {
-                "status": "fail",
-                "issues": [{"code": "generation_cycle_contract_invalid_json"}],
-            },
-            "scope": "verification_only_current_candidate",
-            "authority_provenance": "verification",
-            "consumer_promotable": False,
-            "historical_equivalence": "not_established",
-        }
-    if not isinstance(payload, dict):
-        issue = {"code": "n6_current_verification_object_invalid"}
-        return {
-            "candidate_validation": {"status": "fail", "issues": [issue]},
-            "existing_current_owner_validation": {"status": "fail", "issues": [issue]},
-            "scope": "verification_only_current_candidate",
-            "authority_provenance": "verification",
-            "consumer_promotable": False,
-            "historical_equivalence": "not_established",
-        }
-
-    current_owner_report = validate_payload(payload, repo_root=repo_root)
-    issues: list[dict[str, Any]] = []
-    if payload.get("schema_version") != GENERATION_CYCLE_CONTRACT_SCHEMA_VERSION:
-        issues.append({"code": "schema_version_drift"})
-    if payload.get("denominators") != _denominators():
-        issues.append({"code": "full_denominator_curated_subset"})
-    run_payload = payload.get("generation_cycle_run")
-    run: GenerationCycleRun | None = None
-    if not isinstance(run_payload, dict):
-        issues.append({"code": "generation_cycle_run_missing"})
-    else:
-        try:
-            run = GenerationCycleRun.model_validate(run_payload)
-        except ValidationError as exc:
-            issues.append(
-                {
-                    "code": "generation_cycle_run_invalid",
-                    "error_type": type(exc).__name__,
-                    "detail": str(exc),
-                }
-            )
-    if run is not None:
-        issues.extend(validate_generation_cycle_candidate_run(run))
-        if payload.get("synthetic") is not True or run.synthetic is not True:
-            issues.append({"code": "n6_current_verification_scope_invalid"})
-        if payload.get("positive_gate") != _positive_gate(run):
-            issues.append({"code": "n6_current_positive_gate_drift"})
-        strangle = run.strangle_receipt
-        if strangle.status == "drift":
-            issues.append({"code": "n6_current_verification_strangle_drift"})
-        if strangle.parse_errors or strangle.production_single_pass_callers:
-            issues.append({"code": "n6_current_verification_strangle_receipt_not_candidate_safe"})
-        if strangle.status == "not_established" and not strangle.limitation_refs:
-            issues.append({"code": "n6_current_verification_strangle_limitations_missing"})
-        receipt_issues = _promotion_receipt_denominator_issue(run)
-        if receipt_issues is not None:
-            issues.append(receipt_issues)
-        for index, raw_receipt in enumerate(run.promotion_port.receipts):
-            try:
-                receipt = CanonicalPromotionReceipt.model_validate(raw_receipt)
-            except (TypeError, ValueError, ValidationError):
-                issues.append(
-                    {
-                        "code": "n6_current_verification_receipt_invalid",
-                        "receipt_index": index,
-                    }
-                )
-                continue
-            if (
-                receipt.promoted
-                or receipt.consumer_promotable
-                or receipt.non_promotable_reason != "verification_only_replay"
-                or receipt.confidence_ledger_projection.authority_provenance != "verification"
-                or receipt.confidence_ledger_semantic_projection is None
-                or receipt.confidence_ledger_semantic_projection.authority_provenance
-                != "verification"
-            ):
-                issues.append(
-                    {
-                        "code": "n6_current_verification_authority_boundary_invalid",
-                        "receipt_index": index,
-                    }
-                )
-        if not run.promotion_port.receipts:
-            issues.append({"code": "n6_current_verification_receipts_missing"})
-    issues.extend(_evidence_issues(payload))
-    currentness = currentness_for_generation_cycle_run(run) if run is not None else None
-    return {
-        "candidate_validation": {
-            "status": "pass" if not issues else "fail",
-            "issues": issues,
-            "predicate_provenance": "recomputed",
-        },
-        "existing_current_owner_validation": current_owner_report,
-        "scope": "verification_only_current_candidate",
-        "authority_provenance": "verification",
-        "consumer_promotable": False,
-        "historical_equivalence": "not_established",
-        "current_run_currentness": (
-            currentness.model_dump(mode="json") if currentness is not None else None
-        ),
-        "current_payload_content_hash": payload.get("contract_content_hash"),
-        "current_run_ref": gy_content_hash(run) if run is not None else None,
-        "typed_strangle_limitation": (
-            {
-                "status": run.strangle_receipt.status,
-                "source_state": run.strangle_receipt.source_state,
-                "limitation_refs": list(run.strangle_receipt.limitation_refs),
-                "production_single_pass_callers": list(
-                    run.strangle_receipt.production_single_pass_callers
-                ),
-                "parse_errors": list(run.strangle_receipt.parse_errors),
-            }
-            if run is not None
-            else None
-        ),
-    }
+        payload = json.loads(current_text)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        payload = None
+    owner_report = validate_payload(payload, repo_root=repo_root)
+    return _current_candidate_report(payload if isinstance(payload, dict) else {}, owner_report)
 
 
 def _prepare_canonical_contract_payload(
@@ -2031,33 +1905,6 @@ def _validator_entrypoint_exception_report(exc: Exception, *, stage: str) -> dic
         return report
 
 
-def _positive_gate(run: GenerationCycleRun) -> dict[str, Any]:
-    first = run.cycles[0]
-    second = run.cycles[1] if len(run.cycles) > 1 else run.cycles[0]
-    return {
-        "cycle_count": len(run.cycles),
-        "cycle_1_candidate": first.selected_candidate_ref,
-        "cycle_2_candidate": second.selected_candidate_ref,
-        "cycle_1_candidate_hash": first.selected_candidate_content_hash,
-        "cycle_2_candidate_hash": second.selected_candidate_content_hash,
-        "cycle_1_counterexample_ref": first.counterexample.counterexample_ref,
-        "cycle_2_driven_by": second.driven_by_counterexample_ref,
-        "cycle_2_introduced_grammar": list(second.introduced_grammar_elements),
-        "voi_decisions": [cycle.voi_decision.model_dump(mode="json") for cycle in run.cycles],
-        "decision_front": list(run.fronts.decision.candidate_ids),
-        "research_front": list(run.fronts.research.candidate_ids),
-        "quarantine_front": list(run.fronts.quarantine.candidate_ids),
-        "portfolio_front": list(run.fronts.portfolio.candidate_ids),
-        "value_port_status": run.value_port.status,
-        "strangle_status": run.strangle_receipt.status,
-        "quarantine_actions": {
-            summary.candidate_id: summary.quarantine_action
-            for summary in run.candidate_summaries
-            if summary.front == "quarantine"
-        },
-    }
-
-
 def _mutation_reports(
     payload: dict[str, Any],
     plan: GyComparisonProjectionPlan,
@@ -2251,39 +2098,6 @@ def _fail_closed_reports(
     ):
         reports.append({"probe_id": "unknown_voi_action", "status": "fail_closed"})
     return reports
-
-
-def _denominators() -> dict[str, Any]:
-    scheduling_actions = sorted(
-        str(item)
-        for item in get_args(SchedulingDecision.model_fields["recommended_action"].annotation)
-    )
-    terminal_kinds = sorted(item.value for item in SearchTerminalKind)
-    front_kinds = ["decision", "portfolio", "quarantine", "research"]
-    grounding_dispositions = sorted(str(item) for item in get_args(GroundingDispositionKind))
-    grounding_statuses = sorted(
-        [
-            "current_valid",
-            "grounded_shadow",
-            "grounding_failed",
-            "grounding_gap",
-            "grounding_unavailable",
-        ]
-    )
-    return {
-        "scheduling_actions": scheduling_actions,
-        "terminal_kinds": terminal_kinds,
-        "front_kinds": front_kinds,
-        "grounding_dispositions": grounding_dispositions,
-        "grounding_statuses": grounding_statuses,
-        "counts": {
-            "scheduling_actions": len(scheduling_actions),
-            "terminal_kinds": len(terminal_kinds),
-            "front_kinds": len(front_kinds),
-            "grounding_dispositions": len(grounding_dispositions),
-            "grounding_statuses": len(grounding_statuses),
-        },
-    }
 
 
 def _design_problem() -> DesignProblem:

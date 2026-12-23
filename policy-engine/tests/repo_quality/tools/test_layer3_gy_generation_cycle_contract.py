@@ -344,6 +344,21 @@ def test_current_verification_json_separates_candidate_and_release_results() -> 
     assert changed_report["existing_current_owner_validation"] == changed_owner_report
     assert changed_report["historical_equivalence"] == "not_established"
     assert changed_report["consumer_promotable"] is False
+    assert changed_report["candidate_validation"]["status"] == "fail"
+
+    for key, value in (("source_state", "available"), ("limitation_refs", ["unverified"])):
+        mutated = copy.deepcopy(current_payload)
+        for container in (mutated, mutated["generation_cycle_run"]):
+            container["strangle_receipt"][key] = value
+        mutated["contract_content_hash"] = checker._contract_content_hash(mutated)
+        refusal = checker.validate_current_verification_json(
+            POLICY_ENGINE_ROOT, json.dumps(mutated)
+        )
+        assert refusal["candidate_validation"]["status"] == "fail"
+        assert _issue_codes(refusal["candidate_validation"]) & {
+            "n6_current_verification_strangle_limitations_invalid",
+            "generation_cycle_run_invalid",
+        }
     assert stored_path.read_bytes() == original
 
 

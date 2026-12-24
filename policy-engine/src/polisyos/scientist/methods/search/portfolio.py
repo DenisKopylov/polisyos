@@ -8,7 +8,7 @@ import random
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from polisyos.core import canon
 from polisyos.ir.loading.portfolio import PolicyPortfolio
@@ -20,6 +20,10 @@ class PortfolioSearchMode(str, Enum):
     ENUMERATE = "enumerate"
     SAMPLE = "sample"
     GREEDY = "greedy"
+
+
+class _PortfolioEnumerationLimitExceeded(ValueError):
+    """The number of combinations inspected exceeded the configured limit."""
 
 
 @dataclass(frozen=True)
@@ -77,16 +81,38 @@ class PortfolioSweepConfig:
     portfolio: PolicyPortfolio
     combination_mode: PortfolioSearchMode = PortfolioSearchMode.ENUMERATE
     max_combinations: int = 100
+    enumeration_limit: int = 10_000
     parameter_grid: Mapping[str, list[Any]] | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.max_combinations) is not int or self.max_combinations < 1:
+            raise ValueError("portfolio max_combinations must be a positive integer")
+        if type(self.enumeration_limit) is not int or self.enumeration_limit < 1:
+            raise ValueError("portfolio enumeration_limit must be a positive integer")
 
 
 @dataclass(frozen=True)
 class PortfolioSweepReport:
-    """Portfolio sweep report data model."""
+    """Portfolio sweep result with explicit coverage of its selected finite space."""
 
     total_evaluations: int
     best_result: PortfolioEvaluationResult | None
     all_results: tuple[PortfolioEvaluationResult, ...]
+    coverage: Literal["complete_selected_space", "open_selected_space"] = "open_selected_space"
+    coverage_reasons: tuple[
+        Literal[
+            "sampling_requested",
+            "greedy_requested",
+            "enumeration_limit_exceeded",
+            "combination_limit_exceeded",
+            "parameter_grid_empty",
+            "parameter_grid_limit_exceeded",
+            "coverage_not_recorded",
+        ],
+        ...,
+    ] = ("coverage_not_recorded",)
+    searched_combinations: int = 0
+    parameter_variants_per_combination: int = 0
 
 
 class PortfolioSearchSpace:
@@ -116,17 +142,19 @@ class PortfolioSearchSpace:
             )
 
         combinations: list[PortfolioCombination] = []
+        inspected = 0
         for cardinality in range(max_optional + 1):
             for subset in itertools.combinations(self._optional, cardinality):
+                if inspected >= self.enumeration_limit:
+                    raise _PortfolioEnumerationLimitExceeded(
+                        "portfolio combination count exceeded enumeration limit; "
+                        "switch to sample mode or increase limit"
+                    )
+                inspected += 1
                 active = self._required | set(subset)
                 if not self._is_valid(active):
                     continue
                 combinations.append(PortfolioCombination(active_policy_ids=frozenset(active)))
-                if len(combinations) > self.enumeration_limit:
-                    raise ValueError(
-                        "portfolio combination count exceeded enumeration limit; "
-                        "switch to sample mode or increase limit"
-                    )
         return combinations
 
     def sample_combinations(
@@ -139,11 +167,15 @@ class PortfolioSearchSpace:
         rng = random.Random(rng_seed)
 
         if len(self._optional) <= 15:
-            all_combinations = self.enumerate_combinations()
-            if len(all_combinations) <= n:
-                return all_combinations
-            rng.shuffle(all_combinations)
-            return all_combinations[:n]
+            try:
+                all_combinations = self.enumerate_combinations()
+            except _PortfolioEnumerationLimitExceeded:
+                pass
+            else:
+                if len(all_combinations) <= n:
+                    return all_combinations
+                rng.shuffle(all_combinations)
+                return all_combinations[:n]
 
         sampled: dict[str, PortfolioCombination] = {}
         attempts = 0
@@ -221,26 +253,40 @@ class PortfolioSweep:
         self,
         evaluator: Callable[[PortfolioCombination], PortfolioEvaluationResult],
     ) -> PortfolioSweepReport:
-        search_space = PortfolioSearchSpace(self.config.portfolio)
+        search_space = PortfolioSearchSpace(
+            self.config.portfolio, enumeration_limit=self.config.enumeration_limit
+        )
+        reasons: list[str] = []
 
         if self.config.combination_mode is PortfolioSearchMode.ENUMERATE:
             try:
                 combinations = search_space.enumerate_combinations()
-            except ValueError:
+            except _PortfolioEnumerationLimitExceeded:
+                reasons.append("enumeration_limit_exceeded")
                 combinations = search_space.sample_combinations(self.config.max_combinations)
         elif self.config.combination_mode is PortfolioSearchMode.SAMPLE:
+            reasons.append("sampling_requested")
             combinations = search_space.sample_combinations(self.config.max_combinations)
         else:
+            reasons.append("greedy_requested")
             combinations = search_space.greedy_combinations(
                 base_benefits={},
                 max_combinations=self.config.max_combinations,
             )
 
-        combinations = combinations[: self.config.max_combinations]
+        if len(combinations) > self.config.max_combinations:
+            reasons.append("combination_limit_exceeded")
+            combinations = combinations[: self.config.max_combinations]
 
         results: list[PortfolioEvaluationResult] = []
-        if self.config.parameter_grid:
-            expanded = self._expand_grid(self.config.parameter_grid)
+        if self.config.parameter_grid is not None:
+            expanded, grid_complete = self._expand_grid(
+                self.config.parameter_grid, limit=self.config.enumeration_limit
+            )
+            if not grid_complete:
+                reasons.append("parameter_grid_limit_exceeded")
+            if not expanded:
+                reasons.append("parameter_grid_empty")
             for combination in combinations:
                 for overrides in expanded:
                     combo = PortfolioCombination(
@@ -258,28 +304,45 @@ class PortfolioSweep:
             total_evaluations=len(results),
             best_result=best,
             all_results=tuple(results),
+            coverage="open_selected_space" if reasons else "complete_selected_space",
+            coverage_reasons=tuple(reasons),
+            searched_combinations=len(combinations),
+            parameter_variants_per_combination=(
+                len(expanded) if self.config.parameter_grid is not None else 1
+            ),
         )
 
     def _expand_grid(
         self,
         grid: Mapping[str, list[Any]],
-    ) -> list[dict[str, dict[str, Any]]]:
+        *,
+        limit: int,
+    ) -> tuple[list[dict[str, dict[str, Any]]], bool]:
         if not grid:
-            return [{}]
+            return [{}], True
 
         keys = sorted(grid.keys())
-        values = [list(grid[key]) for key in keys]
+        values = [grid[key] for key in keys]
+        combination_count = math.prod(len(domain) for domain in values)
         variants: list[dict[str, dict[str, Any]]] = []
-
-        for tuple_values in itertools.product(*values):
+        indices = [0] * len(values)
+        for _ in range(min(combination_count, limit)):
+            tuple_values = tuple(
+                domain[index] for domain, index in zip(values, indices, strict=True)
+            )
             payload: dict[str, dict[str, Any]] = {}
-            for key, value in zip(keys, tuple_values):
+            for key, value in zip(keys, tuple_values, strict=True):
                 policy_id, _, param_id = key.partition(".")
                 if not policy_id or not param_id:
                     continue
                 payload.setdefault(policy_id, {})[param_id] = value
             variants.append(payload)
-        return variants
+            for position in range(len(indices) - 1, -1, -1):
+                indices[position] += 1
+                if indices[position] < len(values[position]):
+                    break
+                indices[position] = 0
+        return variants, combination_count <= limit
 
 
 __all__ = [

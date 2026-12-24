@@ -72,7 +72,7 @@ class CandidateMechanismRegistryRequest(_Model):
     baseline_ref: artifacts.ArtifactRef
     grammar_refs: tuple[artifacts.ArtifactRef, ...] = Field(min_length=1, max_length=100)
     model_id: str | None = Field(default=None, min_length=1)
-    composition_depth: int = Field(default=1, ge=1, le=2)
+    composition_depth: int = Field(default=1, ge=1, le=3)
 
     @model_validator(mode="after")
     def _selected_sources(self) -> Self:
@@ -849,45 +849,65 @@ def _unique_source_refs(
 
 def _compose_policy_pair(first: CandidateMechanism, second: CandidateMechanism) -> PolicySpec:
     """Compose two selected atomic candidates as an explicit ordered program."""
-    left, right = first.policy, second.policy
-    if (
-        len(left.interventions) != 1
-        or len(right.interventions) != 1
-        or not left.interventions[0].enabled
-        or not right.interventions[0].enabled
-    ):
-        raise ValueError("candidate_composition_requires_atomic_programs")
-    if (
-        left.temporal_constraints
-        or right.temporal_constraints
-        or left.composition is not None
-        or right.composition is not None
-        or left.mechanism_design is not None
-        or right.mechanism_design is not None
-    ):
-        raise ValueError("candidate_composition_policy_semantics_not_mergeable")
-    if left.problem_frame_ref != right.problem_frame_ref:
-        raise ValueError("candidate_composition_problem_frame_mismatch")
-    if left.global_schedule != right.global_schedule:
-        raise ValueError("candidate_composition_global_schedule_mismatch")
+    return _compose_policy_sequence((first, second))
 
-    first_id, second_id = "step_0", "step_1"
-    first_action = left.interventions[0].model_copy(
-        update={"intervention_id": first_id, "priority": 1, "execution_prerequisites": []}
-    )
-    second_action = right.interventions[0].model_copy(
-        update={
-            "intervention_id": second_id,
-            "priority": 2,
-            "execution_prerequisites": [first_id],
-        }
-    )
+
+def _compose_policy_sequence(candidates: tuple[CandidateMechanism, ...]) -> PolicySpec:
+    """Compose a bounded ordered chain of selected atomic candidate programs."""
+    if len(candidates) < 2:
+        raise ValueError("candidate_composition_requires_multiple_programs")
+    policies = tuple(candidate.policy for candidate in candidates)
+    pair = len(policies) == 2
+    if any(
+        len(policy.interventions) != 1 or not policy.interventions[0].enabled for policy in policies
+    ):
+        raise ValueError(
+            "candidate_composition_requires_atomic_programs"
+            if pair
+            else "candidate_composition_requires_mergeable_atomic_programs"
+        )
+    if any(
+        policy.temporal_constraints
+        or policy.composition is not None
+        or policy.mechanism_design is not None
+        for policy in policies
+    ):
+        raise ValueError(
+            "candidate_composition_policy_semantics_not_mergeable"
+            if pair
+            else "candidate_composition_requires_mergeable_atomic_programs"
+        )
+    first = policies[0]
+    if any(policy.problem_frame_ref != first.problem_frame_ref for policy in policies[1:]):
+        raise ValueError(
+            "candidate_composition_problem_frame_mismatch"
+            if pair
+            else "candidate_composition_selected_basis_mismatch"
+        )
+    if any(policy.global_schedule != first.global_schedule for policy in policies[1:]):
+        raise ValueError(
+            "candidate_composition_global_schedule_mismatch"
+            if pair
+            else "candidate_composition_selected_basis_mismatch"
+        )
+    action_ids = tuple(f"step_{index}" for index in range(len(policies)))
+    actions = []
     bindings = []
-    for index, source_policy in enumerate((left, right)):
-        source_action_id = source_policy.interventions[0].intervention_id
-        target_action_id = first_id if index == 0 else second_id
+    parameters = []
+    for index, source_policy in enumerate(policies):
+        source_action = source_policy.interventions[0]
+        target_action_id = action_ids[index]
+        actions.append(
+            source_action.model_copy(
+                update={
+                    "intervention_id": target_action_id,
+                    "priority": index + 1,
+                    "execution_prerequisites": [action_ids[index - 1]] if index else [],
+                }
+            )
+        )
         for binding_index, binding in enumerate(source_policy.mechanism_bindings):
-            if set(binding.intervention_ids) != {source_action_id}:
+            if set(binding.intervention_ids) != {source_action.intervention_id}:
                 raise ValueError("candidate_composition_mechanism_binding_not_atomic")
             bindings.append(
                 binding.model_copy(
@@ -897,12 +917,8 @@ def _compose_policy_pair(first: CandidateMechanism, second: CandidateMechanism) 
                     }
                 )
             )
-    parameters = []
-    for index, source_policy in enumerate((left, right)):
-        source_action_id = source_policy.interventions[0].intervention_id
-        target_action_id = first_id if index == 0 else second_id
         for parameter in source_policy.parameters:
-            if parameter.intervention_id != source_action_id:
+            if parameter.intervention_id != source_action.intervention_id:
                 raise ValueError("candidate_composition_parameter_not_atomic")
             parameters.append(
                 parameter.model_copy(
@@ -912,21 +928,20 @@ def _compose_policy_pair(first: CandidateMechanism, second: CandidateMechanism) 
                     }
                 )
             )
-    policy_id = (
-        "compose_" + _hash([first.mechanism_key, second.mechanism_key]).removeprefix("sha256:")[:16]
-    )
-    return left.model_copy(
+    ordered_keys = tuple(candidate.mechanism_key for candidate in candidates)
+    policy_id = "compose_" + _hash(ordered_keys).removeprefix("sha256:")[:16]
+    return first.model_copy(
         update={
             "schema_version": ORDERED_POLICY_SPEC_SCHEMA_VERSION,
             "policy_id": policy_id,
-            "interventions": [first_action, second_action],
+            "interventions": actions,
             "mechanism_bindings": bindings,
             "parameters": parameters,
             "temporal_constraints": [],
             "composition": None,
             "mechanism_design": None,
             "name": None,
-            "labels": sorted(set(left.labels) | set(right.labels)),
+            "labels": sorted({label for policy in policies for label in policy.labels}),
             "notes": [],
         }
     )
@@ -1000,7 +1015,7 @@ def _assemble(
             )
         else:
             accepted[candidate.mechanism_key] = candidate
-    if request.composition_depth == 2:
+    if request.composition_depth >= 2:
         atomic = tuple(
             sorted(
                 (
@@ -1012,75 +1027,84 @@ def _assemble(
                 key=lambda candidate: candidate.mechanism_key,
             )
         )
-        if len(atomic) ** 2 > _MAX_REGISTRY_CANDIDATES:
+        composition_count = len(atomic) ** request.composition_depth
+        if composition_count > _MAX_REGISTRY_CANDIDATES:
             raise ValueError("candidate_registry_composition_space_exceeds_materialization_limit")
-        for first in atomic:
-            for second in atomic:
-                source_refs = _unique_source_refs((*first.source_refs, *second.source_refs))
-                source_policy_ids = tuple(
-                    sorted(set(first.source_policy_ids) | set(second.source_policy_ids))
+        for sequence in product(atomic, repeat=request.composition_depth):
+            source_refs = _unique_source_refs(
+                tuple(ref for candidate in sequence for ref in candidate.source_refs)
+            )
+            source_policy_ids = tuple(
+                sorted(
+                    {
+                        policy_id
+                        for candidate in sequence
+                        for policy_id in candidate.source_policy_ids
+                    }
                 )
-                try:
-                    policy = _compose_policy_pair(first, second)
-                    candidate = _classify(
-                        policy,
-                        problem,
-                        world,
-                        registry,
-                        "composition",
-                        "composition",
-                        source_refs[0],
-                    ).model_copy(
-                        update={
-                            "source_ref": source_refs[0],
-                            "source_refs": source_refs,
-                            "source_policy_ids": source_policy_ids,
-                        }
-                    )
-                except ValueError as exc:
-                    excluded.append(
-                        CandidateMechanismExclusion(
-                            policy_id=f"compose_{first.candidate_id}_{second.candidate_id}",
-                            intervention_ids=(
-                                *(action.intervention_id for action in first.policy.interventions),
-                                *(action.intervention_id for action in second.policy.interventions),
-                            ),
-                            source_ref=source_refs[0],
-                            source_refs=source_refs,
-                            origin="composition",
-                            derivation="composition",
-                            reason_code=str(exc),
-                        )
-                    )
-                    continue
-                existing = accepted.get(candidate.mechanism_key)
-                if existing is None:
-                    accepted[candidate.mechanism_key] = candidate
-                    continue
+            )
+            try:
+                policy = _compose_policy_sequence(sequence)
+                candidate = _classify(
+                    policy,
+                    problem,
+                    world,
+                    registry,
+                    "composition",
+                    "composition",
+                    source_refs[0],
+                ).model_copy(
+                    update={
+                        "source_ref": source_refs[0],
+                        "source_refs": source_refs,
+                        "source_policy_ids": source_policy_ids,
+                    }
+                )
+            except ValueError as exc:
                 excluded.append(
                     CandidateMechanismExclusion(
-                        policy_id=policy.policy_id,
+                        policy_id="compose_" + "_".join(row.candidate_id for row in sequence),
                         intervention_ids=tuple(
-                            action.intervention_id for action in policy.interventions
+                            action.intervention_id
+                            for row in sequence
+                            for action in row.policy.interventions
                         ),
                         source_ref=source_refs[0],
                         source_refs=source_refs,
                         origin="composition",
                         derivation="composition",
-                        reason_code="candidate_same_mechanism",
-                        equivalent_candidate_id=existing.candidate_id,
+                        reason_code=str(exc),
                     )
                 )
-                refs = _unique_source_refs((*existing.source_refs, *source_refs))
-                accepted[candidate.mechanism_key] = existing.model_copy(
-                    update={
-                        "source_ref": refs[0],
-                        "source_refs": refs,
-                        "source_policy_ids": tuple(
-                            sorted(set(existing.source_policy_ids) | set(source_policy_ids))
-                        ),
-                    }
+                continue
+            existing = accepted.get(candidate.mechanism_key)
+            if existing is None:
+                accepted[candidate.mechanism_key] = candidate
+                continue
+            excluded.append(
+                CandidateMechanismExclusion(
+                    policy_id=policy.policy_id,
+                    intervention_ids=tuple(
+                        action.intervention_id for action in policy.interventions
+                    ),
+                    source_ref=source_refs[0],
+                    source_refs=source_refs,
+                    origin="composition",
+                    derivation="composition",
+                    reason_code="candidate_same_mechanism",
+                    equivalent_candidate_id=existing.candidate_id,
                 )
+            )
+            refs = _unique_source_refs((*existing.source_refs, *source_refs))
+            accepted[candidate.mechanism_key] = existing.model_copy(
+                update={
+                    "source_ref": refs[0],
+                    "source_refs": refs,
+                    "source_policy_ids": tuple(
+                        sorted(set(existing.source_policy_ids) | set(source_policy_ids))
+                    ),
+                }
+            )
     if len(accepted) > _MAX_REGISTRY_CANDIDATES:
         raise ValueError("candidate_registry_exceeds_materialization_limit")
     candidates = tuple(accepted[key] for key in sorted(accepted))

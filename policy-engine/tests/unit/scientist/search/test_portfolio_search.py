@@ -14,8 +14,13 @@ from polisyos.scientist.methods.search.objective import (
 )
 from polisyos.scientist.methods.search.portfolio import (
     PortfolioCombination,
+    PortfolioEvaluationResult,
     PortfolioSearchMode,
     PortfolioSearchSpace,
+    PortfolioSweep,
+    PortfolioSweepConfig,
+    PortfolioSweepReport,
+    _PortfolioEnumerationLimitExceeded,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
 
@@ -112,8 +117,21 @@ def test_portfolio_search_space_enumeration_limit() -> None:
         policies=[PolicySpec(policy_id=f"p{i}") for i in range(5)],
     )
     space = PortfolioSearchSpace(portfolio, enumeration_limit=10)
-    with pytest.raises(ValueError, match="exceeded enumeration limit"):
+    with pytest.raises(_PortfolioEnumerationLimitExceeded, match="exceeded enumeration limit"):
         _ = space.enumerate_combinations()
+
+
+def test_sampling_propagates_unrelated_enumeration_worded_value_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    space = PortfolioSearchSpace(_portfolio(), enumeration_limit=20)
+
+    def fail(_active: set[str]) -> bool:
+        raise ValueError("unrelated input exceeded enumeration limit wording")
+
+    monkeypatch.setattr(space, "_is_valid", fail)
+    with pytest.raises(ValueError, match="unrelated input"):
+        space.sample_combinations(1)
 
 
 def test_search_controller_portfolio_mode() -> None:
@@ -255,3 +273,127 @@ def test_portfolio_search_does_not_infer_missing_or_malformed_score_as_zero() ->
                 evaluator=lambda combination, context, value=malformed: {"objective_value": value},
                 mode=PortfolioSearchMode.ENUMERATE.value,
             )
+
+
+def _sweep_evaluator(combination: PortfolioCombination) -> PortfolioEvaluationResult:
+    return PortfolioEvaluationResult(
+        combination=combination,
+        objective_value=float(len(combination.active_policy_ids)),
+    )
+
+
+def test_portfolio_sweep_reports_complete_selected_space() -> None:
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            max_combinations=20,
+            enumeration_limit=20,
+        )
+    ).run(_sweep_evaluator)
+
+    assert report.coverage == "complete_selected_space"
+    assert report.coverage_reasons == ()
+    assert report.searched_combinations == 3
+    assert report.parameter_variants_per_combination == 1
+    assert report.total_evaluations == 3
+
+
+def test_portfolio_sweep_marks_combination_cap_as_open() -> None:
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            max_combinations=2,
+            enumeration_limit=20,
+        )
+    ).run(_sweep_evaluator)
+
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("combination_limit_exceeded",)
+    assert report.searched_combinations == 2
+    assert report.total_evaluations == 2
+
+
+def test_portfolio_sweep_marks_enumeration_fallback_as_open() -> None:
+    portfolio = PolicyPortfolio(
+        portfolio_id="bounded_large",
+        policies=[PolicySpec(policy_id=f"p{index}") for index in range(5)],
+    )
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=portfolio,
+            max_combinations=4,
+            enumeration_limit=4,
+        )
+    ).run(_sweep_evaluator)
+
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("enumeration_limit_exceeded",)
+    assert report.searched_combinations == 4
+    assert report.total_evaluations == 4
+
+
+def test_portfolio_sweep_caps_parameter_grid_and_marks_coverage_open() -> None:
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            max_combinations=20,
+            enumeration_limit=4,
+            parameter_grid={
+                "a.rate": ["0.1", "0.2", "0.3"],
+                "b.rate": ["0.1", "0.2"],
+            },
+        )
+    ).run(_sweep_evaluator)
+
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("parameter_grid_limit_exceeded",)
+    assert report.searched_combinations == 3
+    assert report.parameter_variants_per_combination == 4
+    assert report.total_evaluations == 12
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        (PortfolioSearchMode.SAMPLE, "sampling_requested"),
+        (PortfolioSearchMode.GREEDY, "greedy_requested"),
+    ],
+)
+def test_non_exhaustive_modes_keep_open_coverage(mode: PortfolioSearchMode, reason: str) -> None:
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            combination_mode=mode,
+            max_combinations=2,
+            enumeration_limit=20,
+        )
+    ).run(_sweep_evaluator)
+
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == (reason,)
+    assert report.searched_combinations == 2
+    assert report.total_evaluations == 2
+
+
+def test_empty_parameter_grid_has_no_complete_coverage_claim() -> None:
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            max_combinations=20,
+            enumeration_limit=20,
+            parameter_grid={"a.rate": []},
+        )
+    ).run(_sweep_evaluator)
+
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("parameter_grid_empty",)
+    assert report.searched_combinations == 3
+    assert report.parameter_variants_per_combination == 0
+    assert report.total_evaluations == 0
+
+
+def test_legacy_portfolio_report_construction_has_unknown_open_coverage() -> None:
+    report = PortfolioSweepReport(total_evaluations=0, best_result=None, all_results=())
+
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("coverage_not_recorded",)

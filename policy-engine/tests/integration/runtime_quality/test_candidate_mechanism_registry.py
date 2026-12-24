@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +18,10 @@ from polisyos.core import artifacts, canon
 from polisyos.ir.governance import ParameterSpec, SelectorAll, SelectorNot
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality import candidate_mechanism_registry as candidate_registry
 from polisyos.runtime.quality.candidate_mechanism_registry import (
+    CandidateMechanism,
+    CandidateMechanismRegistryPage,
     CandidateMechanismRegistryRead,
     execute_candidate_mechanism_registry,
     page_candidate_mechanism_registry,
@@ -52,6 +56,65 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.candidate_mechanism_registry import (
         CandidateMechanismRegistryRequest,
     )
+
+
+# Production N6 reads one bounded verified registry; aggregation stays a page-path test.
+def _collect_verified_registry_pages(
+    registry: CandidateMechanismRegistryRead,
+    pages: Iterable[CandidateMechanismRegistryPage | None],
+) -> tuple[CandidateMechanism, ...]:
+    """Check page-chain bytes against one exact CAS registry readback."""
+    if type(registry) is not CandidateMechanismRegistryRead:
+        raise ValueError("candidate_registry_exact_read_required")
+    missing = object()
+    iterator = iter(pages)
+    page = next(iterator, missing)
+    if page is missing:
+        raise ValueError("candidate_registry_page_chain_empty")
+    if type(page) is not CandidateMechanismRegistryPage or page.offset != 0:
+        raise ValueError("candidate_registry_page_chain_must_start_at_zero")
+    identity = (
+        artifacts.artifact_ref_identity_key(registry.registry_ref),
+        registry.execution_key,
+        registry.candidate_set_digest,
+        registry.candidate_count,
+        page.page_size,
+    )
+    expected_offset = 0
+    while True:
+        if type(page) is not CandidateMechanismRegistryPage:
+            raise ValueError("candidate_registry_page_type_mismatch")
+        actual_identity = (
+            artifacts.artifact_ref_identity_key(page.registry_ref),
+            page.execution_key,
+            page.candidate_set_digest,
+            page.candidate_count,
+            page.page_size,
+        )
+        if actual_identity != identity:
+            raise ValueError("candidate_registry_page_scope_mismatch")
+        if page.offset != expected_offset:
+            raise ValueError("candidate_registry_page_offset_mismatch")
+        end_offset = expected_offset + len(page.candidates)
+        if len(page.candidates) > page.page_size or end_offset > registry.candidate_count:
+            raise ValueError("candidate_registry_page_boundary_mismatch")
+        if page.candidates != registry.candidates[expected_offset:end_offset]:
+            raise ValueError("candidate_registry_page_content_mismatch")
+        expected_next = end_offset if end_offset < registry.candidate_count else None
+        if page.next_offset != expected_next:
+            raise ValueError("candidate_registry_page_boundary_mismatch")
+        expected_offset = end_offset
+        if page.next_offset is None:
+            if expected_offset != registry.candidate_count:
+                raise ValueError("candidate_registry_page_chain_incomplete")
+            if next(iterator, missing) is not missing:
+                raise ValueError("candidate_registry_page_after_terminal")
+            return registry.candidates
+        if not page.candidates:
+            raise ValueError("candidate_registry_page_chain_stalled")
+        page = next(iterator, missing)
+        if page is missing:
+            raise ValueError("candidate_registry_page_chain_incomplete")
 
 
 def _persist_model_fixture(
@@ -496,6 +559,55 @@ def test_candidate_registry_enumerates_full_ordered_pair_denominator(tmp_path: P
     assert first_page.next_offset == next_page.offset == 10
     assert next_page.next_offset == 20
 
+    pages = tuple(
+        page_candidate_mechanism_registry(registry, offset=offset, page_size=10)
+        for offset in range(0, registry.candidate_count, 10)
+    )
+    paged = _collect_verified_registry_pages(registry, pages)
+    assert paged == registry.candidates
+    with pytest.raises(ValueError, match="candidate_registry_page_chain_incomplete"):
+        _collect_verified_registry_pages(registry, pages[:-1])
+    with pytest.raises(ValueError, match="candidate_registry_page_offset_mismatch"):
+        _collect_verified_registry_pages(registry, (pages[0], *pages[2:]))
+    with pytest.raises(ValueError, match="candidate_registry_page_scope_mismatch"):
+        _collect_verified_registry_pages(
+            registry,
+            (
+                pages[0],
+                pages[1].model_copy(update={"candidate_set_digest": "sha256:" + "f" * 64}),
+                *pages[2:],
+            ),
+        )
+    substituted = pages[1].model_copy(
+        update={"candidates": (registry.candidates[0], *pages[1].candidates[1:])}
+    )
+    with pytest.raises(ValueError, match="candidate_registry_page_content_mismatch"):
+        _collect_verified_registry_pages(registry, (pages[0], substituted, *pages[2:]))
+    with pytest.raises(ValueError, match="candidate_registry_page_after_terminal"):
+        _collect_verified_registry_pages(registry, (*pages, None))
+
+    triple_ref = asyncio.run(
+        execute_candidate_mechanism_registry(
+            case.store, request.model_copy(update={"composition_depth": 3}), trust=case.trust
+        )
+    )
+    triple_registry = read_candidate_mechanism_registry(case.store, triple_ref, trust=case.trust)
+    triples = tuple(row for row in triple_registry.candidates if len(row.actions) == 3)
+    assert triples
+    assert all(
+        row.actions[index].execution_prerequisites == (index - 1,)
+        for row in triples
+        for index in range(1, 3)
+    )
+    triple_pages = tuple(
+        page_candidate_mechanism_registry(triple_registry, offset=offset, page_size=31)
+        for offset in range(0, triple_registry.candidate_count, 31)
+    )
+    assert (
+        _collect_verified_registry_pages(triple_registry, triple_pages)
+        == triple_registry.candidates
+    )
+
     shuffled = request.model_copy(update={"grammar_refs": tuple(reversed(grammar_refs))})
     shuffled_ref = asyncio.run(
         execute_candidate_mechanism_registry(case.store, shuffled, trust=case.trust)
@@ -508,6 +620,36 @@ def test_candidate_registry_enumerates_full_ordered_pair_denominator(tmp_path: P
     }
     assert shuffled_registry.execution_key == registry.execution_key
     assert shuffled_registry.candidate_set_digest == registry.candidate_set_digest
+
+
+@pytest.mark.integration
+def test_candidate_composition_limit_rejects_before_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = build_candidate_mechanism_case(tmp_path, operator_kinds=("income_tax",))
+    grammar_refs = tuple(
+        case.persist_grammar(
+            district_funding_policy(
+                f"limited_rate_{index}",
+                district_funding_action(
+                    f"limited_rate_action_{index}",
+                    operator="income_tax",
+                    rate=f"0.{index + 1:02d}",
+                ),
+            )
+        )
+        for index in range(28)
+    )
+    request = case.request.model_copy(update={"grammar_refs": grammar_refs, "composition_depth": 3})
+
+    def forbidden_product(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("composition product ran before its materialization cap")
+
+    monkeypatch.setattr(candidate_registry, "product", forbidden_product)
+    with pytest.raises(
+        ValueError, match="candidate_registry_composition_space_exceeds_materialization_limit"
+    ):
+        asyncio.run(execute_candidate_mechanism_registry(case.store, request, trust=case.trust))
 
 
 @pytest.mark.integration

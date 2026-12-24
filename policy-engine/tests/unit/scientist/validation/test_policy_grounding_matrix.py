@@ -659,7 +659,7 @@ def test_policy_grounding_matrix_folds_source_quality_failures() -> None:
             }
         ],
         source_quality_report={
-            "schema_version": "policyos.scientist.source_quality_report.v1",
+            "schema_version": "policyos.scientist.source_quality_report.v2",
             "status": "fail",
             "issues": [
                 {

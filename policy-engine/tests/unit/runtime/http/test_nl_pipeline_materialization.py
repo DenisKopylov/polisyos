@@ -6903,6 +6903,10 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
             source_report = from_canonical_bytes(
                 service._artifact_store.get_bytes(ArtifactID(source_ref))
             )
+            source_manifest = service._artifact_store.get_manifest(ArtifactID(source_ref))
+            assert source_manifest.artifact_schema is not None
+            assert source_manifest.artifact_schema.name == "polisyos.scientist.SourceQualityReport"
+            assert source_manifest.artifact_schema.version == "2.0"
     finally:
         service.close()
 
@@ -6929,7 +6933,7 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
     issue_codes = {issue["code"] for issue in grounding_report["issues"]}
     assert citation_report["schema_version"] == "policyos.scientist.citation_faithfulness.v1"
     assert citation_report["live_llm_judging_enabled"] is False
-    assert source_report["schema_version"] == "policyos.scientist.source_quality_report.v1"
+    assert source_report["schema_version"] == "policyos.scientist.source_quality_report.v2"
     assert source_report["score_calibration"] == "advisory"
     assert grounding_report["citation_faithfulness"]["status"] == citation_report["status"]
     assert grounding_report["source_quality"]["status"] == source_report["status"]

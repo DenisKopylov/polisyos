@@ -181,9 +181,16 @@ def project_decision_packet_claims(
                 source_label="decision_packet.causal",
                 readiness_level=readiness_level,
                 evidence_refs=source_refs,
-                counterevidence_refs=[]
-                if causal.get("refutation_robust") is not False
-                else source_refs,
+                support_status_override=(
+                    ClaimSupportStatus.WEAKLY_SUPPORTED
+                    if causal.get("refutation_robust") is False
+                    else None
+                ),
+                support_status_reason=(
+                    "failed_refutation_limits_support_without_materialized_conflict"
+                    if causal.get("refutation_robust") is False
+                    else None
+                ),
                 source_attribution=["causal_effect_report"],
                 uncertainty_profile_ref=_first_ref_by_kind(source_refs, "uncertainty"),
             )
@@ -272,7 +279,6 @@ def project_policy_artifact_bundle_claims(
                 source_label="policy_artifact_bundle.phase3_gate",
                 readiness_level=readiness_level,
                 evidence_refs=source_refs,
-                counterevidence_refs=source_refs if not bool(phase3.get("gate_passed")) else [],
                 source_attribution=["policy_artifact_bundle.phase3_gate"],
                 normalized_subject=candidate_id,
             )
@@ -326,7 +332,6 @@ def project_governance_report_claims(
                 source_label="governance_report.verdict",
                 readiness_level=readiness_level,
                 evidence_refs=source_refs,
-                counterevidence_refs=source_refs if verdict in {"reject", "human_gate"} else [],
                 source_attribution=["governance_report.verdict"],
             )
         )
@@ -346,7 +351,6 @@ def project_governance_report_claims(
                         source_label=f"governance_report.issues[{index}]",
                         readiness_level=readiness_level,
                         evidence_refs=source_refs,
-                        counterevidence_refs=source_refs,
                         source_attribution=["governance_report.issues"],
                     )
                 )
@@ -375,7 +379,21 @@ def project_causal_effect_claims(
     status = _string_or_none(payload.get("status")) or "unknown"
     estimand = _string_or_none(payload.get("estimand")) or "causal estimand"
     point = payload.get("point_estimate")
-    counter_refs = source_refs if status != "success" or _has_failed_refutations(payload) else []
+    failed_refutations = _has_failed_refutations(payload)
+    support_status_override = (
+        ClaimSupportStatus.NOT_EVALUABLE
+        if status != "success"
+        else ClaimSupportStatus.WEAKLY_SUPPORTED
+        if failed_refutations
+        else None
+    )
+    support_status_reason = (
+        "causal_estimation_not_successful"
+        if status != "success"
+        else "failed_refutation_limits_support_without_materialized_conflict"
+        if failed_refutations
+        else None
+    )
     claim = _claim(
         run_id=run_id,
         claim_type=ClaimType.CAUSAL,
@@ -383,7 +401,8 @@ def project_causal_effect_claims(
         source_label="causal_effect_report",
         readiness_level=readiness_level,
         evidence_refs=source_refs,
-        counterevidence_refs=counter_refs,
+        support_status_override=support_status_override,
+        support_status_reason=support_status_reason,
         source_attribution=["causal_effect_report"],
     )
     return ClaimLedger(
@@ -426,7 +445,6 @@ def project_causal_validity_bundle_claims(
         source_label="causal_validity_bundle.checks",
         readiness_level=readiness_level,
         evidence_refs=source_refs,
-        counterevidence_refs=source_refs if failed_checks else [],
         source_attribution=["causal_validity_bundle.checks"],
     )
     return ClaimLedger(
@@ -493,10 +511,15 @@ def _claim(
     source_attribution: Iterable[str] = (),
     normalized_subject: str | None = None,
     uncertainty_profile_ref: ArtifactRef | None = None,
+    support_status_override: ClaimSupportStatus | None = None,
+    support_status_reason: str | None = None,
 ) -> ClaimRecord:
     evidence = _dedupe_refs(evidence_refs)
     counterevidence = _dedupe_refs(counterevidence_refs)
-    support_status = _support_status(evidence, counterevidence)
+    support_status = support_status_override or _support_status(evidence, counterevidence)
+    metadata = {"source_label": source_label}
+    if support_status_reason:
+        metadata["support_status_reason"] = support_status_reason
     record = ClaimRecord(
         claim_id=deterministic_claim_id(
             run_id=run_id,
@@ -515,7 +538,7 @@ def _claim(
         counterevidence_refs=counterevidence,
         uncertainty_profile_ref=uncertainty_profile_ref,
         source_attribution=list(source_attribution),
-        metadata={"source_label": source_label},
+        metadata=metadata,
     )
     return normalize_claim_readiness(record)
 

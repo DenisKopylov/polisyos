@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.scientist.evidence.claims.models import ClaimPublishability, ClaimType
+from polisyos.scientist.evidence.claims.models import (
+    ClaimPublishability,
+    ClaimSupportStatus,
+    ClaimType,
+)
 from polisyos.scientist.evidence.claims.projections import (
     has_decision_bearing_content,
     project_causal_effect_claims,
@@ -67,9 +71,9 @@ def test_policy_bundle_projection_tracks_candidate_and_phase_gate() -> None:
     )
 
     assert len(ledger.claims) == 3
-    assert any(
-        claim.publishability is ClaimPublishability.REVIEW_REQUIRED for claim in ledger.claims
-    )
+    phase3_claim = next(claim for claim in ledger.claims if "Phase 3 gate" in claim.text)
+    assert phase3_claim.support_status is ClaimSupportStatus.SUPPORTED
+    assert phase3_claim.counterevidence_refs == []
 
 
 def test_causal_effect_projection_marks_failed_refutations_as_review_required() -> None:
@@ -86,6 +90,12 @@ def test_causal_effect_projection_marks_failed_refutations_as_review_required() 
     )
 
     assert ledger.claims[0].claim_type is ClaimType.CAUSAL
+    assert ledger.claims[0].support_status is ClaimSupportStatus.WEAKLY_SUPPORTED
+    assert ledger.claims[0].counterevidence_refs == []
+    assert (
+        ledger.claims[0].metadata["support_status_reason"]
+        == "failed_refutation_limits_support_without_materialized_conflict"
+    )
     assert ledger.claims[0].publishability is ClaimPublishability.REVIEW_REQUIRED
 
 
@@ -103,12 +113,11 @@ def test_governance_projection_tracks_verdict_and_issue_claims() -> None:
         ClaimType.IMPLEMENTATION,
         ClaimType.LEGAL,
     }
-    assert any(
-        claim.publishability is ClaimPublishability.REVIEW_REQUIRED for claim in ledger.claims
-    )
+    assert all(claim.support_status is ClaimSupportStatus.SUPPORTED for claim in ledger.claims)
+    assert all(claim.counterevidence_refs == [] for claim in ledger.claims)
 
 
-def test_causal_validity_projection_preserves_failed_checks_as_counterevidence() -> None:
+def test_causal_validity_report_is_positive_evidence_of_its_failed_checks() -> None:
     ledger = project_causal_validity_bundle_claims(
         {"checks": {"transportability": {"status": "failed"}}},
         run_id="run_validity",
@@ -117,8 +126,8 @@ def test_causal_validity_projection_preserves_failed_checks_as_counterevidence()
     )
 
     assert ledger.claims[0].claim_type is ClaimType.CAUSAL
-    assert ledger.claims[0].counterevidence_refs
-    assert ledger.claims[0].publishability is ClaimPublishability.REVIEW_REQUIRED
+    assert ledger.claims[0].counterevidence_refs == []
+    assert ledger.claims[0].support_status is ClaimSupportStatus.SUPPORTED
     assert ledger.metadata["failed_checks"] == ["transportability"]
 
 

@@ -202,6 +202,60 @@ def test_prior_miner_preserves_declared_absence_without_value_token(
     assert support.model_dump(mode="json")["evidence_strength"] is None
 
 
+def test_prior_miner_deduplicates_article_refs_and_does_not_treat_them_as_independent(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    db_path = tmp_path / "mock.duckdb"
+    db_path.write_text("", encoding="utf-8")
+    index_dir = tmp_path / "index"
+    index_dir.mkdir()
+
+    class FakeQuery:
+        def __init__(self, db_path: Path, index_dir: Path) -> None:
+            del db_path, index_dir
+
+        def query_prior_for_variables(self, variables, **kwargs):
+            del variables, kwargs
+            return [
+                {
+                    "src": "X",
+                    "dst": "Y",
+                    "direction": "positive",
+                    "confidence": 0.8,
+                    "n_articles": 5,
+                    "article_refs": [" oa:1 ", "oa:1", "oa:2", ""],
+                    "evidence_strength": "observational",
+                }
+            ]
+
+        def latest_skg_version_id(self):
+            return 42
+
+        def skg_snapshot_ref(self, *, version_id=None):
+            return f"duckdb:///tmp/mock.duckdb#v{version_id}"
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("polisyos.scientist.methods.discovery.prior_miner.SKGQuery", FakeQuery)
+    miner = PriorMiner(
+        config=PriorMinerConfig(
+            academic_db_path=str(db_path),
+            academic_index_dir=str(index_dir),
+        )
+    )
+
+    result = miner.mine(_bundle())
+
+    support = next(row for row in result.support_rows if row.edge_key == "X->Y")
+    assert support.article_refs == ["oa:1", "oa:2"]
+    assert support.n_articles == 2
+    assert support.metadata["declared_n_articles"] == 5
+    assert support.metadata["article_count_basis"] == "distinct_article_refs"
+    assert support.metadata["independence_status"] == "not_established"
+
+
 def test_prior_miner_returns_degraded_bundle_when_skg_unavailable(monkeypatch, tmp_path) -> None:
     db_path = tmp_path / "mock.duckdb"
     db_path.write_text("", encoding="utf-8")

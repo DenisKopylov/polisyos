@@ -12189,7 +12189,7 @@ class NaturalLanguageRunMixin:
                             kind="scientist.source_quality_report",
                             media_type="application/json",
                             schema=SchemaInfo(
-                                name="polisyos.scientist.SourceQualityReport", version="1.0"
+                                name="polisyos.scientist.SourceQualityReport", version="2.0"
                             ),
                             inputs=source_inputs,
                         ),

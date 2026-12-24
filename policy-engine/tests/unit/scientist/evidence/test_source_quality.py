@@ -72,7 +72,9 @@ def test_source_quality_assessment_declares_scores_advisory() -> None:
     assert assessment.score_calibration == "advisory"
     assert assessment.overall_quality_score >= 0.8
     assert assessment.publishable is True
-    assert assessment.independent_evidence is True
+    assert assessment.independent_evidence is False
+    assert assessment.independence_status == "not_established"
+    assert "independence_not_established" in assessment.reasons
     assert "score_calibration:advisory_v1" in assessment.reasons
 
 
@@ -115,7 +117,7 @@ def test_source_quality_report_blocks_withdrawn_primary_sources() -> None:
         now=datetime(2026, 4, 26, tzinfo=UTC),
     )
 
-    assert report["schema_version"] == "policyos.scientist.source_quality_report.v1"
+    assert report["schema_version"] == "policyos.scientist.source_quality_report.v2"
     assert report["score_calibration"] == "advisory"
     assert report["status"] == "fail"
     assert report["issues"][0]["code"] == "source_quality_not_publishable"
@@ -204,7 +206,33 @@ def test_duplicates_and_material_conflicts_require_review_without_independent_cr
 
     assert assessment.duplicate_of_source_id == "src.original"
     assert assessment.independent_evidence is False
+    assert assessment.independence_status == "dependent"
     assert assessment.invalidation_state == "review"
     assert assessment.publishable is False
     assert "duplicate_not_independent_evidence" in assessment.reasons
     assert "material_source_conflict_requires_review" in assessment.reasons
+
+
+def test_unverified_independence_is_not_promoted_by_report_input_or_quality_score() -> None:
+    report = build_source_quality_report(
+        sources=[
+            {
+                "source_id": "src.candidate",
+                "url": "https://agency.gov/report",
+                "domain": "agency.gov",
+                "source_type": "government",
+                "page_age_days": 10,
+                "quality_score": 1.0,
+                "independent_evidence": True,
+            }
+        ],
+        claim_families=["empirical"],
+        now=datetime(2026, 4, 26, tzinfo=UTC),
+    )
+
+    assessment = report["assessments"][0]
+    assert assessment["independent_evidence"] is False
+    assert assessment["independence_status"] == "not_established"
+    assert report["summary"]["independent_source_count"] == 0
+    assert report["summary"]["independence_not_established_count"] == 1
+    assert report["issues"][0]["code"] == "source_quality_independence_not_established"

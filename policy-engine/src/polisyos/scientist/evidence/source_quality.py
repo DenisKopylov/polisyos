@@ -38,8 +38,9 @@ SourceInvalidationState = Literal["publishable", "stale", "review", "withdraw"]
 SourceFreshnessState = Literal["fresh", "stale", "unknown"]
 SourceConflictLevel = Literal["none", "minor", "material", "blocking"]
 ScoreCalibration = Literal["advisory"]
+IndependenceStatus = Literal["independent", "dependent", "not_established"]
 
-SOURCE_QUALITY_REPORT_SCHEMA_VERSION = "policyos.scientist.source_quality_report.v1"
+SOURCE_QUALITY_REPORT_SCHEMA_VERSION = "policyos.scientist.source_quality_report.v2"
 
 _AUTHORITY_DOMAINS: dict[str, float] = {
     ".gov": 0.95,
@@ -189,6 +190,7 @@ class SourceQualityAssessment(BaseModel):
     invalidation_state: SourceInvalidationState
     publishable: bool
     independent_evidence: bool
+    independence_status: IndependenceStatus
     duplicate_of_source_id: str | None = None
     conflict_level: SourceConflictLevel = "none"
     quality_signal: SourceQualitySignal
@@ -302,19 +304,28 @@ def evaluate_source_quality(
 
     invalidation_state = _stricter_state(invalidation_state, conflict_state)
     duplicate = bool(source.duplicate_of_source_id)
+    independence_status: IndependenceStatus = "dependent" if duplicate else "not_established"
     if duplicate:
         reasons.append("duplicate_not_independent_evidence")
+    else:
+        reasons.append("independence_not_established")
 
     return SourceQualityAssessment(
         source_id=source.source_id,
         claim_family=_normalize_claim_family(claim_family),
         source_class=source_class,
-        overall_quality_score=advisory_quality_score(signal),
+        overall_quality_score=advisory_quality_score(
+            signal,
+            independence_status=independence_status,
+        ),
         freshness_ttl_days=ttl_days,
         freshness_state=freshness_state,
         invalidation_state=invalidation_state,
         publishable=invalidation_state == "publishable",
-        independent_evidence=(invalidation_state == "publishable" and not duplicate),
+        independent_evidence=(
+            invalidation_state == "publishable" and independence_status == "independent"
+        ),
+        independence_status=independence_status,
         duplicate_of_source_id=source.duplicate_of_source_id,
         conflict_level=conflict_level,
         quality_signal=signal,
@@ -376,7 +387,7 @@ def build_source_quality_report(
                     source_class=assessment.source_class,
                 )
             )
-        elif not assessment.independent_evidence:
+        if assessment.independence_status == "dependent":
             issues.append(
                 _source_quality_issue(
                     code="source_quality_duplicate_not_independent",
@@ -390,7 +401,24 @@ def build_source_quality_report(
                     duplicate_of_source_id=assessment.duplicate_of_source_id,
                 )
             )
-        elif assessment.freshness_state == "unknown":
+        elif assessment.independence_status == "not_established":
+            issues.append(
+                _source_quality_issue(
+                    code="source_quality_independence_not_established",
+                    severity="warn",
+                    source_id=assessment.source_id,
+                    message=(
+                        f"Source {assessment.source_id} has no verified lineage showing whether "
+                        "it is independent of the other evidence."
+                    ),
+                    next_action=(
+                        "Resolve the source to a study, sample, dataset, or reviewed independence "
+                        "record before counting independent support."
+                    ),
+                    source_class=assessment.source_class,
+                )
+            )
+        if assessment.freshness_state == "unknown":
             issues.append(
                 _source_quality_issue(
                     code="source_quality_freshness_unknown",
@@ -417,6 +445,16 @@ def build_source_quality_report(
             ),
             "independent_source_count": sum(
                 1 for assessment in assessments if assessment.get("independent_evidence") is True
+            ),
+            "dependent_source_count": sum(
+                1
+                for assessment in assessments
+                if assessment.get("independence_status") == "dependent"
+            ),
+            "independence_not_established_count": sum(
+                1
+                for assessment in assessments
+                if assessment.get("independence_status") == "not_established"
             ),
         },
     }
@@ -460,10 +498,14 @@ def source_invalidation_state(invalidation_type: str | None) -> SourceInvalidati
     return _INVALIDATION_STATES.get(normalized, "review")
 
 
-def advisory_quality_score(signal: SourceQualitySignal) -> float:
+def advisory_quality_score(
+    signal: SourceQualitySignal,
+    *,
+    independence_status: IndependenceStatus = "not_established",
+) -> float:
     """Combine component scores into a transparent advisory score."""
 
-    independent_score = 1.0 - signal.duplicate_score
+    independent_score = 1.0 if independence_status == "independent" else 0.0
     score = (
         signal.authority_score * _ADVISORY_SCORE_WEIGHTS["authority"]
         + signal.freshness_score * _ADVISORY_SCORE_WEIGHTS["freshness"]

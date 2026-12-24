@@ -154,6 +154,11 @@ class PriorMiner:
             if edge_key not in target_edge_keys:
                 continue
             matched_keys.add(edge_key)
+            article_refs = _distinct_refs(_row_string_list(row, "article_refs"))
+            declared_article_count = _row_int(row, "n_articles")
+            bounded_article_count = (
+                min(declared_article_count, len(article_refs)) if article_refs else 0
+            )
             support_rows.append(
                 PriorKnowledgeSupport(
                     edge_key=edge_key,
@@ -161,7 +166,7 @@ class PriorMiner:
                     dst=_row_string(row, "dst"),
                     direction=_row_string(row, "direction", default="mixed"),
                     confidence=_row_float(row, "confidence"),
-                    n_articles=_row_int(row, "n_articles"),
+                    n_articles=bounded_article_count,
                     evidence_strength=(
                         _row_string(row, "evidence_strength")
                         if row.get("evidence_strength") is not None
@@ -181,11 +186,17 @@ class PriorMiner:
                         "candidate_layer",
                         default=self._config.support_mode,
                     ),
-                    article_refs=_row_string_list(row, "article_refs"),
+                    article_refs=article_refs,
                     quality_signals=_row_object_map(row, "quality_signals"),
                     metadata={
                         "domain": self._config.domain,
                         "support_mode": self._config.support_mode,
+                        "declared_n_articles": declared_article_count,
+                        "distinct_article_ref_count": len(article_refs),
+                        "article_count_basis": (
+                            "distinct_article_refs" if article_refs else "not_established"
+                        ),
+                        "independence_status": "not_established",
                     },
                 )
             )
@@ -313,6 +324,20 @@ def _row_string_list(row: Mapping[str, object], key: str) -> list[str]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         return []
     return [str(item) for item in value]
+
+
+def _distinct_refs(values: Sequence[str]) -> list[str]:
+    """Keep each exact article reference once without claiming study independence."""
+
+    distinct: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        ref = value.strip()
+        if not ref or ref in seen:
+            continue
+        seen.add(ref)
+        distinct.append(ref)
+    return distinct
 
 
 def _row_object_map(row: Mapping[str, object], key: str) -> dict[str, object]:

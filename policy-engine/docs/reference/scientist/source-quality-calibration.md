@@ -74,15 +74,17 @@ the causal TTL calibration.
 ## Runtime Report
 
 `build_source_quality_report(...)` produces the deterministic
-`policyos.scientist.source_quality_report.v1` artifact consumed by the serious
+`policyos.scientist.source_quality_report.v2` artifact consumed by the serious
 HTTP runtime NL path in `src/polisyos/runtime/http/services/control/nl_pipeline.py`.
 The report records:
 
 - `score_calibration = advisory`
 - one `SourceQualityAssessment` per normalized source
+- `independence_status` as `dependent` only when a duplicate link is declared;
+  otherwise it remains `not_established` until a reviewed independence record exists
 - fail issues when stale, review, withdrawn, unavailable, or conflicted sources
   are not publishable
-- warning issues when sources are duplicates or freshness cannot be assessed
+- warning issues when source independence or freshness cannot be assessed
 
 The policy grounding matrix folds non-pass source-quality reports into final
 policy quality status. This prevents withdrawn primary sources from remaining

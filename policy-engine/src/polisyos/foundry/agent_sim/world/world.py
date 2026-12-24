@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
@@ -32,6 +33,7 @@ from .models import (
     TruthQuery,
     WorldArtifact,
     WorldFamily,
+    _SyntheticHoldoutBinding,
     json_safe,
 )
 from .templates import (
@@ -58,6 +60,10 @@ _TRUTH_PREFIX_FLAGS = {
     "distributional": "include_distributional",
     "causal": "include_causal",
 }
+_SYNTHETIC_SPEC_KIND = "foundry.agent_sim.synthetic_world_spec"
+_SYNTHETIC_SAMPLE_KIND = "foundry.agent_sim.synthetic_world_sample"
+_SYNTHETIC_EVALUATION_KIND = "foundry.agent_sim.synthetic_world_evaluation"
+_SYNTHETIC_SCHEMA_VERSION = "1.0.0"
 
 
 def _table_slice(table: Mapping[str, np.ndarray], rows: np.ndarray) -> dict[str, np.ndarray]:
@@ -73,6 +79,259 @@ def _hash_payload(payload: Any) -> str:
 
 def _artifact_ref(kind: str, digest: str) -> str:
     return f"synthetic-world://{kind}/{digest}"
+
+
+def _load_persisted_synthetic_sample(
+    store: FileSystemCAS, ref: ArtifactRef
+) -> tuple[SyntheticWorldSample, SyntheticWorldDGP]:
+    """Read a selected synthetic sample and replay it from its exact DGP spec."""
+    from polisyos.core.artifacts import (
+        ArtifactRef,
+        input_ref_from_artifact_ref,
+        load_core_json_artifact,
+    )
+
+    if (
+        type(ref) is not ArtifactRef
+        or ref.kind != _SYNTHETIC_SAMPLE_KIND
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+        or not store.verify(ref).ok
+    ):
+        raise ValueError("synthetic_world_sample_ref_unverified")
+    manifest = store.get_manifest(ref)
+    if (
+        manifest.kind != _SYNTHETIC_SAMPLE_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != "polisyos.foundry.agent_sim.SyntheticWorldSample"
+        or manifest.artifact_schema.version != _SYNTHETIC_SCHEMA_VERSION
+        or len(manifest.inputs) != 1
+        or manifest.inputs[0].role != "world_spec"
+    ):
+        raise ValueError("synthetic_world_sample_manifest_invalid")
+    spec_edge = manifest.inputs[0]
+    spec_ref = ArtifactRef(
+        artifact_id=spec_edge.artifact_id,
+        kind=_SYNTHETIC_SPEC_KIND,
+        media_type="application/json",
+        manifest_profile_sha256=spec_edge.manifest_profile_sha256,
+    )
+    if not store.verify(spec_ref).ok:
+        raise ValueError("synthetic_world_sample_spec_unverified")
+    spec_manifest = store.get_manifest(spec_ref)
+    if (
+        spec_manifest.kind != _SYNTHETIC_SPEC_KIND
+        or spec_manifest.media_type != "application/json"
+        or spec_manifest.artifact_schema is None
+        or spec_manifest.artifact_schema.name != "polisyos.foundry.agent_sim.SyntheticWorldDGP"
+    ):
+        raise ValueError("synthetic_world_sample_spec_manifest_invalid")
+    expected_edge = input_ref_from_artifact_ref(spec_ref, role="world_spec")
+    if manifest.inputs[0] != expected_edge:
+        raise ValueError("synthetic_world_sample_spec_selection_mismatch")
+    spec = SyntheticWorldDGP.model_validate(load_core_json_artifact(store, spec_ref))
+    if spec_manifest.artifact_schema.version != spec.world_spec_version:
+        raise ValueError("synthetic_world_sample_spec_version_mismatch")
+    sample = SyntheticWorldSample.model_validate(load_core_json_artifact(store, ref))
+    if (
+        sample.world_id != spec.world_id
+        or sample.family is not spec.family
+        or sample.seed != spec.seed
+        or sample.config_hash != spec.config_hash()
+        or sample.row_count <= 0
+        or sample.metadata.get("observed") is not True
+        or sample.metadata.get("requested_format") != "python"
+    ):
+        raise ValueError("synthetic_world_sample_spec_binding_mismatch")
+    replayed = SyntheticWorld.from_spec(spec).sample(split=sample.split, observed=True)
+    if not isinstance(replayed, SyntheticWorldSample) or _sanitize_non_finite(
+        replayed.model_dump(mode="json")
+    ) != _sanitize_non_finite(sample.model_dump(mode="json")):
+        raise ValueError("synthetic_world_sample_replay_mismatch")
+    return sample, spec
+
+
+def _holdout_vector(
+    value: Any,
+    *,
+    name: str,
+    denominator: int,
+) -> np.ndarray:
+    try:
+        result = np.asarray(value, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"synthetic_holdout_{name}_not_numeric") from exc
+    if result.ndim != 1 or result.size != denominator:
+        raise ValueError(f"synthetic_holdout_{name}_denominator_mismatch")
+    if not np.isfinite(result).all():
+        raise ValueError(f"synthetic_holdout_{name}_non_finite")
+    return result
+
+
+def _score_holdout_target(
+    *,
+    target: str,
+    actual: np.ndarray,
+    prediction: Any,
+) -> dict[str, float]:
+    if isinstance(prediction, Mapping) and {"lower", "upper"}.issubset(prediction):
+        lower = _holdout_vector(prediction["lower"], name="interval_lower", denominator=actual.size)
+        upper = _holdout_vector(prediction["upper"], name="interval_upper", denominator=actual.size)
+        if np.any(lower > upper):
+            raise ValueError("synthetic_holdout_interval_bounds_reversed")
+        return {
+            "coverage": float(np.mean((lower <= actual) & (actual <= upper))),
+            "mean_interval_width": float(np.mean(upper - lower)),
+        }
+    raw_values = prediction.get("values") if isinstance(prediction, Mapping) else prediction
+    values = _holdout_vector(raw_values, name="prediction", denominator=actual.size)
+    if target == "ml.classification.probability":
+        scored_prediction: Any = {"values": values, "labels": actual}
+    elif target.startswith("distributional.quantile."):
+        scored_prediction = {"value": values}
+    else:
+        scored_prediction = {"values": values}
+    truth_payload = (
+        {"value": actual} if target.startswith("distributional.quantile.") else {"values": actual}
+    )
+    metrics, _ = evaluate_prediction(
+        target_name=target,
+        truth_payload=truth_payload,
+        prediction=scored_prediction,
+    )
+    if not metrics or any(not np.isfinite(value) for value in metrics.values()):
+        raise ValueError("synthetic_holdout_metric_not_established")
+    return metrics
+
+
+def _compute_synthetic_holdout_metrics(
+    binding: _SyntheticHoldoutBinding,
+    sample: SyntheticWorldSample,
+) -> tuple[dict[str, float], dict[str, Any]]:
+    if sample.split != "test" or sample.row_count <= 0:
+        raise ValueError("synthetic_holdout_scored_split_not_test")
+    if any(name not in sample.columns for name in binding.group_by):
+        raise ValueError("synthetic_holdout_group_column_missing")
+    metrics: dict[str, float] = {}
+    diagnostics: dict[str, Any] = {}
+    group_rows: list[tuple[tuple[Any, ...], str]] = []
+    if binding.group_by:
+        for index in range(sample.row_count):
+            values = tuple(sample.columns[name][index] for name in binding.group_by)
+            if any(value is None for value in values):
+                raise ValueError("synthetic_holdout_group_value_unavailable")
+            safe_values = tuple(json_safe(value) for value in values)
+            if any(isinstance(value, float) and not np.isfinite(value) for value in safe_values):
+                raise ValueError("synthetic_holdout_group_value_non_finite")
+            group_rows.append((safe_values, json.dumps(safe_values, sort_keys=True)))
+
+    for target, prediction in binding.predictions.items():
+        actual_column = binding.actual_columns[target]
+        if actual_column not in sample.columns:
+            raise ValueError("synthetic_holdout_actual_column_missing")
+        actual = _holdout_vector(
+            sample.columns[actual_column],
+            name="actual",
+            denominator=sample.row_count,
+        )
+        target_metrics = _score_holdout_target(
+            target=target,
+            actual=actual,
+            prediction=prediction,
+        )
+        for metric_name, value in target_metrics.items():
+            metrics[f"{target}.{metric_name}"] = value
+
+        group_metrics: list[dict[str, Any]] = []
+        for group_key in sorted({key for _values, key in group_rows}):
+            mask = np.asarray([key == group_key for _values, key in group_rows], dtype=bool)
+            group_prediction = prediction
+            if isinstance(prediction, Mapping):
+                group_prediction = {
+                    name: (
+                        np.asarray(value)[mask].tolist()
+                        if name in {"values", "lower", "upper"}
+                        else value
+                    )
+                    for name, value in prediction.items()
+                }
+            else:
+                group_prediction = np.asarray(prediction)[mask].tolist()
+            group_values = next(values for values, key in group_rows if key == group_key)
+            group_result = _score_holdout_target(
+                target=target,
+                actual=actual[mask],
+                prediction=group_prediction,
+            )
+            group_metrics.append(
+                {
+                    "group": dict(zip(binding.group_by, group_values, strict=True)),
+                    "row_count": int(np.count_nonzero(mask)),
+                    "metrics": group_result,
+                }
+            )
+            for metric_name, value in group_result.items():
+                metrics[f"{target}.group[{group_key}].{metric_name}"] = value
+        diagnostics[target] = {
+            "actual_column": actual_column,
+            "denominator": sample.row_count,
+            "group_metrics": group_metrics,
+            "synthetic_only": True,
+        }
+    return metrics, diagnostics
+
+
+def _verify_synthetic_holdout_evaluation(
+    store: FileSystemCAS,
+    run: EvaluationRun,
+    *,
+    manifest: Any | None = None,
+) -> None:
+    from polisyos.core.artifacts import input_ref_from_artifact_ref
+
+    if type(run) is not EvaluationRun or run.holdout_binding is None:
+        raise ValueError("synthetic_holdout_binding_missing")
+    binding = run.holdout_binding
+    training, _training_spec = _load_persisted_synthetic_sample(store, binding.training_sample_ref)
+    heldout, _heldout_spec = _load_persisted_synthetic_sample(store, binding.heldout_sample_ref)
+    if training.split != "train" or heldout.split != "test":
+        raise ValueError("synthetic_holdout_source_split_invalid")
+    expected_metrics, expected_diagnostics = _compute_synthetic_holdout_metrics(binding, heldout)
+    expected_policy = {
+        "authority_purpose": binding.authority_purpose,
+        "heldout_split": heldout.split,
+        "training_usage_status": binding.training_usage_status,
+        "metric_denominators": dict.fromkeys(binding.predictions, heldout.row_count),
+    }
+    if (
+        run.world_id != heldout.world_id
+        or run.metric_set != "synthetic_holdout_diagnostic"
+        or run.queried_targets != tuple(sorted(binding.predictions))
+        or run.metrics != expected_metrics
+        or run.diagnostics != expected_diagnostics
+        or run.evaluation_policy != expected_policy
+        or run.hooks
+        or run.plots
+    ):
+        raise ValueError("synthetic_holdout_evaluation_replay_mismatch")
+    if manifest is not None:
+        expected_inputs = tuple(
+            sorted(
+                (
+                    input_ref_from_artifact_ref(
+                        binding.training_sample_ref, role="training_sample"
+                    ),
+                    input_ref_from_artifact_ref(binding.heldout_sample_ref, role="heldout_sample"),
+                ),
+                key=lambda item: (str(item.artifact_id), item.role),
+            )
+        )
+        actual_inputs = tuple(
+            sorted(manifest.inputs, key=lambda item: (str(item.artifact_id), item.role))
+        )
+        if actual_inputs != expected_inputs:
+            raise ValueError("synthetic_holdout_evaluation_manifest_lineage_mismatch")
 
 
 def _target_families(registry: Mapping[str, Mapping[str, Any]]) -> tuple[str, ...]:
@@ -353,6 +612,157 @@ class SyntheticWorld:
             truth_artifact_ref=_artifact_ref("truth", truth_hash),
             metadata=self._materialized.metadata,
         )
+
+    def persist_sample(self, store: FileSystemCAS, *, split: str) -> ArtifactRef:
+        """Persist one observed split with its exact generating specification.
+
+        The stored sample is synthetic diagnostics input. It cannot establish
+        external-world calibration or intervention effects.
+        """
+        from polisyos.core.artifacts import PutOptions, SchemaInfo, input_ref_from_artifact_ref
+        from polisyos.core.canon import CanonSpec as CoreCanonSpec
+
+        sample = self.sample(split=split, observed=True, format="python")
+        if not isinstance(sample, SyntheticWorldSample) or sample.row_count == 0:
+            raise ValueError("synthetic_world_persisted_sample_empty_or_untyped")
+        spec_ref = store.put_json(
+            self.spec.model_dump(mode="json"),
+            PutOptions(
+                kind=_SYNTHETIC_SPEC_KIND,
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.foundry.agent_sim.SyntheticWorldDGP",
+                    version=self.spec.world_spec_version,
+                ),
+            ),
+            canon_spec=CoreCanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        return store.put_json(
+            _sanitize_non_finite(sample.model_dump(mode="json")),
+            PutOptions(
+                kind=_SYNTHETIC_SAMPLE_KIND,
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.foundry.agent_sim.SyntheticWorldSample",
+                    version=_SYNTHETIC_SCHEMA_VERSION,
+                ),
+                inputs=[input_ref_from_artifact_ref(spec_ref, role="world_spec")],
+            ),
+            canon_spec=CoreCanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+
+    def evaluate_holdout(
+        self,
+        store: FileSystemCAS,
+        *,
+        training_sample_ref: ArtifactRef,
+        heldout_sample_ref: ArtifactRef,
+        predictions: Mapping[str, Any],
+        actual_columns: Mapping[str, str],
+        group_by: Iterable[str] = (),
+    ) -> EvaluationRun:
+        """Score predictions against a fresh-read synthetic test sample.
+
+        The training source must be the persisted ``train`` split and the
+        scored source must be the persisted ``test`` split. Training use is
+        recorded as ``consumer_asserted``; this diagnostic does not qualify a
+        real-world method or policy recommendation.
+        """
+        if not isinstance(predictions, Mapping) or not predictions:
+            raise ValueError("synthetic_holdout_predictions_missing")
+        if not isinstance(actual_columns, Mapping) or set(actual_columns) != set(predictions):
+            raise ValueError("synthetic_holdout_prediction_target_binding_mismatch")
+        training, _training_spec = _load_persisted_synthetic_sample(store, training_sample_ref)
+        heldout, heldout_spec = _load_persisted_synthetic_sample(store, heldout_sample_ref)
+        if training.split != "train":
+            raise ValueError("synthetic_holdout_training_split_not_train")
+        if heldout.split != "test":
+            raise ValueError("synthetic_holdout_scored_split_not_test")
+        if (
+            heldout.world_id != self.spec.world_id
+            or heldout.config_hash != self.spec.config_hash()
+            or heldout_spec.model_dump(mode="json") != self.spec.model_dump(mode="json")
+        ):
+            raise ValueError("synthetic_holdout_scored_world_mismatch")
+        binding = _SyntheticHoldoutBinding(
+            training_sample_ref=training_sample_ref,
+            heldout_sample_ref=heldout_sample_ref,
+            actual_columns=dict(actual_columns),
+            predictions=json_safe(dict(predictions)),
+            group_by=tuple(str(name) for name in group_by),
+        )
+        metrics, diagnostics = _compute_synthetic_holdout_metrics(binding, heldout)
+        return EvaluationRun(
+            world_id=heldout.world_id,
+            queried_targets=tuple(sorted(binding.predictions)),
+            metric_set="synthetic_holdout_diagnostic",
+            metrics=metrics,
+            evaluation_policy={
+                "authority_purpose": binding.authority_purpose,
+                "heldout_split": heldout.split,
+                "training_usage_status": binding.training_usage_status,
+                "metric_denominators": dict.fromkeys(binding.predictions, heldout.row_count),
+            },
+            diagnostics=diagnostics,
+            holdout_binding=binding,
+        )
+
+    @staticmethod
+    def persist_evaluation(store: FileSystemCAS, run: EvaluationRun) -> ArtifactRef:
+        """Persist one verified synthetic holdout diagnostic and its source refs."""
+        from polisyos.core.artifacts import PutOptions, SchemaInfo, input_ref_from_artifact_ref
+        from polisyos.core.canon import CanonSpec as CoreCanonSpec
+
+        _verify_synthetic_holdout_evaluation(store, run)
+        binding = run.holdout_binding
+        if binding is None:
+            raise ValueError("synthetic_holdout_binding_missing")
+        return store.put_json(
+            run.model_dump(mode="json"),
+            PutOptions(
+                kind=_SYNTHETIC_EVALUATION_KIND,
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.foundry.agent_sim.SyntheticHoldoutEvaluation",
+                    version=_SYNTHETIC_SCHEMA_VERSION,
+                ),
+                inputs=[
+                    input_ref_from_artifact_ref(
+                        binding.training_sample_ref, role="training_sample"
+                    ),
+                    input_ref_from_artifact_ref(binding.heldout_sample_ref, role="heldout_sample"),
+                ],
+            ),
+            canon_spec=CoreCanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+
+    @staticmethod
+    def read_evaluation(store: FileSystemCAS, ref: ArtifactRef) -> EvaluationRun:
+        """Read and recompute one persisted synthetic holdout diagnostic."""
+        from polisyos.core.artifacts import load_core_json_artifact
+
+        if ref.kind != _SYNTHETIC_EVALUATION_KIND or ref.media_type != "application/json":
+            raise ValueError("synthetic_holdout_evaluation_ref_invalid")
+        if ref.manifest_profile_sha256 is None:
+            raise ValueError("synthetic_holdout_evaluation_ref_unselected")
+        if not store.verify(ref).ok:
+            raise ValueError("synthetic_holdout_evaluation_cas_unverified")
+        manifest = store.get_manifest(ref)
+        if (
+            manifest.kind != _SYNTHETIC_EVALUATION_KIND
+            or manifest.media_type != "application/json"
+            or manifest.artifact_schema is None
+            or manifest.artifact_schema.name
+            != "polisyos.foundry.agent_sim.SyntheticHoldoutEvaluation"
+            or manifest.artifact_schema.version != _SYNTHETIC_SCHEMA_VERSION
+        ):
+            raise ValueError("synthetic_holdout_evaluation_schema_mismatch")
+        run = EvaluationRun.model_validate(load_core_json_artifact(store, ref))
+        _verify_synthetic_holdout_evaluation(store, run, manifest=manifest)
+        return run
 
     def register_distributional_targets_for_split(
         self,

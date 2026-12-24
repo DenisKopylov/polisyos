@@ -6,11 +6,12 @@ import json
 from collections.abc import Mapping
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.ir.model_layer.canon import CanonSpec, content_hash, to_canonical_bytes
 
 
@@ -312,6 +313,51 @@ class SyntheticWorldSample(BaseModel):
         return json_safe(value)
 
 
+class _SyntheticHoldoutBinding(BaseModel):
+    """Persist exact synthetic train/test sources and the predictions scored on test."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.foundry.synthetic_holdout_binding.v1"] = (
+        "policyos.foundry.synthetic_holdout_binding.v1"
+    )
+    authority_purpose: Literal["synthetic_diagnostic_only"] = "synthetic_diagnostic_only"
+    training_sample_ref: ArtifactRef
+    heldout_sample_ref: ArtifactRef
+    actual_columns: dict[str, str] = Field(min_length=1)
+    predictions: dict[str, Any] = Field(min_length=1)
+    group_by: tuple[str, ...] = ()
+    training_usage_status: Literal["consumer_asserted"] = "consumer_asserted"
+
+    @model_validator(mode="after")
+    def _validate_binding(self) -> _SyntheticHoldoutBinding:
+        for ref in (self.training_sample_ref, self.heldout_sample_ref):
+            if (
+                ref.kind != "foundry.agent_sim.synthetic_world_sample"
+                or ref.media_type != "application/json"
+                or ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("synthetic_holdout_sample_ref_not_selected")
+        if (
+            self.training_sample_ref.artifact_id == self.heldout_sample_ref.artifact_id
+            and self.training_sample_ref.manifest_profile_sha256
+            == self.heldout_sample_ref.manifest_profile_sha256
+        ):
+            raise ValueError("synthetic_holdout_training_and_test_sources_identical")
+        if set(self.actual_columns) != set(self.predictions):
+            raise ValueError("synthetic_holdout_prediction_target_binding_mismatch")
+        if any(
+            not target.strip() or not column.strip()
+            for target, column in self.actual_columns.items()
+        ):
+            raise ValueError("synthetic_holdout_actual_column_invalid")
+        if any(not name.strip() for name in self.group_by):
+            raise ValueError("synthetic_holdout_group_column_invalid")
+        if len(self.group_by) != len(set(self.group_by)):
+            raise ValueError("synthetic_holdout_group_column_duplicate")
+        return self
+
+
 class EvaluationRun(BaseModel):
     """Truth-centric evaluation run shared by benchmarks and reports."""
 
@@ -325,6 +371,10 @@ class EvaluationRun(BaseModel):
     diagnostics: dict[str, Any] = Field(default_factory=dict)
     hooks: tuple[str, ...] = ()
     plots: dict[str, Any] = Field(default_factory=dict)
+    holdout_binding: _SyntheticHoldoutBinding | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
     @field_serializer("evaluation_policy", "diagnostics", "plots", when_used="json")
     def _serialize_payload(self, value: dict[str, Any]) -> dict[str, Any]:

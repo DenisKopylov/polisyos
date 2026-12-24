@@ -13,32 +13,46 @@ def _subset_vector_payload(payload: Mapping[str, Any], subset: Mapping[str, Any]
         return dict(payload)
     coords = payload.get("coords")
     if not isinstance(coords, Mapping):
-        return {**payload, "query_subset": dict(subset)}
+        raise ValueError("truth_query_subset_coordinates_unavailable")
+    try:
+        coord_arrays = {str(key): list(value) for key, value in coords.items()}
+    except TypeError as exc:
+        raise ValueError("truth_query_subset_coordinates_invalid") from exc
+    if not coord_arrays:
+        raise ValueError("truth_query_subset_coordinates_unavailable")
+    if any(isinstance(value, (str, bytes, bytearray)) for value in coords.values()):
+        raise ValueError("truth_query_subset_coordinates_invalid")
+    lengths = {len(values) for values in coord_arrays.values()}
+    if len(lengths) != 1:
+        raise ValueError("truth_query_subset_coordinate_denominator_mismatch")
+    if not set(subset).issubset(coord_arrays):
+        raise ValueError("truth_query_subset_axis_unavailable")
 
-    coord_arrays = {str(key): list(value) for key, value in coords.items()}
-    vector_keys = [
-        key
-        for key in (
-            "values",
-            "lower",
-            "upper",
-            "mean",
-            "std",
-            "posterior_predictive_mean",
-            "posterior_predictive_std",
-        )
-        if key in payload and isinstance(payload.get(key), (list, tuple))
-    ]
-    if not vector_keys:
-        return {**payload, "query_subset": dict(subset)}
-
-    size = len(list(payload[vector_keys[0]]))
-    if any(len(list(coord_values)) != size for coord_values in coord_arrays.values()):
-        return {**payload, "query_subset": dict(subset)}
+    vector_fields = (
+        "values",
+        "lower",
+        "upper",
+        "mean",
+        "std",
+        "posterior_predictive_mean",
+        "posterior_predictive_std",
+    )
+    vector_values: dict[str, list[Any]] = {}
+    for key in vector_fields:
+        if key not in payload:
+            continue
+        raw_values = payload[key]
+        if isinstance(raw_values, (str, bytes, bytearray, Mapping)):
+            continue
+        try:
+            vector_values[key] = list(raw_values)
+        except TypeError:
+            continue
+    size = next(iter(lengths))
+    if any(len(values) != size for values in vector_values.values()):
+        raise ValueError("truth_query_subset_vector_denominator_mismatch")
     mask = [True] * size
     for key, wanted in subset.items():
-        if key not in coord_arrays:
-            continue
         axis_values = coord_arrays[key]
         for idx, axis_value in enumerate(axis_values):
             if mask[idx] and axis_value != wanted:
@@ -53,11 +67,9 @@ def _subset_vector_payload(payload: Mapping[str, Any], subset: Mapping[str, Any]
         "coords": filtered_coords,
         "query_subset": dict(subset),
     }
-    for key in vector_keys:
-        filtered_payload[key] = [item for idx, item in enumerate(list(payload[key])) if mask[idx]]
-    return {
-        **filtered_payload,
-    }
+    for key, values in vector_values.items():
+        filtered_payload[key] = [item for idx, item in enumerate(values) if mask[idx]]
+    return filtered_payload
 
 
 def select_truth_targets(

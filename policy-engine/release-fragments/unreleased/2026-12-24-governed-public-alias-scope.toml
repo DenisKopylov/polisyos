@@ -1,0 +1,32 @@
+id = "2026-12-24-governed-public-alias-scope"
+title = "Bind anonymous governed-record aliases to signed issuance scope"
+type = "changed"
+component = "runtime-http"
+owner = "team-policyos-runtime"
+summary = "Anonymous governed-record alias lookup now requires the tenant and cell captured in the signed issuance, while exact v1 record verification remains historical."
+evidence = [
+  "src/polisyos/scientist/governance/continuous/governed_public_record.py",
+  "tests/unit/scientist/governance/continuous/test_governed_public_record.py",
+  "tests/unit/runtime/http/test_public_export.py",
+  "docs/reference/api/artifacts.md",
+]
+change_class = "persisted-artifact-format"
+surface_classification = "public_stable: GET /api/v1/public-decisions/index"
+compatibility = "New governed admissions use v2 and bind authenticated tenant/cell scope into the publisher-signed artifact. Exact v1 admission bytes, manifest and signature remain readable for historical verification by record ID; anonymous alias lookup returns 404 for v1 because no trusted tenant scope exists."
+migration = "Do not infer or backfill scope for a v1 record. To restore anonymous discovery, issue a new v2 record from the current owner and mandate under authenticated tenant/cell scope with a distinct Idempotency-Key. Keep the v1 record as history."
+api = "GET /api/v1/public-decisions/index retains its response schema. The endpoint resolves only a unique, current v2 alias whose signed issuance scope matches the owner-currentness read. Legacy v1 aliases fail closed with the existing 404 response."
+limitations = "The tests use synthetic issuer and mandate keys; they establish the local mechanism only. Production root custody, institutional issuer appointment, and legal applicability remain unestablished."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = ["docs/reference/api/artifacts.md"]
+runbook_docs = []
+
+[[compatibility_change]]
+id = "governed-public-alias-signed-scope"
+change_class = "persisted-artifact-format"
+impact = "breaking"
+surface = "public_stable: GET /api/v1/public-decisions/index"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "Legacy v1 admissions remain historically verifiable by exact record ID but no longer establish anonymous alias currentness; reissue under a signed v2 tenant/cell scope to restore discovery."

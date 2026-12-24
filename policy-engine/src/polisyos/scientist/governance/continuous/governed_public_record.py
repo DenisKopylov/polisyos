@@ -26,7 +26,11 @@ if TYPE_CHECKING:
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts, canon
-from polisyos.core.security import get_current_cell_id, get_current_tenant_id_or_none
+from polisyos.core.security import (
+    get_current_cell_id,
+    get_current_tenant_id_or_none,
+    tenant_scope,
+)
 from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
 from polisyos.scientist.evidence.claims.export import ClaimExportAudience
 from polisyos.scientist.evidence.claims.head_index import (
@@ -245,9 +249,9 @@ class _PrivateIssuanceRefusal(_StrictModel):
 
 
 class _PrivateAdmission(_StrictModel):
-    schema_version: Literal["polisyos.governed_public_admission.v1"] = (
-        "polisyos.governed_public_admission.v1"
-    )
+    schema_version: Literal[
+        "polisyos.governed_public_admission.v1", "polisyos.governed_public_admission.v2"
+    ] = "polisyos.governed_public_admission.v2"
     record_id: str
     issuer_id: str
     signing_key_id: str
@@ -257,11 +261,19 @@ class _PrivateAdmission(_StrictModel):
     mandate: _ExactSignature
     verifier_epoch: str
     published_at: AwareDatetime
+    authenticated_tenant_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    authenticated_cell_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _IssuanceIndex(_StrictModel):
     record_id: str
     admission: _ExactSignature
+    authenticated_tenant_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    authenticated_cell_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _IssuanceTransaction(_StrictModel):
@@ -325,6 +337,8 @@ def _stored_schema_version(value: BaseModel | dict[str, object], name: str) -> s
     if isinstance(value, GovernedPublicRecord):
         return value.schema_version.rsplit(".", maxsplit=1)[1].removeprefix("v")
     if isinstance(value, PublicationMandateStatement):
+        return value.schema_version.rsplit(".", maxsplit=1)[1].removeprefix("v")
+    if isinstance(value, _PrivateAdmission):
         return value.schema_version.rsplit(".", maxsplit=1)[1].removeprefix("v")
     if isinstance(value, _PrivateDraft):
         return _document_version(value.public_document).removeprefix("v")
@@ -1833,6 +1847,9 @@ class GovernedPublicRecordOwner:
         current_observation = issued_at if observed_at is None else observed_at
         if current_observation.tzinfo is None:
             raise GovernedPublicRecordError("publication_time_invalid")
+        active_tenant_id = get_current_tenant_id_or_none()
+        if active_tenant_id is not None and active_tenant_id != authenticated_tenant_id:
+            raise GovernedPublicRecordError("publication_authenticated_scope_mismatch")
         candidate = self.prepare(
             decision_id=decision_id, decision_packet_ref=decision_packet_ref, issued_at=issued_at
         )
@@ -1925,11 +1942,18 @@ class GovernedPublicRecordOwner:
             mandate=mandate_evidence,
             verifier_epoch=slot.verifier_epoch,
             published_at=record.issued_at,
+            authenticated_tenant_id=authenticated_tenant_id,
+            authenticated_cell_id=get_current_cell_id(),
         )
         admission_ref = self._put(admission, "scientist.publication.private_admission")
         if self.store.get_signature(admission_ref) is None:
             self.store.sign_artifact(admission_ref, slot.signer, signer_identity=slot.issuer_id)
-        index = _IssuanceIndex(record_id=record.record_id, admission=self._capture(admission_ref))
+        index = _IssuanceIndex(
+            record_id=record.record_id,
+            admission=self._capture(admission_ref),
+            authenticated_tenant_id=authenticated_tenant_id,
+            authenticated_cell_id=get_current_cell_id(),
+        )
         index_raw = _bytes(index)
         transaction, transaction_raw, parsed_index = self._persist_issuance_transaction(index_raw)
         issuance_reads: list[GovernedPublicRecordBoundaryRead] = []
@@ -1988,6 +2012,8 @@ class GovernedPublicRecordOwner:
             or admission.signing_key_id != record.signing_key_id
             or admission.published_at != record.issued_at
             or admission.verifier_epoch != mandate.verifier_epoch
+            or index.authenticated_tenant_id != admission.authenticated_tenant_id
+            or index.authenticated_cell_id != admission.authenticated_cell_id
             or record.public_document_digest != draft.public_document_digest
             or record.decision_id != draft.relocation[draft.original_decision_id]
         ):
@@ -2297,26 +2323,27 @@ class GovernedPublicRecordOwner:
         match = None
         for record_id in self.issued_record_ids():
             try:
-                record, draft, mandate, key, admission = self._resolve_public_index(record_id)
-            except GovernedPublicRecordError as exc:
-                if exc.code in {
-                    "public_read_closure_not_established",
-                    "local_data_only_publication_not_current",
-                }:
-                    continue
-                raise
+                # The local locator is a bootstrap hint only; _resolve_index below
+                # verifies these fields against the publisher-signed admission.
+                index = self._index(record_id)
+            except GovernedPublicRecordError:
+                continue
+            tenant_id = index.authenticated_tenant_id
+            cell_id = index.authenticated_cell_id
+            if tenant_id is None or cell_id is None:
+                continue
             try:
-                current = self.claim_owner.resolve_current_for_packet(
-                    decision_packet_ref=draft.snapshot.decision_packet_ref
-                )
-            except (
-                GovernedPublicRecordError,
-                OSError,
-                RuntimeError,
-                TypeError,
-                ValueError,
-                KeyError,
-            ):
+                with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                    record, draft, mandate, key, admission = self._resolve_public_index(record_id)
+                    current = self.claim_owner.resolve_current_for_packet(
+                        decision_packet_ref=draft.snapshot.decision_packet_ref
+                    )
+            except GovernedPublicRecordError:
+                # Alias lookup is an anonymous discovery surface. Any broken,
+                # unreadable, or no-longer-authorized private closure must be
+                # indistinguishable from an absent alias.
+                continue
+            except (OSError, RuntimeError, TypeError, ValueError, KeyError):
                 continue
             if (
                 mandate.discoverable_alias != alias

@@ -191,10 +191,16 @@ class _PublicationCase:
                 )
 
     def post(self, client: TestClient, publication_class: str, **kwargs):
+        headers = dict(kwargs.pop("headers", {}))
+        headers.setdefault("Authorization", f"Bearer {self.bearer}")
+        headers.setdefault(
+            "Idempotency-Key",
+            f"synthetic-test-publication-{publication_class.replace('_', '-')}-operation-0001",
+        )
         return client.post(
             f"/api/v1/runs/{self.run_id}/public-verification-record",
             params={"publication_class": publication_class},
-            headers={"Authorization": f"Bearer {self.bearer}"},
+            headers=headers,
             **kwargs,
         )
 
@@ -205,7 +211,7 @@ def _build_publication_case(
     catalog_source: CatalogServingSourceSelection,
     *,
     selected_profile_evidence: bool = False,
-    selected_packet: bool = False,
+    selected_packet: bool = True,
 ) -> _PublicationCase:
     """Install real owners and independently signed synthetic test prerequisites."""
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
@@ -397,7 +403,7 @@ def _prepare_and_authorize(
             issued_at=now,
             valid_from=now - timedelta(minutes=1),
             valid_until=now + timedelta(days=1) if local_view is None else local_view.valid_until,
-            staleness_after_seconds=5,
+            staleness_after_seconds=300,
             verifier_epoch=verifier_epoch,
         )
         mandate_ref = case.context.store.put_json(
@@ -425,8 +431,31 @@ def _prepare_and_authorize(
     return draft
 
 
-def _issue_and_read(case: _PublicationCase, client: TestClient):
-    issued = case.post(client, "governed_public_record")
+def _issue_private_owner_record(
+    owner: GovernedPublicRecordOwner,
+    case: _PublicationCase,
+    *,
+    idempotency_key: str,
+) -> str:
+    return owner.issue(
+        decision_id="packet-snapshot",
+        decision_packet_ref=case.packet_ref,
+        issued_at=datetime.now(UTC),
+        idempotency_key=idempotency_key,
+        authenticated_subject="synthetic-publication-admin",
+        authenticated_tenant_id=_TENANT,
+        publication_class="governed_public_record",
+    )
+
+
+def _issue_and_read(
+    case: _PublicationCase,
+    client: TestClient,
+    *,
+    idempotency_key: str | None = None,
+):
+    headers = {} if idempotency_key is None else {"Idempotency-Key": idempotency_key}
+    issued = case.post(client, "governed_public_record", headers=headers)
     assert issued.status_code == 201, issued.text
     locator = issued.json()
     assert locator["publication_class"] == "governed_public_record"
@@ -473,6 +502,28 @@ def test_public_alias_requires_unique_fresh_independently_signed_disclosure(
             lookup.json()["promoted_record"]["public_document_digest"]
             == draft["public_document_digest"]
         )
+        owner = (
+            fresh.app.state.runtime_container.public_decision_verification_service.governed_owner
+        )
+        assert owner is not None
+        with tenant_scope(None, tenant_id=_FOREIGN_TENANT, cell_id=case.cell_id):
+            foreign_scoped_record = owner.resolve_public_alias(alias, observed_at=datetime.now(UTC))
+        assert foreign_scoped_record is not None
+        assert foreign_scoped_record.record_id == record_id
+
+        for key_map_name in ("_publisher_keys", "_mandate_keys"):
+            original_key_map = getattr(owner, key_map_name)
+            setattr(
+                owner,
+                key_map_name,
+                {key_id: replace(key, revoked=True) for key_id, key in original_key_map.items()},
+            )
+            try:
+                revoked_lookup = fresh.get(route, params=query)
+                assert revoked_lookup.status_code == 404, revoked_lookup.text
+            finally:
+                setattr(owner, key_map_name, original_key_map)
+
         mismatch = fresh.get(route, params={"alias": "coverage-trial-v2"})
         assert mismatch.status_code == 404
         assert record_id not in mismatch.text
@@ -492,7 +543,11 @@ def test_public_alias_requires_unique_fresh_independently_signed_disclosure(
         owner = (
             fresh.app.state.runtime_container.public_decision_verification_service.governed_owner
         )
-        duplicate, _ = _issue_and_read(case, fresh)
+        duplicate, _ = _issue_and_read(
+            case,
+            fresh,
+            idempotency_key="synthetic-public-alias-duplicate-operation-0001",
+        )
         assert duplicate != record_id
         ambiguity = fresh.get(route, params=query)
         assert ambiguity.status_code == 404
@@ -610,7 +665,10 @@ def test_exact_native_policy_bundle_refuses_without_claim_admission(
         limited=True,
     )
     with case.client() as client:
-        headers = {"Authorization": f"Bearer {case.bearer}"}
+        headers = {
+            "Authorization": f"Bearer {case.bearer}",
+            "Idempotency-Key": "synthetic-http-source-refusal-operation-0001",
+        }
         view_url = f"/api/v1/artifacts/{edition.packet.artifact_id}/policy-view"
         selection = {"manifest_profile_sha256": edition.packet.manifest_profile_sha256}
         algorithm, digest = str(edition.packet.artifact_id).split(":", 1)
@@ -800,10 +858,10 @@ def test_private_reconciler_closes_retained_locator_without_rewriting_signed_rec
             old_publication_without_closure,
         )
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
-            record_id = owner.issue(
-                decision_id="packet-snapshot",
-                decision_packet_ref=case.packet_ref,
-                issued_at=datetime.now(UTC),
+            record_id = _issue_private_owner_record(
+                owner,
+                case,
+                idempotency_key="synthetic-private-retained-closure-operation-0001",
             )
         monkeypatch.setattr(owner, "_persist_issuance_transaction", original_persist)
         monkeypatch.setattr(owner, "_complete_issuance_transaction", original_complete)
@@ -886,10 +944,10 @@ def test_private_reconciler_retries_issuance_after_durable_boundaries(
             tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id),
             pytest.raises(GovernedPublicRecordError),
         ):
-            owner.issue(
-                decision_id="packet-snapshot",
-                decision_packet_ref=case.packet_ref,
-                issued_at=datetime.now(UTC),
+            _issue_private_owner_record(
+                owner,
+                case,
+                idempotency_key="synthetic-durable-issuance-recovery-operation-0001",
             )
         assert injected
         monkeypatch.setattr(
@@ -931,10 +989,10 @@ def test_private_reconciler_rejects_symlinked_owner_directory_before_escape(
         )
         assert owner is not None
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
-            record_id = owner.issue(
-                decision_id="packet-snapshot",
-                decision_packet_ref=case.packet_ref,
-                issued_at=datetime.now(UTC),
+            record_id = _issue_private_owner_record(
+                owner,
+                case,
+                idempotency_key="synthetic-symlink-owner-recovery-operation-0001",
             )
 
         issued_dir = owner.index_root / "issued"
@@ -1041,10 +1099,10 @@ def test_candidate_preparation_remains_available_without_public_root_custody(
                 GovernedPublicRecordError,
                 match="public_read_root_custody_not_established",
             ):
-                owner.issue(
-                    decision_id="packet-snapshot",
-                    decision_packet_ref=case.packet_ref,
-                    issued_at=datetime.now(UTC),
+                _issue_private_owner_record(
+                    owner,
+                    case,
+                    idempotency_key="synthetic-root-custody-refusal-operation-0001",
                 )
 
 
@@ -1138,6 +1196,36 @@ def test_governed_owner_rejects_removed_selected_view_and_keeps_tenant_reads(
 
             # The patch adds no permission layer: a tenant still reads its own selected ref.
             assert case.context.store.get_bytes(selected_ref) == raw
+
+
+def test_governed_http_requires_idempotency_key_and_reuses_exact_operation(
+    publication_case: _PublicationCase,
+) -> None:
+    """HTTP retries of one signed intent return its durable record identity."""
+    case = publication_case
+    _prepare_and_authorize(case)
+    with case.client() as client:
+        path = f"/api/v1/runs/{case.run_id}/public-verification-record"
+        missing_key = client.post(
+            path,
+            params={"publication_class": "governed_public_record"},
+            headers={"Authorization": f"Bearer {case.bearer}"},
+        )
+        assert missing_key.status_code == 422, missing_key.text
+        assert (
+            client.app.state.runtime_container.public_decision_verification_service.issued_record_ids()
+            == ()
+        )
+
+        first = case.post(client, "governed_public_record")
+        repeated = case.post(client, "governed_public_record")
+        assert first.status_code == 201, first.text
+        assert repeated.status_code == 201, repeated.text
+        assert repeated.json()["record_id"] == first.json()["record_id"]
+        assert (
+            client.app.state.runtime_container.public_decision_verification_service.issued_record_ids()
+            == (first.json()["record_id"],)
+        )
 
 
 def test_first_governed_public_signature_is_custody_bound(
@@ -1249,7 +1337,10 @@ def test_governed_http_rejects_foreign_tenant_body_and_unappointed_source(
         foreign = client.post(
             "/api/v1/runs/packet-snapshot/public-verification-record",
             params={"publication_class": "governed_public_record_candidate"},
-            headers={"Authorization": f"Bearer {case.foreign_bearer}"},
+            headers={
+                "Authorization": f"Bearer {case.foreign_bearer}",
+                "Idempotency-Key": "synthetic-http-foreign-subject-operation-0001",
+            },
         )
         assert foreign.status_code == 403
         body = case.post(client, "governed_public_record_candidate", json={"verified": True})
@@ -1301,7 +1392,10 @@ def test_governed_http_rejects_a_candidate_ledger_source(
         refused = client.post(
             f"/api/v1/runs/{candidate_run_id}/public-verification-record",
             params={"publication_class": "governed_public_record_candidate"},
-            headers={"Authorization": f"Bearer {case.bearer}"},
+            headers={
+                "Authorization": f"Bearer {case.bearer}",
+                "Idempotency-Key": "synthetic-http-candidate-source-refusal-operation-0001",
+            },
         )
         assert refused.status_code == 409, refused.text
         assert refused.json()["detail"] == "source_owner_not_admitted"
@@ -1369,7 +1463,10 @@ def test_governed_http_rejects_invalid_mandate_signature_before_issuance(
     """A real denial is durable and remains private to the exact authorized run."""
     case = publication_case
     path = "/api/v1/runs/packet-snapshot/public-verification-record"
-    headers = {"Authorization": f"Bearer {case.bearer}"}
+    headers = {
+        "Authorization": f"Bearer {case.bearer}",
+        "Idempotency-Key": "synthetic-http-invalid-mandate-operation-0001",
+    }
     _prepare_and_authorize(case)
     mandate_ref = ArtifactRef.model_validate(case.config["mandate_ref"])
     with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
@@ -1415,7 +1512,10 @@ def test_governed_http_rejects_invalid_mandate_signature_before_issuance(
             assert "content-disposition" not in public_read.headers
         assert {row["reason_code"] for row in new_observations} == {"record_signature_invalid"}
         assert client.get(path).status_code == 401
-        foreign_headers = {"Authorization": f"Bearer {case.foreign_bearer}"}
+        foreign_headers = {
+            "Authorization": f"Bearer {case.foreign_bearer}",
+            "Idempotency-Key": "synthetic-http-foreign-subject-operation-0001",
+        }
         assert client.get(path, headers=foreign_headers).status_code == 403
         foreign_issue = client.post(
             path,

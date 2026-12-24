@@ -53,6 +53,7 @@ from polisyos.runtime.quality.published_signature_currentness import (
     record_published_signature_reaction,
 )
 from polisyos.scientist.governance.continuous import governed_public_record
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.institutional_event_intake import InstitutionalIntakeFixture
 from tests.unit.runtime.http.test_public_export import (
     _TENANT,
@@ -112,6 +113,7 @@ def _public_client(
     app = create_runtime_api_app(
         cas_root=case.context.cas_root,
         core_runs_root=case.context.cas_root / "runs",
+        catalog_source_selection=case.catalog_source,
         enable_security_middlewares=True,
         identity_provider=case.provider,
         cell_registry=case.registry,
@@ -321,8 +323,6 @@ def test_two_public_releases_keep_exact_history_across_gap_expiry_and_handoff(
     """Exercise a real read-only public result, complete census, and replayed custody charge."""
     base = datetime.now(UTC) + timedelta(hours=1)
     clock = _Clock(base + timedelta(seconds=1))
-    early = base + timedelta(seconds=5)
-    late = base + timedelta(seconds=7)
 
     class IssuanceClock(datetime):
         @classmethod
@@ -345,15 +345,23 @@ def test_two_public_releases_keep_exact_history_across_gap_expiry_and_handoff(
             trust=selected["trust"],
         )(binding)
 
-    first = _build_publication_case(tmp_path / "initial", monkeypatch)
+    catalog_source = build_isolated_candidate_catalog(tmp_path)
+    first = _build_publication_case(tmp_path / "initial", monkeypatch, catalog_source)
     _prepare_and_authorize(first)
     with _public_client(first, public_reader) as (first_http, first_owner):
         first_id, first_issued = _issue_and_read(first, first_http)
         clock.at = base + timedelta(seconds=4)
-        second = _build_publication_case(tmp_path / "independent", monkeypatch)
+        second = _build_publication_case(tmp_path / "independent", monkeypatch, catalog_source)
         _prepare_and_authorize(second)
         with _public_client(second, public_reader) as (second_http, second_owner):
             second_id, second_issued = _issue_and_read(second, second_http)
+            binding = first_owner.resolve_selected_custody_binding(first_id)
+            # Straddle the actual signed review boundary. The second mandate
+            # was issued later and remains current throughout the handoff.
+            late = binding.published_at + timedelta(seconds=binding.staleness_after_seconds)
+            early = late - timedelta(seconds=1)
+            assert clock.at < early
+            clock.at = early - timedelta(seconds=1)
             first_subject = _subject(
                 store,
                 tmp_path / "first-watch",
@@ -379,6 +387,7 @@ def test_two_public_releases_keep_exact_history_across_gap_expiry_and_handoff(
             operator_key, independent_key = KeyPair.generate(), KeyPair.generate()
             operator_signer = Ed25519Signer(operator_key.private_key)
             members = (first_subject.member, second_subject.member)
+            assert early < members[0].review_due_at == late < members[1].review_due_at
             operator_inventory = PublishedSignatureInventory(
                 cohort_id="bounded-local-releases",
                 role="operator",

@@ -18,6 +18,7 @@ from tests.unit.scientist.governance.continuous.test_governed_public_record impo
     NOW,
     appoint_synthetic_publication,
     build_governed_owner_case,
+    issue_synthetic,
 )
 
 
@@ -36,10 +37,12 @@ def issued_owner(tmp_path: Path) -> tuple[GovernedPublicRecordOwner, tuple[str, 
     )
     configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
     record_ids = tuple(
-        configured.issue(
+        issue_synthetic(
+            configured,
             decision_id="packet-snapshot",
             decision_packet_ref=packet_ref,
             issued_at=NOW + timedelta(minutes=sequence),
+            idempotency_key=f"synthetic-population-publication-{sequence:04d}",
         )
         for sequence in (1, 2)
     )
@@ -60,6 +63,31 @@ class _InventoryView:
 
     def verify(self, record_id: str) -> GovernedPublicRecordVerificationResponse:
         return self.owner.verify(record_id)
+
+
+def test_invalid_report_inventory_preserves_prior_governed_read(issued_owner) -> None:
+    """A duplicate report row must not erase the independent owner census."""
+    owner, record_ids = issued_owner
+    duplicate = (*record_ids, record_ids[-1])
+    result = custody.PublicVerificationRecordPopulationProvider(
+        source=_InventoryView(owner, duplicate), admission_source=owner, store=owner.store
+    ).resolve()
+
+    assert isinstance(result, custody.PublicSignaturePopulationNonReceipt)
+    assert result.predicate_provenance == "not_established"
+    assert result.reason == "public_record_inventory_unresolvable"
+    assert result.record_inspections == ()
+    restored = custody.PublicSignaturePopulationNonReceipt.model_validate_json(
+        result.model_dump_json()
+    )
+    prior, failed = restored.inventory_reads
+    assert prior.boundary == "admission_owner" and prior.outcome == "read"
+    assert prior.record_ids == record_ids
+    assert prior.input_reads
+    assert "other_owner_stores" in prior.unresolved_by_construction
+    assert failed.boundary == "report_source" and failed.outcome == "read_failed"
+    assert failed.record_ids == ()
+    assert restored.input_scope == "controlled_governed_inventory_and_failed_report_index"
 
 
 @pytest.mark.parametrize("change", ["omit", "add"])

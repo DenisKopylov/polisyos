@@ -213,6 +213,13 @@ with code `public_decision_unavailable`. This lookup exposes the named match
 from the owner's controlled index, with scope limited to admitted alias
 disclosure.
 
+Current alias resolution also requires the signed issuance to carry its
+authenticated tenant and cell scope. Legacy v1 admissions remain readable by
+their exact record ID as history, but their alias returns `404`: the service
+does not infer tenant scope from the caller or an unsigned index. To restore
+anonymous discovery, issue a fresh v2 record under the authenticated scope and
+current mandate with a new idempotency key; keep the v1 signature as history.
+
 ## `POST /api/v1/artifacts/batch`
 
 Return many artifact manifest views in one request so clients can avoid one-by-one metadata fetches.

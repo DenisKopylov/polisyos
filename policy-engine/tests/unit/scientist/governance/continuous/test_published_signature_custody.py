@@ -212,6 +212,9 @@ def _issued_reports(tmp_path: Path, numbers: tuple[int, ...] = (1, 2)):
             decision_id=f"candidate-{number}",
             public_document={"candidate": number},
             issued_at=datetime(2026, 9, 7, tzinfo=UTC),
+            idempotency_key=f"synthetic-public-report-request-{number:04d}",
+            authenticated_subject="synthetic-report-publisher",
+            authenticated_tenant_id="synthetic-report-tenant",
         )
         for number in numbers
     )

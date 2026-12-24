@@ -252,9 +252,14 @@ class PublicVerificationRecordPopulationProvider:
             return PublicSignaturePopulationNonReceipt(
                 reason="public_record_inventory_unresolvable",
                 inventory_reads=(
+                    *inventory_reads,
                     PublicRecordInventoryRead(boundary="report_source", outcome="read_failed"),
                 ),
-                input_scope="controlled_issued_index_read_failed",
+                input_scope=(
+                    "controlled_governed_inventory_and_failed_report_index"
+                    if inventory_reads
+                    else "controlled_issued_index_read_failed"
+                ),
                 unresolved_by_construction=(
                     "unreadable_controlled_issued_index",
                     "uncontrolled_public_signature_history",

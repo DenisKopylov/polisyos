@@ -16,6 +16,7 @@ from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, SchemaInf
 from polisyos.core.artifacts.signing import Ed25519Signer
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.contracts.c4_persisted_profiles import c4_profile
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.scientist.evidence.claims.head_index import (
     ClaimLedgerRootVerificationReceipt,
     PersistedClaimLedgerHead,
@@ -31,6 +32,7 @@ from polisyos.scientist.governance.continuous.governed_public_record import (
     PublicationMandateStatement,
     PublicationSigningSlot,
     PublicationTrustedKey,
+    _PrivateAdmission,
     _PrivateDraft,
     publication_trust_epoch,
 )
@@ -165,6 +167,26 @@ def case(tmp_path):
     )
 
 
+@pytest.fixture
+def scoped_case(tmp_path):
+    """Build a source graph and publication under one synthetic tenant scope."""
+    with tenant_scope(
+        None,
+        tenant_id="synthetic-publication-tenant",
+        cell_id="synthetic-publication-cell",
+    ):
+        store = FileSystemCAS(
+            tmp_path / "cas",
+            ownership_enforced=True,
+            ownership_requires_scope=False,
+        )
+        yield build_governed_owner_case(
+            store=store,
+            index_root=tmp_path,
+            completed_batches=DecisionValidityService(store),
+        )
+
+
 def test_empty_slot_prepares_private_candidate_without_public_index(case):
     owner, _, packet_ref, _, _ = case
     empty = GovernedPublicRecordOwner(
@@ -232,6 +254,14 @@ def test_publication_retry_binds_subject_and_requires_current_mandate(case):
             decision_packet_ref=packet_ref,
             issued_at=NOW,
             authenticated_subject="different-synthetic-admin",
+        )
+    with pytest.raises(GovernedPublicRecordError, match="publication_idempotency_conflict"):
+        issue_synthetic(
+            configured,
+            decision_id="packet-snapshot",
+            decision_packet_ref=packet_ref,
+            issued_at=NOW,
+            authenticated_tenant_id="different-synthetic-tenant",
         )
     mandate = configured._signed(
         configured._capture(configured.slot.mandate_ref),
@@ -827,8 +857,8 @@ def test_historical_revocation_does_not_erase_issuance_or_custody(case):
     )
 
 
-def test_public_alias_withdraws_stale_head_but_keeps_signature_as_history(case, monkeypatch):
-    owner, _, packet_ref, institution, slot = case
+def test_public_alias_withdraws_stale_head_but_keeps_signature_as_history(scoped_case, monkeypatch):
+    owner, _, packet_ref, institution, slot = scoped_case
     alias = "current-policy-record"
     configured, _ = appoint_synthetic_publication(
         owner,
@@ -849,6 +879,22 @@ def test_public_alias_withdraws_stale_head_but_keeps_signature_as_history(case, 
         configured.resolve_public_alias(alias, observed_at=observed_at)
         == historical.promoted_record
     )
+
+    index_reader = configured._index
+    index = index_reader(record_id)
+    for changed_scope in (
+        {"authenticated_tenant_id": "foreign-tenant"},
+        {"authenticated_cell_id": "foreign-cell"},
+    ):
+        tampered_index = index.model_copy(update=changed_scope)
+        monkeypatch.setattr(
+            configured,
+            "_index",
+            lambda _record_id, tampered=tampered_index: tampered,
+        )
+        assert configured.resolve_public_alias(alias, observed_at=observed_at) is None
+    monkeypatch.setattr(configured, "_index", index_reader)
+
     assert configured.resolve_public_alias(alias, observed_at=NOW + timedelta(seconds=3600)) is None
 
     monkeypatch.setattr(
@@ -858,6 +904,74 @@ def test_public_alias_withdraws_stale_head_but_keeps_signature_as_history(case, 
     )
     assert configured.resolve_public_alias(alias, observed_at=observed_at) is None
     assert configured.verify(record_id).report_authentication == "verified"
+
+
+def test_v1_private_admission_keeps_history_but_alias_fails_closed_without_scope(
+    scoped_case, monkeypatch: pytest.MonkeyPatch
+):
+    owner, _, packet_ref, institution, slot = scoped_case
+    alias = "legacy-policy-record"
+    configured, _ = appoint_synthetic_publication(
+        owner,
+        packet_ref,
+        institution,
+        slot,
+        discoverable_alias=alias,
+    )
+    record_id = issue_synthetic(
+        configured,
+        decision_id="packet-snapshot",
+        decision_packet_ref=packet_ref,
+        issued_at=NOW,
+    )
+    record, _, _, _, admission = configured._resolve_public_index(record_id)
+    legacy_admission = admission.model_copy(
+        update={
+            "schema_version": "polisyos.governed_public_admission.v1",
+            "authenticated_tenant_id": None,
+            "authenticated_cell_id": None,
+        }
+    )
+    legacy_ref = configured._put(legacy_admission, "scientist.publication.private_admission")
+    configured.store.sign_artifact(
+        legacy_ref,
+        configured.slot.signer,
+        signer_identity=configured.slot.issuer_id,
+    )
+    expected_legacy_payload = legacy_admission.model_dump(mode="json", exclude_none=False)
+    expected_legacy_payload.pop("authenticated_tenant_id", None)
+    expected_legacy_payload.pop("authenticated_cell_id", None)
+    expected_legacy_raw = json.dumps(
+        expected_legacy_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode()
+    assert configured.store.get_bytes(legacy_ref) == expected_legacy_raw
+    assert configured.store.verify(legacy_ref).ok
+    assert configured.store.get_manifest(legacy_ref).artifact_schema.version == "1"
+    legacy_exact = configured._capture(legacy_ref)
+    loaded_legacy_admission, _ = configured._signed(
+        legacy_exact,
+        _PrivateAdmission,
+        "scientist.publication.private_admission",
+        historical=True,
+    )
+    assert loaded_legacy_admission == legacy_admission
+    index = configured._index(record_id)
+    legacy_index = index.model_copy(
+        update={
+            "admission": legacy_exact,
+            "authenticated_tenant_id": None,
+            "authenticated_cell_id": None,
+        }
+    )
+    historical_record, *_ = configured._resolve_index(legacy_index)
+    assert historical_record == record
+    monkeypatch.setattr(configured, "_index", lambda _record_id: legacy_index)
+
+    assert configured.resolve_public_alias(alias, observed_at=NOW + timedelta(minutes=1)) is None
 
 
 def test_exact_unsigned_sidecar_fields_cannot_change_after_issuance(case):

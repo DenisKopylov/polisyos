@@ -252,6 +252,8 @@ class CrossMethodConsensus:
     multiplicity_adjustment: MultiplicityAdjustment
     compared_method_ids: tuple[str, ...]
     noncomparable_method_ids: tuple[str, ...]
+    target_groups: tuple[ConsensusTargetGroup, ...]
+    unavailable_method_reasons: Mapping[str, str]
     consensus_set: tuple[str, ...]
     excluded_methods: tuple[str, ...]
     global_cmd_score: float
@@ -262,6 +264,21 @@ class CrossMethodConsensus:
     user_message: str
     developer_message: str
     remediation: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ConsensusTargetGroup:
+    """One exact target group with diagnostics kept separate from other targets."""
+
+    estimand: EstimandSpec
+    target_kind: TargetKind
+    method_ids: tuple[str, ...]
+    status: ConsensusStatus
+    recommendation_allowed: bool
+    consensus_set: tuple[str, ...] = ()
+    excluded_methods: tuple[str, ...] = ()
+    pairwise: tuple[PairwiseDisagreement, ...] = ()
+    likely_misspecification: MisspecificationClassification | None = None
 
 
 def run_cross_method_consensus(
@@ -290,9 +307,20 @@ def run_cross_method_consensus(
     targets = _align_transformable_target_scales(targets, query)
 
     if len(targets) < 2:
+        target_groups = tuple(
+            ConsensusTargetGroup(
+                estimand=group[0].estimand,
+                target_kind=group[0].target_kind,
+                method_ids=tuple(sorted(target.result_id for target in group)),
+                status="not_enough_methods",
+                recommendation_allowed=False,
+            )
+            for group in _group_by_comparable_identity(targets).values()
+        )
+        status: ConsensusStatus = "not_comparable" if failures else "not_enough_methods"
         return CrossMethodConsensus(
-            status="not_enough_methods",
-            recommendation_allowed=True,
+            status=status,
+            recommendation_allowed=not failures,
             query_id=query_id,
             estimand_id=targets[0].estimand.estimand_id if targets else None,
             alpha_warn=alpha_warn,
@@ -301,6 +329,8 @@ def run_cross_method_consensus(
             multiplicity_adjustment=multiplicity_adjustment,
             compared_method_ids=tuple(target.result_id for target in targets),
             noncomparable_method_ids=tuple(sorted(failures)),
+            target_groups=target_groups,
+            unavailable_method_reasons=dict(failures),
             consensus_set=tuple(target.result_id for target in targets),
             excluded_methods=tuple(sorted(failures)),
             global_cmd_score=0.0,
@@ -314,35 +344,35 @@ def run_cross_method_consensus(
                 recommended_remediation=("Run at least two comparable methods for this query.",),
             ),
             user_message=(
-                "Only one comparable method was available; cross-method agreement was not checked."
+                "At least one method did not expose a canonical target; no unified "
+                "recommendation is allowed."
+                if failures
+                else "Only one comparable method was available; cross-method agreement was not checked."
             ),
-            developer_message="not_enough_methods",
+            developer_message=(
+                "not_comparable: a method target was unavailable"
+                if failures
+                else "not_enough_methods"
+            ),
             remediation=("Run an independent alternative method for the same estimand.",),
         )
 
     groups = _group_by_comparable_identity(targets)
-    primary_group = max(groups.values(), key=lambda group: (len(group), group[0].result_id))
-    primary_ids = {target.result_id for target in primary_group}
-    nonprimary_ids = tuple(
-        target.result_id for target in targets if target.result_id not in primary_ids
-    )
-
     pairwise_checks: list[PairwiseDisagreement] = []
-    for target_i, target_j in combinations(primary_group, 2):
-        pairwise_checks.extend(
-            compute_pairwise_checks(
-                target_i,
-                target_j,
-                query=query,
-                alpha_warn=alpha_warn,
-                alpha_refuse=alpha_refuse,
-                alpha_hard_refuse=alpha_hard_refuse,
-                distribution_permutations=distribution_permutations,
+    for group in groups.values():
+        for target_i, target_j in combinations(group, 2):
+            pairwise_checks.extend(
+                compute_pairwise_checks(
+                    target_i,
+                    target_j,
+                    query=query,
+                    alpha_warn=alpha_warn,
+                    alpha_refuse=alpha_refuse,
+                    alpha_hard_refuse=alpha_hard_refuse,
+                    distribution_permutations=distribution_permutations,
+                )
             )
-        )
     for target_i, target_j in combinations(targets, 2):
-        if target_i.result_id in primary_ids and target_j.result_id in primary_ids:
-            continue
         if _comparable_identity(target_i) != _comparable_identity(target_j):
             pairwise_checks.append(_noncomparable_pair(target_i, target_j))
 
@@ -354,26 +384,54 @@ def run_cross_method_consensus(
         method=multiplicity_adjustment,
     )
     comparable_checks = tuple(check for check in adjusted if check.comparable)
-    if not comparable_checks:
-        all_noncomparable = tuple(
-            sorted({*(target.result_id for target in targets), *failures.keys()})
+    target_group_summaries = tuple(
+        _summarize_target_group(
+            group,
+            tuple(
+                check
+                for check in adjusted
+                if check.comparable
+                and check.method_i in {target.result_id for target in group}
+                and check.method_j in {target.result_id for target in group}
+            ),
+            alpha_warn=alpha_warn,
+            alpha_refuse=alpha_refuse,
+            alpha_hard_refuse=alpha_hard_refuse,
         )
+        for group in (groups[key] for key in sorted(groups, key=repr))
+    )
+    if len(groups) > 1 or failures:
+        all_noncomparable = tuple(sorted({*(target.result_id for target in targets), *failures}))
+        worst = max(comparable_checks, key=lambda check: check.cmd_score or 0.0, default=None)
         return CrossMethodConsensus(
             status="not_comparable",
-            recommendation_allowed=True,
+            recommendation_allowed=False,
             query_id=query_id,
             estimand_id=None,
             alpha_warn=alpha_warn,
             alpha_refuse=alpha_refuse,
             alpha_hard_refuse=alpha_hard_refuse,
             multiplicity_adjustment=multiplicity_adjustment,
-            compared_method_ids=(),
+            compared_method_ids=tuple(
+                sorted(
+                    {
+                        method_id
+                        for group in target_group_summaries
+                        if len(group.method_ids) > 1
+                        for method_id in group.method_ids
+                    }
+                )
+            ),
             noncomparable_method_ids=all_noncomparable,
+            target_groups=target_group_summaries,
+            unavailable_method_reasons=dict(failures),
             consensus_set=(),
             excluded_methods=all_noncomparable,
-            global_cmd_score=0.0,
+            global_cmd_score=float(max((check.cmd_score or 0.0) for check in comparable_checks))
+            if comparable_checks
+            else 0.0,
             refusal_threshold=1.0,
-            worst_pair=None,
+            worst_pair=worst,
             pairwise=tuple(adjusted),
             likely_misspecification=MisspecificationClassification(
                 status="estimand_mismatch",
@@ -383,79 +441,45 @@ def run_cross_method_consensus(
                     "Align target variable, horizon, scale, and loss before comparing.",
                 ),
             ),
-            user_message="Methods were not comparable; no disagreement test was run.",
-            developer_message="not_comparable: no shared EstimandSpec group with at least two methods",
+            user_message=(
+                "Methods exposed distinct or unavailable targets; each exact target group is "
+                "reported separately and no unified recommendation is allowed."
+            ),
+            developer_message=(
+                "not_comparable: multiple target identities or at least one unavailable target"
+            ),
             remediation=(
                 "Canonicalize methods to the same estimand, scale, horizon, and decision target.",
             ),
         )
 
-    consensus_set = largest_compatible_component(
-        primary_group,
-        comparable_checks,
-        alpha_warn=alpha_warn,
-    )
-    classifier = classify_misspecification(
-        primary_group,
-        comparable_checks,
-        consensus_set,
-        alpha_warn=alpha_warn,
-        alpha_refuse=alpha_refuse,
+    only_group = target_group_summaries[0]
+    group_summary = target_group_summaries[0]
+    consensus_set = group_summary.consensus_set
+    classifier = group_summary.likely_misspecification or MisspecificationClassification(
+        status="insufficient_evidence",
+        likely_family=None,
+        evidence=("A complete within-target group was not available.",),
     )
     worst = max(comparable_checks, key=lambda check: check.cmd_score or 0.0)
     global_cmd_score = float(max((check.cmd_score or 0.0) for check in comparable_checks))
-    status: ConsensusStatus
-    allowed: bool
-    message: str
-    if any(
-        (check.adjusted_q_value is not None and check.adjusted_q_value <= alpha_hard_refuse)
-        and check.decision_relevant
-        for check in comparable_checks
-    ):
-        status = "hard_refuse"
-        allowed = False
-        message = "Methods disagree, no recommendation."
-    elif any(
-        (check.adjusted_q_value is not None and check.adjusted_q_value <= alpha_refuse)
-        and check.decision_relevant
-        for check in comparable_checks
-    ):
-        status = "refuse"
-        allowed = False
-        message = "Methods disagree, no recommendation."
-    elif any(check.raw_p_value is None for check in comparable_checks):
-        status = "warn"
-        allowed = True
-        message = (
-            "Comparable methods lacked sufficient uncertainty for a reliable disagreement test."
-        )
-    elif any(
-        check.adjusted_q_value is not None and check.adjusted_q_value <= alpha_warn
-        for check in comparable_checks
-    ):
-        status = "warn"
-        allowed = True
-        message = "Methods show material disagreement; recommendation should be treated cautiously."
-    else:
-        status = "pass"
-        allowed = True
-        message = "Comparable methods are mutually consistent within stated uncertainty."
-
-    excluded = tuple(
-        target.result_id for target in primary_group if target.result_id not in consensus_set
-    )
-    noncomparable_ids = tuple(sorted({*nonprimary_ids, *failures.keys()}))
+    status = group_summary.status
+    allowed = group_summary.recommendation_allowed
+    message = _consensus_group_message(status)
+    excluded = group_summary.excluded_methods
     return CrossMethodConsensus(
         status=status,
         recommendation_allowed=allowed,
         query_id=query_id,
-        estimand_id=primary_group[0].estimand.estimand_id,
+        estimand_id=only_group.estimand.estimand_id,
         alpha_warn=alpha_warn,
         alpha_refuse=alpha_refuse,
         alpha_hard_refuse=alpha_hard_refuse,
         multiplicity_adjustment=multiplicity_adjustment,
-        compared_method_ids=tuple(target.result_id for target in primary_group),
-        noncomparable_method_ids=noncomparable_ids,
+        compared_method_ids=only_group.method_ids,
+        noncomparable_method_ids=(),
+        target_groups=target_group_summaries,
+        unavailable_method_reasons={},
         consensus_set=consensus_set,
         excluded_methods=excluded,
         global_cmd_score=global_cmd_score,
@@ -465,7 +489,7 @@ def run_cross_method_consensus(
         likely_misspecification=classifier,
         user_message=message,
         developer_message=_developer_message(status, worst, classifier),
-        remediation=_consensus_remediation(status, classifier, noncomparable_ids),
+        remediation=_consensus_remediation(status, classifier, ()),
     )
 
 
@@ -1897,6 +1921,89 @@ def _group_by_comparable_identity(
     return dict(groups)
 
 
+def _summarize_target_group(
+    group: Sequence[ConsensusTarget],
+    comparable_checks: tuple[PairwiseDisagreement, ...],
+    *,
+    alpha_warn: float,
+    alpha_refuse: float,
+    alpha_hard_refuse: float,
+) -> ConsensusTargetGroup:
+    """Classify one exact target group without borrowing evidence from another."""
+
+    method_ids = tuple(sorted(target.result_id for target in group))
+    if len(group) < 2 or not comparable_checks:
+        return ConsensusTargetGroup(
+            estimand=group[0].estimand,
+            target_kind=group[0].target_kind,
+            method_ids=method_ids,
+            status="not_enough_methods",
+            recommendation_allowed=False,
+        )
+
+    consensus_set = largest_compatible_component(
+        group,
+        comparable_checks,
+        alpha_warn=alpha_warn,
+    )
+    classifier = classify_misspecification(
+        group,
+        comparable_checks,
+        consensus_set,
+        alpha_warn=alpha_warn,
+        alpha_refuse=alpha_refuse,
+    )
+    if any(
+        (check.adjusted_q_value is not None and check.adjusted_q_value <= alpha_hard_refuse)
+        and check.decision_relevant
+        for check in comparable_checks
+    ):
+        status: ConsensusStatus = "hard_refuse"
+        allowed = False
+    elif any(
+        (check.adjusted_q_value is not None and check.adjusted_q_value <= alpha_refuse)
+        and check.decision_relevant
+        for check in comparable_checks
+    ):
+        status = "refuse"
+        allowed = False
+    elif any(check.raw_p_value is None for check in comparable_checks) or any(
+        check.adjusted_q_value is not None and check.adjusted_q_value <= alpha_warn
+        for check in comparable_checks
+    ):
+        status = "warn"
+        allowed = True
+    else:
+        status = "pass"
+        allowed = True
+
+    return ConsensusTargetGroup(
+        estimand=group[0].estimand,
+        target_kind=group[0].target_kind,
+        method_ids=method_ids,
+        status=status,
+        recommendation_allowed=allowed,
+        consensus_set=consensus_set,
+        excluded_methods=tuple(
+            target.result_id for target in group if target.result_id not in consensus_set
+        ),
+        pairwise=comparable_checks,
+        likely_misspecification=classifier,
+    )
+
+
+def _consensus_group_message(status: ConsensusStatus) -> str:
+    if status in {"refuse", "hard_refuse"}:
+        return "Methods disagree, no recommendation."
+    if status == "warn":
+        return "Comparable methods show uncertainty or material disagreement; treat cautiously."
+    if status == "pass":
+        return "Comparable methods are mutually consistent within stated uncertainty."
+    if status == "not_enough_methods":
+        return "Only one comparable method was available; cross-method agreement was not checked."
+    return "Methods were not comparable; no unified recommendation is allowed."
+
+
 def _comparable_identity(target: ConsensusTarget) -> tuple[EstimandSpec, TargetKind]:
     return target.estimand, target.target_kind
 
@@ -2478,6 +2585,7 @@ def _safe_float(value: Any) -> float | None:
 
 __all__ = [
     "ConsensusTarget",
+    "ConsensusTargetGroup",
     "CrossMethodConsensus",
     "EstimandSpec",
     "IntervalSummary",

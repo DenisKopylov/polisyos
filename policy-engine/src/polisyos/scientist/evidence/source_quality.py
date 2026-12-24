@@ -7,8 +7,9 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.artifacts import ArtifactRef, ArtifactStore, InputRef, artifact_ref_identity_key
 from polisyos.scholar.search.models import SourceMetadata, SourceQualitySignal, WebEvidenceBundle
 
 ClaimFamily = Literal[
@@ -40,7 +41,7 @@ SourceConflictLevel = Literal["none", "minor", "material", "blocking"]
 ScoreCalibration = Literal["advisory"]
 IndependenceStatus = Literal["independent", "dependent", "not_established"]
 
-SOURCE_QUALITY_REPORT_SCHEMA_VERSION = "policyos.scientist.source_quality_report.v2"
+SOURCE_QUALITY_REPORT_SCHEMA_VERSION = "policyos.scientist.source_quality_report.v3"
 
 _AUTHORITY_DOMAINS: dict[str, float] = {
     ".gov": 0.95,
@@ -173,6 +174,64 @@ _STATE_PRIORITY: dict[SourceInvalidationState, int] = {
     "review": 2,
     "withdraw": 3,
 }
+
+
+class SourceOriginMemberProjection(BaseModel):
+    """Exact source and witness lineage carried into the quality report."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    connector_id: str
+    dataset_id: str
+    source_ref: ArtifactRef
+    transport_witness_ref: ArtifactRef
+    raw_material_sha256: str
+    source_epoch_context_sha256: str
+    source_parent_refs: tuple[InputRef, ...] = ()
+    witness_parent_refs: tuple[InputRef, ...] = ()
+
+
+class SourceOriginGroupProjection(BaseModel):
+    """One reopened source-origin group bound to matched report source IDs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    status: Literal["recomputed", "not_established"]
+    reason_code: str = Field(min_length=1)
+    shared_origin_digest: str | None = None
+    members: tuple[SourceOriginMemberProjection, ...] = Field(min_length=1)
+    source_ids_by_member: tuple[tuple[str, ...], ...]
+
+    @model_validator(mode="after")
+    def _member_source_ids_align(self) -> SourceOriginGroupProjection:
+        if len(self.members) != len(self.source_ids_by_member):
+            raise ValueError("source_origin_member_source_id_count_mismatch")
+        if any(len(ids) != len(set(ids)) for ids in self.source_ids_by_member):
+            raise ValueError("source_origin_member_source_id_duplicate")
+        return self
+
+
+class SourceOriginQualityReconciliation(BaseModel):
+    """Source lineage evidence for quality review with no empirical independence claim."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.scientist.source_origin_reconciliation.v1"] = (
+        "policyos.scientist.source_origin_reconciliation.v1"
+    )
+    read_status: Literal["recomputed", "not_established"]
+    mapping_status: Literal["complete", "partial", "not_established"]
+    source_collection_ref: ArtifactRef | None = None
+    collection_admission_scope: Literal["finite_source_fixture", "not_established"] = (
+        "not_established"
+    )
+    external_source_rights: Literal["not_established"] = "not_established"
+    production_currentness: Literal["not_established"] = "not_established"
+    reason_code: str | None = Field(default=None, min_length=1)
+    groups: tuple[SourceOriginGroupProjection, ...] = ()
+    unmatched_source_ids: tuple[str, ...] = ()
+    authority_purpose: Literal["source_origin_reconciliation"] = "source_origin_reconciliation"
+    interpretation_limit: Literal["lineage_only_not_independence"] = "lineage_only_not_independence"
 
 
 class SourceQualityAssessment(BaseModel):
@@ -338,17 +397,54 @@ def build_source_quality_report(
     sources: Sequence[Mapping[str, Any] | SourceMetadata],
     claim_families: Sequence[str] | None = None,
     now: datetime | None = None,
+    source_collection_ref: ArtifactRef | None = None,
+    source_collection_store: ArtifactStore | None = None,
 ) -> dict[str, Any]:
-    """Build a deterministic report for source authority, freshness, and invalidation."""
+    """Build advisory quality and exact, reopened source-origin lineage evidence."""
 
     clock = now or datetime.now(UTC)
     families = [_normalize_claim_family(family) for family in (claim_families or [])]
     claim_family = families[0] if families else "recommendation"
+    normalized_sources = [
+        (item, _coerce_source_metadata(item, index=index)) for index, item in enumerate(sources)
+    ]
+    source_origin_reconciliation, origin_duplicate_of = _resolve_source_origin_reconciliation(
+        normalized_sources,
+        source_collection_ref=source_collection_ref,
+        source_collection_store=source_collection_store,
+    )
     assessments: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
+    if (
+        source_collection_ref is not None
+        and source_origin_reconciliation.read_status != "recomputed"
+    ):
+        issues.append(
+            _source_quality_issue(
+                code="source_origin_collection_readback_unverified",
+                severity="warn",
+                source_id="source_collection",
+                message="The selected source collection could not be reopened for lineage review.",
+                next_action="Reopen the exact selected source collection and preserve its limitations.",
+                reason_code=source_origin_reconciliation.reason_code,
+            )
+        )
+    elif (
+        source_origin_reconciliation.read_status == "recomputed"
+        and source_origin_reconciliation.mapping_status == "partial"
+    ):
+        issues.append(
+            _source_quality_issue(
+                code="source_origin_source_mapping_partial",
+                severity="warn",
+                source_id="source_collection",
+                message="Some report sources do not bind to exact source collection members.",
+                next_action="Keep unmapped sources at not_established until exact selected refs resolve.",
+                unmatched_source_ids=list(source_origin_reconciliation.unmatched_source_ids),
+            )
+        )
 
-    for index, item in enumerate(sources):
-        source = _coerce_source_metadata(item, index=index)
+    for index, (item, source) in enumerate(normalized_sources):
         if source is None:
             issues.append(
                 _source_quality_issue(
@@ -360,6 +456,9 @@ def build_source_quality_report(
                 )
             )
             continue
+        duplicate_of_source_id = origin_duplicate_of.get(source.source_id)
+        if duplicate_of_source_id is not None and source.duplicate_of_source_id is None:
+            source = source.model_copy(update={"duplicate_of_source_id": duplicate_of_source_id})
         raw = item if isinstance(item, Mapping) else {}
         assessment = evaluate_source_quality(
             source,
@@ -435,6 +534,7 @@ def build_source_quality_report(
         "status": _source_quality_status(issues),
         "score_calibration": "advisory",
         "claim_families": sorted(dict.fromkeys(families or [claim_family])),
+        "source_origin_reconciliation": source_origin_reconciliation.model_dump(mode="json"),
         "assessments": assessments,
         "issues": issues,
         "blocking_issue_count": sum(1 for issue in issues if issue.get("severity") == "fail"),
@@ -615,6 +715,9 @@ def _coerce_source_metadata(
             content_sha256=(
                 str(item.get("content_sha256")) if item.get("content_sha256") else None
             ),
+            artifact_id=str(item.get("artifact_id")) if item.get("artifact_id") else None,
+            raw_artifact_ref=_source_artifact_ref(item),
+            byte_size=_optional_int(item.get("byte_size")),
             quality_score=float(item.get("quality_score") or 0.0),
             anti_seo_score=float(item.get("anti_seo_score") or 0.0),
             duplicate_of_source_id=(
@@ -627,6 +730,139 @@ def _coerce_source_metadata(
         )
     except Exception:
         return None
+
+
+def _source_artifact_ref(item: Mapping[str, Any]) -> ArtifactRef | None:
+    """Parse only a full selected source view, never a bare identifier or URL."""
+
+    raw = item.get("raw_artifact_ref", item.get("source_ref"))
+    if isinstance(raw, ArtifactRef):
+        return raw
+    if isinstance(raw, Mapping):
+        return ArtifactRef.model_validate(dict(raw))
+    return None
+
+
+def _resolve_source_origin_reconciliation(
+    normalized_sources: Sequence[tuple[object, SourceMetadata | None]],
+    *,
+    source_collection_ref: ArtifactRef | None,
+    source_collection_store: ArtifactStore | None,
+) -> tuple[SourceOriginQualityReconciliation, dict[str, str]]:
+    """Reopen one exact collection and map only matching selected source views."""
+
+    source_ids = sorted(
+        {source.source_id for _, source in normalized_sources if source is not None}
+    )
+    if source_collection_ref is None:
+        return (
+            SourceOriginQualityReconciliation(
+                read_status="not_established",
+                mapping_status="not_established",
+                reason_code="source_collection_ref_not_supplied",
+                unmatched_source_ids=tuple(source_ids),
+            ),
+            {},
+        )
+    if (
+        source_collection_ref.kind != "fabric.source_collection"
+        or source_collection_ref.media_type != "application/json"
+        or source_collection_ref.manifest_profile_sha256 is None
+    ):
+        return (
+            SourceOriginQualityReconciliation(
+                read_status="not_established",
+                mapping_status="not_established",
+                source_collection_ref=source_collection_ref,
+                reason_code="source_collection_ref_not_selected",
+                unmatched_source_ids=tuple(source_ids),
+            ),
+            {},
+        )
+    if source_collection_store is None:
+        return (
+            SourceOriginQualityReconciliation(
+                read_status="not_established",
+                mapping_status="not_established",
+                source_collection_ref=source_collection_ref,
+                reason_code="source_collection_store_not_supplied",
+                unmatched_source_ids=tuple(source_ids),
+            ),
+            {},
+        )
+    from polisyos.fabric.ingestion import load_source_collection
+
+    try:
+        reopened = load_source_collection(source_collection_store, source_collection_ref)
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return (
+            SourceOriginQualityReconciliation(
+                read_status="not_established",
+                mapping_status="not_established",
+                source_collection_ref=source_collection_ref,
+                reason_code="source_collection_readback_refused",
+                unmatched_source_ids=tuple(source_ids),
+            ),
+            {},
+        )
+    source_ids_by_ref: dict[tuple[str, str, str, str | None], list[str]] = {}
+    for _, source in normalized_sources:
+        if source is None or source.raw_artifact_ref is None:
+            continue
+        raw_ref = source.raw_artifact_ref
+        if raw_ref.manifest_profile_sha256 is None:
+            continue
+        source_ids_by_ref.setdefault(artifact_ref_identity_key(raw_ref), []).append(
+            source.source_id
+        )
+
+    projections: list[SourceOriginGroupProjection] = []
+    matched_source_ids: set[str] = set()
+    duplicate_of: dict[str, str] = {}
+    for binding in reopened.source_origin_bindings:
+        member_source_ids = tuple(
+            tuple(
+                sorted(set(source_ids_by_ref.get(artifact_ref_identity_key(member.source_ref), ())))
+            )
+            for member in binding.members
+        )
+        matched_source_ids.update(source_id for group in member_source_ids for source_id in group)
+        projections.append(
+            SourceOriginGroupProjection(
+                status=binding.status,
+                reason_code=binding.reason_code,
+                shared_origin_digest=binding.shared_origin_digest,
+                members=tuple(
+                    SourceOriginMemberProjection.model_validate(member.model_dump(mode="python"))
+                    for member in binding.members
+                ),
+                source_ids_by_member=member_source_ids,
+            )
+        )
+        if binding.status == "recomputed":
+            group_source_ids = sorted(
+                {source_id for group in member_source_ids for source_id in group}
+            )
+            if len(group_source_ids) > 1:
+                representative = group_source_ids[0]
+                for source_id in group_source_ids[1:]:
+                    duplicate_of.setdefault(source_id, representative)
+    unmatched_source_ids = tuple(sorted(set(source_ids) - matched_source_ids))
+    mapping_complete = not unmatched_source_ids and all(
+        all(member_source_ids for member_source_ids in projection.source_ids_by_member)
+        for projection in projections
+    )
+    return (
+        SourceOriginQualityReconciliation(
+            read_status="recomputed",
+            mapping_status="complete" if mapping_complete else "partial",
+            source_collection_ref=source_collection_ref,
+            collection_admission_scope=reopened.collection.admission_scope,
+            groups=tuple(projections),
+            unmatched_source_ids=unmatched_source_ids,
+        ),
+        duplicate_of,
+    )
 
 
 def _source_id(item: Mapping[str, Any], *, index: int) -> str:
@@ -750,6 +986,8 @@ def _normalize_token(value: str | None) -> str:
 
 __all__ = [
     "SOURCE_QUALITY_REPORT_SCHEMA_VERSION",
+    "SourceOriginGroupProjection",
+    "SourceOriginQualityReconciliation",
     "SourceQualityAssessment",
     "advisory_quality_score",
     "build_source_quality_report",

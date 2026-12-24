@@ -73,18 +73,35 @@ the causal TTL calibration.
 
 ## Runtime Report
 
-`build_source_quality_report(...)` produces the deterministic
-`policyos.scientist.source_quality_report.v2` artifact consumed by the serious
-HTTP runtime NL path in `src/polisyos/runtime/http/services/control/nl_pipeline.py`.
-The report records:
+`build_source_quality_report(...)` now produces the deterministic
+`policyos.scientist.source_quality_report.v3` artifact. Existing v2 reports
+remain unchanged and do not require a migration. The report records:
 
 - `score_calibration = advisory`
 - one `SourceQualityAssessment` per normalized source
-- `independence_status` as `dependent` only when a duplicate link is declared;
-  otherwise it remains `not_established` until a reviewed independence record exists
+- `independence_status = dependent` only for a declared duplicate or a duplicate
+  recomputed from exact selected source refs in a reopened SourceCollection;
+  all other sources remain `not_established`
+- an optional `source_origin_reconciliation` projection with the selected
+  SourceCollection ref, exact member and transport witness refs, raw digest,
+  matching report source IDs, and the reader's reason code
 - fail issues when stale, review, withdrawn, unavailable, or conflicted sources
-  are not publishable
-- warning issues when source independence or freshness cannot be assessed
+  are not publishable, plus warning issues when source lineage is unavailable
+  or only partly maps to the report sources
+
+The source-origin projection records lineage only. The fixture collection still
+carries `external_source_rights = not_established` and
+`production_currentness = not_established`. A shared raw origin can explain a
+duplicate relationship, but the projection never establishes independence,
+publication authority, or rights. URLs, connector labels, and equal text cannot
+join sources. An exact collection read reopens source artifacts and transport
+witnesses before producing group evidence.
+
+The HTTP NL report consumer accepts an explicitly selected JSON
+`source_collection_ref` from the retrieval trace and stores the collection ref
+as a manifest input. The current trace producer does not yet emit this field,
+so existing runs keep lineage at `not_established` until an upstream selected
+collection is actually bound.
 
 The policy grounding matrix folds non-pass source-quality reports into final
 policy quality status. This prevents withdrawn primary sources from remaining

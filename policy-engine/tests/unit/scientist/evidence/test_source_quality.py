@@ -117,7 +117,7 @@ def test_source_quality_report_blocks_withdrawn_primary_sources() -> None:
         now=datetime(2026, 4, 26, tzinfo=UTC),
     )
 
-    assert report["schema_version"] == "policyos.scientist.source_quality_report.v2"
+    assert report["schema_version"] == "policyos.scientist.source_quality_report.v3"
     assert report["score_calibration"] == "advisory"
     assert report["status"] == "fail"
     assert report["issues"][0]["code"] == "source_quality_not_publishable"
@@ -236,3 +236,33 @@ def test_unverified_independence_is_not_promoted_by_report_input_or_quality_scor
     assert report["summary"]["independent_source_count"] == 0
     assert report["summary"]["independence_not_established_count"] == 1
     assert report["issues"][0]["code"] == "source_quality_independence_not_established"
+
+
+def test_source_quality_report_without_selected_collection_keeps_lineage_unknown() -> None:
+    report = build_source_quality_report(
+        sources=[
+            SourceMetadata(
+                source_id="source.same-name-a",
+                url="https://example.org/data.csv",
+                domain="example.org",
+            ),
+            SourceMetadata(
+                source_id="source.same-name-b",
+                url="https://example.org/data.csv",
+                domain="example.org",
+            ),
+        ],
+        now=datetime(2026, 12, 24, tzinfo=UTC),
+    )
+
+    origin = report["source_origin_reconciliation"]
+    assert origin["read_status"] == "not_established"
+    assert origin["mapping_status"] == "not_established"
+    assert origin["reason_code"] == "source_collection_ref_not_supplied"
+    assert origin["collection_admission_scope"] == "not_established"
+    assert origin["external_source_rights"] == "not_established"
+    assert origin["production_currentness"] == "not_established"
+    assert origin["unmatched_source_ids"] == ["source.same-name-a", "source.same-name-b"]
+    assert origin["interpretation_limit"] == "lineage_only_not_independence"
+    assert report["summary"]["independent_source_count"] == 0
+    assert all(row["independence_status"] == "not_established" for row in report["assessments"])

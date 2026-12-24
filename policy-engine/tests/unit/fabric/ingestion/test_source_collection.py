@@ -263,3 +263,76 @@ def test_source_collection_reader_recomputes_alias_group_for_downstream_consumer
     )
     assert all(member["source_parent_refs"] for member in binding["members"])
     assert all(member["witness_parent_refs"] for member in binding["members"])
+
+    from polisyos.scholar.search.models import SourceMetadata
+    from polisyos.scientist.evidence.source_quality import build_source_quality_report
+
+    quality = build_source_quality_report(
+        sources=[
+            SourceMetadata(
+                source_id="report-source-a",
+                url="https://old.example/data.csv",
+                domain="old.example",
+                raw_artifact_ref=source_ref_a,
+            ),
+            SourceMetadata(
+                source_id="report-source-b",
+                url="https://renamed.example/data.csv",
+                domain="renamed.example",
+                raw_artifact_ref=source_ref_b,
+            ),
+        ],
+        source_collection_ref=collection_ref,
+        source_collection_store=_Store(),
+    )
+    origin = quality["source_origin_reconciliation"]
+    assert origin["read_status"] == "recomputed"
+    assert origin["mapping_status"] == "complete"
+    assert origin["collection_admission_scope"] == "finite_source_fixture"
+    assert origin["external_source_rights"] == "not_established"
+    assert origin["production_currentness"] == "not_established"
+    assert origin["source_collection_ref"]["artifact_id"] == str(collection_ref.artifact_id)
+    [origin_group] = origin["groups"]
+    assert origin_group["status"] == "recomputed"
+    assert origin_group["reason_code"] == "same_selected_source_lineage"
+    assert origin_group["source_ids_by_member"] == [
+        ["report-source-a"],
+        ["report-source-b"],
+    ]
+    assert quality["assessments"][0]["independence_status"] == "not_established"
+    assert quality["assessments"][1]["independence_status"] == "dependent"
+    assert quality["assessments"][1]["duplicate_of_source_id"] == "report-source-a"
+    assert quality["summary"]["independent_source_count"] == 0
+    assert quality["summary"]["dependent_source_count"] == 1
+
+    changed_ref = source_ref_b.model_copy(
+        update={"artifact_id": ArtifactID.from_sha256_hex("6" * 64)}
+    )
+    changed_quality = build_source_quality_report(
+        sources=[
+            SourceMetadata(
+                source_id="report-source-a",
+                url="https://old.example/data.csv",
+                domain="old.example",
+                raw_artifact_ref=source_ref_a,
+            ),
+            SourceMetadata(
+                source_id="report-source-b-changed",
+                url="https://renamed.example/data.csv",
+                domain="renamed.example",
+                raw_artifact_ref=changed_ref,
+            ),
+        ],
+        source_collection_ref=collection_ref,
+        source_collection_store=_Store(),
+    )
+    changed_origin = changed_quality["source_origin_reconciliation"]
+    assert changed_origin["read_status"] == "recomputed"
+    assert changed_origin["mapping_status"] == "partial"
+    assert changed_origin["unmatched_source_ids"] == ["report-source-b-changed"]
+    assert changed_origin["groups"][0]["source_ids_by_member"] == [
+        ["report-source-a"],
+        [],
+    ]
+    assert changed_quality["assessments"][1]["independence_status"] == "not_established"
+    assert changed_quality["summary"]["dependent_source_count"] == 0

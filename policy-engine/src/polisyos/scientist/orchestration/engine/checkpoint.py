@@ -2070,9 +2070,8 @@ def compute_workflow_fingerprint(workflow: WorkflowSpec) -> str:
     return content_hash(canonical)
 
 
-def _selected_input_refs_from_state(state: dict[str, Any]) -> dict[str, ArtifactRef]:
-    """Return the typed external input refs carried by one checkpoint state."""
-    raw_inputs = state.get("inputs", {})
+def _canonical_selected_input_refs(raw_inputs: object) -> dict[str, ArtifactRef]:
+    """Normalize selected input references to the checkpoint's canonical base type."""
     if raw_inputs is None:
         raw_inputs = {}
     if not isinstance(raw_inputs, dict):
@@ -2082,12 +2081,16 @@ def _selected_input_refs_from_state(state: dict[str, Any]) -> dict[str, Artifact
         if not isinstance(key, str):
             raise CheckpointCorruptedError("checkpoint selected input refs are invalid")
         try:
-            selected[key] = (
-                value if isinstance(value, ArtifactRef) else ArtifactRef.model_validate(value)
-            )
+            payload = value.model_dump(mode="python") if isinstance(value, ArtifactRef) else value
+            selected[key] = ArtifactRef.model_validate(payload)
         except (ValidationError, TypeError, ValueError) as exc:
             raise CheckpointCorruptedError("checkpoint selected input refs are invalid") from exc
     return dict(sorted(selected.items()))
+
+
+def _selected_input_refs_from_state(state: dict[str, Any]) -> dict[str, ArtifactRef]:
+    """Return the typed external input refs carried by one checkpoint state."""
+    return _canonical_selected_input_refs(state.get("inputs", {}))
 
 
 def _validate_materialized_checkpoint_input_refs(
@@ -2131,7 +2134,9 @@ def _checkpoint_selected_input_refs_for_write(
     previous_metadata: CheckpointMetadata | None,
 ) -> dict[str, ArtifactRef]:
     """Keep the first persisted input basis across checkpoint writes."""
-    requested = None if selected_input_refs is None else dict(sorted(selected_input_refs.items()))
+    requested = (
+        None if selected_input_refs is None else _canonical_selected_input_refs(selected_input_refs)
+    )
     established = previous_metadata.selected_input_refs if previous_metadata is not None else None
     if established is not None:
         if requested is not None and requested != established:

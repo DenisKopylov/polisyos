@@ -1371,6 +1371,66 @@ def test_checkpoint_hook_preserves_initial_inputs_and_tracks_produced_refs(
     }
 
 
+def test_checkpoint_hook_canonicalizes_typed_selected_refs_and_rejects_substitution(
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.contracts.fabric import DataSnapshotRef
+
+    store = FileSystemCAS(tmp_path)
+    selected_a = store.put_json(
+        {"snapshot": "selected"},
+        PutOptions(kind="fabric.data_snapshot", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    selected_b = store.put_json(
+        {"snapshot": "other"},
+        PutOptions(kind="fabric.data_snapshot", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    typed_selected = DataSnapshotRef.model_validate(selected_a.model_dump(mode="python"))
+    changed_profile = typed_selected.model_copy(
+        update={"manifest_profile_sha256": "sha256:" + "f" * 64}
+    )
+
+    for suffix, replacement in (
+        ("profile", changed_profile),
+        ("artifact", selected_b),
+    ):
+        run_id = f"R_checkpoint_typed_selection_{suffix}"
+        hook = CASCheckpointHook(
+            store=store,
+            run_dir=tmp_path / "runs" / run_id,
+            initial_selected_input_refs={"data_snapshot_ref": typed_selected},
+        )
+        first = hook.on_node_complete(
+            state=ExperimentState(run_id=run_id, inputs={"data_snapshot_ref": selected_a}),
+            alias="start",
+            node_id="scientist.node_noop@1.0.0",
+            completed_nodes=["start"],
+            workflow_id="wf_checkpoint",
+            workflow_fingerprint="d" * 64,
+            cache_entry_ref=None,
+        )
+        assert first is not None
+        checkpoint = load_checkpoint(store, first.checkpoint_ref)
+        assert checkpoint.metadata.selected_input_refs == {"data_snapshot_ref": selected_a}
+        assert (
+            checkpoint.metadata.selected_input_refs["data_snapshot_ref"].manifest_profile_sha256
+            == selected_a.manifest_profile_sha256
+        )
+
+        with pytest.raises(CheckpointError, match="selected input refs conflict"):
+            hook.on_node_complete(
+                state=ExperimentState(run_id=run_id, inputs={"data_snapshot_ref": replacement}),
+                alias="substitution",
+                node_id="scientist.node_noop@1.0.0",
+                completed_nodes=["start", "substitution"],
+                workflow_id="wf_checkpoint",
+                workflow_fingerprint="d" * 64,
+                cache_entry_ref=None,
+            )
+
+
 def test_resume_accepts_legacy_nested_checkpoint_schema_under_current_manifest(
     tmp_path: Path,
 ) -> None:

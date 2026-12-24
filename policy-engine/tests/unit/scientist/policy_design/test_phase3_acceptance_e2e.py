@@ -6,7 +6,12 @@ from decimal import Decimal
 
 import pytest
 
-from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
+from polisyos.core.artifacts import (
+    ensure_ir_artifact_store as _ensure_ir_artifact_store,
+)
+from polisyos.core.artifacts import (
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.contracts.ic_verification import ICVerificationRequest
@@ -55,6 +60,7 @@ from polisyos.scientist.methods.search.readiness import (
     DecisionReadiness,
     DecisionReadinessContract,
     DecisionReadinessEvaluator,
+    persist_decision_readiness_contract,
 )
 from polisyos.scientist.methods.search.uncertainty import (
     UncertaintyEnvelope,
@@ -70,14 +76,24 @@ from polisyos.scientist.policy_design.objectives import (
     PolicyEvaluationVector,
 )
 from polisyos.scientist.policy_design.output import (
+    ChampionPolicyDossier,
     PolicyArtifactBuilder,
     PolicyArtifactBuildInput,
     PolicyBrief,
+    TranslatorComplianceDiagnosticReport,
     load_policy_artifact_bundle,
+    load_translator_compliance_diagnostic_report,
+    persist_translator_compliance_diagnostic_report,
 )
 from polisyos.scientist.policy_design.phase3 import resolve_phase3_gate
-from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
-from polisyos.scientist.policy_design.translator import TranslatorComplianceResult
+from polisyos.scientist.policy_design.schema import (
+    PolicyCandidateSchema,
+    persist_policy_candidate_schema,
+)
+from polisyos.scientist.policy_design.translator import (
+    TranslatorCompliancePass,
+    TranslatorComplianceResult,
+)
 from polisyos.scientist.validation.verification.ic import (
     load_ic_certificate,
     verify_incentive_compatibility,
@@ -428,23 +444,138 @@ def _uncertainty(level: float = 0.1) -> UncertaintyEnvelope:
 
 
 def _build_bundle(ctx: ExecutionContext, candidate: PolicyCandidateSchema, gate):
+    readiness = _minimal_readiness(gate)
+    candidate_ref = persist_policy_candidate_schema(
+        ctx.store, candidate, return_selected_profile=True
+    )
+    readiness_ref = persist_decision_readiness_contract(ctx.store, readiness)
+    build_input = PolicyArtifactBuildInput(
+        loop_id="phase3_acceptance",
+        run_id=_run_id(ctx),
+        candidate=candidate,
+        candidate_hash=candidate.candidate_hash(),
+        candidate_ref=candidate_ref,
+        evaluation_vector=_minimal_evaluation(candidate),
+        judge_verdict=JudgeVerdict(per_judge={}, composite_decision="promote"),
+        readiness_contract=readiness,
+        readiness_ref=readiness_ref,
+        phase3_gate=gate,
+        policy_brief=_minimal_brief(),
+    )
+    compliance = _persist_candidate_only_translator_compliance(ctx, build_input)
+    build_input = build_input.model_copy(update={"translator_compliance": compliance})
+
+    diagnostic_ref = compliance.diagnostic_artifact_ref
+    assert diagnostic_ref is not None
+    diagnostic = load_translator_compliance_diagnostic_report(ctx.store, diagnostic_ref)
+    assert diagnostic.run_id == _run_id(ctx)
+    assert diagnostic.candidate == candidate
+    assert diagnostic.candidate_hash == candidate.candidate_hash()
+    assert diagnostic.source_refs == {
+        "candidate": candidate_ref,
+        "readiness_contract": readiness_ref,
+    }
+    manifest = ctx.store.get_manifest(diagnostic_ref)
+    assert manifest.producer is not None
+    assert manifest.producer.component == "scientist.node_run_translator_compliance"
+    assert manifest.inputs == [
+        input_ref_from_artifact_ref(candidate_ref, role="candidate"),
+        input_ref_from_artifact_ref(readiness_ref, role="readiness_contract"),
+    ]
+    assert diagnostic.authority_purpose == "translator_compliance_diagnostic_only"
+    assert diagnostic.outcome == "candidate"
+    assert diagnostic.compliance_passed is True
+    assert diagnostic.promotion_effect == "none"
+    assert diagnostic.publication_status == "not_published"
+
     bundle_ref = PolicyArtifactBuilder().build(
         ctx.store,
-        PolicyArtifactBuildInput(
-            loop_id="phase3_acceptance",
-            run_id=_run_id(ctx),
-            candidate=candidate,
-            candidate_hash=candidate.candidate_hash(),
-            evaluation_vector=_minimal_evaluation(candidate),
-            judge_verdict=JudgeVerdict(per_judge={}, composite_decision="promote"),
-            readiness_contract=_minimal_readiness(gate),
-            phase3_gate=gate,
-            policy_brief=_minimal_brief(),
-            translator_compliance=TranslatorComplianceResult(passed=True, findings=[]),
-        ),
+        build_input,
         claim_owner=build_default_claim_ledger_owner(store=ctx.store),
     )
+
+    # Only a complete certificate package reaches the diagnostic check.
+    without_diagnostic = build_input.model_copy(
+        update={
+            "translator_compliance": compliance.model_copy(update={"diagnostic_artifact_ref": None})
+        }
+    )
+    with pytest.raises(ValueError, match="persisted TranslatorCompliance diagnostic"):
+        PolicyArtifactBuilder()._validate_contract_bound_source(ctx.store, without_diagnostic)
+
     return load_policy_artifact_bundle(ctx.store, bundle_ref)
+
+
+def _persist_candidate_only_translator_compliance(
+    ctx: ExecutionContext,
+    source: PolicyArtifactBuildInput,
+) -> TranslatorComplianceResult:
+    """Persist real TranslatorCompliance output bound to this candidate-only input."""
+    brief = source.policy_brief
+    readiness = source.readiness_contract
+    assert brief is not None
+    assert readiness is not None
+
+    builder = PolicyArtifactBuilder()
+    constraint_report = builder._build_constraint_report(source)
+    subgroup_report = builder._build_subgroup_report(source)
+    uncertainty_report = builder._build_uncertainty_report(source)
+    evaluation = source.evaluation_vector
+    dossier = ChampionPolicyDossier(
+        candidate_id=source.candidate.candidate_id,
+        candidate_hash=source.candidate_hash,
+        readiness_level=readiness.readiness_level.value,
+        executive_summary=(
+            f"Candidate {source.candidate.candidate_id} compliance input verification."
+        ),
+        objective_summary=(
+            {name: channel.value for name, channel in evaluation.primary.items()}
+            if evaluation is not None
+            else {}
+        ),
+    )
+    compliance = TranslatorCompliancePass().evaluate(
+        brief,
+        dossier=dossier,
+        readiness_contract=readiness,
+        constraint_report=constraint_report,
+        subgroup_report=subgroup_report,
+        uncertainty_report=uncertainty_report,
+    )
+    assert compliance.passed, [finding.model_dump(mode="json") for finding in compliance.findings]
+
+    source_refs = {
+        role: ref
+        for role, ref in (
+            ("candidate", source.candidate_ref),
+            ("readiness_contract", source.readiness_ref),
+            (
+                "distributional_report",
+                source.runtime_artifacts_index.get("distributional_report_ref"),
+            ),
+            ("frontier_report", source.runtime_artifacts_index.get("policy_frontier_report_ref")),
+        )
+        if ref is not None
+    }
+    diagnostic = TranslatorComplianceDiagnosticReport(
+        run_id=source.run_id,
+        candidate_id=source.candidate.candidate_id,
+        candidate_hash=source.candidate_hash,
+        candidate=source.candidate,
+        candidate_audience=brief.audience,
+        outcome="candidate",
+        compliance_passed=compliance.passed,
+        candidate_brief=brief,
+        constraint_report=constraint_report,
+        subgroup_report=subgroup_report,
+        uncertainty_report=uncertainty_report,
+        claim_basis=compliance.claim_basis,
+        candidate_sections=compliance.candidate_sections,
+        findings=compliance.findings,
+        source_refs=source_refs,
+    )
+    diagnostic_ref = persist_translator_compliance_diagnostic_report(ctx.store, diagnostic)
+    return compliance.model_copy(update={"diagnostic_artifact_ref": diagnostic_ref})
 
 
 def _assert_refusal(ctx: ExecutionContext, candidate: PolicyCandidateSchema, gate) -> None:

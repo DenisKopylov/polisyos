@@ -140,7 +140,7 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 def _canonical_loaded_deployment_identity() -> str:
     observation = confidence_ledger_module.capture_loaded_deployment_identity()
-    assert observation.status == "established"
+    assert observation.status == "established", observation.reason_code
     assert observation.deployment_identity is not None
     return observation.deployment_identity
 
@@ -5615,6 +5615,7 @@ def test_production_n9_port_persists_and_consumes_dependent_independence_evidenc
         problem=problem,
         deployment_identity=_canonical_loaded_deployment_identity(),
     )
+    assert len(observation.receipts) == 1, observation.reason
     receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
     independence = next(
         item

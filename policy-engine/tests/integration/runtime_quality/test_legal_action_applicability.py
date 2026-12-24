@@ -71,6 +71,7 @@ from polisyos.lex.normpack.policies import DEFAULT_EXTRACTOR_ID, NORM_CLAIM_SET_
 from polisyos.runtime.quality.legal_action_applicability import (
     LegalActionApplicabilityRead,
     LegalActionApplicabilityRequest,
+    LegalActionPublicationApplicabilityVerifier,
     LegalActionRule,
     LegalActionTarget,
     LegalActionTrust,
@@ -82,6 +83,7 @@ from polisyos.runtime.quality.legal_action_applicability import (
     LegalCompetenceAppointment,
     LegalCompetenceWindow,
     execute_legal_action_applicability,
+    legal_action_target_digest,
     persist_legal_action_rule,
     persist_legal_appointment_withdrawal,
     persist_legal_check_review_decision,
@@ -90,6 +92,9 @@ from polisyos.runtime.quality.legal_action_applicability import (
     persist_legal_institutional_act,
     persist_legal_notice_acknowledgement,
     read_legal_action_applicability,
+)
+from polisyos.scientist.governance.continuous.governed_public_record_contracts import (
+    PublicationLegalApplicabilityEvidence,
 )
 from polisyos.scientist.nodes.builtins.governance.legal_check import LegalCheckNode
 from polisyos.scientist.nodes.builtins.state_keys import (
@@ -250,6 +255,90 @@ def _timed_request(
             "known_at": known_at,
         }
     )
+
+
+def test_later_known_norm_revision_limits_exact_action_and_keeps_prior_history(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path, "later-source-revision")
+    store = FileSystemCAS(root / "cas")
+    case = build_legal_action_fixture(store, tmp_path=root / "sources")
+    prior = read_legal_action_applicability(store, case.ref, trust=case.trust)
+    target = case.request.targets[0]
+    assert prior.actions[0].status == "admissible"
+    assert prior.authoritative_for == "local_scoped_legal_applicability"
+    assert "publication" in prior.may_not_use_for
+
+    altered_target = target.model_copy(
+        update={"scope": target.scope.model_copy(update={"purpose": "different-action-purpose"})}
+    )
+    assert legal_action_target_digest(target) != legal_action_target_digest(altered_target)
+
+    later_as_of = case.request.as_of + timedelta(days=40)
+    later_known_at = case.request.known_at + timedelta(days=40)
+    later_request = case.request.model_copy(
+        update={"as_of": later_as_of, "known_at": later_known_at}
+    )
+    later_ref = execute_legal_action_applicability(store, later_request, trust=case.trust)
+    later = read_legal_action_applicability(store, later_ref, trust=case.trust)
+
+    assert later.actions[0].status == "conditional"
+    assert later.actions[0].reason == "legal_action_revised_source_requires_new_selection"
+    assert later.actions[0].source_status == "later_relevant_source_known"
+    assert later.actions[0].relation_ref is None
+    assert read_legal_action_applicability(store, case.ref, trust=case.trust) == prior
+
+
+def test_publication_applicability_replay_binds_action_and_refuses_local_authority(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path, "publication-applicability")
+    store = FileSystemCAS(root / "cas")
+    case = build_legal_action_fixture(store, tmp_path=root / "sources")
+    read = read_legal_action_applicability(store, case.ref, trust=case.trust)
+    action = read.actions[0]
+    assert action.relation_ref is not None
+    evidence = PublicationLegalApplicabilityEvidence(
+        assessment_ref=case.ref,
+        corpus_ref=case.request.corpus_ref,
+        docket_ref=case.request.docket_ref,
+        source_relation_ref=action.relation_ref,
+        target_digest=legal_action_target_digest(action.target),
+        rule_version=read.rule_version,
+    )
+    verifier = LegalActionPublicationApplicabilityVerifier(store, case.trust)
+    packet_ref = action.target.policy_ref
+    issued_at = datetime(2026, 7, 8, 9, tzinfo=UTC)
+
+    check = verifier.replay(evidence, decision_packet_ref=packet_ref, issued_at=issued_at)
+    assert check.disposition == "limited"
+    assert check.reason_code == "local_assessment_not_publication_authority"
+
+    changed_target = evidence.model_copy(update={"target_digest": "sha256:" + "a" * 64})
+    mismatch = verifier.replay(changed_target, decision_packet_ref=packet_ref, issued_at=issued_at)
+    assert mismatch.disposition == "blocked"
+    assert mismatch.reason_code == "assessment_binding_mismatch"
+
+    changed_source = evidence.model_copy(
+        update={
+            "source_relation_ref": action.relation_ref.model_copy(
+                update={"artifact_id": "sha256:" + "e" * 64}
+            )
+        }
+    )
+    source_mismatch = verifier.replay(
+        changed_source, decision_packet_ref=packet_ref, issued_at=issued_at
+    )
+    assert source_mismatch.disposition == "blocked"
+    assert source_mismatch.reason_code == "assessment_binding_mismatch"
+
+    stale = verifier.replay(
+        evidence,
+        decision_packet_ref=packet_ref,
+        issued_at=datetime(2026, 7, 9, 9, tzinfo=UTC),
+    )
+    assert stale.disposition == "limited"
+    assert stale.reason_code == "assessment_not_current"
 
 
 def test_independent_calendar_precise_transition_mandate_expiry_and_history(tmp_path: Path) -> None:

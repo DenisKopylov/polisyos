@@ -16,6 +16,8 @@ __all__ = [
     "GovernedPublicRecordVerificationResponse",
     "LocalDataOnlyPublication",
     "LocalDataOnlyPublicationObservation",
+    "PublicationLegalApplicabilityCheck",
+    "PublicationLegalApplicabilityEvidence",
     "PublicationMandateStatement",
     "PublicationSigningSlot",
     "PublicationTrustedKey",
@@ -143,6 +145,14 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "LocalDataOnlyPublicationObservation": (
         "polisyos.scientist.governance.continuous.governed_public_record_contracts",
         "LocalDataOnlyPublicationObservation",
+    ),
+    "PublicationLegalApplicabilityCheck": (
+        "polisyos.scientist.governance.continuous.governed_public_record_contracts",
+        "PublicationLegalApplicabilityCheck",
+    ),
+    "PublicationLegalApplicabilityEvidence": (
+        "polisyos.scientist.governance.continuous.governed_public_record_contracts",
+        "PublicationLegalApplicabilityEvidence",
     ),
     "PublicationMandateStatement": (
         "polisyos.scientist.governance.continuous.governed_public_record",

@@ -5490,9 +5490,18 @@ class SemanticEpochService:
             scope = json.loads(query.scope_identity.identity_bytes)
             if not isinstance(scope, dict):
                 raise ValueError("lex epoch scope is not a mapping")
+            jurisdiction = scope.get("jurisdiction")
+            domain = scope.get("domain")
+            if (
+                type(jurisdiction) is not str
+                or not jurisdiction.strip()
+                or type(domain) is not str
+                or not domain.strip()
+            ):
+                raise ValueError("lex epoch scope lacks exact jurisdiction/domain")
             return epoch_contract.LegalAmendmentWindowResolutionQuery(
-                jurisdiction=str(scope["jurisdiction"]),
-                domain=str(scope["domain"]),
+                jurisdiction=jurisdiction,
+                domain=domain,
                 valid_effect_value=__import__("datetime").date.fromisoformat(valid.decode()),
                 valid_effect_coordinate_schema_profile=(
                     query.valid_effect_coordinate_evidence_ref.kind

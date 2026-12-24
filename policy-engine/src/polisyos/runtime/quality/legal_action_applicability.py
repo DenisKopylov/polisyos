@@ -25,6 +25,10 @@ from polisyos.core.contracts import ExecPlan, ProgramGraph
 from polisyos.foundry import read_legal_correspondence_result
 from polisyos.ir import NormPack, PolicySpec, TrinityBundle
 from polisyos.lex import LegalCorpusTrust, read_legal_corpus_review
+from polisyos.scientist.governance.continuous import (
+    PublicationLegalApplicabilityCheck,
+    PublicationLegalApplicabilityEvidence,
+)
 from polisyos.scientist.orchestration.engine import (
     REPORT_LEGAL_REPORT_REF,
     ExperimentState,
@@ -610,6 +614,120 @@ def persist_legal_check_review_decision(
 
 def _identity(ref: ArtifactRef) -> _ArtifactKey:
     return artifact_ref_identity_key(ref)
+
+
+def legal_action_target_digest(target: LegalActionTarget) -> str:
+    """Return the versioned content hash of one exact action target.
+
+    The digest binds the policy edition, step, source requirement, and full
+    jurisdiction, subject, recipient, and purpose scope. It is an identity
+    handle for evidence reconciliation; it does not establish legal authority.
+    """
+    selected = LegalActionTarget.model_validate(target)
+    payload = {
+        "schema_version": "polisyos.legal_action_target.v1",
+        "target": selected.model_dump(mode="json"),
+    }
+    return f"sha256:{sha256(to_canonical_bytes(payload, _CANON)).hexdigest()}"
+
+
+class LegalActionPublicationApplicabilityVerifier:
+    """Replay one mandate-bound action and keep local findings out of publication.
+
+    The replay verifies the exact target, selected corpus, docket, source relation,
+    and rule version. Even an admissible result remains limited because this
+    assessment profile explicitly prohibits publication use.
+    """
+
+    def __init__(self, store: FileSystemCAS, trust: LegalActionTrust) -> None:
+        self.store = store
+        self.trust = LegalActionTrust.model_validate(trust)
+
+    def replay(
+        self,
+        evidence: PublicationLegalApplicabilityEvidence,
+        *,
+        decision_packet_ref: ArtifactRef,
+        issued_at: datetime,
+    ) -> PublicationLegalApplicabilityCheck:
+        """Verify exact legal evidence and return a non-publishable disposition."""
+        evidence = PublicationLegalApplicabilityEvidence.model_validate(evidence)
+        if issued_at.tzinfo is None:
+            return PublicationLegalApplicabilityCheck(
+                evidence=evidence,
+                decision_packet_ref=decision_packet_ref,
+                disposition="limited",
+                reason_code="assessment_not_current",
+            )
+        try:
+            read = read_legal_action_applicability(
+                self.store, evidence.assessment_ref, trust=self.trust
+            )
+        except _UNVERIFIED:
+            return PublicationLegalApplicabilityCheck(
+                evidence=evidence,
+                decision_packet_ref=decision_packet_ref,
+                disposition="blocked",
+                reason_code="assessment_replay_not_established",
+            )
+        if (
+            read.request.corpus_ref != evidence.corpus_ref
+            or read.request.docket_ref != evidence.docket_ref
+            or read.rule_version != evidence.rule_version
+        ):
+            return PublicationLegalApplicabilityCheck(
+                evidence=evidence,
+                decision_packet_ref=decision_packet_ref,
+                disposition="blocked",
+                reason_code="assessment_binding_mismatch",
+            )
+        matches = [
+            action
+            for action in read.actions
+            if legal_action_target_digest(action.target) == evidence.target_digest
+        ]
+        if len(matches) != 1 or matches[0].relation_ref != evidence.source_relation_ref:
+            return PublicationLegalApplicabilityCheck(
+                evidence=evidence,
+                decision_packet_ref=decision_packet_ref,
+                disposition="blocked",
+                reason_code="assessment_binding_mismatch",
+            )
+        if (
+            read.docket_state != "current_in_selected_profile"
+            or read.request.as_of != issued_at.date()
+            or read.request.known_at < issued_at
+            or read.source_knowledge_cutoff < issued_at
+        ):
+            return PublicationLegalApplicabilityCheck(
+                evidence=evidence,
+                decision_packet_ref=decision_packet_ref,
+                disposition="limited",
+                reason_code="assessment_not_current",
+            )
+        if matches[0].status != "admissible":
+            return PublicationLegalApplicabilityCheck(
+                evidence=evidence,
+                decision_packet_ref=decision_packet_ref,
+                disposition="limited",
+                reason_code="action_not_admissible",
+            )
+        if (
+            read.authoritative_for != "local_scoped_legal_applicability"
+            or "publication" not in read.may_not_use_for
+        ):
+            return PublicationLegalApplicabilityCheck(
+                evidence=evidence,
+                decision_packet_ref=decision_packet_ref,
+                disposition="blocked",
+                reason_code="assessment_replay_not_established",
+            )
+        return PublicationLegalApplicabilityCheck(
+            evidence=evidence,
+            decision_packet_ref=decision_packet_ref,
+            disposition="limited",
+            reason_code="local_assessment_not_publication_authority",
+        )
 
 
 def _registered(ref: ArtifactRef, refs: Iterable[ArtifactRef]) -> bool:

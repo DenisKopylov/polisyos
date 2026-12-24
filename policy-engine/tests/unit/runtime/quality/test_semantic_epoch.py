@@ -99,6 +99,48 @@ def _query(store: FileSystemCAS) -> epoch.EpochResolutionQuery:
     )
 
 
+@pytest.mark.parametrize(
+    "scope_payload",
+    [
+        pytest.param({"domain": "public-finance", "jurisdiction": None}),
+        pytest.param({"domain": "  ", "jurisdiction": "UA"}),
+        pytest.param({"domain": "public-finance", "jurisdiction": 7}),
+    ],
+)
+def test_lex_epoch_scope_rejects_unestablished_jurisdiction_or_domain(
+    tmp_path: Path, scope_payload: dict[str, object]
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    query = _query(store)
+    scope_bytes = json.dumps(scope_payload, sort_keys=True, separators=(",", ":")).encode()
+    scope = epoch.build_epoch_scope_identity(
+        schema_profile="polisyos.epoch.legal-action-scope.v1",
+        identity_bytes=scope_bytes,
+    )
+    context_ref = epoch_contract.epoch_query_context_ref(
+        family="epoch",
+        scope_bytes=scope_bytes,
+        authority_purpose=query.authority_purpose,
+        coordinate_refs=(
+            query.valid_effect_coordinate_ref,
+            query.visibility_knowledge_cutoff_ref,
+            query.purpose_admission_cutoff_ref,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="lacks exact jurisdiction/domain"):
+        epoch.SemanticEpochService._owner_query_from_evidence(
+            artifact_store=store,
+            kind="lex_amendment_window",
+            query=query.model_copy(
+                update={
+                    "scope_identity": scope,
+                    "requested_query_context_ref": context_ref,
+                }
+            ),
+        )
+
+
 def test_registered_fabric_source_reads_the_native_query_coordinates(tmp_path: Path) -> None:
     cas = FileSystemCAS(tmp_path / "cas")
     query = _query(cas)

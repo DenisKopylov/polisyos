@@ -7,7 +7,8 @@ depends only on the public document, public signing identity and random locator.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Annotated, Literal, Self
+from datetime import datetime
+from typing import Annotated, Literal, Protocol, Self
 
 from pydantic import (
     AwareDatetime,
@@ -28,6 +29,7 @@ PUBLICATION_RULE_V1 = "governed-public-record.v1"
 PUBLICATION_PROFILE_V1 = "exact_owner_ledger_v1"
 PUBLICATION_RULE_V2 = "governed-public-record.v2"
 PUBLICATION_PROFILE_V2 = "exact_owner_ledger_v2"
+PUBLICATION_RULE_V3 = "governed-public-record.v3"
 PUBLICATION_RULE = PUBLICATION_RULE_V2
 PUBLICATION_PROFILE = PUBLICATION_PROFILE_V2
 
@@ -108,6 +110,66 @@ class PublicationTrustedKey:
             raise ValueError("publication_trusted_key_invalid")
 
 
+class PublicationLegalApplicabilityEvidence(_StrictModel):
+    """Exact private evidence handle for one reviewed action and source edition.
+
+    This evidence identifies an assessment. It does not itself establish legal
+    authority, currentness, or permission to publish.
+    """
+
+    assessment_ref: artifacts.ArtifactRef
+    corpus_ref: artifacts.ArtifactRef
+    docket_ref: artifacts.ArtifactRef
+    source_relation_ref: artifacts.ArtifactRef
+    target_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    rule_version: Literal["legal-action-applicability.v1"]
+
+    @model_validator(mode="after")
+    def _exact_evidence_refs(self) -> Self:
+        refs = (
+            self.assessment_ref,
+            self.corpus_ref,
+            self.docket_ref,
+            self.source_relation_ref,
+        )
+        if (
+            any(
+                ref.manifest_profile_sha256 is None or ref.media_type != "application/json"
+                for ref in refs
+            )
+            or self.assessment_ref.kind != "runtime.quality.legal_action_applicability"
+        ):
+            raise ValueError("publication_legal_applicability_evidence_not_exact")
+        return self
+
+
+class PublicationLegalApplicabilityCheck(_StrictModel):
+    """Fail-closed result of replaying the exact legal evidence at consumption."""
+
+    evidence: PublicationLegalApplicabilityEvidence
+    decision_packet_ref: artifacts.ArtifactRef
+    disposition: Literal["limited", "blocked"]
+    reason_code: Literal[
+        "assessment_binding_mismatch",
+        "assessment_not_current",
+        "action_not_admissible",
+        "assessment_replay_not_established",
+        "local_assessment_not_publication_authority",
+    ]
+
+
+class PublicationLegalApplicabilityVerifier(Protocol):
+    """Replay exact action evidence without granting publication authority."""
+
+    def replay(
+        self,
+        evidence: PublicationLegalApplicabilityEvidence,
+        *,
+        decision_packet_ref: artifacts.ArtifactRef,
+        issued_at: datetime,
+    ) -> PublicationLegalApplicabilityCheck: ...
+
+
 @dataclass(frozen=True, slots=True)
 class PublicationSigningSlot:
     """Empty by default; possessing a signing key does not appoint its holder."""
@@ -118,6 +180,7 @@ class PublicationSigningSlot:
     mandate_trusted_keys: tuple[PublicationTrustedKey, ...] = ()
     mandate_ref: artifacts.ArtifactRef | None = None
     verifier_epoch: str | None = None
+    legal_applicability_verifier: PublicationLegalApplicabilityVerifier | None = None
     purpose: Literal["governed_public_record"] = PUBLICATION_PURPOSE
 
     def __post_init__(self) -> None:
@@ -141,6 +204,10 @@ class PublicationSigningSlot:
             or (
                 self.mandate_ref is not None and type(self.mandate_ref) is not artifacts.ArtifactRef
             )
+            or (
+                self.legal_applicability_verifier is not None
+                and not callable(getattr(self.legal_applicability_verifier, "replay", None))
+            )
         ):
             raise ValueError("publication_signing_slot_invalid")
 
@@ -154,7 +221,9 @@ class PublicationMandateStatement(_StrictModel):
     """Institution-signed appointment for one exact source and public document."""
 
     schema_version: Literal[
-        "polisyos.publication_mandate.v1", "polisyos.publication_mandate.v2"
+        "polisyos.publication_mandate.v1",
+        "polisyos.publication_mandate.v2",
+        "polisyos.publication_mandate.v3",
     ] = "polisyos.publication_mandate.v2"
     purpose: Literal["governed_public_record_mandate"] = MANDATE_PURPOSE
     authority_issuer_id: str = Field(min_length=1)
@@ -176,8 +245,13 @@ class PublicationMandateStatement(_StrictModel):
     authority_basis: str = Field(min_length=1)
     permitted_uses: tuple[Literal["bounded_public_custody"], ...] = ("bounded_public_custody",)
     profile: Literal["exact_owner_ledger_v1", "exact_owner_ledger_v2"] = PUBLICATION_PROFILE
-    rule_version: Literal["governed-public-record.v1", "governed-public-record.v2"] = (
-        PUBLICATION_RULE
+    rule_version: Literal[
+        "governed-public-record.v1",
+        "governed-public-record.v2",
+        "governed-public-record.v3",
+    ] = PUBLICATION_RULE
+    legal_applicability_evidence: PublicationLegalApplicabilityEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     issued_at: AwareDatetime
     valid_from: AwareDatetime
@@ -192,12 +266,22 @@ class PublicationMandateStatement(_StrictModel):
             raise ValueError("publication_mandate_interval_invalid")
         if self.permitted_uses != ("bounded_public_custody",):
             raise ValueError("publication_mandate_uses_invalid")
-        if self.profile != f"exact_owner_ledger_{version}" or self.rule_version != (
-            f"governed-public-record.{version}"
+        if version == "v3":
+            if (
+                self.profile != PUBLICATION_PROFILE_V2
+                or self.rule_version != PUBLICATION_RULE_V3
+                or self.legal_applicability_evidence is None
+            ):
+                raise ValueError("publication_mandate_applicability_binding_missing")
+        elif (
+            self.profile != f"exact_owner_ledger_{version}"
+            or self.rule_version != f"governed-public-record.{version}"
+            or self.legal_applicability_evidence is not None
         ):
             raise ValueError("publication_mandate_projection_version_mismatch")
         if self.local_eligibility_ref is not None and (
-            version != "v2" or self.local_eligibility_ref.manifest_profile_sha256 is None
+            version not in {"v2", "v3"}
+            or self.local_eligibility_ref.manifest_profile_sha256 is None
         ):
             raise ValueError("publication_mandate_local_eligibility_not_exact")
         return self

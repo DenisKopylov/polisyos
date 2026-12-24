@@ -45,6 +45,7 @@ from polisyos.scientist.governance.continuous.governed_public_record_contracts i
     PUBLICATION_PROFILE_V1,
     PUBLICATION_PROFILE_V2,
     PUBLICATION_PURPOSE,
+    PUBLICATION_RULE_V3,
     GovernedPublicCustodyBinding,
     GovernedPublicIssuanceRefusal,
     GovernedPublicRecord,
@@ -57,6 +58,7 @@ from polisyos.scientist.governance.continuous.governed_public_record_contracts i
     GovernedPublicSignatureWindow,
     LocalDataOnlyPublication,
     LocalDataOnlyPublicationObservation,
+    PublicationLegalApplicabilityCheck,
     PublicationMandateStatement,
     PublicationSigningSlot,
     PublicationTrustedKey,
@@ -1713,15 +1715,28 @@ class GovernedPublicRecordOwner:
         record: GovernedPublicRecord,
     ) -> None:
         snapshot = draft.snapshot
-        version = _document_version(draft.public_document)
+        projection_version = _document_version(draft.public_document)
+        mandate_version = mandate.schema_version.rsplit(".", maxsplit=1)[1]
         local = draft.local_data_only
+        if mandate_version == "v3":
+            version_matches = (
+                mandate.profile == draft.public_document["profile"]
+                and mandate.rule_version == PUBLICATION_RULE_V3
+                and record.schema_version == f"polisyos.governed_public_record.{projection_version}"
+                and record.rule_version == f"governed-public-record.{projection_version}"
+                and mandate.legal_applicability_evidence is not None
+            )
+        else:
+            version_matches = (
+                mandate.schema_version == f"polisyos.publication_mandate.{projection_version}"
+                and mandate.profile == draft.public_document["profile"]
+                and mandate.rule_version == f"governed-public-record.{projection_version}"
+                and record.schema_version == f"polisyos.governed_public_record.{projection_version}"
+                and record.rule_version == mandate.rule_version
+            )
         if (
             mandate.public_document_digest != draft.public_document_digest
-            or mandate.schema_version != f"polisyos.publication_mandate.{version}"
-            or mandate.profile != draft.public_document["profile"]
-            or mandate.rule_version != f"governed-public-record.{version}"
-            or record.schema_version != f"polisyos.governed_public_record.{version}"
-            or record.rule_version != mandate.rule_version
+            or not version_matches
             or mandate.decision_packet_ref != snapshot.decision_packet_ref
             or mandate.ledger_artifact_ref != snapshot.head.statement.ledger_artifact_ref
             or mandate.owner_scope_ref != snapshot.head.statement.owner_key.scope_ref
@@ -1734,6 +1749,42 @@ class GovernedPublicRecordOwner:
             or (local is not None and mandate.valid_until != local.valid_until)
         ):
             raise GovernedPublicRecordError("publication_mandate_binding_invalid")
+
+    def _replay_publication_legal_applicability(
+        self,
+        mandate: PublicationMandateStatement,
+        *,
+        decision_packet_ref: artifacts.ArtifactRef,
+        issued_at: datetime,
+    ) -> None:
+        """Refuse v3 issuance unless exact evidence is replayed; local reads cannot publish."""
+        if mandate.schema_version != "polisyos.publication_mandate.v3":
+            return
+        evidence = mandate.legal_applicability_evidence
+        if evidence is None or mandate.decision_packet_ref != decision_packet_ref:
+            raise GovernedPublicRecordError("publication_legal_applicability_binding_mismatch")
+        verifier = self.slot.legal_applicability_verifier
+        if verifier is None:
+            raise GovernedPublicRecordError(
+                "publication_legal_applicability_replay_not_established"
+            )
+        try:
+            check = PublicationLegalApplicabilityCheck.model_validate(
+                verifier.replay(
+                    evidence,
+                    decision_packet_ref=decision_packet_ref,
+                    issued_at=issued_at,
+                )
+            )
+        except GovernedPublicRecordError:
+            raise
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise GovernedPublicRecordError(
+                "publication_legal_applicability_replay_not_established"
+            ) from exc
+        if check.evidence != evidence or check.decision_packet_ref != decision_packet_ref:
+            raise GovernedPublicRecordError("publication_legal_applicability_binding_mismatch")
+        raise GovernedPublicRecordError(f"publication_legal_applicability_{check.reason_code}")
 
     def issue(
         self,
@@ -1797,6 +1848,28 @@ class GovernedPublicRecordOwner:
             slot.issuer_id, slot.publisher_trusted_keys, slot.mandate_trusted_keys
         ):
             raise GovernedPublicRecordError("publication_verifier_epoch_mismatch")
+        # V3 evidence is checked before reserving an idempotency operation. The
+        # current scoped assessment explicitly excludes publication, so it can
+        # only produce a typed limitation here; it cannot promote this record.
+        preflight_mandate_evidence = self._capture(slot.mandate_ref)
+        preflight_mandate, _ = self._signed(
+            preflight_mandate_evidence,
+            PublicationMandateStatement,
+            "polisyos.publication_mandate",
+            mandate=True,
+        )
+        if preflight_mandate.schema_version == "polisyos.publication_mandate.v3":
+            if (
+                not preflight_mandate.valid_from
+                <= current_observation
+                < preflight_mandate.valid_until
+            ):
+                raise GovernedPublicRecordError("publication_mandate_not_current")
+            self._replay_publication_legal_applicability(
+                preflight_mandate,
+                decision_packet_ref=decision_packet_ref,
+                issued_at=issued_at,
+            )
         operation = self._reserve_publication_operation(
             idempotency_key=idempotency_key,
             authenticated_subject=authenticated_subject,
@@ -1825,13 +1898,8 @@ class GovernedPublicRecordOwner:
             issued_at=operation.issued_at,
             public_document_digest=draft.public_document_digest,
         )
-        mandate_evidence = self._capture(slot.mandate_ref)
-        mandate, _ = self._signed(
-            mandate_evidence,
-            PublicationMandateStatement,
-            "polisyos.publication_mandate",
-            mandate=True,
-        )
+        mandate_evidence = preflight_mandate_evidence
+        mandate = preflight_mandate
         if not mandate.valid_from <= current_observation < mandate.valid_until:
             raise GovernedPublicRecordError("publication_mandate_not_current")
         self._mandate_binding(mandate, draft, record)

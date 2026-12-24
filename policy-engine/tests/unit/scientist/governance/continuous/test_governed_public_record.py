@@ -34,6 +34,10 @@ from polisyos.scientist.governance.continuous.governed_public_record import (
     _PrivateDraft,
     publication_trust_epoch,
 )
+from polisyos.scientist.governance.continuous.governed_public_record_contracts import (
+    PUBLICATION_RULE_V3,
+    PublicationLegalApplicabilityEvidence,
+)
 from polisyos.scientist.validation.decision_validity import DecisionValidityService
 from tests.unit.scientist.evidence.claims.test_head_index import _build_packet_bound_owner_case
 
@@ -739,6 +743,64 @@ def test_version_mismatched_mandate_cannot_issue(case):
     assert configured.issued_record_ids() == ()
 
 
+def test_v3_mandate_consumer_refuses_without_currentness_replay():
+    def exact_ref(seed: str, kind: str) -> ArtifactRef:
+        return ArtifactRef(
+            artifact_id="sha256:" + seed * 64,
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256="sha256:" + "f" * 64,
+        )
+
+    packet_ref = exact_ref("1", "scientist.decision_packet")
+    evidence = PublicationLegalApplicabilityEvidence(
+        assessment_ref=exact_ref("2", "runtime.quality.legal_action_applicability"),
+        corpus_ref=exact_ref("3", "lex.legal_corpus_review"),
+        docket_ref=exact_ref("4", "runtime.quality.legal_action_docket"),
+        source_relation_ref=exact_ref("5", "data_forge.legal_source_relation"),
+        target_digest="sha256:" + "b" * 64,
+        rule_version="legal-action-applicability.v1",
+    )
+    mandate = PublicationMandateStatement.model_validate(
+        {
+            "schema_version": "polisyos.publication_mandate.v3",
+            "profile": "exact_owner_ledger_v2",
+            "rule_version": PUBLICATION_RULE_V3,
+            "authority_issuer_id": "synthetic-institution",
+            "authority_key_id": "sha256:" + "a" * 64,
+            "issuer_id": "synthetic-publisher",
+            "signing_key_id": "sha256:" + "b" * 64,
+            "public_document_digest": "sha256:" + "c" * 64,
+            "decision_packet_ref": packet_ref,
+            "owner_scope_ref": "synthetic-scope",
+            "ledger_artifact_ref": exact_ref("6", "scientist.claim_ledger"),
+            "authority_basis": "Synthetic evidence binding for a refusal-path test.",
+            "issued_at": NOW,
+            "valid_from": NOW,
+            "valid_until": NOW + timedelta(days=1),
+            "staleness_after_seconds": 3600,
+            "verifier_epoch": "synthetic-epoch",
+            "legal_applicability_evidence": evidence,
+        }
+    )
+    consumer = object.__new__(GovernedPublicRecordOwner)
+    consumer.slot = PublicationSigningSlot.empty()
+    with pytest.raises(ValidationError, match="publication_mandate_applicability_binding_missing"):
+        PublicationMandateStatement.model_validate(
+            mandate.model_dump(exclude={"legal_applicability_evidence"})
+        )
+
+    with pytest.raises(
+        GovernedPublicRecordError,
+        match="publication_legal_applicability_replay_not_established",
+    ):
+        consumer._replay_publication_legal_applicability(
+            mandate,
+            decision_packet_ref=packet_ref,
+            issued_at=NOW,
+        )
+
+
 def test_historical_revocation_does_not_erase_issuance_or_custody(case):
     owner, _, packet_ref, institution, slot = case
     configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
@@ -805,8 +867,12 @@ def test_exact_unsigned_sidecar_fields_cannot_change_after_issuance(case):
         configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
     )
     binding = configured.resolve_custody_binding(record_id)
-    blob_path, _ = configured.store._paths(binding.signature_ref.artifact_id)
-    signature_path = blob_path.with_suffix(".sig")
+    signature_path = configured.store._sig_path(
+        binding.signature_ref.artifact_id, binding.signature_ref.manifest_profile_sha256
+    )
+    assert signature_path.read_bytes() == configured.store.get_signature_bytes(
+        binding.signature_ref
+    )
     sidecar = json.loads(signature_path.read_bytes())
     sidecar["signer_identity"] = "an unsigned substitution"
     signature_path.write_text(json.dumps(sidecar))
@@ -1201,7 +1267,7 @@ def test_signed_claim_supersession_does_not_issue_a_public_replacement(case) -> 
     event_verifier.add_trusted_key(event_key.public_key(), identity=event_identity)
     event_signer = Ed25519Signer(event_key)
     owner_key = genesis.head.statement.owner_key
-    effective_at = datetime.now(UTC)
+    effective_at = max(datetime.now(UTC), monitor.event.occurred_at + timedelta(microseconds=1))
     appointment_ref = persist_claim_supersession_appointment(
         store=store,
         appointment=ClaimSupersessionAppointment(
@@ -1244,7 +1310,9 @@ def test_signed_claim_supersession_does_not_issue_a_public_replacement(case) -> 
     assert replacement.action is ClaimLifecycleAction.SUPERSEDED
     assert replacement.claim_id == predecessor.claim_id
     assert replacement.next_claim_ref == successor_ref
-    assert replacement.occurred_at == effective_at
+    assert replacement.occurred_at == monitor.event.occurred_at
+    assert replacement.effective_at == effective_at
+    assert replacement.occurred_at < replacement.effective_at
     assert event_ref in replacement.evidence_refs
     assert snapshot.public_export.superseded_claim_ids == [predecessor.claim_id]
     (projected_predecessor,) = snapshot.public_export.claims

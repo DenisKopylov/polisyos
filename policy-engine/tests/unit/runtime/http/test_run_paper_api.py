@@ -300,6 +300,7 @@ def _build_bound_case_run(
     include_binding_output: bool = True,
     store: FileSystemCAS | None = None,
     additional_outputs: tuple[CoreArtifactRef, ...] = (),
+    core_runs_root: Path | None = None,
 ):
     store = store or FileSystemCAS(tmp_path / "cas")
     search_run = run_s2_shadow_design_loop(_s2_run_input())
@@ -311,7 +312,7 @@ def _build_bound_case_run(
         cell_id=cell_id,
     )
     registry_bundle = build_default_registry_bundle(store).bundle_ref
-    core_runs_root = tmp_path / "core-runs"
+    core_runs_root = core_runs_root or tmp_path / "core-runs"
     context = RunContext.start(
         store,
         registry_bundle,
@@ -820,6 +821,113 @@ def test_run_paper_basis_binding_uses_exact_current_readbacks_and_detects_change
     assert limited.predicate_class == "not_established"
     assert limited.issues == ("claim_head_not_established",)
     assert limited.may_authorize is False
+
+
+def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
+    runtime_api_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit.scientist.evidence.claims.test_head_index import (
+        _build_packet_bound_owner_case,
+    )
+
+    context = runtime_api_env["client"].app.state.runtime_container.runtime_api_context
+    container = runtime_api_env["client"].app.state.runtime_container
+    tenant_id = runtime_api_env["tenant_a"]
+    cell_id = runtime_api_env["cell_a"]
+    run_id = "packet-snapshot"
+    decision_validity = container.decision_validity_service
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        claim_owner, _prepared, decision_packet_ref, _initial = _build_packet_bound_owner_case(
+            store=context.store,
+            head_index_root=tmp_path / "heads",
+            completed_batches=decision_validity,
+            selected_packet=True,
+        )
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key="fixture-lineage",
+            policy_fingerprint="fixture-lineage",
+        )
+        decision_validity.register_decision_packet(
+            packet_ref=str(decision_packet_ref.artifact_id),
+            envelope=envelope,
+            baseline=DecisionValidityEvaluation(
+                decision_lineage_key=envelope.decision_lineage_key,
+                status=DecisionValidityStatus.ACTIVE,
+            ),
+            selected_packet_ref=decision_packet_ref,
+        )
+        _store, _core_runs_root, _persisted, _manifest_ref = _build_bound_case_run(
+            tmp_path,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            store=context.store,
+            additional_outputs=(decision_packet_ref,),
+            core_runs_root=context.core_runs_root,
+        )
+    context.run_index.refresh(force=True)
+
+    audit = container.runtime_access_audit
+    before_default = len(audit.scan_read_only().entries)
+    default_response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
+    assert default_response.status_code == 200
+    default_packet = RunPaperPacket.model_validate(default_response.json())
+    assert default_packet.basis_binding is not None
+    assert default_packet.basis_binding.binding_status == "limited"
+    assert default_packet.basis_binding.predicate_class == "not_established"
+    assert default_packet.basis_binding.issues == ("claim_head_not_established",)
+    assert default_packet.basis_binding.claim_head_ref is None
+    default_events = audit.scan_read_only().entries[before_default:]
+    default_event = next(
+        entry
+        for entry in reversed(default_events)
+        if entry.get("endpoint") == f"/api/v1/runs/{run_id}/paper"
+        and entry.get("outcome") == "run_paper_projected"
+    )
+    assert default_event["metadata"]["paper_projection_hash"] == default_packet.projection_hash
+    assert default_event["metadata"]["basis_binding_status"] == "limited"
+    assert default_event["metadata"]["basis_binding"] == default_packet.basis_binding.model_dump(
+        mode="json"
+    )
+
+    monkeypatch.setattr(container, "claim_ledger_owner", claim_owner)
+    before_bound = len(audit.scan_read_only().entries)
+    response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
+    assert response.status_code == 200
+    packet = RunPaperPacket.model_validate(response.json())
+    assert packet.basis_binding is not None
+    assert packet.basis_binding.binding_status == "current", packet.basis_binding.issues
+    assert packet.basis_binding.predicate_class == "recomputed"
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        snapshot = claim_owner.resolve_current_for_packet(decision_packet_ref=decision_packet_ref)
+    assert packet.basis_binding.decision_packet_ref == decision_packet_ref
+    assert packet.basis_binding.decision_packet_content_hash == str(decision_packet_ref.artifact_id)
+    assert packet.basis_binding.claim_head_ref == snapshot.head.head_ref
+    assert packet.basis_binding.claim_head_content_hash == snapshot.head.head_content_hash
+    assert packet.basis_binding.claim_ledger_ref == snapshot.head.statement.ledger_artifact_ref
+    assert (
+        packet.basis_binding.claim_ledger_content_hash
+        == snapshot.head.statement.ledger_raw_cas_hash
+    )
+    assert packet.basis_binding.may_authorize is False
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        assert context.store.verify(decision_packet_ref).ok
+        assert context.store.verify(packet.basis_binding.claim_head_ref).ok
+        assert context.store.verify(packet.basis_binding.claim_ledger_ref).ok
+
+    bound_events = audit.scan_read_only().entries[before_bound:]
+    bound_event = next(
+        entry
+        for entry in reversed(bound_events)
+        if entry.get("endpoint") == f"/api/v1/runs/{run_id}/paper"
+        and entry.get("outcome") == "run_paper_projected"
+    )
+    assert bound_event["metadata"]["paper_projection_hash"] == packet.projection_hash
+    assert bound_event["metadata"]["basis_binding_status"] == "current"
+    assert bound_event["metadata"]["basis_binding"] == packet.basis_binding.model_dump(mode="json")
 
 
 @pytest.mark.parametrize(

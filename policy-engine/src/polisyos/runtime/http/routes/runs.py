@@ -9440,6 +9440,19 @@ if router is not None:
             resource_id=run_id,
             tenant_id=run.details.tenant_id,
             outcome="run_paper_projected",
+            metadata={
+                "paper_projection_hash": packet.projection_hash,
+                "basis_binding_status": (
+                    packet.basis_binding.binding_status
+                    if packet.basis_binding is not None
+                    else "not_established"
+                ),
+                "basis_binding": (
+                    packet.basis_binding.model_dump(mode="json")
+                    if packet.basis_binding is not None
+                    else None
+                ),
+            },
         )
         add_run_link_relations(response, run_id=run_id)
         return packet

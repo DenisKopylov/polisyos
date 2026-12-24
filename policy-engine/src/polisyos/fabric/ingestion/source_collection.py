@@ -7,6 +7,7 @@ The ordinary single-source live-acquisition cached-result contract is unchanged.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,6 +23,11 @@ from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.core.contracts.fabric import EvidenceBundle, EvidenceBundleRef
 from polisyos.core.contracts.provenance import ProvenanceCoreRef, RelationType
+from polisyos.fabric.catalog.source_bindings import (
+    ReopenedSourceOriginBinding,
+    ReopenedSourceOriginCandidate,
+    bind_reopened_source_origins,
+)
 from polisyos.fabric.evidence import load_provenance_graph
 from polisyos.fabric.ingestion._source_evidence_schema import (
     load_source_evidence_bundle,
@@ -70,6 +76,28 @@ class SourceCollection(BaseModel):
     source_evidence_ref: EvidenceBundleRef
     tenant_id: str | None = None
     sources: dict[str, SourceCollectionMember] = Field(min_length=1)
+
+
+@dataclass(frozen=True, slots=True)
+class SourceCollectionRead:
+    """Verified downstream projection with replayable shared-origin bindings.
+
+    Origin bindings are recomputed from exact selected source artifacts and
+    reopened transport witnesses. They are deliberately absent from the
+    persisted SourceCollection schema, so this projection does not duplicate
+    provenance already present in the artifacts.
+    """
+
+    collection: SourceCollection
+    source_origin_bindings: tuple[ReopenedSourceOriginBinding, ...]
+
+    def model_dump(self, *, mode: Literal["json", "python"] = "python") -> dict[str, Any]:
+        """Return the namespaced collection plus typed origin bindings for readers."""
+        payload = self.collection.model_dump(mode=mode)
+        payload["source_origin_bindings"] = [
+            binding.model_dump(mode=mode) for binding in self.source_origin_bindings
+        ]
+        return payload
 
 
 def source_namespace(connector_id: str, dataset_id: str) -> str:
@@ -193,7 +221,10 @@ def materialize_source_collection(
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
-    if not store.verify(data_ref).ok or load_source_collection(store, data_ref) != collection:
+    if not store.verify(data_ref).ok:
+        raise ValueError("materialized source collection failed artifact verification")
+    reopened = load_source_collection(store, data_ref)
+    if reopened.collection != collection:
         raise ValueError("materialized source collection did not persist its exact selected view")
     derived = evidence.model_copy(
         update={
@@ -233,7 +264,7 @@ def materialize_source_collection(
     )
 
 
-def load_source_collection(store: ArtifactStore, ref: ArtifactRef) -> SourceCollection:
+def load_source_collection(store: ArtifactStore, ref: ArtifactRef) -> SourceCollectionRead:
     """Verify the whole original denominator and every decoded contribution.
 
     Foundry's real snapshot loader invokes this reader. Omitting B while keeping
@@ -277,6 +308,7 @@ def load_source_collection(store: ArtifactStore, ref: ArtifactRef) -> SourceColl
     ):
         raise ValueError("source collection provenance graph does not resolve")
     identities: set[tuple[str, str]] = set()
+    origin_candidates: list[ReopenedSourceOriginCandidate] = []
     for namespace, member in collection.sources.items():
         identity = (member.connector_id, member.dataset_id)
         if namespace != source_namespace(*identity) or identity in identities:
@@ -319,4 +351,34 @@ def load_source_collection(store: ArtifactStore, ref: ArtifactRef) -> SourceColl
             )
         ):
             raise ValueError("source collection member is absent from actual provenance")
-    return collection
+        if frame.transport_identity is None or frame.transport_bytes_hash is None:
+            raise ValueError("source collection transport witness lacks exact material identity")
+        source_manifest = store.get_manifest(member.source_ref)
+        witness_manifest = store.get_manifest(member.source_progress_witness_ref)
+        origin_candidates.append(
+            ReopenedSourceOriginCandidate(
+                connector_id=member.connector_id,
+                dataset_id=member.dataset_id,
+                source_ref=member.source_ref,
+                transport_witness_ref=member.source_progress_witness_ref,
+                transport_identity=frame.transport_identity,
+                raw_material_sha256=frame.transport_bytes_hash,
+                source_epoch_context_sha256="sha256:"
+                + content_hash(
+                    to_canonical_bytes(
+                        {
+                            "source_artifact_id": member.source_ref.artifact_id.root,
+                            "source_kind": member.source_ref.kind,
+                            "source_media_type": member.source_ref.media_type,
+                            "source_version": member.version.model_dump(mode="json"),
+                        }
+                    )
+                ),
+                source_parent_refs=tuple(source_manifest.inputs),
+                witness_parent_refs=tuple(witness_manifest.inputs),
+            )
+        )
+    return SourceCollectionRead(
+        collection=collection,
+        source_origin_bindings=bind_reopened_source_origins(origin_candidates),
+    )

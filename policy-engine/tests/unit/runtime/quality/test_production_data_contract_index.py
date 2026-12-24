@@ -1243,6 +1243,442 @@ def test_contract_index_collapses_content_equivalent_source_contract_records(
     assert all(outcome == outcomes[0] for outcome in outcomes[1:])
 
 
+def test_contract_index_collapses_identical_data_candidates_in_all_permutations(
+    tmp_path: Path,
+) -> None:
+    contract = _complete_contract(
+        contract_id="contract.credit_registry",
+        source_family="credit_program_registry",
+    )
+    contracts = (contract, deepcopy(contract), deepcopy(contract))
+    binding = {
+        "binding_id": "binding.credit_registry",
+        "contract_id": "contract.credit_registry",
+        "scenario_source_family": "credit_program_registry",
+    }
+    outcomes = []
+
+    for index, ordered_contracts in enumerate(permutations(contracts)):
+        root = _production_root(
+            tmp_path / f"duplicate-order-{index}",
+            contracts=list(ordered_contracts),
+            bindings=[binding],
+        )
+        contract_index = ProductionDataContractIndex.load(root)
+        report = contract_index.build_scenario_binding_report(
+            _scenario_contract(_requirement("credit_program_registry"))
+        )
+        finding = report["scenario_binding_findings"][0]
+
+        assert (
+            sum(
+                candidate.source_family == "credit_program_registry"
+                for candidate in contract_index.candidates
+            )
+            == 1
+        )
+        assert finding["status"] == "satisfied"
+        assert finding["binding_status"] == "selected"
+        assert finding["selected_refs"] == [
+            "production_data:curated:credit_program_registry:contract.credit_registry"
+        ]
+        assert finding["rejected_refs"] == []
+        assert finding["candidate_identity_conflicts"] == []
+        assert finding["artifact_integrity"]["status"] == "verified"
+        outcomes.append(
+            json.dumps(
+                {
+                    "finding": {
+                        key: finding[key]
+                        for key in (
+                            "requirement_id",
+                            "candidate_ref",
+                            "status",
+                            "binding_status",
+                            "blocker_code",
+                            "missing_facets",
+                            "present_facets",
+                            "facet_refs",
+                            "source_contract_validation",
+                            "selected_refs",
+                            "rejected_refs",
+                            "candidate_identity_conflicts",
+                        )
+                    },
+                    "source_contract_bindings": [
+                        {
+                            key: row.get(key)
+                            for key in (
+                                "requirement_id",
+                                "source_family",
+                                "candidate_ref",
+                                "binding_status",
+                                "reason_code",
+                                "present_facets",
+                                "missing_facets",
+                                "source_contract_validation",
+                            )
+                        }
+                        for row in report["source_contract_bindings"]
+                    ],
+                },
+                sort_keys=True,
+            )
+        )
+
+    for outcome in outcomes[1:]:
+        assert outcome == outcomes[0]
+
+
+def test_contract_index_keeps_same_identity_data_contract_conflict_across_permutations(
+    tmp_path: Path,
+) -> None:
+    source_contract_refs = (
+        "source_contract.credit.registry.v1",
+        "source_contract.credit.registry.v2",
+        "source_contract.credit.registry.v3",
+    )
+    source_contracts = [
+        _source_contract_record(
+            source_contract_id=source_contract_refs[0],
+            version="1.1.0",
+            status="active",
+            allowed_uses=["policy_analysis"],
+        ),
+        _source_contract_record(
+            source_contract_id=source_contract_refs[1],
+            version="1.2.0",
+            status="active",
+            allowed_uses=["reporting"],
+        ),
+        _source_contract_record(
+            source_contract_id=source_contract_refs[2],
+            version="1.1.0",
+            status="sunset",
+            allowed_uses=["policy_analysis", "reporting"],
+        ),
+    ]
+    contracts = []
+    for index, source_contract_ref in enumerate(source_contract_refs):
+        contract = _complete_contract(
+            contract_id="contract.credit_registry",
+            source_family="credit_program_registry",
+            source_contract_ref=source_contract_ref,
+        )
+        contract["schema_ref"] = "sha256:" + chr(ord("a") + index) * 64
+        contracts.append(contract)
+    binding = {
+        "binding_id": "binding.credit_registry",
+        "contract_id": "contract.credit_registry",
+        "scenario_source_family": "credit_program_registry",
+    }
+    outcomes = []
+
+    for index, ordered_contracts in enumerate(permutations(contracts)):
+        root = _production_root(
+            tmp_path / f"conflict-order-{index}",
+            contracts=list(ordered_contracts),
+            bindings=[binding],
+            source_contracts=source_contracts,
+        )
+        contract_index = ProductionDataContractIndex.load(root)
+        report = contract_index.build_scenario_binding_report(
+            _scenario_contract(_requirement("credit_program_registry"))
+        )
+        finding = report["scenario_binding_findings"][0]
+        conflict = finding["candidate_identity_conflicts"][0]
+
+        assert (
+            sum(
+                candidate.source_family == "credit_program_registry"
+                for candidate in contract_index.candidates
+            )
+            == 1
+        )
+        assert finding["status"] == "failed"
+        assert finding["binding_status"] == "rejected"
+        assert finding["blocker_code"] == "source_contract_conflict"
+        assert finding["selected_refs"] == []
+        assert finding["rejected_refs"] == [
+            "production_data:curated:credit_program_registry:contract.credit_registry"
+        ]
+        assert conflict["status"] == "contested"
+        assert conflict["review_action"] == "review_required"
+        assert set(conflict["reason_codes"]) >= {
+            "source_contract_identity_conflict",
+            "source_contract_version_conflict",
+            "source_contract_status_conflict",
+            "source_contract_scope_conflict",
+            "source_contract_purpose_conflict",
+            "source_contract_content_hash_conflict",
+            "data_contract_facets_conflict",
+        }
+        assert len(conflict["records"]) == 3
+        assert len({row["candidate_content_sha256"] for row in conflict["records"]}) == 3
+        validation = finding["source_contract_validation"]
+        assert validation["status"] == "blocked"
+        assert validation["reason_code"] == "source_contract_conflict"
+        assert "scope_applicability" not in validation
+        assert finding["artifact_integrity"]["status"] == "verified"
+        source_bindings = [
+            row
+            for row in report["source_contract_bindings"]
+            if row.get("source_family") == "credit_program_registry"
+        ]
+        assert source_bindings
+        assert all(row["binding_status"] == "rejected" for row in source_bindings)
+        outcomes.append(
+            json.dumps(
+                {
+                    "finding": {
+                        key: finding[key]
+                        for key in (
+                            "requirement_id",
+                            "candidate_ref",
+                            "status",
+                            "binding_status",
+                            "blocker_code",
+                            "missing_facets",
+                            "present_facets",
+                            "facet_refs",
+                            "source_contract_validation",
+                            "selected_refs",
+                            "rejected_refs",
+                            "candidate_identity_conflicts",
+                        )
+                    },
+                    "source_contract_bindings": [
+                        {
+                            key: row.get(key)
+                            for key in (
+                                "requirement_id",
+                                "source_family",
+                                "candidate_ref",
+                                "binding_status",
+                                "reason_code",
+                                "present_facets",
+                                "missing_facets",
+                                "source_contract_validation",
+                            )
+                        }
+                        for row in source_bindings
+                    ],
+                },
+                sort_keys=True,
+            )
+        )
+
+    for outcome in outcomes[1:]:
+        assert outcome == outcomes[0]
+
+
+def test_contract_index_reports_every_contested_candidate_across_permutations(
+    tmp_path: Path,
+) -> None:
+    family = "credit_program_registry"
+    contracts = []
+    source_contracts = []
+    bindings = []
+    expected_refs = []
+    for candidate_suffix, schema_chars in (("alpha", ("a", "b")), ("beta", ("c", "d"))):
+        contract_id = f"contract.credit_registry.{candidate_suffix}"
+        expected_refs.append(f"production_data:curated:{family}:{contract_id}")
+        bindings.append(
+            {
+                "binding_id": f"binding.credit_registry.{candidate_suffix}",
+                "contract_id": contract_id,
+                "scenario_source_family": family,
+            }
+        )
+        for variant, schema_char in enumerate(schema_chars, start=1):
+            source_contract_ref = f"source_contract.credit.registry.{candidate_suffix}.v{variant}"
+            contract = _complete_contract(
+                contract_id=contract_id,
+                source_family=family,
+                source_contract_ref=source_contract_ref,
+            )
+            contract["schema_ref"] = "sha256:" + schema_char * 64
+            contracts.append(contract)
+            source_contracts.append(
+                _source_contract_record(
+                    source_contract_id=source_contract_ref,
+                    version=f"1.{variant}.0",
+                    status="active" if variant == 1 else "sunset",
+                )
+            )
+    expected_refs.sort()
+    outcomes = []
+
+    for index, ordered_contracts in enumerate(permutations(contracts)):
+        root = _production_root(
+            tmp_path / f"multi-conflict-order-{index}",
+            contracts=list(ordered_contracts),
+            bindings=bindings,
+            source_contracts=source_contracts,
+        )
+        contract_index = ProductionDataContractIndex.load(root)
+        report = contract_index.build_scenario_binding_report(
+            _scenario_contract(_requirement(family))
+        )
+        finding = report["scenario_binding_findings"][0]
+
+        assert (
+            sum(candidate.source_family == family for candidate in contract_index.candidates) == 2
+        )
+        assert finding["status"] == "failed"
+        assert finding["binding_status"] == "rejected"
+        assert finding["blocker_code"] == "source_contract_conflict"
+        assert finding["candidate_ref"] is None
+        assert finding["candidate_refs"] == expected_refs
+        assert finding["selected_refs"] == []
+        assert finding["rejected_refs"] == expected_refs
+        assert len(finding["candidate_identity_conflicts"]) == 2
+        assert all(
+            conflict["status"] == "contested" and conflict["review_action"] == "review_required"
+            for conflict in finding["candidate_identity_conflicts"]
+        )
+        assert (
+            sum(len(conflict["records"]) for conflict in finding["candidate_identity_conflicts"])
+            == 4
+        )
+        candidate_digests = {
+            record["candidate_content_sha256"]
+            for conflict in finding["candidate_identity_conflicts"]
+            for record in conflict["records"]
+        }
+        assert len(candidate_digests) == 4
+        assert finding["source_contract_validation"]["status"] == "blocked"
+        assert finding["source_contract_validation"]["reason_code"] == "source_contract_conflict"
+        outcomes.append(
+            json.dumps(
+                {
+                    key: finding[key]
+                    for key in (
+                        "candidate_ref",
+                        "candidate_refs",
+                        "status",
+                        "binding_status",
+                        "blocker_code",
+                        "missing_facets",
+                        "present_facets",
+                        "facet_refs",
+                        "source_contract_validation",
+                        "selected_refs",
+                        "rejected_refs",
+                        "candidate_identity_conflicts",
+                    )
+                },
+                sort_keys=True,
+            )
+        )
+
+    for outcome in outcomes[1:]:
+        assert outcome == outcomes[0]
+
+
+def test_contract_index_requires_explicit_data_contract_and_source_binding_ids(
+    tmp_path: Path,
+) -> None:
+    source_contract_ref = "source_contract.credit.registry.v1"
+    contract = _complete_contract(
+        contract_id="contract.credit_registry",
+        source_family="credit_program_registry",
+        source_contract_ref=source_contract_ref,
+    )
+    root = _production_root(
+        tmp_path,
+        contracts=[contract],
+        bindings=[],
+        source_contracts=[
+            _source_contract_record(
+                source_contract_id=source_contract_ref,
+                version="1.1.0",
+                status="active",
+            )
+        ],
+    )
+
+    report = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+        _scenario_contract(_requirement("credit_program_registry"))
+    )
+    finding = report["scenario_binding_findings"][0]
+
+    assert finding["status"] == "failed"
+    assert finding["binding_status"] == "rejected"
+    assert finding["blocker_code"] == "source_binding_identity_missing"
+    assert finding["selected_refs"] == []
+    assert finding["source_contract_validation"]["status"] == "blocked"
+    assert finding["source_contract_validation"]["candidate_binding_identity_status"] == (
+        "not_established"
+    )
+    family_bindings = [
+        row
+        for row in report["source_contract_bindings"]
+        if row.get("source_family") == "credit_program_registry"
+    ]
+    assert family_bindings
+    assert all(row["binding_status"] == "rejected" for row in family_bindings)
+
+
+def test_contract_index_prefers_eligible_partial_candidate_over_blocked_full_candidate(
+    tmp_path: Path,
+) -> None:
+    family = "credit_program_registry"
+    blocked_contract = _complete_contract(
+        contract_id="contract.credit_registry.blocked",
+        source_family=family,
+        source_contract_ref="source_contract.credit.registry.sunset",
+    )
+    partial_contract = _complete_contract(
+        contract_id="contract.credit_registry.partial",
+        source_family=family,
+        source_contract_ref="source_contract.credit.registry.active",
+    )
+    partial_contract.pop("claim_bindability_refs")
+    source_contracts = [
+        _source_contract_record(
+            source_contract_id="source_contract.credit.registry.sunset",
+            version="1.1.0",
+            status="sunset",
+        ),
+        _source_contract_record(
+            source_contract_id="source_contract.credit.registry.active",
+            version="1.1.0",
+            status="active",
+        ),
+    ]
+    bindings = [
+        {
+            "binding_id": "binding.credit_registry.blocked",
+            "contract_id": "contract.credit_registry.blocked",
+            "scenario_source_family": family,
+        },
+        {
+            "binding_id": "binding.credit_registry.partial",
+            "contract_id": "contract.credit_registry.partial",
+            "scenario_source_family": family,
+        },
+    ]
+    root = _production_root(
+        tmp_path,
+        contracts=[blocked_contract, partial_contract],
+        bindings=bindings,
+        source_contracts=source_contracts,
+    )
+
+    finding = ProductionDataContractIndex.load(root).build_scenario_binding_report(
+        _scenario_contract(_requirement(family))
+    )["scenario_binding_findings"][0]
+
+    assert finding["status"] == "failed"
+    assert finding["blocker_code"] == "scenario_data_contract_incomplete"
+    assert finding["candidate_ref"] == (
+        "production_data:curated:credit_program_registry:contract.credit_registry.partial"
+    )
+    assert finding["source_contract_validation"]["status"] == "pass"
+    assert finding["missing_facets"] == ["claim_bindability_refs"]
+
+
 def test_contract_index_blocks_same_source_scope_records_with_different_ids(
     tmp_path: Path,
 ) -> None:

@@ -7,7 +7,7 @@ import importlib
 import json
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -354,7 +354,7 @@ class ProductionDataContractIndex:
         self.data_contracts_path = data_contracts_path
         self.source_bindings_path = source_bindings_path
         self.source_contracts_path = source_contracts_path
-        self.candidates = tuple(candidates)
+        self.candidates = _normalize_candidate_groups(candidates)
         self.bundle_artifact_integrity = {
             role: dict(integrity) for role, integrity in bundle_artifact_integrity.items()
         }
@@ -694,7 +694,28 @@ class ProductionDataContractIndex:
                 ),
             }
 
-        candidate = _best_candidate(matching, admissible_required_facets)
+        candidate_conflicts = [
+            conflict
+            for item in matching
+            if (conflict := _candidate_identity_conflict(item)) is not None
+        ]
+        usable_candidates = [
+            item for item in matching if _candidate_identity_conflict(item) is None
+        ]
+        if not usable_candidates:
+            return _candidate_conflict_finding(
+                requirement=requirement,
+                expected_family=expected_family,
+                required_facets=admissible_required_facets,
+                scope_contexts=scope_contexts,
+                candidates=matching,
+            )
+
+        candidate = _best_candidate(
+            usable_candidates,
+            admissible_required_facets,
+            scope_contexts=scope_contexts,
+        )
         present = set(candidate.present_facets)
         missing_required = [facet for facet in admissible_required_facets if facet not in present]
         missing_quality = [facet for facet in QUALITY_REQUIRED_FACETS if facet not in present]
@@ -750,6 +771,11 @@ class ProductionDataContractIndex:
             for item in limitations
             if str(item.get("limitation_ref") or "").strip()
         ]
+        selected_refs = [candidate.candidate_ref] if status == "satisfied" else []
+        rejected_refs = set([] if status == "satisfied" else [candidate.candidate_ref])
+        for conflict in candidate_conflicts:
+            rejected_refs.update(str(item) for item in conflict.get("candidate_refs", ()))
+        rejected_refs.difference_update(selected_refs)
         return {
             "requirement_id": requirement.get("requirement_id"),
             "data_requirement_id": requirement.get("data_requirement_id")
@@ -773,8 +799,9 @@ class ProductionDataContractIndex:
             "source_contract_ref": candidate.source_contract_ref,
             "source_contract_validation": source_contract_validation,
             "artifact_integrity": dict(candidate.artifact_integrity),
-            "selected_refs": [candidate.candidate_ref] if status == "satisfied" else [],
-            "rejected_refs": [] if status == "satisfied" else [candidate.candidate_ref],
+            "selected_refs": selected_refs,
+            "rejected_refs": sorted(rejected_refs),
+            "candidate_identity_conflicts": candidate_conflicts,
             "limitation_refs": limitation_refs,
             "openlineage_facets": _openlineage_facets(
                 candidate,
@@ -1187,30 +1214,32 @@ def _build_candidates(
     bundle_artifact_integrity: Mapping[str, Mapping[str, Any]],
     curated_role: str | None,
 ) -> tuple[ProductionDataContractCandidate, ...]:
-    contracts_by_id = {
-        contract_id: contract for contract in contracts if (contract_id := _contract_id(contract))
-    }
-    emitted: dict[str, ProductionDataContractCandidate] = {}
+    contracts_by_id: dict[str, list[Mapping[str, Any]]] = {}
+    for contract in contracts:
+        if contract_id := _contract_id(contract):
+            contracts_by_id.setdefault(contract_id, []).append(contract)
+    emitted: list[ProductionDataContractCandidate] = []
     actual_curated_role, curated_bundle = _curated_bundle(bundles)
     curated_role = curated_role or actual_curated_role
 
     for binding in source_bindings:
         contract_id = _contract_id(binding)
-        contract = contracts_by_id.get(contract_id or "", {})
-        candidate = _candidate_from_rows(
-            root=root,
-            bundle_role=_to_trimmed_text(binding.get("bundle_role")) or "curated",
-            bundle=curated_bundle,
-            contract=contract,
-            source_binding=binding,
-            source_contracts=source_contracts,
-            artifact_integrity=bundle_artifact_integrity.get(curated_role or "curated", {}),
-        )
-        if candidate is not None:
-            emitted[candidate.candidate_ref] = candidate
+        matching_contracts = contracts_by_id.get(contract_id or "") or [{}]
+        for contract in sorted(matching_contracts, key=_stable_json_content_key):
+            candidate = _candidate_from_rows(
+                root=root,
+                bundle_role=_to_trimmed_text(binding.get("bundle_role")) or "curated",
+                bundle=curated_bundle,
+                contract=contract,
+                source_binding=binding,
+                source_contracts=source_contracts,
+                artifact_integrity=bundle_artifact_integrity.get(curated_role or "curated", {}),
+            )
+            if candidate is not None:
+                emitted.append(candidate)
 
     bound_contract_ids = {_contract_id(binding) for binding in source_bindings}
-    for contract in contracts:
+    for contract in sorted(contracts, key=_stable_json_content_key):
         if _contract_id(contract) in bound_contract_ids:
             continue
         candidate = _candidate_from_rows(
@@ -1223,7 +1252,7 @@ def _build_candidates(
             artifact_integrity=bundle_artifact_integrity.get(curated_role or "curated", {}),
         )
         if candidate is not None:
-            emitted[candidate.candidate_ref] = candidate
+            emitted.append(candidate)
 
     has_curated_rows = bool(contracts or source_bindings)
     for role, bundle in sorted(bundles.items()):
@@ -1244,8 +1273,8 @@ def _build_candidates(
             artifact_integrity=bundle_artifact_integrity.get(str(role), {}),
         )
         if candidate is not None:
-            emitted.setdefault(candidate.candidate_ref, candidate)
-    return tuple(emitted.values())
+            emitted.append(candidate)
+    return tuple(emitted)
 
 
 def _candidate_from_rows(
@@ -1302,6 +1331,31 @@ def _candidate_from_rows(
             "reason_code": "source_contract_artifact_unverified",
             "artifact_integrity_status": integrity_status,
         }
+    missing_binding_identity = [
+        name
+        for name, value in (
+            ("contract_id", contract_id),
+            ("source_binding_id", source_binding_id),
+        )
+        if not _to_trimmed_text(value)
+    ]
+    if missing_binding_identity:
+        source_contract_validation = {
+            **source_contract_validation,
+            "candidate_binding_identity_status": "not_established",
+            "candidate_binding_identity_missing": missing_binding_identity,
+        }
+        if _to_trimmed_text(source_contract_validation.get("status")).casefold() == "pass":
+            source_contract_validation.update(
+                {
+                    "status": "blocked",
+                    "reason_code": (
+                        "data_contract_identity_missing"
+                        if "contract_id" in missing_binding_identity
+                        else "source_binding_identity_missing"
+                    ),
+                }
+            )
     if _to_trimmed_text(source_contract_validation.get("status")).casefold() != "pass":
         source_contract_validation.pop("scope_applicability", None)
         facet_refs.pop("source_contract_ref", None)
@@ -1412,12 +1466,570 @@ def _limitation(
     }
 
 
+def _stable_json_content_key(value: object) -> str:
+    """Return a stable JSON key for one parsed production-data value."""
+
+    return json.dumps(
+        _json_like(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _candidate_content_key(
+    candidate: ProductionDataContractCandidate,
+    *,
+    include_artifact_integrity: bool = True,
+) -> str:
+    """Bind the candidate's complete parsed identity, evidence and integrity payload."""
+
+    payload = {
+        "candidate_ref": candidate.candidate_ref,
+        "source_family": candidate.source_family,
+        "bundle_role": candidate.bundle_role,
+        "contract_id": candidate.contract_id,
+        "source_binding_id": candidate.source_binding_id,
+        "present_facets": candidate.present_facets,
+        "facet_refs": candidate.facet_refs,
+        "raw_contract": candidate.raw_contract,
+        "raw_source_binding": candidate.raw_source_binding,
+        "source_contract_ref": candidate.source_contract_ref,
+        "source_contract_validation": candidate.source_contract_validation,
+    }
+    if include_artifact_integrity:
+        payload["raw_bundle"] = candidate.raw_bundle
+        payload["artifact_integrity"] = candidate.artifact_integrity
+    return _stable_json_content_key(payload)
+
+
+def _candidate_source_contract_terms(candidate: ProductionDataContractCandidate) -> object:
+    """Return normalized allowed/disallowed uses recorded by the verified contract."""
+
+    evidence = candidate.source_contract_validation.get("source_contract_evidence")
+    if isinstance(evidence, Sequence) and not isinstance(evidence, (str, bytes, bytearray)):
+        terms = [
+            row.get("terms")
+            for row in evidence
+            if isinstance(row, Mapping) and isinstance(row.get("terms"), Mapping)
+        ]
+    else:
+        terms = []
+    if terms:
+        return terms
+    verified = candidate._verified_source_contract
+    model_dump = getattr(verified, "model_dump", None)
+    if callable(model_dump):
+        payload = model_dump(mode="json", by_alias=True)
+        if isinstance(payload, Mapping):
+            return payload.get("terms")
+    return None
+
+
+def _candidate_scope_projection(candidate: ProductionDataContractCandidate) -> dict[str, Any]:
+    """Return source and scenario scope inputs that can change candidate use."""
+
+    verified_source: object | None = None
+    model_dump = getattr(candidate._verified_source_contract, "model_dump", None)
+    if callable(model_dump):
+        payload = model_dump(mode="json", by_alias=True)
+        if isinstance(payload, Mapping):
+            verified_source = payload.get("source")
+    return {
+        "connector_id": candidate.raw_source_binding.get("connector_id"),
+        "dataset_id": candidate.raw_source_binding.get("dataset_id"),
+        "profile_id": candidate.raw_source_binding.get("profile_id"),
+        "source_contract_source": verified_source,
+        "contract_scope": candidate.raw_contract.get("scope"),
+        "scope_refs": candidate.raw_contract.get("scope_refs"),
+        "geography_refs": candidate.facet_refs.get("geography_refs"),
+        "time_coverage_refs": candidate.facet_refs.get("time_coverage_refs"),
+    }
+
+
+def _candidate_purpose_projection(candidate: ProductionDataContractCandidate) -> dict[str, Any]:
+    """Return purpose declarations that can change whether a source may be used."""
+
+    return {
+        "source_contract_terms": _candidate_source_contract_terms(candidate),
+        "binding_purpose": candidate.raw_source_binding.get("source_contract_purpose")
+        or candidate.raw_source_binding.get("purpose"),
+        "contract_purpose": candidate.raw_contract.get("source_contract_purpose")
+        or candidate.raw_contract.get("purpose"),
+    }
+
+
+def _candidate_conflict_reason_codes(
+    candidates: Sequence[ProductionDataContractCandidate],
+) -> list[str]:
+    """Name the source contract dimensions that disagree within one identity."""
+
+    projections: tuple[tuple[str, Any], ...] = (
+        (
+            "source_contract_identity_conflict",
+            lambda item: item.source_contract_ref,
+        ),
+        (
+            "source_contract_version_conflict",
+            lambda item: item.source_contract_validation.get("source_contract_version")
+            or item.raw_contract.get("version"),
+        ),
+        (
+            "source_contract_status_conflict",
+            lambda item: item.source_contract_validation.get("source_contract_status")
+            or item.raw_contract.get("status"),
+        ),
+        ("source_contract_scope_conflict", _candidate_scope_projection),
+        ("source_contract_purpose_conflict", _candidate_purpose_projection),
+        (
+            "source_contract_content_hash_conflict",
+            lambda item: {
+                "content_hash": item.source_contract_validation.get("content_hash"),
+                "computed_content_hash": item.source_contract_validation.get(
+                    "computed_content_hash"
+                ),
+                "content_hash_status": item.source_contract_validation.get("content_hash_status"),
+                "artifact_integrity": item.artifact_integrity,
+            },
+        ),
+        (
+            "data_contract_facets_conflict",
+            lambda item: {
+                "present_facets": item.present_facets,
+                "facet_refs": item.facet_refs,
+            },
+        ),
+        (
+            "source_binding_identity_conflict",
+            lambda item: item.source_binding_id,
+        ),
+    )
+    reasons = [
+        reason
+        for reason, project in projections
+        if len({_stable_json_content_key(project(candidate)) for candidate in candidates}) > 1
+    ]
+    return sorted(reasons or ["source_candidate_content_conflict"])
+
+
+def _candidate_conflict_record(candidate: ProductionDataContractCandidate) -> dict[str, Any]:
+    validation = candidate.source_contract_validation
+    stable_content_key = _candidate_content_key(candidate, include_artifact_integrity=False)
+    return {
+        "candidate_ref": candidate.candidate_ref,
+        "candidate_content_sha256": "sha256:"
+        + hashlib.sha256(stable_content_key.encode()).hexdigest(),
+        "contract_id": candidate.contract_id,
+        "source_binding_id": candidate.source_binding_id,
+        "source_contract_ref": candidate.source_contract_ref,
+        "source_contract_version": validation.get("source_contract_version"),
+        "source_contract_status": validation.get("source_contract_status"),
+        "source_contract_content_hash": validation.get("content_hash"),
+        "source_contract_content_hash_status": validation.get("content_hash_status"),
+        "scope": _candidate_scope_projection(candidate),
+        "purpose": _candidate_purpose_projection(candidate),
+    }
+
+
+def _candidate_identity_conflict(
+    candidate: ProductionDataContractCandidate,
+) -> dict[str, Any] | None:
+    conflict = candidate.source_contract_validation.get("candidate_identity_conflict")
+    return dict(conflict) if isinstance(conflict, Mapping) else None
+
+
+def _candidate_conflict_validation(
+    candidates: Sequence[ProductionDataContractCandidate],
+) -> dict[str, Any]:
+    records = [_candidate_conflict_record(candidate) for candidate in candidates]
+    candidate_refs = sorted({candidate.candidate_ref for candidate in candidates})
+    conflict = {
+        "status": "contested",
+        "review_action": "review_required",
+        "reason_code": "source_candidate_conflict",
+        "reason_codes": _candidate_conflict_reason_codes(candidates),
+        "source_identity": {
+            "bundle_role": candidates[0].bundle_role,
+            "source_family": candidates[0].source_family,
+            "candidate_ref": candidates[0].candidate_ref,
+        },
+        "candidate_refs": candidate_refs,
+        "records": records,
+    }
+    validation = dict(candidates[0].source_contract_validation)
+    validation.pop("scope_applicability", None)
+    validation.update(
+        {
+            "status": "blocked",
+            "reason_code": "source_contract_conflict",
+            "candidate_identity_conflict": conflict,
+        }
+    )
+    source_contract_evidence: dict[str, Mapping[str, Any]] = {}
+    for candidate in candidates:
+        evidence = candidate.source_contract_validation.get("source_contract_evidence")
+        if not isinstance(evidence, Sequence) or isinstance(evidence, (str, bytes, bytearray)):
+            continue
+        stable_content_key = _candidate_content_key(
+            candidate,
+            include_artifact_integrity=False,
+        )
+        candidate_digest = "sha256:" + hashlib.sha256(stable_content_key.encode()).hexdigest()
+        for row in evidence:
+            if not isinstance(row, Mapping):
+                continue
+            item = {
+                **dict(row),
+                "candidate_ref": candidate.candidate_ref,
+                "candidate_content_sha256": candidate_digest,
+            }
+            source_contract_evidence[_stable_json_content_key(item)] = item
+    if source_contract_evidence:
+        validation["source_contract_evidence"] = [
+            source_contract_evidence[key] for key in sorted(source_contract_evidence)
+        ]
+    for field_name, projection in (
+        (
+            "source_contract_ref",
+            lambda item: item.source_contract_ref,
+        ),
+        (
+            "source_contract_version",
+            lambda item: item.source_contract_validation.get("source_contract_version"),
+        ),
+        (
+            "source_contract_status",
+            lambda item: item.source_contract_validation.get("source_contract_status"),
+        ),
+        (
+            "content_hash",
+            lambda item: item.source_contract_validation.get("content_hash"),
+        ),
+        (
+            "computed_content_hash",
+            lambda item: item.source_contract_validation.get("computed_content_hash"),
+        ),
+        (
+            "content_hash_status",
+            lambda item: item.source_contract_validation.get("content_hash_status"),
+        ),
+    ):
+        values = {_stable_json_content_key(projection(candidate)) for candidate in candidates}
+        if len(values) > 1:
+            validation[field_name] = None
+            if field_name == "source_contract_ref":
+                validation["source_contract_id"] = None
+    return validation
+
+
+def _normalize_candidate_groups(
+    candidates: Sequence[ProductionDataContractCandidate],
+) -> tuple[ProductionDataContractCandidate, ...]:
+    """Collapse exact candidates and retain same-identity disagreements as conflicts."""
+
+    grouped: dict[str, dict[str, ProductionDataContractCandidate]] = {}
+    for candidate in candidates:
+        grouped.setdefault(candidate.candidate_ref, {}).setdefault(
+            _candidate_content_key(candidate), candidate
+        )
+
+    normalized: list[ProductionDataContractCandidate] = []
+    for candidate_ref in sorted(grouped):
+        variants = grouped[candidate_ref]
+        content_keys = sorted(variants)
+        records = [variants[key] for key in content_keys]
+        if len(records) == 1:
+            normalized.append(records[0])
+            continue
+
+        representative = records[0]
+        common_facets = set(records[0].present_facets)
+        for item in records[1:]:
+            common_facets.intersection_update(item.present_facets)
+        common_refs = {
+            facet: records[0].facet_refs[facet]
+            for facet in sorted(common_facets)
+            if all(
+                facet in item.facet_refs
+                and _stable_json_content_key(item.facet_refs[facet])
+                == _stable_json_content_key(records[0].facet_refs[facet])
+                for item in records
+            )
+        }
+        common_integrity = records[0].artifact_integrity
+        if any(
+            _stable_json_content_key(item.artifact_integrity)
+            != _stable_json_content_key(common_integrity)
+            for item in records[1:]
+        ):
+            common_integrity = {
+                "status": "failed",
+                "reason_code": "source_candidate_conflict",
+            }
+        normalized.append(
+            replace(
+                representative,
+                present_facets=tuple(sorted(common_refs)),
+                facet_refs=common_refs,
+                artifact_integrity=dict(common_integrity),
+                contract_id=(
+                    representative.contract_id
+                    if all(item.contract_id == representative.contract_id for item in records)
+                    else None
+                ),
+                source_binding_id=(
+                    representative.source_binding_id
+                    if all(
+                        item.source_binding_id == representative.source_binding_id
+                        for item in records
+                    )
+                    else None
+                ),
+                source_contract_ref=(
+                    representative.source_contract_ref
+                    if all(
+                        item.source_contract_ref == representative.source_contract_ref
+                        for item in records
+                    )
+                    else None
+                ),
+                source_contract_validation=_candidate_conflict_validation(records),
+                _verified_source_contract=None,
+            )
+        )
+    return tuple(normalized)
+
+
+def _candidate_conflict_finding(
+    *,
+    requirement: Mapping[str, Any],
+    expected_family: str,
+    required_facets: Sequence[str],
+    scope_contexts: Sequence[Mapping[str, Any]],
+    candidates: Sequence[ProductionDataContractCandidate],
+) -> dict[str, Any]:
+    conflict_items = [
+        conflict
+        for candidate in candidates
+        if (conflict := _candidate_identity_conflict(candidate)) is not None
+    ]
+    if not candidates or not conflict_items:
+        raise ValueError("source_candidate_conflict_record_missing")
+    conflict_items.sort(key=_stable_json_content_key)
+    candidate_refs = sorted(
+        {
+            str(item)
+            for conflict in conflict_items
+            for item in conflict.get("candidate_refs", ())
+            if str(item).strip()
+        }
+    )
+    present = set(candidates[0].present_facets)
+    for candidate in candidates[1:]:
+        present.intersection_update(candidate.present_facets)
+    common_refs = {
+        facet: candidates[0].facet_refs[facet]
+        for facet in sorted(present)
+        if all(
+            facet in candidate.facet_refs
+            and _stable_json_content_key(candidate.facet_refs[facet])
+            == _stable_json_content_key(candidates[0].facet_refs[facet])
+            for candidate in candidates
+        )
+    }
+    present = set(common_refs)
+    missing_facets = sorted((set(required_facets) | set(QUALITY_REQUIRED_FACETS)) - present)
+    validation = _aggregate_candidate_conflict_validation(candidates, conflict_items)
+    artifact_integrities = {
+        _stable_json_content_key(candidate.artifact_integrity): dict(candidate.artifact_integrity)
+        for candidate in candidates
+    }
+    artifact_integrity: dict[str, Any]
+    if len(artifact_integrities) == 1:
+        artifact_integrity = next(iter(artifact_integrities.values()))
+    else:
+        artifact_integrity = {
+            "status": "contested",
+            "reason_code": "source_candidate_conflict",
+            "candidate_artifact_integrities": [
+                artifact_integrities[key] for key in sorted(artifact_integrities)
+            ],
+        }
+    source_contract_refs = {candidate.source_contract_ref for candidate in candidates}
+    contract_ids = {candidate.contract_id for candidate in candidates}
+    source_binding_ids = {candidate.source_binding_id for candidate in candidates}
+    bundle_roles = {candidate.bundle_role for candidate in candidates}
+    return {
+        "requirement_id": requirement.get("requirement_id"),
+        "data_requirement_id": requirement.get("data_requirement_id")
+        or requirement.get("requirement_id"),
+        "domain": "data",
+        "expected_family": expected_family,
+        "candidate_ref": candidate_refs[0] if len(candidate_refs) == 1 else None,
+        "candidate_refs": candidate_refs,
+        "status": "failed",
+        "binding_status": "rejected",
+        "blocker_code": "source_contract_conflict",
+        "missing_facets": missing_facets,
+        "source_contract_scope_contexts": list(scope_contexts),
+        "present_facets": sorted(present),
+        "facet_refs": {str(key): _json_like(value) for key, value in common_refs.items()},
+        "source_family": candidates[0].source_family,
+        "bundle_role": next(iter(bundle_roles)) if len(bundle_roles) == 1 else None,
+        "contract_id": next(iter(contract_ids)) if len(contract_ids) == 1 else None,
+        "source_binding_id": (
+            next(iter(source_binding_ids)) if len(source_binding_ids) == 1 else None
+        ),
+        "source_contract_ref": (
+            next(iter(source_contract_refs)) if len(source_contract_refs) == 1 else None
+        ),
+        "source_contract_validation": validation,
+        "artifact_integrity": artifact_integrity,
+        "selected_refs": [],
+        "rejected_refs": candidate_refs,
+        "candidate_identity_conflicts": conflict_items,
+        "limitation_refs": [],
+        "openlineage_facets": {},
+        "claim_bindability_status": "blocked",
+        "claim_bound_limitations": [],
+    }
+
+
+def _aggregate_candidate_conflict_validation(
+    candidates: Sequence[ProductionDataContractCandidate],
+    conflicts: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Combine all contested candidate evidence without choosing one source."""
+
+    candidate_refs = sorted(
+        {
+            str(item)
+            for conflict in conflicts
+            for item in conflict.get("candidate_refs", ())
+            if str(item).strip()
+        }
+    )
+    records = sorted(
+        (
+            dict(record)
+            for conflict in conflicts
+            for record in conflict.get("records", ())
+            if isinstance(record, Mapping)
+        ),
+        key=_stable_json_content_key,
+    )
+    reason_codes = sorted(
+        {
+            str(reason)
+            for conflict in conflicts
+            for reason in conflict.get("reason_codes", ())
+            if str(reason).strip()
+        }
+    )
+    source_identities = {
+        _stable_json_content_key(conflict["source_identity"]): dict(conflict["source_identity"])
+        for conflict in conflicts
+        if isinstance(conflict.get("source_identity"), Mapping)
+    }
+    ordered_source_identities = [source_identities[key] for key in sorted(source_identities)]
+    aggregate_conflict = {
+        "status": "contested",
+        "review_action": "review_required",
+        "reason_code": "source_candidate_conflict",
+        "reason_codes": reason_codes or ["source_candidate_content_conflict"],
+        "candidate_refs": candidate_refs,
+        "source_identity": ordered_source_identities[0]
+        if len(ordered_source_identities) == 1
+        else None,
+        "source_identities": ordered_source_identities,
+        "records": records,
+        "conflicts": [dict(conflict) for conflict in conflicts],
+    }
+    validation = dict(candidates[0].source_contract_validation)
+    validation.pop("scope_applicability", None)
+    validation.update(
+        {
+            "status": "blocked",
+            "reason_code": "source_contract_conflict",
+            "candidate_identity_conflict": aggregate_conflict,
+        }
+    )
+    evidence: dict[str, Mapping[str, Any]] = {}
+    for candidate in candidates:
+        rows = candidate.source_contract_validation.get("source_contract_evidence")
+        if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes, bytearray)):
+            continue
+        for row in rows:
+            if isinstance(row, Mapping):
+                evidence[_stable_json_content_key(row)] = row
+    if evidence:
+        validation["source_contract_evidence"] = [evidence[key] for key in sorted(evidence)]
+
+    for field_name, projection in (
+        ("source_contract_ref", lambda item: item.source_contract_ref),
+        (
+            "source_contract_id",
+            lambda item: item.source_contract_validation.get("source_contract_id"),
+        ),
+        (
+            "source_contract_version",
+            lambda item: item.source_contract_validation.get("source_contract_version"),
+        ),
+        (
+            "source_contract_status",
+            lambda item: item.source_contract_validation.get("source_contract_status"),
+        ),
+        ("content_hash", lambda item: item.source_contract_validation.get("content_hash")),
+        (
+            "computed_content_hash",
+            lambda item: item.source_contract_validation.get("computed_content_hash"),
+        ),
+        (
+            "content_hash_status",
+            lambda item: item.source_contract_validation.get("content_hash_status"),
+        ),
+    ):
+        values = {_stable_json_content_key(projection(candidate)) for candidate in candidates}
+        if len(values) > 1:
+            validation[field_name] = None
+    return validation
+
+
 def _best_candidate(
     candidates: Sequence[ProductionDataContractCandidate],
     required_facets: Sequence[str],
+    *,
+    scope_contexts: Sequence[Mapping[str, Any]],
 ) -> ProductionDataContractCandidate:
+    """Choose by admissible completeness, then a stable content-bound tie break."""
+
     expected = set(required_facets) | set(QUALITY_REQUIRED_FACETS)
-    return max(candidates, key=lambda candidate: len(expected & set(candidate.present_facets)))
+
+    def selection_key(candidate: ProductionDataContractCandidate) -> tuple[object, ...]:
+        present = set(candidate.present_facets)
+        validation = candidate.source_contract_validation
+        validation_passes = _to_trimmed_text(validation.get("status")).casefold() == "pass"
+        scope_passes = False
+        if validation_passes:
+            applicability = _validate_requirement_scope_contexts(
+                validation,
+                scope_contexts,
+                candidate._verified_source_contract,
+            )
+            scope_passes = _to_trimmed_text(applicability.get("status")).casefold() == "pass"
+        binding_identity_passes = bool(candidate.contract_id and candidate.source_binding_id)
+        complete = expected <= present
+        eligible = validation_passes and scope_passes and binding_identity_passes
+        return (
+            0 if eligible else 1,
+            0 if complete else 1,
+            -len(expected & present),
+            candidate.candidate_ref.casefold(),
+            candidate.candidate_ref,
+            _candidate_content_key(candidate),
+        )
+
+    return min(candidates, key=selection_key)
 
 
 def _claim_bindability_status(
@@ -1729,6 +2341,8 @@ def _source_contract_blocker_code(validation: Mapping[str, Any]) -> str | None:
         "source_contract_content_hash_mismatch",
         "source_contract_content_unavailable",
         "source_contract_schema_invalid",
+        "source_binding_identity_missing",
+        "data_contract_identity_missing",
     }
     if reason_code in blocking_reasons:
         return reason_code

@@ -20,6 +20,7 @@ from polisyos.runtime.quality.institutional_event_intake import (
     InstitutionalEventTrust,
     InstitutionalEvidenceEvent,
     InstitutionalExecution,
+    InstitutionalHarmSignal,
     InstitutionalIntent,
     InstitutionalOutcome,
     InstitutionalSourceCut,
@@ -46,6 +47,7 @@ type EventBody = (
     | InstitutionalAppeal
     | InstitutionalCorrection
     | InstitutionalExecution
+    | InstitutionalHarmSignal
     | InstitutionalIntent
     | InstitutionalOutcome
     | InstitutionalWithdrawal
@@ -56,6 +58,7 @@ type Permission = Literal[
     "duty_transferred",
     "execution",
     "outcome",
+    "harm_signal",
     "correction",
     "withdrawal",
     "appeal",
@@ -247,6 +250,7 @@ class InstitutionalIntakeFixture:
         source_id: str,
         *,
         permissions: tuple[Permission, ...] = _PERMISSIONS,
+        harm_review_owner_id: str | None = None,
     ) -> InstitutionalTestEmitter:
         """Appoint a controlled source issuer separately from its catalog custodian."""
         if source_id in self.sources:
@@ -261,6 +265,11 @@ class InstitutionalIntakeFixture:
             issuer_public_key_pem=issuer.pem,
             scope=self.scope,
             permissions=permissions,
+            harm_review_owner_id=(
+                harm_review_owner_id or f"{source_id}-safety-reviewer"
+                if "harm_signal" in permissions
+                else None
+            ),
             valid_from=self.start,
             valid_until=self.start + timedelta(days=3650),
         )

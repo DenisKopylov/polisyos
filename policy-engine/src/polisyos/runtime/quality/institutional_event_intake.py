@@ -24,12 +24,21 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import FileSystemCAS, InputRef
 
-_PRODUCER = ProducerInfo(component=__name__, version="1.0")
+_PRODUCER = ProducerInfo(component=__name__, version="1.1")
 _APPOINTMENT = "runtime.quality.institutional_event_appointment"
 _INSTRUMENT = "runtime.quality.institutional_act_instrument"
 _EVENT = "runtime.quality.institutional_evidence_event"
 _CUT = "runtime.quality.institutional_source_cut"
 _RESULT = "runtime.quality.institutional_event_intake"
+_CURRENT_SCHEMA_VERSION = {_APPOINTMENT: "1.1", _EVENT: "1.1", _RESULT: "1.1"}
+_READABLE_SCHEMA_VERSIONS = {
+    _APPOINTMENT: frozenset({"1.0", "1.1"}),
+    _INSTRUMENT: frozenset({"1.0"}),
+    _EVENT: frozenset({"1.0", "1.1"}),
+    _CUT: frozenset({"1.0"}),
+    _RESULT: frozenset({"1.0", "1.1"}),
+}
+_READABLE_PRODUCER_VERSIONS = frozenset({"1.0", "1.1"})
 _Name = Annotated[str, Field(min_length=1, max_length=192, pattern=r"^\S(?:.*\S)?$")]
 _Count = Annotated[int, Field(strict=True, ge=1)]
 _Act = Literal["adopted", "duty_transferred"]
@@ -39,6 +48,7 @@ _Permission = Literal[
     "duty_transferred",
     "execution",
     "outcome",
+    "harm_signal",
     "correction",
     "withdrawal",
     "appeal",
@@ -75,7 +85,8 @@ class InstitutionalEventAppointment(_Record):
     issuer_id: _Name
     issuer_public_key_pem: str = Field(min_length=1, max_length=4096)
     scope: InstitutionalEventScope
-    permissions: tuple[_Permission, ...] = Field(min_length=1, max_length=8)
+    permissions: tuple[_Permission, ...] = Field(min_length=1, max_length=9)
+    harm_review_owner_id: _Name | None = None
     valid_from: AwareDatetime
     valid_until: AwareDatetime
 
@@ -85,6 +96,8 @@ class InstitutionalEventAppointment(_Record):
             len(set(self.permissions)) != len(self.permissions)
         ):
             raise ValueError("institutional_event_appointment_invalid")
+        if ("harm_signal" in self.permissions) != (self.harm_review_owner_id is not None):
+            raise ValueError("institutional_harm_review_owner_appointment_invalid")
         return self
 
 
@@ -143,10 +156,11 @@ class InstitutionalExecution(_Record):
 
 
 class InstitutionalOutcome(_Record):
-    """A measured result with its true denominator, unit, and execution basis."""
+    """A measured result with its exact metric version and execution basis."""
 
     kind: Literal["outcome"] = "outcome"
     metric_id: _Name
+    definition_version: _Name | None = None
     value: Decimal = Field(allow_inf_nan=False)
     unit: _Name
     denominator: _Count
@@ -154,8 +168,23 @@ class InstitutionalOutcome(_Record):
     execution_ref: ArtifactRef
 
 
+class InstitutionalHarmSignal(_Record):
+    """An appointed issuer's scoped signal requiring time-bounded human review."""
+
+    kind: Literal["harm_signal"] = "harm_signal"
+    signal_id: _Name
+    severity: Literal["serious", "critical"]
+    concern_code: _Name
+    response_owner_id: _Name
+    review_by: AwareDatetime
+
+
 _Original = Annotated[
-    InstitutionalIntent | InstitutionalAct | InstitutionalExecution | InstitutionalOutcome,
+    InstitutionalIntent
+    | InstitutionalAct
+    | InstitutionalExecution
+    | InstitutionalOutcome
+    | InstitutionalHarmSignal,
     Field(discriminator="kind"),
 ]
 
@@ -190,6 +219,7 @@ _Fact = Annotated[
     | InstitutionalAct
     | InstitutionalExecution
     | InstitutionalOutcome
+    | InstitutionalHarmSignal
     | InstitutionalCorrection
     | InstitutionalWithdrawal
     | InstitutionalAppeal,
@@ -336,6 +366,10 @@ class InstitutionalEventRefusal(_Record):
     sequence: _Count
     event_ref: ArtifactRef
     reason: str
+    received_at: AwareDatetime | None = None
+    candidate_kind: Literal["unverified_harm_signal"] | None = None
+    declared_response_owner_id: _Name | None = None
+    declared_review_by: AwareDatetime | None = None
 
 
 class InstitutionalWindowCoverage(_Record):
@@ -407,7 +441,7 @@ def _put(
         PutOptions(
             kind=kind,
             media_type="application/json",
-            schema=SchemaInfo(name=kind, version="1.0"),
+            schema=SchemaInfo(name=kind, version=_CURRENT_SCHEMA_VERSION.get(kind, "1.0")),
             producer=_PRODUCER,
             inputs=_edges(refs),
         ),
@@ -427,8 +461,10 @@ def _read[T: _Record](store: FileSystemCAS, ref: ArtifactRef, kind: str, model: 
     if (
         ref.kind != kind
         or ref.media_type != "application/json"
-        or manifest.artifact_schema != SchemaInfo(name=kind, version="1.0")
-        or manifest.producer != _PRODUCER
+        or manifest.artifact_schema.name != kind
+        or manifest.artifact_schema.version not in _READABLE_SCHEMA_VERSIONS[kind]
+        or manifest.producer.component != _PRODUCER.component
+        or manifest.producer.version not in _READABLE_PRODUCER_VERSIONS
     ):
         raise ValueError("institutional_event_owner_schema_mismatch")
     return model.model_validate(load_core_json_artifact(store, ref))
@@ -569,7 +605,7 @@ def _trusted_event(
     source: InstitutionalSourceTrust,
     cut_key: str,
     member: InstitutionalSourceMember,
-) -> tuple[InstitutionalEvidenceEvent, str]:
+) -> tuple[InstitutionalEvidenceEvent, str, InstitutionalEventAppointment]:
     ref = member.event_ref
     event = _read(store, ref, _EVENT, InstitutionalEvidenceEvent)
     _check_edges(store, ref, _event_edges(event))
@@ -606,7 +642,7 @@ def _trusted_event(
         or not needed.issubset(appointment.permissions)
     ):
         raise ValueError("institutional_event_competence_unestablished")
-    return event, appointment.issuer_public_key_pem
+    return event, appointment.issuer_public_key_pem, appointment
 
 
 def _prior(
@@ -631,6 +667,7 @@ def _qualified_fact(
     superseded: set[_Identity],
     *,
     issuer_pem: str,
+    appointment: InstitutionalEventAppointment,
 ) -> _Fact:
     fact = event.fact
     if isinstance(fact, (InstitutionalCorrection, InstitutionalWithdrawal, InstitutionalAppeal)):
@@ -647,14 +684,25 @@ def _qualified_fact(
                 raise ValueError("institutional_event_correction_changes_fact_kind")
             if isinstance(target.fact, InstitutionalOutcome) and (
                 not isinstance(fact.replacement, InstitutionalOutcome)
-                or (target.fact.metric_id, target.fact.unit, _key(target.fact.execution_ref))
+                or (
+                    target.fact.metric_id,
+                    target.fact.definition_version,
+                    target.fact.unit,
+                    _key(target.fact.execution_ref),
+                )
                 != (
                     fact.replacement.metric_id,
+                    fact.replacement.definition_version,
                     fact.replacement.unit,
                     _key(fact.replacement.execution_ref),
                 )
             ):
                 raise ValueError("institutional_event_correction_changes_outcome_identity")
+            if isinstance(target.fact, InstitutionalHarmSignal) and (
+                not isinstance(fact.replacement, InstitutionalHarmSignal)
+                or target.fact.signal_id != fact.replacement.signal_id
+            ):
+                raise ValueError("institutional_event_correction_changes_harm_signal_identity")
             fact = fact.replacement
     match fact:
         case InstitutionalAct():
@@ -685,6 +733,9 @@ def _qualified_fact(
                 prior.event.effective_at <= fact.measured_at <= event.issued_at
             ):
                 raise ValueError("institutional_outcome_measurement_basis_unestablished")
+        case InstitutionalHarmSignal():
+            if appointment.harm_review_owner_id != fact.response_owner_id:
+                raise ValueError("institutional_harm_response_owner_unestablished")
     return fact
 
 
@@ -758,6 +809,24 @@ def _result_edges(request: InstitutionalEventIntakeRequest) -> list[tuple[str, A
     return inputs
 
 
+def _unverified_harm_annotation(
+    store: FileSystemCAS, ref: ArtifactRef
+) -> dict[str, object]:
+    """Expose a refused harm claim as a clearly non-authoritative warning candidate."""
+    try:
+        event = _read(store, ref, _EVENT, InstitutionalEvidenceEvent)
+    except (LookupError, OSError, TypeError, ValueError):
+        return {}
+    fact = event.fact.replacement if isinstance(event.fact, InstitutionalCorrection) else event.fact
+    if not isinstance(fact, InstitutionalHarmSignal):
+        return {}
+    return {
+        "candidate_kind": "unverified_harm_signal",
+        "declared_response_owner_id": fact.response_owner_id,
+        "declared_review_by": fact.review_by,
+    }
+
+
 def _reconcile(
     store: FileSystemCAS, request: InstitutionalEventIntakeRequest, trust: InstitutionalEventTrust
 ) -> _IntakeProjection:
@@ -796,15 +865,28 @@ def _reconcile(
         candidates, key=lambda row: (row[0].received_at, row[1].source_id, row[0].sequence)
     ):
         try:
-            event, issuer_pem = _trusted_event(store, trust, source, cut_key, member)
-            fact = _qualified_fact(store, event, evidence, superseded, issuer_pem=issuer_pem)
+            event, issuer_pem, appointment = _trusted_event(
+                store, trust, source, cut_key, member
+            )
+            fact = _qualified_fact(
+                store,
+                event,
+                evidence,
+                superseded,
+                issuer_pem=issuer_pem,
+                appointment=appointment,
+            )
         except (LookupError, OSError, ValueError) as error:
+            warning = _unverified_harm_annotation(store, member.event_ref)
+            if warning:
+                warning["received_at"] = member.received_at
             refused.append(
                 InstitutionalEventRefusal(
                     source_id=source.source_id,
                     sequence=member.sequence,
                     event_ref=member.event_ref,
                     reason=str(error).splitlines()[0],
+                    **warning,
                 )
             )
             continue

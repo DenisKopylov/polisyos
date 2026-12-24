@@ -4,6 +4,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { presentRunPaper } from "@/features/runs/domain/runPaperPresentation";
+import { buildRunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import { decodeRunPaperDom } from "@/test/runPaperDomTwin";
 import { formatDate } from "@/shared/i18n/formatters/date";
 import {
@@ -141,6 +142,37 @@ describe("RunReportPage MACHINE/rendered-DOM parity", () => {
       expect(authorityNode).toHaveTextContent("false");
     },
   );
+
+  it("keeps status and reference facts identical across language views", () => {
+    const packet = runPaperPacketFixture({
+      basis_binding: runPaperBasisBindingFixture("limited"),
+      case_record: availableRunPaperCaseFixture(),
+    });
+    const projection = buildRunPaperStatusProjection(packet);
+    const factsIn = () =>
+      screen
+        .getAllByTestId("run-paper-status-fact")
+        .map((element) =>
+          JSON.parse(
+            element.getAttribute("data-run-paper-status-value") ?? "null",
+          ),
+        );
+
+    const english = renderPacket(packet, "en");
+    const englishFacts = factsIn();
+    english.unmount();
+    const ukrainian = renderPacket(packet, "uk");
+    const ukrainianFacts = factsIn();
+
+    expect(englishFacts).toEqual(projection.facts);
+    expect(ukrainianFacts).toEqual(englishFacts);
+    expect(
+      required(
+        ukrainian.container,
+        '[data-run-paper-status-identity="intended_audiences"]',
+      ),
+    ).toHaveTextContent("reviewer, expert");
+  });
 
   it.each(["en", "uk"] as const)(
     "localizes typed report dates and duration for %s while retaining exact raw facts",

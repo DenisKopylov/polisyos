@@ -1,4 +1,16 @@
-import { downloadRunPaperPacket } from "./runPaperExport";
+import {
+  buildRunPaperStatusProjection,
+  renderRunPaperStatusMarkdown,
+} from "@/features/runs/domain/runPaperStatusProjection";
+import {
+  runPaperBasisBindingFixture,
+  runPaperPacketFixture,
+} from "@/test/fixtures/runPaper";
+
+import {
+  downloadRunPaperPacket,
+  downloadRunPaperStatusMarkdown,
+} from "./runPaperExport";
 
 describe("run paper MACHINE export", () => {
   it("downloads a defensive copy of the exact captured response bytes", async () => {
@@ -31,5 +43,45 @@ describe("run paper MACHINE export", () => {
     expect(Array.from(new Uint8Array(bytes))).toEqual(
       Array.from(new TextEncoder().encode(' {"wire":"exact"}\n')),
     );
+  });
+
+  it("downloads the same status projection rendered by the run-paper consumer", async () => {
+    const packet = runPaperPacketFixture({
+      basis_binding: runPaperBasisBindingFixture("limited"),
+    });
+    const projection = buildRunPaperStatusProjection(packet);
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    click.mockClear();
+    let capturedBlob: Blob | null = null;
+    let capturedType = "";
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      capturedBlob = blob as Blob;
+      capturedType = (blob as Blob).type;
+      return "blob:run-paper-status";
+    });
+    const revoke = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+
+    downloadRunPaperStatusMarkdown("../run-1", projection);
+
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith("blob:run-paper-status");
+    expect(capturedBlob).not.toBeNull();
+    expect(capturedType).toBe("text/markdown;charset=utf-8");
+    const markdown = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(
+          reader.error ?? new Error("Failed to read status Markdown Blob"),
+        );
+      reader.onload = () => resolve(reader.result as string);
+      reader.readAsText(capturedBlob!);
+    });
+    expect(markdown).toBe(renderRunPaperStatusMarkdown(projection));
+    expect(markdown).toContain("/basis_binding/claim_currentness");
+    expect(markdown).toContain("not_established");
   });
 });

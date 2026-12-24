@@ -20,7 +20,9 @@ import {
 } from "react-hook-form";
 import { useNavigate } from "react-router-dom";
 import type { RunLaunchResponse } from "@polisyos/runtime-api-client";
+import { z } from "zod";
 
+import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useLaunchNlRun } from "@/api/hooks/useLaunchNlRun";
 import { useLaunchRun } from "@/api/hooks/useLaunchRun";
 import type { ModelProfileInfo } from "@/api/hooks/useLlmProfiles";
@@ -976,7 +978,173 @@ function SummaryCards({
   );
 }
 
+const historicalProviderQualityLedgerSchema = z
+  .object({
+    schema_version: z.literal("policyos.provider_model_quality_ledger.v1"),
+    entries: z.array(
+      z
+        .object({
+          evidence_key: z.string().min(1),
+          provider: z.string().min(1),
+          model_id: z.string().min(1),
+          model_fingerprint: z.string().min(1),
+          metrics: z
+            .object({
+              sample_count: z.number().int().nonnegative(),
+              selected_variant_quality_avg: z
+                .number()
+                .min(0)
+                .max(1)
+                .nullable()
+                .optional(),
+              latency_ms_avg: z.number().nonnegative().nullable().optional(),
+            })
+            .loose(),
+        })
+        .loose(),
+    ),
+  })
+  .loose();
+
+function parseHistoricalProviderQualityLedger(value: unknown) {
+  const parsed = historicalProviderQualityLedgerSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function HistoricalProviderQualityAdvisory({
+  fromRunId,
+  selectedProfile,
+}: {
+  fromRunId: string | null;
+  selectedProfile: ModelProfileInfo | undefined;
+}) {
+  const { t } = useI18n();
+  const sourceRunQuery = useRunDetails(fromRunId ?? undefined);
+  const sourceRun = sourceRunQuery.data?.run;
+  const exactSourceRun =
+    fromRunId !== null &&
+    sourceRun?.source_kind === "core_run" &&
+    sourceRun.run_id === fromRunId &&
+    sourceRun.status === "completed" &&
+    typeof sourceRun.finished_at === "string" &&
+    sourceRun.finished_at.trim().length > 0;
+  const ledgerRefs = exactSourceRun
+    ? (sourceRun.root_artifacts ?? []).filter(
+        (ref) =>
+          ref.kind === "runtime.provider_model_quality_ledger" &&
+          ref.media_type === "application/json" &&
+          Boolean(ref.manifest_profile_sha256),
+      )
+    : [];
+  const ledgerRef = ledgerRefs.length === 1 ? ledgerRefs[0] : undefined;
+  const ledgerQuery = useArtifactContent(ledgerRef, {
+    enabled: Boolean(ledgerRef),
+    maxBytes: 32 * 1024,
+  });
+  const artifact = ledgerQuery.data?.artifact;
+  const ledger =
+    artifact?.kind === "runtime.provider_model_quality_ledger" &&
+    artifact.mode === "json" &&
+    !artifact.truncated
+      ? parseHistoricalProviderQualityLedger(artifact.preview)
+      : undefined;
+  const matchingRows =
+    ledger && selectedProfile
+      ? ledger.entries.filter(
+          (entry) =>
+            entry.provider === selectedProfile.provider &&
+            entry.model_id === selectedProfile.model_id,
+        )
+      : [];
+
+  if (!fromRunId) return null;
+
+  let readbackMessage: string | null = null;
+  if (sourceRunQuery.isLoading && !sourceRun) {
+    readbackMessage = "pages.composer.historicalQualityLoading";
+  } else if (!exactSourceRun) {
+    readbackMessage = "pages.composer.historicalQualityUnavailable";
+  } else if (ledgerRefs.length > 1) {
+    readbackMessage = "pages.composer.historicalQualityAmbiguous";
+  } else if (!ledgerRef) {
+    readbackMessage = "pages.composer.historicalQualityNoLedger";
+  } else if (ledgerQuery.isLoading) {
+    readbackMessage = "pages.composer.historicalQualityLoading";
+  } else if (ledgerQuery.isError || !ledger) {
+    readbackMessage = "pages.composer.historicalQualityReadbackIncomplete";
+  } else if (!selectedProfile) {
+    readbackMessage = "pages.composer.historicalQualitySelectProfile";
+  } else if (matchingRows.length === 0) {
+    readbackMessage = "pages.composer.historicalQualityNoMatchingModel";
+  }
+
+  return (
+    <section
+      aria-label={t("pages.composer.historicalQualityTitle")}
+      className="rounded-[18px] border border-[rgba(23,25,29,0.08)] bg-white/58 p-4"
+      data-testid="composer-historical-quality-advisory"
+      data-status="not_established"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <h4 className="text-sm font-semibold">
+          {t("pages.composer.historicalQualityTitle")}
+        </h4>
+        <Badge kind="warn">
+          {t("pages.composer.historicalQualityNotEstablished")}
+        </Badge>
+      </div>
+      <p className="text-muted mt-2 text-xs">
+        {t("pages.composer.historicalQualitySourceRun")} {fromRunId}
+      </p>
+      {readbackMessage ? (
+        <p
+          className="text-muted mt-3 text-sm"
+          data-testid="historical-quality-readback-state"
+        >
+          {t(readbackMessage)}
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2" data-testid="historical-quality-rows">
+          {matchingRows.map((entry) => (
+            <li
+              className="rounded-xl border border-[rgba(23,25,29,0.06)] bg-white/70 px-3 py-2 text-xs"
+              key={entry.evidence_key}
+            >
+              <p className="font-semibold">
+                {entry.provider} / {entry.model_id}
+              </p>
+              <p className="text-muted mt-1">
+                {t("pages.composer.historicalQualitySamples")}:{" "}
+                {formatNumber(entry.metrics.sample_count)}
+              </p>
+              <p className="text-muted mt-1">
+                {t("pages.composer.historicalQualityScore")}:{" "}
+                {entry.metrics.selected_variant_quality_avg == null
+                  ? t("pages.composer.historicalQualityUnknown")
+                  : formatNumber(
+                      entry.metrics.selected_variant_quality_avg * 100,
+                    ) + "%"}
+              </p>
+              <p className="text-muted mt-1">
+                {t("pages.composer.historicalQualityLatency")}:{" "}
+                {entry.metrics.latency_ms_avg == null
+                  ? t("pages.composer.historicalQualityUnknown")
+                  : formatNumber(entry.metrics.latency_ms_avg) + " ms"}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-muted mt-3 text-xs leading-5">
+        {t("pages.composer.historicalQualityLimit")}
+      </p>
+    </section>
+  );
+}
+
 function ModelSelectionRail({
+  fromRunId,
+  selectedProfile,
   selectProfileById,
   formError,
   inputRef,
@@ -989,6 +1157,8 @@ function ModelSelectionRail({
   selectedProfiles,
   toggleModel,
 }: {
+  fromRunId: string | null;
+  selectedProfile: ModelProfileInfo | undefined;
   selectProfileById: () => void;
   formError?: string;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -1064,6 +1234,10 @@ function ModelSelectionRail({
           ))}
         </div>
       ) : null}
+      <HistoricalProviderQualityAdvisory
+        fromRunId={fromRunId}
+        selectedProfile={selectedProfile}
+      />
     </AtlasRailSection>
   );
 }
@@ -3386,6 +3560,8 @@ export function NaturalLanguageComposerSection({
           preflightEnabled={preflightEnabled}
         />
         <ModelSelectionRail
+          fromRunId={fromRunId}
+          selectedProfile={selectedProfile}
           selectProfileById={selectProfileById}
           formError={errors.selectedLlmModels?.message}
           inputRef={modelInput}

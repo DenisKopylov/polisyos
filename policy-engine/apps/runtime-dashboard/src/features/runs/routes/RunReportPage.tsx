@@ -9,7 +9,12 @@ import {
 } from "@/features/runs/api/useRunPaper";
 import { epochSemanticsFromProjection } from "@/features/runs/components/EpochStalenessView";
 import { CandidateCapacity } from "@/features/runs/components/CandidateCapacity";
-import { downloadRunPaperPacket } from "@/features/runs/components/runPaperExport";
+import { RunPaperStatusProjectionView } from "@/features/runs/components/RunPaperStatusProjection";
+import {
+  downloadRunPaperPacket,
+  downloadRunPaperStatusMarkdown,
+} from "@/features/runs/components/runPaperExport";
+import { buildRunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import {
   buildRunPaperSemanticRoster,
   presentRunPaper,
@@ -363,6 +368,7 @@ function RunPaperDocument({
   const { label, locale, t } = useI18n();
   const paper = presentRunPaper(packet);
   const semanticRoster = buildRunPaperSemanticRoster(paper);
+  const statusProjection = buildRunPaperStatusProjection(packet);
   const displayEpochSemantics = epochSemantics.asOf
     ? {
         ...epochSemantics,
@@ -390,6 +396,8 @@ function RunPaperDocument({
           {t("pages.runs.report.paper.runHeading", { runId: paper.run.run_id })}
         </h1>
       </header>
+
+      <RunPaperStatusProjectionView projection={statusProjection} />
 
       <section
         data-print-keep-together="true"
@@ -706,6 +714,18 @@ function LoadedRunReportPage({
           }
         >
           {t("pages.runs.report.exportMachine")}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() =>
+            downloadRunPaperStatusMarkdown(
+              coreRunId,
+              buildRunPaperStatusProjection(query.data.packet),
+            )
+          }
+        >
+          {t("pages.runs.report.exportStatusMarkdown")}
         </Button>
         <Button type="button" variant="primary" onClick={() => window.print()}>
           {t("pages.runs.report.printPdf")}

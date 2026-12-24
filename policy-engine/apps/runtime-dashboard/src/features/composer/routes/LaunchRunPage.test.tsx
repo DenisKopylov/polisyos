@@ -35,6 +35,7 @@ const {
   saveComposerDraftMock,
   useAuthzMock,
   useMaybeAuthzMock,
+  useArtifactContentMock,
   useCapabilitiesMock,
   useLaunchNlRunMock,
   useLaunchRunMock,
@@ -64,11 +65,16 @@ const {
   saveComposerDraftMock: vi.fn(),
   useAuthzMock: vi.fn(),
   useMaybeAuthzMock: vi.fn(),
+  useArtifactContentMock: vi.fn(),
   useCapabilitiesMock: vi.fn(),
   useLaunchNlRunMock: vi.fn(),
   useLaunchRunMock: vi.fn(),
   useLlmProfilesMock: vi.fn(),
   useRunDetailsMock: vi.fn(),
+}));
+
+vi.mock("@/api/hooks/useArtifactContent", () => ({
+  useArtifactContent: (...args: unknown[]) => useArtifactContentMock(...args),
 }));
 
 vi.mock("@/api/hooks/useCapabilities", () => ({
@@ -370,6 +376,7 @@ function restoredProblemFramingReadback(): components["schemas"]["ProblemFraming
         case_context: {
           answers: [],
           billing_status: "unrun",
+          schema_version: "polisyos.problem_framing.case.v2",
           case_id: FRAMING_POINTER.caseId,
           compiler_model: "policyos-framing-local-v1",
           producer_kind: "local_simulation",
@@ -470,6 +477,13 @@ describe("LaunchRunPage", () => {
         status: authz.status,
         user: authz.user,
       };
+    });
+    useArtifactContentMock.mockReset();
+    useArtifactContentMock.mockReturnValue({
+      data: undefined,
+      error: null,
+      isError: false,
+      isLoading: false,
     });
     useCapabilitiesMock.mockReset();
     useCapabilitiesMock.mockReturnValue({
@@ -1849,6 +1863,190 @@ describe("LaunchRunPage", () => {
     expect(
       screen.queryByTestId("composer-capability-tiles"),
     ).not.toBeInTheDocument();
+  });
+
+  it("reads a prior provider-quality ledger as advisory evidence without choosing a profile", async () => {
+    const runId = "R_prior-quality";
+    const ledgerRef = {
+      artifact_id: `sha256:${"a".repeat(64)}`,
+      kind: "runtime.provider_model_quality_ledger",
+      manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+      media_type: "application/json",
+    };
+    useRunDetailsMock.mockReturnValue({
+      data: {
+        run: {
+          finished_at: "2026-12-24T10:00:00Z",
+          root_artifacts: [ledgerRef],
+          run_id: runId,
+          source_kind: "core_run",
+          status: "completed",
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    useArtifactContentMock.mockReturnValue({
+      data: {
+        artifact: {
+          artifact_id: ledgerRef.artifact_id,
+          kind: ledgerRef.kind,
+          manifest_profile_sha256: ledgerRef.manifest_profile_sha256,
+          max_bytes: 32 * 1024,
+          media_type: "application/json",
+          mode: "json",
+          preview: {
+            entries: [
+              {
+                evidence_key: "openai:gpt-5.4",
+                model_fingerprint: "sha256:model",
+                model_id: "openai/gpt-5.4",
+                metrics: {
+                  latency_ms_avg: 125,
+                  sample_count: 3,
+                  selected_variant_quality_avg: 0.8,
+                },
+                provider: "openai",
+              },
+            ],
+            schema_version: "policyos.provider_model_quality_ledger.v1",
+          },
+          size_bytes: 2048,
+          truncated: false,
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    const user = userEvent.setup();
+    renderLaunchRunPage(`/compose?mode=nl&fromRun=${runId}`);
+
+    const advisory = await screen.findByTestId(
+      "composer-historical-quality-advisory",
+    );
+    expect(advisory).toHaveAttribute("data-status", "not_established");
+    expect(advisory).toHaveTextContent(
+      "pages.composer.historicalQualitySelectProfile",
+    );
+    expect(screen.getByTestId("llm-profile-openai_primary")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("llm-profile-gonka_alternative")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
+    expect(
+      await screen.findByTestId("historical-quality-rows"),
+    ).toHaveTextContent("openai / openai/gpt-5.4");
+    expect(advisory).toHaveTextContent(
+      "pages.composer.historicalQualitySamples",
+    );
+    expect(advisory).toHaveTextContent("Samples: 3");
+    expect(advisory).toHaveTextContent("pages.composer.historicalQualityLimit");
+    expect(screen.getByTestId("llm-profile-openai_primary")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.click(screen.getByTestId("llm-profile-gonka_alternative"));
+    expect(screen.getByTestId("llm-profile-gonka_alternative")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("llm-profile-openai_primary")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(advisory).toHaveTextContent(
+      "pages.composer.historicalQualityNoMatchingModel",
+    );
+  });
+
+  it("keeps the advisory not established when the prior ledger is absent or unreadable", async () => {
+    const runId = "R_prior-no-ledger";
+    useRunDetailsMock.mockReturnValue({
+      data: {
+        run: {
+          finished_at: "2026-12-24T10:00:00Z",
+          root_artifacts: [],
+          run_id: runId,
+          source_kind: "core_run",
+          status: "completed",
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    const user = userEvent.setup();
+    renderLaunchRunPage(`/compose?mode=nl&fromRun=${runId}`);
+
+    const advisory = await screen.findByTestId(
+      "composer-historical-quality-advisory",
+    );
+    expect(advisory).toHaveAttribute("data-status", "not_established");
+    expect(advisory).toHaveTextContent(
+      "pages.composer.historicalQualityNoLedger",
+    );
+    expect(useArtifactContentMock).toHaveBeenCalledWith(undefined, {
+      enabled: false,
+      maxBytes: 32 * 1024,
+    });
+
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
+    expect(screen.getByTestId("llm-profile-openai_primary")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("llm-profile-gonka_alternative")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("does not read a persisted ledger from a source run that is not completed", async () => {
+    const runId = "R_prior-nonterminal";
+    const ledgerRef = {
+      artifact_id: `sha256:${"c".repeat(64)}`,
+      kind: "runtime.provider_model_quality_ledger",
+      manifest_profile_sha256: `sha256:${"d".repeat(64)}`,
+      media_type: "application/json",
+    };
+    useRunDetailsMock.mockReturnValue({
+      data: {
+        run: {
+          finished_at: null,
+          root_artifacts: [ledgerRef],
+          run_id: runId,
+          source_kind: "core_run",
+          status: "running",
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    renderLaunchRunPage(`/compose?mode=nl&fromRun=${runId}`);
+
+    const advisory = await screen.findByTestId(
+      "composer-historical-quality-advisory",
+    );
+    expect(advisory).toHaveAttribute("data-status", "not_established");
+    expect(advisory).toHaveTextContent(
+      "pages.composer.historicalQualityUnavailable",
+    );
+    expect(useArtifactContentMock).toHaveBeenCalledWith(undefined, {
+      enabled: false,
+      maxBytes: 32 * 1024,
+    });
   });
 
   it("does not raise readiness from local model-count scoring", () => {

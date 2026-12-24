@@ -338,6 +338,21 @@ export function ProblemFraming({
       </Card>
     );
   }
+  const isGatewayCase =
+    context.schema_version === "polisyos.problem_framing.case.v3" &&
+    context.producer_kind === "gateway" &&
+    context.billing_status === "unconfirmed";
+  const candidateEvidenceRef = context.compiler_live_evidence_ref;
+  const liveEvidenceRef =
+    isGatewayCase &&
+    candidateEvidenceRef &&
+    candidateEvidenceRef.artifact_id.trim() &&
+    candidateEvidenceRef.kind === "runtime.framing.compiler.evidence.v1" &&
+    candidateEvidenceRef.media_type === "application/json" &&
+    typeof candidateEvidenceRef.manifest_profile_sha256 === "string" &&
+    /^sha256:[a-f0-9]{64}$/u.test(candidateEvidenceRef.manifest_profile_sha256)
+      ? candidateEvidenceRef
+      : null;
   const frames = readback.revision.submission.frames;
   const selectedFrame = frames.find(
     (frame) => frame.frame_id === selectedFrameId,
@@ -384,7 +399,11 @@ export function ProblemFraming({
             {t("clerk.framing.title")}
           </h3>
           <p className="mt-1 max-w-3xl text-sm text-[var(--slate)]">
-            {t("clerk.framing.candidateNotice")}
+            {t(
+              isGatewayCase
+                ? "clerk.framing.gatewayCandidateNotice"
+                : "clerk.framing.candidateNotice",
+            )}
           </p>
         </div>
         <Badge kind="neutral">{t("clerk.framing.statusUnverified")}</Badge>
@@ -402,10 +421,34 @@ export function ProblemFraming({
           <strong>{t("clerk.framing.compiler")}:</strong>{" "}
           {context.compiler_model}
         </p>
-        <p>
-          <strong>{t("clerk.framing.costUnknown")}:</strong>{" "}
-          {context.billing_status}
-        </p>
+        <div>
+          <p>
+            <strong>
+              {t(
+                isGatewayCase
+                  ? "clerk.framing.billingState"
+                  : "clerk.framing.costUnknown",
+              )}
+              :
+            </strong>{" "}
+            {context.billing_status}
+          </p>
+          {isGatewayCase ? (
+            <p className="mt-1">
+              {t("clerk.framing.gatewayBillingUnconfirmed")}
+            </p>
+          ) : null}
+        </div>
+        {liveEvidenceRef ? (
+          <p className="break-all sm:col-span-2">
+            <strong>{t("clerk.framing.liveEvidenceRef")}:</strong>{" "}
+            <code>
+              {liveEvidenceRef.kind} · {liveEvidenceRef.media_type} ·{" "}
+              {liveEvidenceRef.artifact_id} · manifest_profile_sha256={" "}
+              {liveEvidenceRef.manifest_profile_sha256}
+            </code>
+          </p>
+        ) : null}
       </div>
 
       <div className="mt-4">

@@ -4,6 +4,7 @@ import { render } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { presentRunPaper } from "@/features/runs/domain/runPaperPresentation";
+import { buildRunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import { decodeRunPaperDom } from "@/test/runPaperDomTwin";
 import {
   availableRunPaperCaseFixture,
@@ -137,6 +138,41 @@ describe("CaseWorkspacePage MACHINE/rendered-DOM parity", () => {
       expect(authorityNode).toHaveTextContent("false");
     },
   );
+
+  it("renders status and reference facts from the same packet projection", () => {
+    const packet = runPaperPacketFixture({
+      basis_binding: runPaperBasisBindingFixture("limited"),
+      case_record: availableRunPaperCaseFixture(),
+    });
+    const projection = buildRunPaperStatusProjection(packet);
+    const { container } = renderPacket(packet);
+    const region = required(
+      container,
+      "[data-testid='run-paper-status-projection']",
+    );
+    const renderedFacts = Array.from(
+      region.querySelectorAll("[data-run-paper-status-fact]"),
+    ).map((element) =>
+      JSON.parse(element.getAttribute("data-run-paper-status-value") ?? "null"),
+    );
+
+    expect(region).toHaveAttribute(
+      "data-run-paper-projection-hash",
+      packet.projection_hash,
+    );
+    expect(renderedFacts).toEqual(projection.facts);
+    expect(renderedFacts).toContainEqual({
+      path: "/basis_binding/claim_currentness",
+      value: "not_established",
+    });
+    expect(renderedFacts).toContainEqual({
+      path: "/basis_binding/claim_head_ref",
+      value: null,
+    });
+    expect(
+      required(region, '[data-run-paper-status-identity="intended_audiences"]'),
+    ).toHaveTextContent("reviewer, expert");
+  });
 
   it("rejects a removed rendered authority fact", () => {
     const packet = runPaperPacketFixture();

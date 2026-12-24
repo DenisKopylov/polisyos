@@ -1160,6 +1160,9 @@ const R07_ACTIVE_LOCALE_ADDITIONS = new Set([
   "pages.artifacts.inspectionUnavailable",
   "pages.artifacts.technicalInspection",
   "pages.runs.report.humanDecision.gate.actionFailed",
+  "pages.runs.report.exportStatusMarkdown",
+  "pages.runs.report.paper.statusProjection",
+  "pages.runs.report.paper.statusProjectionBoundary",
   "pages.runs.report.humanDecision.gate.decisionModeOption.blocking",
   "pages.runs.report.humanDecision.gate.decisionModeOption.ordinary",
   "pages.runs.report.humanDecision.gate.decisionModeOption.override",
@@ -1403,6 +1406,11 @@ const FRAMING_AND_MEASUREMENT_KEYS = new Set([
   "clerk.framing.candidateAndCost",
   "clerk.framing.candidateFrame",
   "clerk.framing.candidateNotice",
+  "clerk.framing.gatewayCandidateNotice",
+  "clerk.framing.gatewayBillingUnconfirmed",
+  "clerk.framing.liveEvidenceRef",
+  "clerk.framing.gatewayCandidateAndCost",
+  "clerk.framing.billingState",
   "clerk.framing.candidateTargets",
   "clerk.framing.caseId",
   "clerk.framing.changeExcerpt",
@@ -1481,6 +1489,21 @@ const FRAMING_AND_MEASUREMENT_KEYS = new Set([
   "pages.composer.profileSelectionUnavailable",
   "pages.composer.selectProfile",
   "pages.composer.totalCostCapNotEnforced",
+  "pages.composer.historicalQualityTitle",
+  "pages.composer.historicalQualityNotEstablished",
+  "pages.composer.historicalQualitySourceRun",
+  "pages.composer.historicalQualityLoading",
+  "pages.composer.historicalQualityUnavailable",
+  "pages.composer.historicalQualityAmbiguous",
+  "pages.composer.historicalQualityNoLedger",
+  "pages.composer.historicalQualityReadbackIncomplete",
+  "pages.composer.historicalQualitySelectProfile",
+  "pages.composer.historicalQualityNoMatchingModel",
+  "pages.composer.historicalQualitySamples",
+  "pages.composer.historicalQualityScore",
+  "pages.composer.historicalQualityLatency",
+  "pages.composer.historicalQualityUnknown",
+  "pages.composer.historicalQualityLimit",
   "pages.cycleBoard.acquisition.route.measurement.action.blocked",
   "pages.cycleBoard.acquisition.route.measurement.action.not_applicable",
   "pages.cycleBoard.acquisition.route.measurement.action.review_required",
@@ -3375,7 +3398,7 @@ describe("locale catalogs", () => {
     );
     expect(
       crypto.createHash("sha256").update(JSON.stringify(added)).digest("hex"),
-    ).toBe("4b03b85dac4daa4c6de9965dadb8fdc3aaae0db2a14d22d54a73178a6fa03146");
+    ).toBe("afaec6eab39a3c4a9108d899d37af0902605bceac77e4a19ddbf0633cd5fc415");
     const ruLeaves = allRuLeaves.filter(
       ([path]) => !RU_FRAMING_AND_MEASUREMENT_KEYS.has(path),
     );
@@ -4629,7 +4652,7 @@ describe("locale catalogs", () => {
       "f3f08fecfc91bbc22201f39f5cc6d615e1ab11cb2dbb2a624a770984493fcef2",
     );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
-      "8cebdd80be727efff27ca937f5e9cd04fe3fb31a97e53b2519596cd0af477e60",
+      "54cccf4433a27440fb7c8d124dbea19b261e72a5348b8a19e1862280e25a7029",
     );
     expect(
       activeLocaleKeys.filter((path) => ADDITIVE_ACTIVE_LOCALE_KEYS.has(path)),

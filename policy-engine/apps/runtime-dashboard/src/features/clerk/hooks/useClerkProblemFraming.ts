@@ -28,13 +28,28 @@ export function useClerkProblemFraming() {
       );
       if (alreadyRecorded) return;
 
+      const caseContext = readback.revision.submission.case_context;
+      const liveEvidenceRef = caseContext?.compiler_live_evidence_ref;
+      const isGatewayCase = Boolean(
+        caseContext?.schema_version === "polisyos.problem_framing.case.v3" &&
+        caseContext.producer_kind === "gateway" &&
+        caseContext.billing_status === "unconfirmed" &&
+        liveEvidenceRef?.kind === "runtime.framing.compiler.evidence.v1" &&
+        liveEvidenceRef.media_type === "application/json" &&
+        typeof liveEvidenceRef.manifest_profile_sha256 === "string" &&
+        /^sha256:[a-f0-9]{64}$/u.test(liveEvidenceRef.manifest_profile_sha256),
+      );
       const selectionText = [
         t("clerk.framing.selectionRecorded"),
         `${t("clerk.framing.caseId")}: ${pointer.caseId}`,
         `${t("clerk.framing.revision")}: ${readback.revision.revision_number}`,
         `${t("clerk.framing.frame")}: ${pointer.frameId}`,
         `${t("clerk.framing.scopeRef")}: ${pointer.frameScopeRef}`,
-        t("clerk.framing.candidateAndCost"),
+        t(
+          isGatewayCase
+            ? "clerk.framing.gatewayCandidateAndCost"
+            : "clerk.framing.candidateAndCost",
+        ),
       ].join("\n");
       store.addSystemMessage({
         id: `framing_selection_${Date.now()}_${pointer.frameId}`,

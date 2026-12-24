@@ -36,14 +36,27 @@ vi.mock("@/shared/i18n/LocaleProvider", () => ({
 }));
 
 import { useClerkProblemFraming } from "./useClerkProblemFraming";
-import { hydrateChatStoreForIdentity } from "../state/useChatStore";
+import {
+  hydrateChatStoreForIdentity,
+  useChatStore,
+} from "../state/useChatStore";
 
 type Readback = components["schemas"]["ProblemFramingReadback"];
+type CaseContext = NonNullable<
+  Readback["revision"]["submission"]["case_context"]
+>;
 type AnswerRecord = components["schemas"]["FramingAnswerRecord-Output"];
 
 const QUESTION = "Raise the rate by five percentage points.";
 const CASE_ID = "opaque-request-1";
 const PROFILE_HASH = `sha256:${"a".repeat(64)}`;
+const EVIDENCE_PROFILE_HASH = `sha256:${"d".repeat(64)}`;
+const LIVE_EVIDENCE_REF = {
+  artifact_id: "compiler-evidence-1",
+  kind: "runtime.framing.compiler.evidence.v1",
+  manifest_profile_sha256: EVIDENCE_PROFILE_HASH,
+  media_type: "application/json",
+} as const;
 const RELATIVE_SCOPE = `sha256:${"b".repeat(64)}`;
 const POINTS_SCOPE = `sha256:${"c".repeat(64)}`;
 
@@ -85,6 +98,7 @@ function makeReadback(
   caseId = CASE_ID,
   originalQuestion = question,
   includeQuestionUnknown = true,
+  caseContextOverrides: Partial<CaseContext> = {},
 ): Readback {
   const scopeUnknown = {
     affected_scope_ids: [],
@@ -144,8 +158,10 @@ function makeReadback(
           compiler_model: "policyos-framing-local-v1",
           producer_kind: "local_simulation",
           question_sha256: PROFILE_HASH,
+          schema_version: "polisyos.problem_framing.case.v2",
           status: "candidate_unverified",
           targets: [],
+          ...caseContextOverrides,
         },
         frames,
         language: "en",
@@ -232,6 +248,63 @@ describe("useClerkProblemFraming", () => {
       frameScopeRef: POINTS_SCOPE,
       revisionRef: artifactRef("revision-2"),
     });
+  });
+
+  it("records the live candidate disclosure after the exact gateway choice", async () => {
+    const gatewayContext = {
+      billing_status: "unconfirmed",
+      compiler_live_evidence_ref: LIVE_EVIDENCE_REF,
+      producer_kind: "gateway",
+      schema_version: "polisyos.problem_framing.case.v3",
+    } as const;
+    postMock
+      .mockResolvedValueOnce({
+        data: makeReadback(
+          "revision-1",
+          [],
+          QUESTION,
+          CASE_ID,
+          QUESTION,
+          true,
+          gatewayContext,
+        ),
+        response: { ok: true },
+      })
+      .mockResolvedValueOnce({
+        data: makeReadback(
+          "revision-2",
+          [makeAnswer(artifactRef("revision-1"))],
+          QUESTION,
+          CASE_ID,
+          QUESTION,
+          true,
+          {
+            ...gatewayContext,
+            answers: [makeAnswer(artifactRef("revision-1"))],
+          },
+        ),
+        response: { ok: true },
+      });
+    const { result } = renderHook(() => useClerkProblemFraming());
+
+    await act(async () => result.current.propose(QUESTION));
+    await act(async () =>
+      result.current.answer(
+        "percent_interpretation",
+        "select",
+        "percentage_point_change",
+      ),
+    );
+
+    const selectionMessage = useChatStore
+      .getState()
+      .messages.find((message) => message.framingSelection);
+    expect(selectionMessage?.content).toContain(
+      "clerk.framing.gatewayCandidateAndCost",
+    );
+    expect(selectionMessage?.content).not.toContain(
+      "clerk.framing.candidateAndCost",
+    );
   });
 
   it("refuses an answer for a different case even with the same text", async () => {

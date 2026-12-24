@@ -13,6 +13,12 @@ type FramingArtifactRef = components["schemas"]["ArtifactRef-Output"] & {
 };
 type FramingAnswer = components["schemas"]["FramingAnswer-Input"];
 type FramingProposalRequest = components["schemas"]["FramingProposalRequest"];
+type FramingCaseContext = NonNullable<
+  FramingReadback["revision"]["submission"]["case_context"]
+>;
+
+const LIVE_CASE_VERSION = "polisyos.problem_framing.case.v3";
+const LIVE_EVIDENCE_KIND = "runtime.framing.compiler.evidence.v1";
 
 type PendingReplay =
   | {
@@ -84,6 +90,40 @@ function isExactArtifactRef(
     ref.media_type &&
     typeof ref.manifest_profile_sha256 === "string" &&
     isExactHash(ref.manifest_profile_sha256),
+  );
+}
+
+function isExactLiveEvidenceRef(
+  ref: components["schemas"]["ArtifactRef-Output"] | null | undefined,
+): ref is FramingArtifactRef {
+  return Boolean(
+    ref &&
+    ref.artifact_id.trim() &&
+    ref.kind === LIVE_EVIDENCE_KIND &&
+    ref.media_type === "application/json" &&
+    typeof ref.manifest_profile_sha256 === "string" &&
+    isExactHash(ref.manifest_profile_sha256),
+  );
+}
+
+function isSupportedCaseContext(
+  context: FramingCaseContext | null | undefined,
+): context is FramingCaseContext {
+  if (!context || context.status !== "candidate_unverified") return false;
+  const liveEvidenceRef = context.compiler_live_evidence_ref;
+  if (context.schema_version === LIVE_CASE_VERSION) {
+    return (
+      context.producer_kind === "gateway" &&
+      context.billing_status === "unconfirmed" &&
+      isExactLiveEvidenceRef(liveEvidenceRef)
+    );
+  }
+  return (
+    (context.schema_version === "polisyos.problem_framing.case.v1" ||
+      context.schema_version === "polisyos.problem_framing.case.v2") &&
+    context.producer_kind === "local_simulation" &&
+    context.billing_status === "unrun" &&
+    liveEvidenceRef == null
   );
 }
 
@@ -177,6 +217,31 @@ function sameOptionalArtifactRef(
   right: components["schemas"]["ArtifactRef-Input"],
 ): boolean {
   return Boolean(left && sameArtifactRef(left, right));
+}
+
+function sameNullableArtifactRef(
+  left: components["schemas"]["ArtifactRef-Output"] | null | undefined,
+  right: components["schemas"]["ArtifactRef-Output"] | null | undefined,
+): boolean {
+  if (left == null || right == null) return left == null && right == null;
+  return sameArtifactRef(left, right);
+}
+
+function sameCaseProducerBinding(
+  left: FramingCaseContext | null | undefined,
+  right: FramingCaseContext | null | undefined,
+): boolean {
+  return (
+    isSupportedCaseContext(left) &&
+    isSupportedCaseContext(right) &&
+    left.schema_version === right.schema_version &&
+    left.producer_kind === right.producer_kind &&
+    left.billing_status === right.billing_status &&
+    sameNullableArtifactRef(
+      left.compiler_live_evidence_ref,
+      right.compiler_live_evidence_ref,
+    )
+  );
 }
 
 function sameRef(
@@ -295,9 +360,7 @@ export function useProblemFraming({
           data.revision.cell_id !== actor.cell_id ||
           !sameRef(data.revision_ref, pointer.revisionRef) ||
           caseContext?.case_id !== pointer.caseId ||
-          caseContext.producer_kind !== "local_simulation" ||
-          caseContext.status !== "candidate_unverified" ||
-          caseContext.billing_status !== "unrun" ||
+          !isSupportedCaseContext(caseContext) ||
           caseContext.answers.some(
             (record) => record.actor_subject !== actor.user_id,
           ) ||
@@ -507,9 +570,7 @@ export function useProblemFraming({
               )
             : Boolean(data.revision.submission.previous_revision_ref)) ||
           caseContext?.case_id !== caseId ||
-          caseContext.producer_kind !== "local_simulation" ||
-          caseContext.status !== "candidate_unverified" ||
-          caseContext.billing_status !== "unrun" ||
+          !isSupportedCaseContext(caseContext) ||
           !isExactArtifactRef(data.revision_ref)
         ) {
           throw new Error(t("clerk.framing.proposalMismatch"));
@@ -703,9 +764,7 @@ export function useProblemFraming({
           data.revision.submission.language !==
             readback.revision.submission.language ||
           answeredCase?.case_id !== context.case_id ||
-          answeredCase.producer_kind !== "local_simulation" ||
-          answeredCase.status !== "candidate_unverified" ||
-          answeredCase.billing_status !== "unrun" ||
+          !sameCaseProducerBinding(context, answeredCase) ||
           !exactAnswerRecorded ||
           !sameOptionalArtifactRef(
             data.revision.submission.previous_revision_ref,

@@ -41,7 +41,12 @@ import {
 } from "@/features/runs/components/EpochStalenessView";
 import { HumanDecisionGate } from "@/features/runs/components/HumanDecisionGate";
 import { HumanDecisionReviewEffectivenessPanel } from "@/features/runs/components/HumanDecisionReviewEffectivenessPanel";
-import { downloadRunPaperPacket } from "@/features/runs/components/runPaperExport";
+import { RunPaperStatusProjectionView } from "@/features/runs/components/RunPaperStatusProjection";
+import {
+  downloadRunPaperPacket,
+  downloadRunPaperStatusMarkdown,
+} from "@/features/runs/components/runPaperExport";
+import { buildRunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import { buildHumanDecisionMutation } from "@/features/runs/domain/humanDecisionPresentation";
 import {
   buildRunPaperSemanticRoster,
@@ -319,6 +324,7 @@ function CaseWorkspaceDocument({ packet }: { packet: RunPaperPacket }) {
   const { t } = useI18n();
   const paper = presentRunPaper(packet);
   const semanticRoster = buildRunPaperSemanticRoster(paper);
+  const statusProjection = buildRunPaperStatusProjection(packet);
   return (
     <Card
       className="space-y-6"
@@ -334,6 +340,8 @@ function CaseWorkspaceDocument({ packet }: { packet: RunPaperPacket }) {
         </h1>
         <p className="font-mono text-xs break-all">{paper.projectionHash}</p>
       </header>
+
+      <RunPaperStatusProjectionView projection={statusProjection} />
 
       <CaseRecordSummary caseRecord={paper.caseRecord} />
 
@@ -819,6 +827,18 @@ function AuthorizedCaseWorkspace({
           }
         >
           {t("pages.runs.report.exportMachine")}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() =>
+            downloadRunPaperStatusMarkdown(
+              runId,
+              buildRunPaperStatusProjection(inspectedCase.packet),
+            )
+          }
+        >
+          {t("pages.runs.report.exportStatusMarkdown")}
         </Button>
         <CaseRolloutWorkspace
           manifestRef={inspectedCase.packet.source.manifest_ref}

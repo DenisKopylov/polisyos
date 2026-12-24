@@ -17,12 +17,21 @@ vi.mock("@/shared/ui/authored-text", () => ({
 import { ClerkProblemFraming } from "./ClerkProblemFraming";
 
 type Readback = components["schemas"]["ProblemFramingReadback"];
+type CaseContext = NonNullable<
+  Readback["revision"]["submission"]["case_context"]
+>;
 type AnswerRecord = components["schemas"]["FramingAnswerRecord-Output"];
 
 const caseId = "framing-case-1";
 const pointScope = "sha256:" + "b".repeat(64);
 const relativeScope = "sha256:" + "c".repeat(64);
 const question = "Raise the rate by five percentage points.";
+const liveEvidenceRef = {
+  artifact_id: "framing-evidence-1",
+  kind: "runtime.framing.compiler.evidence.v1",
+  manifest_profile_sha256: "sha256:" + "d".repeat(64),
+  media_type: "application/json",
+} as const;
 const revisionRef = {
   artifact_id: "revision-2",
   kind: "polisyos.problem_framing.revision.v2",
@@ -56,6 +65,7 @@ function makeReadback(
   answers: AnswerRecord[] = [],
   currentQuestion = question,
   originalQuestion = question,
+  caseContextOverrides: Partial<CaseContext> = {},
 ): Readback {
   const unknown = {
     affected_scope_ids: [],
@@ -157,6 +167,8 @@ function makeReadback(
           billing_status: "unrun",
           case_id: caseId,
           compiler_model: "policyos-framing-local-v1",
+          producer_kind: "local_simulation",
+          schema_version: "polisyos.problem_framing.case.v2",
           status: "candidate_unverified",
           targets: [
             {
@@ -168,6 +180,7 @@ function makeReadback(
               target_percent: "15",
             },
           ],
+          ...caseContextOverrides,
         },
         frames,
         language: "en",
@@ -207,6 +220,42 @@ function renderFraming(
 }
 
 describe("ClerkProblemFraming", () => {
+  it("discloses gateway evidence and unconfirmed billing without promoting authority", () => {
+    const readback = makeReadback([], question, question, {
+      billing_status: "unconfirmed",
+      compiler_live_evidence_ref: liveEvidenceRef,
+      producer_kind: "gateway",
+      schema_version: "polisyos.problem_framing.case.v3",
+    });
+    const { container } = renderFraming({ readback });
+
+    expect(
+      screen.getByText("clerk.framing.gatewayCandidateNotice"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("clerk.framing.candidateNotice"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/clerk\.framing\.billingState/u),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("clerk.framing.gatewayBillingUnconfirmed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/clerk\.framing\.liveEvidenceRef/u),
+    ).toBeInTheDocument();
+    expect(container.textContent).toContain(liveEvidenceRef.artifact_id);
+    expect(container.textContent).toContain(
+      "manifest_profile_sha256= " + liveEvidenceRef.manifest_profile_sha256,
+    );
+    expect(
+      screen.queryByText("clerk.framing.costUnknown"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("clerk.framing.statusUnverified"),
+    ).toBeInTheDocument();
+  });
+
   it("shows the current submitted question while retaining the original in revision history", () => {
     const revisedQuestion = "Raise the rate by five points for rural clinics.";
     const previousReadback = makeReadback();

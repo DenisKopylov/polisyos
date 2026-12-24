@@ -14,8 +14,8 @@ from polisyos.scientist import (
 
 if TYPE_CHECKING:
     from polisyos.core.contracts import NaturalLanguageRunRequest
-    from polisyos.scientist import GatewayLLMConfig
-    from polisyos.scientist.orchestration.llm.profiles import (
+    from polisyos.scientist import (
+        GatewayLLMConfig,
         ModelProfile,
         ModelProfileRegistry,
     )

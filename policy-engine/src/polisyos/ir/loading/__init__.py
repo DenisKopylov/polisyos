@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         build_fact_id as build_fact_id,
     )
     from polisyos.ir.loading.loaders import load_trinity as load_trinity
+    from polisyos.ir.loading.norm_pack import NormPack as NormPack
 
 __all__ = sorted(LOADING_FACADE_EXPORTS)
 

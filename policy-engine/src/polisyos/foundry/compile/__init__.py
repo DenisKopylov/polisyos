@@ -13,11 +13,14 @@ import types
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from polisyos.foundry.compile.method_dataflow import resolve_method_output_input_bindings
+
     from .api import build_method_housekeeping_nodes
     from .manifest_inputs import execution_plan_input_refs, program_graph_input_refs
     from .randomization import TreasuryPlan, build_treasury_plan
 
 __all__ = [
+    "resolve_method_output_input_bindings",
     "TreasuryPlan",
     "build_treasury_plan",
     "build_method_housekeeping_nodes",
@@ -28,6 +31,10 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "resolve_method_output_input_bindings": (
+        "polisyos.foundry.compile.method_dataflow",
+        "resolve_method_output_input_bindings",
+    ),
     "compile": ("polisyos.foundry.compile.api", "compile"),
     "build_method_housekeeping_nodes": (
         "polisyos.foundry.compile.api",

@@ -185,6 +185,13 @@ IR_NAMING_CONVENTIONS: dict[str, str] = {
 }
 
 ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
+    "EstimandAST": ("polisyos.ir.analytics.estimand", "EstimandAST"),
+    "load_estimand_ast": ("polisyos.ir.analytics.estimand", "load_estimand_ast"),
+    "MethodOutputBindingIdentity": (
+        "polisyos.ir.analytics.uncertainty",
+        "MethodOutputBindingIdentity",
+    ),
+    "UncertaintyJoinHandoff": ("polisyos.ir.analytics.uncertainty", "UncertaintyJoinHandoff"),
     "load_data_readiness_report": ("polisyos.ir.analytics.causal", "load_data_readiness_report"),
     "BoundMethod": ("polisyos.ir.analytics.partial_identification", "BoundMethod"),
     "BoundsBundle": ("polisyos.ir.analytics.partial_identification", "BoundsBundle"),
@@ -1515,6 +1522,7 @@ WORLD_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
 }
 
 LOADING_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
+    "NormPack": ("polisyos.ir.loading.norm_pack", "NormPack"),
     "load_trinity": ("polisyos.ir.loading.loaders", "load_trinity"),
     "AnchorKind": ("polisyos.ir.loading.citations", "AnchorKind"),
     "CitationRef": ("polisyos.ir.loading.citations", "CitationRef"),

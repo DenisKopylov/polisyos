@@ -44,11 +44,12 @@ from polisyos.scientist import (
     GatewayLLMConfig,
     GatewayRouteBudget,
     GatewayRouteTariff,
+    ModelProfile,
+    ModelProfileRegistry,
     freeze_wire_object,
     normalize_provider_endpoint,
 )
 from polisyos.scientist.orchestration.engine import BudgetLimit, FileBudgetLedger
-from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping

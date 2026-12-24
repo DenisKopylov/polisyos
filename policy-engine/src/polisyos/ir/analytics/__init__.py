@@ -68,6 +68,8 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.distributional import (
         reconcile_modeled_cohort_denominator as reconcile_modeled_cohort_denominator,
     )
+    from polisyos.ir.analytics.estimand import EstimandAST as EstimandAST
+    from polisyos.ir.analytics.estimand import load_estimand_ast as load_estimand_ast
     from polisyos.ir.analytics.partial_identification import (
         BoundMethod as BoundMethod,
     )
@@ -91,6 +93,10 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.sensitivity import (
         validate_binary_event_estimand as validate_binary_event_estimand,
     )
+    from polisyos.ir.analytics.uncertainty import (
+        MethodOutputBindingIdentity as MethodOutputBindingIdentity,
+    )
+    from polisyos.ir.analytics.uncertainty import UncertaintyJoinHandoff as UncertaintyJoinHandoff
 
 __all__ = sorted(ANALYTICS_FACADE_EXPORTS)
 

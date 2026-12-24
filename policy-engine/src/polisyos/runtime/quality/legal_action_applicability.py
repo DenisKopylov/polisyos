@@ -1333,8 +1333,7 @@ def _verify_check_source_basis(
     corpus_trust: LegalCorpusTrust,
 ) -> None:
     """Bind the exact numeric interpretation to current source use and its reviewer."""
-    from polisyos.lex import project_claim_norm_rule
-    from polisyos.lex.normpack.applicability import applies_to_context
+    from polisyos.lex import applies_to_context, project_claim_norm_rule
 
     source_ref = selection.lex_relation_ref
     claim_ref = selection.threshold_claim_ref

@@ -13,11 +13,11 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import Field, model_validator
 
 # Pydantic resolves this model type at runtime, so it stays out of TYPE_CHECKING.
-from polisyos.core.artifacts.manifest import ArtifactRef  # noqa: TC001
+from polisyos.core.artifacts import ArtifactRef  # noqa: TC001
 from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.artifacts import ArtifactStore
 
 LAYER2_S14_UNIVERSALITY_ASSURANCE_SCHEMA_VERSION = (
     "policyos.policy_design_case.layer2_s14_universality_assurance.v1"
@@ -1354,7 +1354,7 @@ def build_benchmark_evaluation_accounting_projection(
     does not independently reconcile provider telemetry, tool pricing, CAS pricing,
     hidden-set access, or promotion authority.
     """
-    from polisyos.scientist.methods.autotune.models import read_benchmark_evaluation
+    from polisyos.scientist import read_benchmark_evaluation
 
     evaluation = read_benchmark_evaluation(store, evaluation_ref)
     run_mode = evaluation.runtime_split_type

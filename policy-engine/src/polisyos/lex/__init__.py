@@ -67,6 +67,7 @@ __all__ = [
     "StrategicResponseSpecRegistry",
     "TemporalInterventionSequencer",
     "TemporalInterventionStepInput",
+    "applies_to_context",
     "assemble_norm_pack",
     "build_legal_authority_report",
     "build_legal_authority_requirement_artifact",
@@ -89,6 +90,7 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "applies_to_context": ("polisyos.lex.normpack.applicability", "applies_to_context"),
     # selected legal review
     "LegalCorpusRead": ("polisyos.lex.normpack.corpus_review", "LegalCorpusRead"),
     "LegalCorpusReviewRequest": ("polisyos.lex.normpack.corpus_review", "LegalCorpusReviewRequest"),
@@ -424,6 +426,7 @@ if TYPE_CHECKING:
     from polisyos.lex.normpack import (
         build_legal_authority_requirement_artifact as build_legal_authority_requirement_artifact,
     )
+    from polisyos.lex.normpack.applicability import applies_to_context as applies_to_context
     from polisyos.lex.normpack.applicability_report import (
         build_normative_applicability_report as build_normative_applicability_report,
     )

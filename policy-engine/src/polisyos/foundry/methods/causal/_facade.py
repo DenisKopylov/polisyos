@@ -238,6 +238,9 @@ from polisyos.foundry.methods.catalog.causal.density_ratio import (
     ScalarOTDistributionalResult,
     compute_scalar_distributional_effect,
 )
+from polisyos.foundry.methods.catalog.causal.diagnostics import (
+    PositivityDiagnostic as PositivityDiagnostic,
+)
 from polisyos.foundry.methods.catalog.causal.distributional_bounds import (
     POINTWISE_NON_UNIFORM_WARNING,
 )
@@ -245,6 +248,9 @@ from polisyos.foundry.methods.catalog.causal.full_transport_bridge import (
     Y0_SURROGATE_DATA_PROFILE_ABSENT,
 )
 from polisyos.foundry.methods.catalog.causal.ncm_engine import NCMEngineMethod
+from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
+    build_nuisance_config as build_nuisance_config,
+)
 
 from ._exports import CAUSAL_METHOD_EXPORTS
 

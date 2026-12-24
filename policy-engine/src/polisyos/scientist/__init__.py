@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         load_governance_report_artifact,
     )
     from polisyos.scientist.methods.autotune.methodjob_provider import LocalMethodJobProvider
+    from polisyos.scientist.methods.autotune.models import read_benchmark_evaluation
     from polisyos.scientist.methods.autotune.paid_methodjob import (
         PaidMethodJobExecutor,
         PaidMethodJobOutcome,
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
         resolve_transport_attempt_selection,
     )
     from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
+    from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
     from polisyos.scientist.orchestration.memory import (
         BalancedMemoryAuthorityBoundary,
         BalancedMemoryDecayPolicy,
@@ -78,6 +80,9 @@ if TYPE_CHECKING:
     from polisyos.scientist.orchestration.workflows.selection import resolve_workflow_id
 
 __all__ = [
+    "ModelProfile",
+    "ModelProfileRegistry",
+    "read_benchmark_evaluation",
     "create_n4_producer_binding",
     "n4_producer_request_scope",
     "consume_n4_producer_request_context",
@@ -155,6 +160,15 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "ModelProfile": ("polisyos.scientist.orchestration.llm.profiles", "ModelProfile"),
+    "ModelProfileRegistry": (
+        "polisyos.scientist.orchestration.llm.profiles",
+        "ModelProfileRegistry",
+    ),
+    "read_benchmark_evaluation": (
+        "polisyos.scientist.methods.autotune.models",
+        "read_benchmark_evaluation",
+    ),
     "evaluate_exploratory_family": (
         "polisyos.scientist.feedback.exploratory",
         "evaluate_exploratory_family",

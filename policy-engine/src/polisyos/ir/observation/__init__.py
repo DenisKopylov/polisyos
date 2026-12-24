@@ -105,6 +105,7 @@ __all__ = [
     "NetworkContractBundle",
     "NetworkContractCompileSpec",
     "NetworkContractCompiler",
+    "ObservationBatchSummary",
     "ObservationBridgeStandard",
     "ObservationCompilerContext",
     "ObservationContractArtifact",
@@ -118,6 +119,8 @@ __all__ = [
     "ObservationMethodInputEnvelope",
     "ObservationPanel",
     "ObservationRecord",
+    "ObservationRowIssue",
+    "ObservationSourceArtifactRef",
     "ObservationToContractManifest",
     "PanelEconometricBundleManifest",
     "PanelEconometricCompileSpec",
@@ -145,6 +148,7 @@ __all__ = [
     "ShockCalendarEntry",
     "SobolDiagnosticsBundle",
     "SourceConfidenceTier",
+    "SourceObservationProvenance",
     "SparseDenseBridge",
     "SpecificationCurveBundle",
     "SpecificationCurveCompileSpec",
@@ -186,6 +190,16 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "ObservationBatchSummary": ("polisyos.ir.observation.contracts", "ObservationBatchSummary"),
+    "ObservationRowIssue": ("polisyos.ir.observation.contracts", "ObservationRowIssue"),
+    "ObservationSourceArtifactRef": (
+        "polisyos.ir.observation.contracts",
+        "ObservationSourceArtifactRef",
+    ),
+    "SourceObservationProvenance": (
+        "polisyos.ir.observation.contracts",
+        "SourceObservationProvenance",
+    ),
     "OBSERVATION_METHOD_INPUT_KIND": (
         "polisyos.ir.observation.bundles",
         "OBSERVATION_METHOD_INPUT_KIND",

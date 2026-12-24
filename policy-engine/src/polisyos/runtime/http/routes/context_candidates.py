@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated
 from urllib.parse import urlsplit
@@ -22,10 +22,19 @@ from polisyos.runtime.http.dependencies import require_access_scope
 from polisyos.runtime.http.errors import forbidden, not_found
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.routes.private_sources import hold_source_recipient
+from polisyos.runtime.http.services.control.context_confirmation import (
+    ContextCandidateCancellation,
+    ContextCandidateConfirmation,
+    ContextCandidateConfirmations,
+    ContextCandidateProposal,
+    ContextCandidateTerms,
+)
 from polisyos.runtime.http.services.control.model_context import (
     CANDIDATE_KIND,
     ContextCandidateReading,
+    context_candidate_terms,
     hold_candidate_delivery,
+    preview_context_candidate,
     produce_context_candidate,
     read_context_candidate,
 )
@@ -54,6 +63,12 @@ class ContextCandidateCase:
     gateway: GatewayLLMConfig
     model: str
     route_budgets: Mapping[str, GatewayRouteBudget] | None = None
+    confirmations: ContextCandidateConfirmations = field(
+        default_factory=ContextCandidateConfirmations,
+        init=False,
+        compare=False,
+        repr=False,
+    )
 
     def __post_init__(self) -> None:
         """Require an exact recipient and an explicit loopback Gateway profile."""
@@ -78,16 +93,13 @@ class ContextCandidateCase:
 
     def admit_gateway_dispatch(self, dispatch: GatewayDispatch) -> None:
         """Confirm the exact model and response format at the POST boundary."""
-        budgets = self.route_budgets
-        endpoint_allowed = (
-            dispatch.url == self.gateway.base_url
-            if dispatch.primary
-            else budgets is not None
-            and dispatch.url in self.gateway.fallback_urls
-            and dispatch.url in budgets
-        )
         if (
-            not endpoint_allowed
+            not dispatch.primary
+            or dispatch.url != self.gateway.base_url
+            or self.gateway.fallback_urls
+            or self.gateway.max_retries != 0
+            or dispatch.operation_binding is None
+            or dispatch.operation_binding != self.selected_operation
             or dispatch.model != self.model
             or dispatch.requires_tools
             or not dispatch.requires_response_format
@@ -164,18 +176,107 @@ def _configured_case(
     raise not_found("The model context case is unavailable in this runtime scope.")
 
 
+def _current_terms(
+    scope: AccessScope, profile: ContextCandidateProfile, case: ContextCandidateCase
+) -> ContextCandidateTerms:
+    if case.selected_operation is None or case.route_budgets is None:
+        raise forbidden("A configured model operation and its budget are required.")
+    try:
+        return preview_context_candidate(
+            cas=profile.cas,
+            rights=profile.rights,
+            scope=scope,
+            selection=case.selection,
+            config=case.gateway,
+            budget=case.route_budgets[case.gateway.base_url],
+        )
+    except (LookupError, OSError, RuntimeError, ValueError) as exc:
+        raise forbidden("This model choice is no longer available.") from exc
+
+
+@router.post(
+    "/{case_id}/proposal",
+    response_model=ContextCandidateProposal,
+    operation_id="preview_evidence_context_candidate",
+    dependencies=[Depends(_CREATE)],
+)
+async def preview_evidence_context_candidate(
+    case_id: _CaseID, request: Request, response: Response
+) -> ContextCandidateProposal:
+    """Display current recipient, grant and charge terms without running the model."""
+    scope, profile, case = _configured_case(request, case_id)
+    response.headers["Cache-Control"] = "no-store"
+    terms = await run_in_threadpool(_current_terms, scope, profile, case)
+    return case.confirmations.preview(terms)
+
+
+@router.post(
+    "/{case_id}/cancel",
+    response_model=ContextCandidateCancellation,
+    operation_id="cancel_evidence_context_candidate",
+    dependencies=[Depends(_CREATE)],
+)
+async def cancel_evidence_context_candidate(
+    case_id: _CaseID, request: Request, response: Response, selection: ContextCandidateConfirmation
+) -> ContextCandidateCancellation:
+    """Withdraw a pending choice without implying that a sent request can be recalled."""
+    _, _, case = _configured_case(request, case_id)
+    response.headers["Cache-Control"] = "no-store"
+    return ContextCandidateCancellation(cancelled=case.confirmations.cancel(selection))
+
+
 @router.post(
     "/{case_id}",
     response_model=ArtifactRef,
     operation_id="produce_evidence_context_candidate",
     dependencies=[Depends(_CREATE)],
+    deprecated=True,
 )
 async def produce_evidence_context_candidate(
     case_id: _CaseID, request: Request, response: Response
 ) -> ArtifactRef:
+    """Refuse legacy requests without a one-use grant and direct callers to confirmation."""
+    _configured_case(request, case_id)
+    response.headers["Cache-Control"] = "no-store"
+    raise forbidden("Obtain a preview at /proposal and approve it at /confirm.")
+
+
+@router.post(
+    "/{case_id}/confirm",
+    response_model=ArtifactRef,
+    operation_id="confirm_evidence_context_candidate",
+    dependencies=[Depends(_CREATE)],
+)
+async def confirm_evidence_context_candidate(
+    case_id: _CaseID,
+    request: Request,
+    response: Response,
+    selection: ContextCandidateConfirmation,
+) -> ArtifactRef:
     """Run one selected model attempt and return the exact candidate reference."""
     scope, profile, case = _configured_case(request, case_id)
     response.headers["Cache-Control"] = "no-store"
+    terms = await run_in_threadpool(_current_terms, scope, profile, case)
+    try:
+        proposal = case.confirmations.claim(selection, terms)
+    except LLMSettlementOwnershipError as exc:
+        raise forbidden("Select a fresh proposal for this recipient and operation.") from exc
+    if case.route_budgets is None:
+        raise forbidden("The selected budget is unavailable.")
+    budget = case.route_budgets[case.gateway.base_url]
+
+    def confirm(release: bool) -> None:
+        try:
+            live = context_candidate_terms(
+                budget=budget,
+                provider=case.gateway.default_provider or "",
+                selection=case.selection,
+                classes=terms.source_classes,
+            )
+            case.confirmations.check(proposal, live, release=release)
+        except (LookupError, OSError, ValueError) as exc:
+            raise LLMSettlementOwnershipError("model_context_budget_changed") from exc
+
     try:
         return await produce_context_candidate(
             cas=profile.cas,
@@ -187,9 +288,13 @@ async def produce_evidence_context_candidate(
             admit_route=case.admit_gateway_dispatch,
             route_budgets=case.route_budgets,
             operation_binding=case.selected_operation,
+            confirmed_proposal=proposal,
+            confirm_dispatch=confirm,
         )
     except SourceAccessRefusal as exc:
         raise forbidden("A current source-use right is required for this candidate.") from exc
+    finally:
+        case.confirmations.cancel(selection)
 
 
 @router.get(
@@ -222,6 +327,7 @@ async def read_evidence_context_candidate(
         selection=case.selection,
         record_ref=record_ref,
         expected_operation_binding=case.selected_operation,
+        confirmed_budget=(case.route_budgets or {}).get(case.gateway.base_url),
     )
     if reading.citations:
 

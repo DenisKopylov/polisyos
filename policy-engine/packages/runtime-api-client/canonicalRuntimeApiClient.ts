@@ -562,6 +562,15 @@ export type ContextCalculation =
 export type ContextCalculationReading =
   RuntimeApiComponents["schemas"]["ContextCalculationReading"];
 
+export type ContextCandidateCancellation =
+  RuntimeApiComponents["schemas"]["ContextCandidateCancellation"];
+
+export type ContextCandidateConfirmation =
+  RuntimeApiComponents["schemas"]["ContextCandidateConfirmation"];
+
+export type ContextCandidateProposal =
+  RuntimeApiComponents["schemas"]["ContextCandidateProposal"];
+
 export type ContextCandidateReading =
   RuntimeApiComponents["schemas"]["ContextCandidateReading"];
 
@@ -704,6 +713,9 @@ export type DataDiscoverResponse =
   RuntimeApiComponents["schemas"]["DataDiscoverResponse"];
 
 export type DataNeed = RuntimeApiComponents["schemas"]["DataNeed"];
+
+export type DataNeedSourceRefV1 =
+  RuntimeApiComponents["schemas"]["DataNeedSourceRefV1"];
 
 export type DataPreviewRequest =
   RuntimeApiComponents["schemas"]["DataPreviewRequest"];

@@ -27,6 +27,7 @@ from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
+from polisyos.core.contracts.control import DataNeedSourceRefV1
 from polisyos.core.contracts.execution_plan import MethodCatalogSnapshot
 from polisyos.ir.kernel import DEFAULT_METRIC_REGISTRY, MetricRegistry, MetricSpec
 from polisyos.runtime.http.execution_policy import RuntimeExecutionPolicyResolver
@@ -37,6 +38,7 @@ from polisyos.runtime.http.services.control.nl_pipeline import (
     NaturalLanguageRunMixin,
     _build_request_text_span_index,
     _build_scientist_context_params,
+    _build_source_bound_data_needs,
     _preflight_design_problem_model,
     _production_materialization_failure,
     _resolve_request_text_span_selections,
@@ -58,6 +60,7 @@ from polisyos.runtime.quality.authority_reconciliation import reconcile_authorit
 from polisyos.runtime.quality.design_problem import DesignProblem, DesignProblemAuthorityError
 from polisyos.runtime.quality.diagnostic_events import DIAGNOSTIC_EVENT_ARTIFACT_KIND
 from polisyos.runtime.quality.scorecard import _phase_barrier_gates
+from polisyos.scientist.agent.protocols import DataNeedSpec, ProblemFrame
 from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse, GatewayToolCall
 from polisyos.scientist.orchestration.llm.simulated_gateway import SimulatedGatewayLLMClient
 from polisyos.scientist.validation.policy_grounding import build_policy_grounding_matrix_report
@@ -410,7 +413,9 @@ class _FakeDesignProblemGateway:
         )
 
 
-def _design_problem_tool_args(*, constraint_source: str = "UAH 10b budget cap") -> dict[str, Any]:
+def _design_problem_tool_args(
+    *, constraint_source: str = "within the stated UAH 10b budget cap"
+) -> dict[str, Any]:
     return {
         "schema_version": "policyos.runtime.design_problem.v3",
         "design_problem_id": "design_problem_ua_msme_credit",
@@ -448,7 +453,7 @@ def _design_problem_tool_args(*, constraint_source: str = "UAH 10b budget cap") 
         "constraints": [
             {
                 "constraint_id": "budget_cap",
-                "description": f"Respect {constraint_source}.",
+                "description": constraint_source,
                 "hard": True,
                 "admissibility_basis": "request_text",
                 "source_text": constraint_source,
@@ -515,6 +520,7 @@ async def test_design_problem_front_door_uses_gateway_tool_calling_and_preflight
     assert problem.candidate_lever_space.candidate_levers[0].operator_kind == "credit_guarantee"
     assert problem.evidence_acquisition_needs.needs[0].status == "required"
     assert gateway.generate_calls
+    assert not span_support.calls
     assert gateway.generate_calls[0]["tools"][0]["function"]["name"] == "emit_design_problem"
     assert gateway.generate_calls[0]["tool_choice"]["function"]["name"] == "emit_design_problem"
     assert gateway.generate_calls[0]["max_tokens"] == 8192
@@ -593,7 +599,9 @@ async def test_design_problem_front_door_binds_provider_events_to_nl_run(
     assert captured["run_id"] == "run-design-problem"
     assert captured["producer_settlement_store"] is middleware
     assert captured["producer_budget_key"] == "nl-run:run-design-problem"
-    assert span_support.calls
+    assert problem.constraints[0].source_text == problem.constraints[0].description
+    assert problem.constraints[0].source_text in problem.nl_provenance.raw_request
+    assert not span_support.calls
 
 
 @pytest.mark.asyncio
@@ -740,7 +748,7 @@ async def test_design_problem_front_door_rejects_duplicate_outcome_conditioning_
 @pytest.mark.asyncio
 async def test_provider_invented_outcome_coordinates_remain_proposed_not_user_authority() -> None:
     """A model's extra coordinate survives only as an explicitly unverified candidate."""
-    arguments = _design_problem_tool_args()
+    arguments = _design_problem_tool_args(constraint_source="UAH 10b budget cap")
     arguments["outcome_of_interest"].update(
         conditioning_variables=["provider_invented_covariate"],
         measurement_unit="percent",
@@ -762,6 +770,7 @@ async def test_provider_invented_outcome_coordinates_remain_proposed_not_user_au
         gateway_client=gateway,
         span_support_client=_DeterministicSpanSupportClient(),
     )
+    assert problem.nl_provenance.raw_request == raw_request
     assert "provider_invented_covariate" not in problem.nl_provenance.raw_request
     assert "percent" not in problem.nl_provenance.raw_request
     assert problem.outcome_of_interest.query_coordinate_status == "candidate_proposed_unverified"
@@ -1246,6 +1255,7 @@ async def test_plain_language_front_door_calls_real_design_problem_compiler(
     request_span_index, _ = _build_request_text_span_index(raw_request)
     assert len(request_span_index) == 1
     arguments = _design_problem_tool_args()
+    arguments["constraints"][0]["description"] = raw_request
     arguments["constraints"][0].pop("source_text")
     arguments["constraints"][0]["request_span_id"] = next(iter(request_span_index))
     gateway = _FakeDesignProblemGateway(
@@ -1317,6 +1327,7 @@ async def test_plain_language_front_door_calls_real_design_problem_compiler(
 
     assert isinstance(compiled, N4CandidateProposalExecution)
     assert compiled.design_problem.nl_provenance.raw_request == raw_request
+    assert compiled.design_problem.constraints[0].description == raw_request
     assert compiled.design_problem.constraints[0].source_text == raw_request
     assert "request_span_id" not in compiled.design_problem.constraints[0].model_dump(mode="json")
     assert compiled.target_world_scope_status == "not_established"
@@ -1340,7 +1351,7 @@ async def test_plain_language_front_door_calls_real_design_problem_compiler(
     )
     assert span_candidates["offset_unit"] == "unicode_codepoint_half_open"
     assert span_candidates["spans"] == [[next(iter(request_span_index)), 1, 0, len(raw_request)]]
-    assert span_support.calls
+    assert not span_support.calls
 
 
 @pytest.mark.asyncio
@@ -1443,10 +1454,45 @@ async def test_design_problem_front_door_rejects_hallucinated_constraint() -> No
 
 
 @pytest.mark.asyncio
-async def test_design_problem_front_door_rejects_word_sharing_without_entailment() -> None:
+@pytest.mark.parametrize("basis", ["authority_profile", "producer_evidence"])
+async def test_design_problem_front_door_refuses_unresolved_nonrequest_sources(basis: str) -> None:
+    arguments = _design_problem_tool_args()
+    constraint = arguments["constraints"][0]
+    constraint["admissibility_basis"] = basis
+    if basis == "authority_profile":
+        source_text = str(arguments["authority_profile"]["mandate"])
+        constraint["description"] = source_text
+        constraint["source_text"] = source_text
+    else:
+        constraint.pop("source_text")
+        constraint["evidence_ref"] = "evidence://provider-asserted-unresolved"
+
+    gateway = _FakeDesignProblemGateway(
+        models=["Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"],
+        arguments=arguments,
+    )
+    span_support = _DeterministicSpanSupportClient(decision="entails", confidence=0.99)
+
+    with pytest.raises(DesignProblemAuthorityError) as exc_info:
+        await build_design_problem_from_nl_request(
+            nl_request=arguments["nl_provenance"]["raw_request"],
+            context=_intent_context(),
+            model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+            gateway_client=gateway,
+            span_support_client=span_support,
+        )
+
+    assert exc_info.value.code == "design_problem_admissibility_unverified"
+    assert f"source_owner_unresolved:{basis}" in str(exc_info.value)
+    assert not span_support.calls
+
+
+@pytest.mark.asyncio
+async def test_design_problem_front_door_rejects_word_sharing_even_with_entailment_judgment() -> (
+    None
+):
     raw_request = (
-        "Assess credit guarantees for MSMEs and discuss budget tradeoffs. "
-        "Do not set a fiscal cap."
+        "Assess credit guarantees for MSMEs and discuss budget tradeoffs. Do not set a fiscal cap."
     )
     span_index, _ = _build_request_text_span_index(raw_request)
     unrelated_budget_span = next(
@@ -1462,9 +1508,9 @@ async def test_design_problem_front_door_rejects_word_sharing_without_entailment
         models=["Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"],
         arguments=arguments,
     )
-    neutral_support = _DeterministicSpanSupportClient(decision="neutral", confidence=0.96)
+    neutral_support = _DeterministicSpanSupportClient(decision="entails", confidence=0.99)
 
-    with pytest.raises(DesignProblemAuthorityError, match="admissibility_unverified"):
+    with pytest.raises(DesignProblemAuthorityError, match="admissibility_unverified") as exc_info:
         await build_design_problem_from_nl_request(
             nl_request=raw_request,
             context=_intent_context(),
@@ -1472,11 +1518,8 @@ async def test_design_problem_front_door_rejects_word_sharing_without_entailment
             gateway_client=gateway,
             span_support_client=neutral_support,
         )
-    assert neutral_support.calls
-    support_input = json.loads(neutral_support.calls[0]["messages"][1]["content"])
-    assert support_input["span_text"] == (
-        "Assess credit guarantees for MSMEs and discuss budget tradeoffs."
-    )
+    assert "description_not_literal_source_quote" in str(exc_info.value)
+    assert not neutral_support.calls
 
 
 @pytest.mark.asyncio
@@ -1582,29 +1625,34 @@ def test_request_span_resolver_rejects_id_for_a_substituted_candidate_row() -> N
 
 
 @pytest.mark.asyncio
-async def test_design_problem_front_door_accepts_supported_paraphrase() -> None:
+async def test_design_problem_front_door_blocks_llm_only_constraint_paraphrase() -> None:
+    source_text = "Keep fiscal exposure below ten billion hryvnia."
+    arguments = _design_problem_tool_args(constraint_source=source_text)
+    arguments["constraints"][0]["description"] = (
+        "The programme's budget must remain under a UAH 10 billion ceiling."
+    )
     gateway = _FakeDesignProblemGateway(
         models=["Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"],
-        arguments=_design_problem_tool_args(constraint_source="below ten billion hryvnia"),
+        arguments=arguments,
     )
     span_support = _DeterministicSpanSupportClient(decision="entails", confidence=0.91)
 
-    problem = await build_design_problem_from_nl_request(
-        nl_request=(
-            "Assess credit guarantees for MSMEs. Keep fiscal exposure below ten billion hryvnia."
-        ),
-        context=_intent_context(),
-        model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
-        gateway_client=gateway,
-        span_support_client=span_support,
-    )
+    with pytest.raises(DesignProblemAuthorityError) as exc_info:
+        await build_design_problem_from_nl_request(
+            nl_request=f"Assess credit guarantees for MSMEs. {source_text}",
+            context=_intent_context(),
+            model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+            gateway_client=gateway,
+            span_support_client=span_support,
+        )
 
-    assert problem.constraints[0].source_text == "below ten billion hryvnia"
-    assert span_support.calls
+    assert exc_info.value.code == "design_problem_admissibility_unverified"
+    assert "description_not_literal_source_quote" in str(exc_info.value)
+    assert not span_support.calls
 
 
 @pytest.mark.asyncio
-async def test_design_problem_front_door_fails_closed_without_entailment_verifier(
+async def test_design_problem_front_door_accepts_bound_quote_without_entailment_verifier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import polisyos.scientist.validation.citation_faithfulness as cf
@@ -1615,16 +1663,17 @@ async def test_design_problem_front_door_fails_closed_without_entailment_verifie
         arguments=_design_problem_tool_args(),
     )
 
-    with pytest.raises(DesignProblemAuthorityError, match="entailment_verifier_unavailable"):
-        await build_design_problem_from_nl_request(
-            nl_request=(
-                "Design a wartime MSME credit guarantee for Ukraine within the stated "
-                "UAH 10b budget cap."
-            ),
-            context=_intent_context(),
-            model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
-            gateway_client=gateway,
-        )
+    problem = await build_design_problem_from_nl_request(
+        nl_request=(
+            "Design a wartime MSME credit guarantee for Ukraine within the stated "
+            "UAH 10b budget cap."
+        ),
+        context=_intent_context(),
+        model_name="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+        gateway_client=gateway,
+    )
+
+    assert problem.constraints[0].source_text == "within the stated UAH 10b budget cap"
 
 
 _PHASE_24_REQUIRED_RUNTIME_REFS = {
@@ -2420,9 +2469,7 @@ def test_historical_materialization_report_input_rebuilds_owner_from_exact_cas_p
         return (
             candidate_report_key == report_key
             and candidate_ref_key == ref_key
-            and _verify_historical_report_materialization_input(
-                candidate, **args
-            )
+            and _verify_historical_report_materialization_input(candidate, **args)
         )
 
     assert _runtime_quality_report_materialization_input_is_verified(
@@ -5541,8 +5588,9 @@ def test_serious_nl_pipeline_materializes_policy_intent_before_scientist_workflo
     assert missing_input["issues"][0]["code"] == "policy_design_concept_capture_mismatch"
     assert concept_payload["policy_intent_ref"] == intent_ref
     assert concept_payload["normalization_trace"][0]["raw_term"] == intent_payload["policy_problem"]
-    assert policy_design_case_payload["nodes"][0]["normalization_trace"] == (
-        concept_payload["normalization_trace"]
+    assert (
+        policy_design_case_payload["nodes"][0]["normalization_trace"]
+        == (concept_payload["normalization_trace"])
     )
     assert policy_design_case_payload["nodes"][0]["node_type"] == "concept_spine"
     assert policy_design_case_payload["jurisdiction_spine"]["jurisdiction_spine_ref"] == (
@@ -9080,3 +9128,56 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
         )
     finally:
         service.close()
+
+
+@pytest.mark.asyncio
+async def test_nl_data_need_consumer_rechecks_source_span_before_retrieval() -> None:
+    from unittest.mock import create_autospec
+
+    from polisyos.fabric.retrieval import ResolveOutcome, RetrievalService
+    from polisyos.runtime.http.services.control.nl_pipeline import _resolve_source_bound_needs
+
+    source = "Nominal GDP in 2024"
+    excerpt = "Nominal GDP"
+    source_ref = DataNeedSourceRefV1(
+        source_kind="request_text",
+        source_sha256=f"sha256:{hashlib.sha256(source.encode('utf-8')).hexdigest()}",
+        span_sha256=f"sha256:{hashlib.sha256(excerpt.encode('utf-8')).hexdigest()}",
+        offset_start=0,
+        offset_end=len(excerpt),
+    )
+    frame = ProblemFrame(
+        frame_id="frame-source-bound",
+        domain="economic",
+        problem_statement=source,
+        goals=("Measure nominal GDP.",),
+        context={"nl_provenance": {"raw_request": source}},
+    )
+    candidate = DataNeedSpec(
+        metric="us.macro.gdp_nominal",
+        source_ref=source_ref,
+        quality_min=0.6,
+    )
+
+    data_needs = _build_source_bound_data_needs(frame, [candidate])
+    changed_frame = replace(
+        frame,
+        context={"nl_provenance": {"raw_request": "Real GDP in 2024"}},
+    )
+
+    assert len(data_needs) == 1
+    assert data_needs[0].source_ref == source_ref
+    assert "source_text" not in data_needs[0].model_dump(mode="json")
+    stale = _build_source_bound_data_needs(changed_frame, [candidate])
+    assert stale == []
+    retrieval = create_autospec(RetrievalService, instance=True)
+    skipped = await _resolve_source_bound_needs(retrieval, stale, None)
+    retrieval.resolve.assert_not_called()
+    assert skipped.fetch_plans == [] and skipped.candidates == []
+    assert skipped.telemetry == {"lane_used": "none", "reason": "no_data_needs_extracted"}
+    retrieval.resolve.return_value = ResolveOutcome("hybrid", [], [], [], {})
+    assert await _resolve_source_bound_needs(retrieval, data_needs, None) is (
+        retrieval.resolve.return_value
+    )
+    retrieval.resolve.assert_called_once()
+    assert retrieval.resolve.call_args.args[0].data_needs == data_needs

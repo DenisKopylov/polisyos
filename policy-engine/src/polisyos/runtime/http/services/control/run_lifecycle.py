@@ -2256,7 +2256,7 @@ if TYPE_CHECKING:
         RecursiveLeafContextOwner,
     )
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourcePaths
-    from polisyos.scientist import BlueprintHTEProfile, BudgetState
+    from polisyos.scientist import BlueprintHTEProfile, BudgetState, GatewayLLMConfig
     from polisyos.scientist.compute import MethodMetricSourceReadBudget as _ProjectionReadBudget
     from polisyos.scientist.compute.runner import (
         MethodExecutionAdmission,
@@ -8412,7 +8412,10 @@ def _read_original_run_budget_scope_historical(
         if not isinstance(selected_payload, dict) or selected_payload != payload:
             raise ValueError("candidate_unpriced_budget_selected_request_not_established")
         payload = selected_payload
-    elif snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6":
+    elif snapshot_schema in {
+        "polisyos.runtime.control_nl_request_snapshot.v6",
+        "polisyos.runtime.control_nl_request_snapshot.v7",
+    }:
         raise ValueError("candidate_unpriced_budget_selected_request_not_established")
     manifest_ref = event.get("capability_manifest_ref")
     if not isinstance(manifest_ref, str):
@@ -8455,9 +8458,13 @@ def _read_original_run_budget_scope_historical(
         if "candidate_acquisition_intent" in payload
         else "polisyos.runtime.control_nl_request_snapshot.v4"
     )
-    snapshot_schema_matches = snapshot_schema == expected_scope_schema or (
-        snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
-        and memory_use_intent == "advisory_run_memory.v1"
+    snapshot_schema_matches = (
+        snapshot_schema == expected_scope_schema
+        or (
+            snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
+            and memory_use_intent == "advisory_run_memory.v1"
+        )
+        or snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v7"
     )
     if (
         binding.get("admission_status") != "established"
@@ -8510,11 +8517,15 @@ def _require_candidate_experiment_intent_historical(
 ) -> OriginalRunBudgetScopeEvidence:
     """Validate the existing historical candidate-intent declaration."""
     snapshot_schema_matches = (
-        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v5"
-        and evidence.memory_use_intent is None
-    ) or (
-        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
-        and evidence.memory_use_intent == "advisory_run_memory.v1"
+        (
+            evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v5"
+            and evidence.memory_use_intent is None
+        )
+        or (
+            evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
+            and evidence.memory_use_intent == "advisory_run_memory.v1"
+        )
+        or evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v7"
     )
     if (
         not evidence.candidate_acquisition_intent_present
@@ -10295,7 +10306,10 @@ class ControlPlaneService(
 
         def observe_intent(intent: LLMProducerIntent, receipt: object) -> None:
             actual = run_guarded_dependency_operation(
-                self._control_store, lambda: store.resolve_producer_event_safe(intent.event_id)
+                self._control_store,
+                lambda: store.resolve_producer_event_safe(
+                    intent.event_id, expected_binding_digest=intent.binding_digest
+                ),
             )
             if type(actual) is not BudgetLedgerProducerRecord or actual != receipt:
                 raise ValueError("native_reentry_producer_begin_readback_mismatch")
@@ -20842,6 +20856,31 @@ class ControlPlaneService(
             cell_id=cell_id,
         )
 
+    def _selected_profile_gateway_config(self, selected: object) -> GatewayLLMConfig | None:
+        """Resolve the selected model profile without sending its configured key elsewhere."""
+        from polisyos.scientist import GatewayLLMConfig, is_llm_simulation_mode_enabled
+
+        from .selected_llm_profile import (
+            SelectedLLMProfile,
+            gateway_config_for_selected_profile,
+            selected_llm_profile_from_model,
+        )
+
+        if type(selected) is not SelectedLLMProfile:
+            raise ValueError("llm_profile_selection_record_invalid")
+        profile = self._registry_providers.model_profiles.get(selected.profile_id)
+        if profile is None or selected_llm_profile_from_model(profile) != selected:
+            raise ValueError("llm_profile_selection_stale")
+        if is_llm_simulation_mode_enabled():
+            return None
+        config = GatewayLLMConfig.from_env()
+        return gateway_config_for_selected_profile(
+            selected,
+            profile,
+            config,
+            profile_registry=self._registry_providers.model_profiles,
+        )
+
     async def launch_nl_run(
         self,
         request: NaturalLanguageRunRequest,
@@ -20962,8 +21001,47 @@ class ControlPlaneService(
                 "O2 question selections open candidate-only cases in the local dev profile.",
                 code="nl_o2_case_opening_requires_dev_candidate_profile",
             )
-        requested_models = _dedupe_models(list(request.llm_models or []))
-        if request.llm_model and request.llm_model not in requested_models:
+        from .selected_llm_profile import resolve_nl_profile_selection
+
+        try:
+            selected_llm_profile, profile_models = resolve_nl_profile_selection(
+                request,
+                self._registry_providers.model_profiles,
+            )
+            selected_llm_gateway_config = (
+                self._selected_profile_gateway_config(selected_llm_profile)
+                if selected_llm_profile is not None
+                else None
+            )
+        except (TypeError, ValueError) as exc:
+            raise unprocessable_entity(
+                "The selected language model profile is unavailable or does not match the request.",
+                code=str(exc) or "llm_profile_selection_refused",
+            ) from exc
+        if selected_llm_profile is not None and selected_llm_gateway_config is not None:
+            raise unprocessable_entity(
+                "A selected provider cannot run until its operation permission and hard spend "
+                "reservation are bound at each external attempt.",
+                code="llm_profile_dispatch_admission_not_established",
+            )
+        if selected_llm_profile is None:
+            from polisyos.scientist import is_llm_simulation_mode_enabled
+
+            if not is_llm_simulation_mode_enabled():
+                raise unprocessable_entity(
+                    "A live NL run must select one exact enabled provider profile.",
+                    code="llm_profile_selection_required",
+                )
+        requested_models = (
+            profile_models
+            if selected_llm_profile is not None
+            else _dedupe_models(list(request.llm_models or []))
+        )
+        if (
+            selected_llm_profile is None
+            and request.llm_model
+            and request.llm_model not in requested_models
+        ):
             requested_models.insert(0, request.llm_model)
         if not _is_multimodel_enabled() and len(requested_models) > 1:
             requested_models = requested_models[:1]
@@ -21011,6 +21089,21 @@ class ControlPlaneService(
         provider_preflight_required = (
             policy.effective_profile in CONTROL_PRE_ADMISSION_SETTLEMENT_REQUIRED_PROFILES
         )
+        if (
+            selected_llm_profile is not None
+            and provider_preflight_required
+            and selected_llm_gateway_config is None
+        ):
+            raise unprocessable_entity(
+                "A configured gateway credential for the selected provider endpoint is required.",
+                code="llm_profile_gateway_credentials_unavailable",
+            )
+        if selected_llm_profile is not None and provider_preflight_required:
+            raise unprocessable_entity(
+                "The selected profile cannot run until its preflight request has a bound spend "
+                "reservation and operation permission.",
+                code="llm_profile_dispatch_admission_not_established",
+            )
         if requested_models and (
             on_pre_admission_attempt is not None or provider_preflight_required
         ):
@@ -21256,6 +21349,15 @@ class ControlPlaneService(
                 try:
                     preflight_report = await run_provider_preflight(
                         models=requested_models,
+                        **(
+                            {
+                                "base_url": selected_llm_profile.base_url,
+                                "provider": selected_llm_profile.provider,
+                                "api_key": selected_llm_gateway_config.api_key,
+                            }
+                            if selected_llm_profile is not None
+                            else {}
+                        ),
                         producer_settlement_store=producer_settlement_store,
                         producer_run_binding=producer_run_binding,
                         pre_admission_attempt_id=pre_admission_attempt_id,
@@ -21475,6 +21577,11 @@ class ControlPlaneService(
             ),
             "max_iterations": request.max_iterations,
             "llm_models": requested_models,
+            **(
+                {"selected_llm_profile": selected_llm_profile.as_payload()}
+                if selected_llm_profile is not None
+                else {}
+            ),
             "max_parallel_models": request.max_parallel_models,
             "run_budget_usd": request.run_budget_usd,
             **(

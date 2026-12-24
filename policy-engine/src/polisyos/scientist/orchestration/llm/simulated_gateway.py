@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -16,6 +17,23 @@ from polisyos.scientist.orchestration.llm.gateway_client import (
 )
 
 ZERO_ARTIFACT_REF = f"sha256:{'0' * 64}"
+_SIMULATED_DATA_NEED_METRIC_PHRASES: tuple[tuple[str, str], ...] = (
+    ("nominal gross domestic product", "us.macro.gdp_nominal"),
+    ("gross domestic product at current prices", "us.macro.gdp_nominal"),
+    ("nominal gdp", "us.macro.gdp_nominal"),
+    ("gdp at current prices", "us.macro.gdp_nominal"),
+    ("номінальний ввп", "us.macro.gdp_nominal"),
+    ("номинальный ввп", "us.macro.gdp_nominal"),
+    ("ввп за поточними цінами", "us.macro.gdp_nominal"),
+    ("unemployment rate", "us.macro.unemployment_rate"),
+    ("rate of unemployment", "us.macro.unemployment_rate"),
+    ("рівень безробіття", "us.macro.unemployment_rate"),
+    ("уровень безработицы", "us.macro.unemployment_rate"),
+    ("salary", "agent.income.salary"),
+    ("wage", "agent.income.salary"),
+    ("зарплата", "agent.income.salary"),
+)
+
 DEFAULT_SIMULATED_MODEL_IDS = (
     "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
     "MiniMaxAI/MiniMax-M2.7",
@@ -108,6 +126,24 @@ class SimulatedGatewayLLMClient:
             self.calls.append(
                 {
                     "response_kind": "design_problem_tool",
+                    "input_sha256": "sha256:"
+                    + sha256(
+                        json.dumps(
+                            [
+                                self.model,
+                                system,
+                                user,
+                                messages,
+                                tools,
+                                tool_choice,
+                                response_format,
+                                kwargs,
+                            ],
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            ensure_ascii=False,
+                        ).encode()
+                    ).hexdigest(),
                     "response_format": response_format,
                     "kwargs": {
                         key: value for key, value in kwargs.items() if not key.startswith("_")
@@ -328,6 +364,23 @@ def _design_problem_payload(
             ]
         },
     }
+    if context.get("framing_preview") is True:
+        # An unscoped rehearsal cannot inherit the simulator's example calendar.
+        payload["jurisdiction_time"] = dict.fromkeys(
+            ("region", "valid_time", "as_of", "policy_time", "data_time"), "unspecified"
+        )
+        clauses = re.split(r"(?<=[.!?;])\s+|[\r\n]+", request)
+        payload["constraints"] = [
+            {
+                "constraint_id": f"literal_constraint_{index}",
+                "description": clause.strip(),
+                "source_text": clause.strip(),
+                "admissibility_basis": "request_text",
+                "hard": True,
+            }
+            for index, clause in enumerate(clauses)
+            if re.match(r"(?i)^\s*(?:do not|must not|нельзя|заборонено|запрещено)\b", clause)
+        ]
     if schema_version is not None:
         payload["schema_version"] = schema_version
     return payload
@@ -515,30 +568,69 @@ def _draft_payload(prompt: str) -> dict[str, object]:
 
 
 def _data_needs_payload(prompt: str) -> dict[str, object]:
-    geography = "UKR" if "Ukraine" in prompt or "Укра" in prompt else None
-    return {
-        "_simulated_response_kind": "data_needs",
-        "data_needs": [
+    """Emit only metric candidates named by an exact phrase in the user frame."""
+
+    user_payload = _last_json_object(prompt)
+    source_texts = _data_need_source_texts(user_payload)
+    data_needs: list[dict[str, object]] = []
+    seen_metrics: set[str] = set()
+    for phrase, metric_id in _SIMULATED_DATA_NEED_METRIC_PHRASES:
+        if metric_id in seen_metrics:
+            continue
+        occurrences = [
+            match.group(0)
+            for source_text in source_texts
+            for match in re.finditer(re.escape(phrase), source_text, flags=re.IGNORECASE)
+        ]
+        if len(occurrences) != 1:
+            continue
+        seen_metrics.add(metric_id)
+        data_needs.append(
             {
-                "metric": "us.macro.gdp_nominal",
-                "geography": geography,
-                "time_start": "2021",
-                "time_end": "2026",
-                "granularity": "annual",
+                "metric": metric_id,
+                "source_excerpt": occurrences[0],
                 "quality_min": 0.6,
-                "purpose": "macroeconomic_context_for_msme_policy",
-            },
-            {
-                "metric": "agent.income.salary",
-                "geography": geography,
-                "time_start": "2021",
-                "time_end": "2026",
-                "granularity": "agent-level",
-                "quality_min": 0.55,
-                "purpose": "distributional_and_employment_effect_proxy",
-            },
-        ],
-    }
+                "purpose": "simulated_candidate_from_explicit_source_phrase",
+            }
+        )
+    return {"_simulated_response_kind": "data_needs", "data_needs": data_needs}
+
+
+def _last_json_object(prompt: str) -> dict[str, object]:
+    """Read the trailing user JSON object after the system prompt."""
+
+    decoder = json.JSONDecoder()
+    starts = tuple(match.start() for match in re.finditer(r"\{", prompt))
+    for start in reversed(starts):
+        try:
+            payload, end = decoder.raw_decode(prompt, start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict) and not prompt[end:].strip():
+            return payload
+    return {}
+
+
+def _data_need_source_texts(payload: dict[str, object]) -> tuple[str, ...]:
+    """Mirror the extractor's source precedence without inferring a default metric."""
+
+    context = payload.get("context")
+    if isinstance(context, dict):
+        provenance = context.get("nl_provenance")
+        if isinstance(provenance, dict):
+            raw_request = provenance.get("raw_request")
+            if isinstance(raw_request, str) and raw_request.strip():
+                return (raw_request,)
+
+    sources: list[str] = []
+    problem_statement = payload.get("problem_statement")
+    if isinstance(problem_statement, str) and problem_statement.strip():
+        sources.append(problem_statement)
+    for field_name in ("goals", "constraints", "assumptions"):
+        values = payload.get(field_name)
+        if isinstance(values, list):
+            sources.extend(value for value in values if isinstance(value, str) and value.strip())
+    return tuple(sources)
 
 
 def _trinity_payload(prompt: str) -> dict[str, object]:

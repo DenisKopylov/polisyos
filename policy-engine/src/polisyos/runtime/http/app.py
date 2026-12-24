@@ -592,7 +592,7 @@ def create_runtime_api_app(
 
     app = FastAPI(
         title="PolicyOS Runtime API",
-        version="1.2.0",
+        version="1.3.0",
         description=(
             "Runtime API v1: run explorer, debug, and artifact inspector surfaces for PolicyOS."
         ),

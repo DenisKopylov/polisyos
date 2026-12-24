@@ -8875,7 +8875,7 @@
             "$ref": "#/components/schemas/ApiMeta"
           },
           "runtime_api_version": {
-            "default": "1.2.0",
+            "default": "1.3.0",
             "title": "Runtime Api Version",
             "type": "string"
           },
@@ -12482,6 +12482,152 @@
         "title": "ContextCalculationReading",
         "type": "object"
       },
+      "ContextCandidateCancellation": {
+        "additionalProperties": false,
+        "description": "Whether the operation was withdrawn before the body was released.",
+        "properties": {
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "title": "ContextCandidateCancellation",
+        "type": "object"
+      },
+      "ContextCandidateConfirmation": {
+        "additionalProperties": false,
+        "description": "The recipient and exact preview the authenticated caller selected.",
+        "properties": {
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "profile_id": {
+            "minLength": 1,
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "proposal_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Proposal Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "digest",
+          "profile_id"
+        ],
+        "title": "ContextCandidateConfirmation",
+        "type": "object"
+      },
+      "ContextCandidateProposal": {
+        "additionalProperties": false,
+        "description": "Public preview without the prompt, source text or grant contents.",
+        "properties": {
+          "binding_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Binding Sha256",
+            "type": "string"
+          },
+          "cap_usd": {
+            "title": "Cap Usd",
+            "type": "string"
+          },
+          "digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "endpoint": {
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "grant_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Grant Sha256",
+            "type": "string"
+          },
+          "input_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Input Sha256",
+            "type": "string"
+          },
+          "max_request_usd": {
+            "title": "Max Request Usd",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "proposal_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Proposal Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "source_classes": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Source Classes",
+            "type": "array"
+          },
+          "tariff_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Tariff Sha256",
+            "type": "string"
+          },
+          "tools": {
+            "maxItems": 0,
+            "minItems": 0,
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile_id",
+          "provider",
+          "model",
+          "endpoint",
+          "purpose",
+          "input_sha256",
+          "grant_sha256",
+          "binding_sha256",
+          "tariff_sha256",
+          "source_classes",
+          "tools",
+          "cap_usd",
+          "max_request_usd",
+          "proposal_id",
+          "digest",
+          "expires_at"
+        ],
+        "title": "ContextCandidateProposal",
+        "type": "object"
+      },
       "ContextCandidateReading": {
         "additionalProperties": false,
         "description": "Scoped reader projection from independently reopened context and saved attempt.",
@@ -12702,6 +12848,26 @@
         "additionalProperties": false,
         "description": "Observed Gateway identity for a bounded model candidate request.",
         "properties": {
+          "billed_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Billed Usd"
+          },
+          "billing_status": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "settled"
+            ],
+            "title": "Billing Status",
+            "type": "string"
+          },
           "candidate_sha256": {
             "anyOf": [
               {
@@ -12713,6 +12879,18 @@
               }
             ],
             "title": "Candidate Sha256"
+          },
+          "confirmation_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmation Sha256"
           },
           "created_at": {
             "format": "date-time",
@@ -12741,6 +12919,27 @@
             ],
             "title": "Model"
           },
+          "operation_binding_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Binding Digest"
+          },
+          "operation_binding_status": {
+            "default": "legacy_unbound",
+            "enum": [
+              "bound",
+              "legacy_unbound"
+            ],
+            "title": "Operation Binding Status",
+            "type": "string"
+          },
           "physical_attempt_id": {
             "anyOf": [
               {
@@ -12752,6 +12951,18 @@
             ],
             "title": "Physical Attempt Id"
           },
+          "physical_payload_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^(?:sha256:)?[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Physical Payload Sha256"
+          },
           "producer_event_id": {
             "anyOf": [
               {
@@ -12762,6 +12973,17 @@
               }
             ],
             "title": "Producer Event Id"
+          },
+          "profile_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Id"
           },
           "provider": {
             "anyOf": [
@@ -16214,6 +16436,17 @@
             "title": "Quality Min",
             "type": "number"
           },
+          "source_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DataNeedSourceRefV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque source locator only. It does not establish semantic support or authority."
+          },
           "time_end": {
             "anyOf": [
               {
@@ -16243,6 +16476,76 @@
           "metric"
         ],
         "title": "DataNeed",
+        "type": "object"
+      },
+      "DataNeedSourceRefV1": {
+        "additionalProperties": false,
+        "description": "Locate a candidate need in exact source text without copying that text.",
+        "properties": {
+          "offset_end": {
+            "exclusiveMinimum": 0.0,
+            "title": "Offset End",
+            "type": "integer"
+          },
+          "offset_start": {
+            "minimum": 0.0,
+            "title": "Offset Start",
+            "type": "integer"
+          },
+          "offset_unit": {
+            "const": "unicode_codepoint_half_open",
+            "default": "unicode_codepoint_half_open",
+            "title": "Offset Unit",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "polisyos.runtime.data_need_source_ref.v1",
+            "default": "polisyos.runtime.data_need_source_ref.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Index"
+          },
+          "source_kind": {
+            "enum": [
+              "request_text",
+              "problem_statement",
+              "goal",
+              "constraint",
+              "assumption"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_sha256": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Source Sha256",
+            "type": "string"
+          },
+          "span_sha256": {
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "title": "Span Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_kind",
+          "source_sha256",
+          "span_sha256",
+          "offset_start",
+          "offset_end"
+        ],
+        "title": "DataNeedSourceRefV1",
         "type": "object"
       },
       "DataPreviewRequest": {
@@ -37018,6 +37321,26 @@
               }
             ],
             "title": "Llm Models"
+          },
+          "llm_profile_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[a-z][a-z0-9_]*$",
+                  "type": "string"
+                },
+                "maxItems": 1,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact enabled registry profile selected for this run. The current executor accepts one provider profile per run. Model IDs are retained only as a compatibility view and must match this profile exactly.",
+            "title": "Llm Profile Ids"
           },
           "max_iterations": {
             "default": 3,
@@ -65565,7 +65888,7 @@
   "info": {
     "description": "Runtime API v1: run explorer, debug, and artifact inspector surfaces for PolicyOS.",
     "title": "PolicyOS Runtime API",
-    "version": "1.2.0"
+    "version": "1.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -72195,7 +72518,7 @@
                         "request_id": "req_0123456789abcdef",
                         "source_kinds": []
                       },
-                      "runtime_api_version": "1.2.0",
+                      "runtime_api_version": "1.3.0",
                       "security_posture": {
                         "authz_shadow_allowed": true,
                         "middleware_required": false,
@@ -90369,7 +90692,8 @@
         }
       },
       "post": {
-        "description": "Run one selected model attempt and return the exact candidate reference.",
+        "deprecated": true,
+        "description": "Refuse legacy requests without a one-use grant and direct callers to confirmation.",
         "operationId": "produce_evidence_context_candidate",
         "parameters": [
           {
@@ -90594,6 +90918,751 @@
           }
         },
         "summary": "Produce Evidence Context Candidate",
+        "tags": [
+          "runtime-evidence"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.evidence.context_candidate.create",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/evidence/context-candidates/{case_id}/cancel": {
+      "post": {
+        "description": "Withdraw a pending choice without implying that a sent request can be recalled.",
+        "operationId": "cancel_evidence_context_candidate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextCandidateConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "default": {
+                    "summary": "cancel_evidence_context_candidate response example",
+                    "value": {
+                      "cancelled": true
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ContextCandidateCancellation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/cancel",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/cancel",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/cancel",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/cancel",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/cancel",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/cancel",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/cancel",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Cancel Evidence Context Candidate",
+        "tags": [
+          "runtime-evidence"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.evidence.context_candidate.create",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/evidence/context-candidates/{case_id}/confirm": {
+      "post": {
+        "description": "Run one selected model attempt and return the exact candidate reference.",
+        "operationId": "confirm_evidence_context_candidate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextCandidateConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "default": {
+                    "summary": "confirm_evidence_context_candidate response example",
+                    "value": {
+                      "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "kind": "runtime.model_context.candidate",
+                      "manifest_profile_sha256": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                      "media_type": "application/json"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactRef-Output"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/confirm",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/confirm",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/confirm",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/confirm",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/confirm",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/confirm",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/confirm",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Confirm Evidence Context Candidate",
+        "tags": [
+          "runtime-evidence"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.evidence.context_candidate.create",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/evidence/context-candidates/{case_id}/proposal": {
+      "post": {
+        "description": "Display current recipient, grant and charge terms without running the model.",
+        "operationId": "preview_evidence_context_candidate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "default": {
+                    "summary": "preview_evidence_context_candidate response example",
+                    "value": {
+                      "binding_sha256": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                      "cap_usd": "0.01",
+                      "digest": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                      "endpoint": "http://127.0.0.1:9000/v1",
+                      "expires_at": "2026-02-11T12:00:00Z",
+                      "grant_sha256": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                      "input_sha256": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                      "max_request_usd": "0.005",
+                      "model": "local-model",
+                      "profile_id": "local-example",
+                      "proposal_id": "00000000000000000000000000000000",
+                      "provider": "training-gateway",
+                      "purpose": "case-explanation",
+                      "source_classes": [
+                        "official_document"
+                      ],
+                      "tariff_sha256": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                      "tools": []
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ContextCandidateProposal"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/proposal",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/proposal",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/proposal",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/proposal",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/proposal",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/proposal",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/proposal",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Preview Evidence Context Candidate",
         "tags": [
           "runtime-evidence"
         ],

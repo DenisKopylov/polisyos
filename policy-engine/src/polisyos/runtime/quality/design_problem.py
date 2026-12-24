@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -36,6 +39,38 @@ _CANDIDATE_NATURAL_ENUM_FIELDS = frozenset(
     {"population", "time_role", "granularity", "period_basis", "entity_scope"}
 )
 _CANDIDATE_MAGNITUDE = re.compile(r"(?<![\w./:%-])[+-]?\d+(?:[.,]\d+)*(?:[eE][+-]?\d+)?")
+_INTENT_SENTENCE_BOUNDARY = re.compile(r"(?<![\dpп])\.(?![\dpп])|[!?;\r\n]+", re.IGNORECASE)
+_BASELINE_PERCENT_RE = re.compile(
+    r"(?:\bfrom\s+(?:a\s+)?|"
+    r"\b(?:baseline|base)\s*(?:(?:is|of|at)\s+)?|"
+    r"\bcurrent(?:\s+level)?\s+(?:is|at)\s+|"
+    r"баз\w*\s+уровн\w*\s*(?:(?:составляет|равен|становит|дорівнює)\s+)?|"
+    r"исходн\w*\s+уровн\w*\s*(?:(?:составляет|равен)\s+)?|"
+    r"вихідн\w*\s+рівн\w*\s*(?:(?:становить|дорівнює)\s+)?|"
+    r"\bбаза\s*(?:(?:составляет|равна|становить)\s+)?"
+    r")(?P<value>\d+(?:[.,]\d+)?)\s*%(?:\s+baseline)?",
+    re.IGNORECASE,
+)
+_PERCENT_CHANGE_RE = re.compile(
+    r"(?P<direction>\b(?:increase|raise|rise|grow|improve|boost|decrease|reduce|lower|fall|drop|decline|"
+    r"увелич\w*|повыс\w*|поднять|сниз\w*|уменьш\w*|сократ\w*|"
+    r"збільш\w*|підвищ\w*|зменш\w*|скорот\w*)\b)"
+    r"(?:\s+(?:the|its|outcome|level|rate|indicator|результат|показатель|показник)\b){0,4}"
+    r"\s*(?:by|of|на)\s+(?P<value>\d+(?:[.,]\d+)?)\s*"
+    r"(?P<unit>percentage\s+points?|percent(?:age)?|pp|p\.\s*p\.|п\.\s*п\.|"
+    r"процентн\w*\s+пункт\w*|процент\w*|відсотков\w*\s+пункт\w*|%)",
+    re.IGNORECASE,
+)
+_PERCENT_MENTION_RE = re.compile(
+    r"\d+(?:[.,]\d+)?\s*(?:percentage\s+points?|percent(?:age)?(?:\s+points?)?|"
+    r"pp|p\.\s*p\.|п\.\s*п\.|процентн\w*\s+пункт\w*|"
+    r"процент\w*|відсотков\w*\s+пункт\w*|%)",
+    re.IGNORECASE,
+)
+_RELATIVE_GOAL_RE = re.compile(
+    r"\b(?:relative(?:ly)?|proportionally)\b|относительн\w*|відносн\w*",
+    re.IGNORECASE,
+)
 
 
 def _candidate_phrase_pattern(value: str, *, after_magnitude: bool = False) -> re.Pattern[str]:
@@ -99,6 +134,192 @@ def _country_codes_in_candidate_text(text: str) -> frozenset[str]:
             if country_code:
                 found.add(country_code)
     return frozenset(found)
+
+
+@dataclass(frozen=True, slots=True)
+class _RequestTextSpanV1:
+    """Opaque codepoint locator bound to one exact request string."""
+
+    source_sha256: str
+    span_sha256: str
+    offset_start: int
+    offset_end: int
+
+    def binds_to(self, source_text: str) -> bool:
+        """Check both full source identity and selected span bytes."""
+
+        if not isinstance(source_text, str) or self.offset_end > len(source_text):
+            return False
+        if f"sha256:{hashlib.sha256(source_text.encode('utf-8')).hexdigest()}" != (
+            self.source_sha256
+        ):
+            return False
+        excerpt = source_text[self.offset_start : self.offset_end]
+        return bool(
+            excerpt
+        ) and f"sha256:{hashlib.sha256(excerpt.encode('utf-8')).hexdigest()}" == (self.span_sha256)
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateNumericIntentValue:
+    """One explicitly supplied baseline or requested change, still candidate-only."""
+
+    role: Literal["observed_baseline", "requested_change"]
+    value: Decimal
+    unit: Literal["percent", "percentage_points"]
+    source_span: _RequestTextSpanV1
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateGoalTarget:
+    """One arithmetic reading of a user change, with no selected authority."""
+
+    interpretation: Literal["relative_percent_change", "percentage_point_change"]
+    value: Decimal
+    unit: Literal["percent"]
+    source_spans: tuple[_RequestTextSpanV1, _RequestTextSpanV1]
+
+
+@dataclass(frozen=True, slots=True)
+class _CandidateBaselineGoalIntent:
+    """Source-bound baseline/change candidate with unselected goal interpretations."""
+
+    baseline: _CandidateNumericIntentValue
+    requested_change: _CandidateNumericIntentValue
+    direction: Literal["increase", "decrease"]
+    target_candidates: tuple[_CandidateGoalTarget, ...]
+    selected_target: None = None
+    status: Literal["candidate_unselected"] = "candidate_unselected"
+
+
+def _intent_source_span(source_text: str, start: int, end: int) -> _RequestTextSpanV1:
+    """Bind a local parsed number expression to the exact request text."""
+
+    excerpt = source_text[start:end]
+    return _RequestTextSpanV1(
+        source_sha256=f"sha256:{hashlib.sha256(source_text.encode('utf-8')).hexdigest()}",
+        span_sha256=f"sha256:{hashlib.sha256(excerpt.encode('utf-8')).hexdigest()}",
+        offset_start=start,
+        offset_end=end,
+    )
+
+
+def _candidate_change_sign(direction: str) -> int | None:
+    """Resolve a narrow allowlist of direction verbs, without using an LLM."""
+
+    normalized = direction.casefold()
+    if normalized in {"increase", "raise", "rise", "grow", "improve", "boost"}:
+        return 1
+    if normalized in {"decrease", "reduce", "lower", "fall", "drop", "decline"}:
+        return -1
+    if normalized.startswith(("увелич", "повыс", "поднять", "збільш", "підвищ")):
+        return 1
+    if normalized.startswith(("сниз", "уменьш", "сократ", "зменш", "скорот")):
+        return -1
+    return None
+
+
+def _derive_candidate_baseline_goal_intent(
+    raw_request: str,
+) -> _CandidateBaselineGoalIntent | None:
+    """Keep a numeric baseline separate from a goal and enumerate only supported readings.
+
+    The local recognizer handles one explicit percentage baseline and one directed
+    percentage change in the same sentence. Ambiguous ``+10%`` yields relative and
+    percentage-point candidates with no selected target. Unsupported or competing
+    values remain unparsed for the caller to preserve as a typed limitation.
+    """
+
+    if not isinstance(raw_request, str) or not raw_request.strip():
+        return None
+    baseline_matches = tuple(_BASELINE_PERCENT_RE.finditer(raw_request))
+    if len(baseline_matches) != 1:
+        return None
+    baseline_match = baseline_matches[0]
+    sentence_start = max(
+        (
+            match.end()
+            for match in _INTENT_SENTENCE_BOUNDARY.finditer(raw_request, 0, baseline_match.start())
+        ),
+        default=0,
+    )
+    sentence_end_match = _INTENT_SENTENCE_BOUNDARY.search(raw_request, baseline_match.end())
+    sentence_end = (
+        sentence_end_match.start() if sentence_end_match is not None else len(raw_request)
+    )
+    change_matches = tuple(_PERCENT_CHANGE_RE.finditer(raw_request, sentence_start, sentence_end))
+    if len(change_matches) != 1:
+        return None
+    sentence = raw_request[sentence_start:sentence_end]
+    if len(tuple(_PERCENT_MENTION_RE.finditer(sentence))) != 2:
+        return None
+    change_match = change_matches[0]
+    sign = _candidate_change_sign(change_match.group("direction"))
+    if sign is None:
+        return None
+    try:
+        baseline_value = Decimal(baseline_match.group("value").replace(",", "."))
+        change_value = Decimal(change_match.group("value").replace(",", "."))
+    except InvalidOperation:
+        return None
+    if not baseline_value.is_finite() or not change_value.is_finite():
+        return None
+
+    unit_text = change_match.group("unit").casefold()
+    point_unit = bool(
+        "point" in unit_text
+        or "пункт" in unit_text
+        or "".join(unit_text.split()) in {"pp", "p.p.", "п.п."}
+    )
+    explicit_relative = _RELATIVE_GOAL_RE.search(sentence) is not None
+    if point_unit and explicit_relative:
+        return None
+    interpretations = (
+        ("percentage_point_change",)
+        if point_unit
+        else ("relative_percent_change",)
+        if explicit_relative
+        else ("relative_percent_change", "percentage_point_change")
+    )
+    baseline_span = _intent_source_span(raw_request, baseline_match.start(), baseline_match.end())
+    change_span = _intent_source_span(raw_request, change_match.start(), change_match.end())
+    if not baseline_span.binds_to(raw_request) or not change_span.binds_to(raw_request):
+        return None
+
+    baseline = _CandidateNumericIntentValue(
+        role="observed_baseline",
+        value=baseline_value,
+        unit="percent",
+        source_span=baseline_span,
+    )
+    requested_change = _CandidateNumericIntentValue(
+        role="requested_change",
+        value=change_value,
+        unit="percentage_points" if point_unit else "percent",
+        source_span=change_span,
+    )
+    relative_target = (
+        baseline_value * (Decimal("1") + sign * change_value / Decimal("100"))
+    ).normalize()
+    point_target = (baseline_value + sign * change_value).normalize()
+    candidate_by_kind = {
+        "relative_percent_change": relative_target,
+        "percentage_point_change": point_target,
+    }
+    return _CandidateBaselineGoalIntent(
+        baseline=baseline,
+        requested_change=requested_change,
+        direction="increase" if sign > 0 else "decrease",
+        target_candidates=tuple(
+            _CandidateGoalTarget(
+                interpretation=kind,
+                value=candidate_by_kind[kind],
+                unit="percent",
+                source_spans=(baseline_span, change_span),
+            )
+            for kind in interpretations
+        ),
+    )
 
 
 def _add_versioned_target_slot_json_schema(schema: dict[str, Any]) -> None:

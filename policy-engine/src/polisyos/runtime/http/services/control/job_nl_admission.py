@@ -13,6 +13,7 @@ from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBindi
 
 from ..control_plane_store import ControlJobLeaseLostError
 from .job_scope_admission import _NL_JOB_OWNER_CONTEXT_KEYS
+from .selected_llm_profile import SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY
 
 if TYPE_CHECKING:
     from collections.abc import AbstractContextManager
@@ -412,6 +413,60 @@ class ControlNLJobAdmissionMixin:
         model_name = str(model_rows[0]) if isinstance(model_rows, list) and model_rows else ""
         if not model_name:
             raise RuntimeError("llm_model_unconfigured")
+        selected_profile_payload = payload.get("selected_llm_profile")
+        selected_profile_context: dict[str, str] | None = None
+        selected_profile_registry: object | None = None
+        if selected_profile_payload is None:
+            from polisyos.scientist import is_llm_simulation_mode_enabled
+
+            if not is_llm_simulation_mode_enabled():
+                raise RuntimeError("llm_profile_selection_required")
+        if selected_profile_payload is not None:
+            from polisyos.scientist import GatewayLLMConfig, is_llm_simulation_mode_enabled
+
+            from .selected_llm_profile import (
+                gateway_config_for_selected_profile,
+                verify_selected_profile_payload,
+            )
+
+            try:
+                selected_profile, profile = verify_selected_profile_payload(
+                    selected_profile_payload,
+                    self._registry_providers.model_profiles,
+                    model_id=model_name,
+                )
+                request_snapshot = payload.get("nl_request_snapshot")
+                snapshot_request = (
+                    request_snapshot.get("request")
+                    if isinstance(request_snapshot, Mapping)
+                    else None
+                )
+                snapshot_profile_ids = (
+                    snapshot_request.get("llm_profile_ids")
+                    if isinstance(snapshot_request, Mapping)
+                    else None
+                )
+                snapshot_models = (
+                    request_snapshot.get("normalized_llm_models")
+                    if isinstance(request_snapshot, Mapping)
+                    else None
+                )
+                if snapshot_profile_ids != [selected_profile.profile_id] or snapshot_models != [
+                    selected_profile.model_id
+                ]:
+                    raise ValueError("llm_profile_selection_request_snapshot_mismatch")
+                config = GatewayLLMConfig.from_env()
+                if not is_llm_simulation_mode_enabled():
+                    gateway_config_for_selected_profile(
+                        selected_profile,
+                        profile,
+                        config,
+                        profile_registry=self._registry_providers.model_profiles,
+                    )
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(str(exc) or "llm_profile_selection_not_current") from exc
+            selected_profile_context = selected_profile.as_payload()
+            selected_profile_registry = self._registry_providers.model_profiles
         raw_candidate_context = payload.get("context")
         candidate_context = (
             dict(raw_candidate_context) if isinstance(raw_candidate_context, Mapping) else {}
@@ -425,6 +480,12 @@ class ControlNLJobAdmissionMixin:
             key: value
             for key, value in candidate_context.items()
             if key not in _NL_JOB_OWNER_CONTEXT_KEYS
+            and key
+            not in {
+                "_policyos_selected_llm_profile",
+                "_policyos_selected_llm_dispatch",
+                SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+            }
         }
         trusted_source_context: dict[str, object | None] = {
             "tenant_id": execution_scope.tenant_id,
@@ -440,6 +501,10 @@ class ControlNLJobAdmissionMixin:
         compiler_context.update(
             {key: value for key, value in trusted_source_context.items() if value is not None}
         )
+        if selected_profile_context is not None:
+            compiler_context["_policyos_selected_llm_profile"] = selected_profile_context
+        if selected_profile_registry is not None:
+            compiler_context[SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY] = selected_profile_registry
         profile_id = payload.get("target_world_scope_profile_id")
         context = _ControlNLJobContext(
             job=job,

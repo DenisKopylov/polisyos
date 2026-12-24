@@ -302,7 +302,7 @@ function savedNaturalLanguageDraft(
       nlRequest,
       executionIntent: "",
       domainHint,
-      selectedLlmModels: ["openai/gpt-5.4"],
+      selectedLlmModels: ["openai_primary"],
       maxParallelModels: 2,
       runBudgetUsd: "",
       runBudgetScope: "",
@@ -412,13 +412,26 @@ describe("LaunchRunPage", () => {
       data: {
         profiles: [
           {
+            base_url: "https://api.openai.test/v1",
             description: "Primary reasoning model",
             display_name: "GPT-5.4",
+            enabled: true,
             input_cost_per_mtoken_usd: 0.4,
             model_id: "openai/gpt-5.4",
             output_cost_per_mtoken_usd: 1.2,
-            profile_id: "profile-1",
-            provider: "OpenAI",
+            profile_id: "openai_primary",
+            provider: "openai",
+          },
+          {
+            base_url: "https://proxy.gonka.test/v1",
+            description: "Same model identifier at another recipient",
+            display_name: "GPT-5.4",
+            enabled: true,
+            input_cost_per_mtoken_usd: null,
+            model_id: "openai/gpt-5.4",
+            output_cost_per_mtoken_usd: null,
+            profile_id: "gonka_alternative",
+            provider: "gonka",
           },
         ],
       },
@@ -1186,7 +1199,7 @@ describe("LaunchRunPage", () => {
         nlRequest: "Tenant A request",
         perModelBudgetUsd: "",
         runBudgetUsd: "",
-        selectedLlmModels: ["openai/gpt-5.4"],
+        selectedLlmModels: ["openai_primary"],
       },
     };
     loadComposerDraftMock.mockImplementation(
@@ -1765,7 +1778,7 @@ describe("LaunchRunPage", () => {
           input_cost_per_mtoken_usd: 0.4,
           model_id: `provider/model-${index}`,
           output_cost_per_mtoken_usd: 1.2,
-          profile_id: `profile-${index}`,
+          profile_id: `profile_${index}`,
           provider: "Provider",
         })),
       },
@@ -1872,14 +1885,27 @@ describe("LaunchRunPage", () => {
       screen.getByTestId("composer-nl-data-snapshot"),
       "sha256:data-snapshot",
     );
-    await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
     await user.type(
-      screen.getByPlaceholderText("pages.composer.modelPlaceholder"),
-      "custom/model",
+      screen.getByPlaceholderText("pages.composer.profileIdPlaceholder"),
+      "openai/gpt-5.4",
     );
     await user.click(
-      screen.getByRole("button", { name: "pages.composer.addModel" }),
+      screen.getByRole("button", { name: "pages.composer.selectProfile" }),
     );
+    expect(
+      screen.getByText("pages.composer.profileSelectionUnavailable"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("composer-launch-nl")).toBeDisabled();
+    await user.click(screen.getByTestId("llm-profile-gonka_alternative"));
+    expect(
+      screen.getByTestId("llm-profile-gonka_alternative"),
+    ).toHaveTextContent("https://proxy.gonka.test/v1");
+    expect(
+      screen.getByTestId("llm-profile-gonka_alternative"),
+    ).toHaveTextContent("pages.composer.modelOutputCandidate");
+    expect(
+      screen.getByTestId("llm-profile-gonka_alternative"),
+    ).toHaveTextContent("pages.composer.inputCostUnknown");
 
     await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalled(), {
       timeout: 2_000,
@@ -1896,8 +1922,9 @@ describe("LaunchRunPage", () => {
           data_snapshot_ref: "sha256:data-snapshot",
         },
         llm_model: "openai/gpt-5.4",
-        llm_models: ["openai/gpt-5.4", "custom/model"],
-        max_parallel_models: 2,
+        llm_models: ["openai/gpt-5.4"],
+        llm_profile_ids: ["gonka_alternative"],
+        max_parallel_models: 1,
         request: "Assess inflation risks and list blockers first.",
       }),
       expect.any(Object),
@@ -2063,7 +2090,7 @@ describe("LaunchRunPage", () => {
         nlRequest: "Restored legacy request",
         perModelBudgetUsd: "",
         runBudgetUsd: "10",
-        selectedLlmModels: ["openai/gpt-5.4"],
+        selectedLlmModels: ["openai_primary"],
       },
     });
     const mutate = vi.fn((_body: Record<string, unknown>) => undefined);
@@ -2112,7 +2139,7 @@ describe("LaunchRunPage", () => {
         screen.getByTestId("composer-nl-brief"),
         "Assess affordability.",
       );
-      await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
+      await user.click(screen.getByTestId("llm-profile-openai_primary"));
       await user.type(
         screen.getByLabelText("pages.composer.runBudgetUsd"),
         "12.5",
@@ -2151,7 +2178,7 @@ describe("LaunchRunPage", () => {
       screen.getByTestId("composer-nl-brief"),
       "Assess affordability.",
     );
-    await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
     await user.selectOptions(
       screen.getByLabelText("pages.composer.runBudgetScope.label"),
       "metered_paid_producers_and_bounded_candidate",
@@ -2232,7 +2259,7 @@ describe("LaunchRunPage", () => {
     const user = userEvent.setup();
     renderLaunchRunPage();
     await user.type(screen.getByTestId("composer-nl-brief"), "Assess costs.");
-    await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
     const profile = screen.getByTestId("composer-nl-snapshot-profile");
     const snapshot = screen.getByTestId("composer-nl-data-snapshot");
     const launch = screen.getByTestId("composer-launch-nl");
@@ -2272,7 +2299,7 @@ describe("LaunchRunPage", () => {
     const user = userEvent.setup();
     renderLaunchRunPage();
     await user.type(screen.getByTestId("composer-nl-brief"), "Assess costs.");
-    await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
     const launch = screen.getByTestId("composer-launch-nl");
     await waitFor(() => expect(launch).toBeEnabled());
 
@@ -2317,7 +2344,7 @@ describe("LaunchRunPage", () => {
       screen.getByTestId("composer-nl-brief"),
       "Assess affordability.",
     );
-    await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
     const scope = screen.getByLabelText("pages.composer.runBudgetScope.label");
     const budget = screen.getByLabelText("pages.composer.runBudgetUsd");
     const experiment = screen.getByRole("checkbox", {

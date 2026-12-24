@@ -56,6 +56,7 @@ _NL_TEMPORAL_REQUEST_SNAPSHOT_SCHEMAS = frozenset(
         "polisyos.runtime.control_nl_request_snapshot.v4",
         "polisyos.runtime.control_nl_request_snapshot.v5",
         "polisyos.runtime.control_nl_request_snapshot.v6",
+        "polisyos.runtime.control_nl_request_snapshot.v7",
     }
 )
 
@@ -78,6 +79,7 @@ class TemporalScopeRequestBinding(BaseModel):
         "polisyos.runtime.control_nl_request_snapshot.v4",
         "polisyos.runtime.control_nl_request_snapshot.v5",
         "polisyos.runtime.control_nl_request_snapshot.v6",
+        "polisyos.runtime.control_nl_request_snapshot.v7",
     ]
     request_payload_ref: ArtifactRef
     temporal_scope_ref: ArtifactRef

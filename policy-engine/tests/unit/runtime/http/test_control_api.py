@@ -411,7 +411,7 @@ class TestCapabilities:
         resp = client.get("/api/v1/control/capabilities")
         assert resp.status_code == 200
         body = resp.json()
-        assert body["runtime_api_version"] == "1.2.0"
+        assert body["runtime_api_version"] == "1.3.0"
         openapi = client.get("/openapi.json")
         assert openapi.status_code == 200
         assert openapi.json()["info"]["version"] == body["runtime_api_version"]

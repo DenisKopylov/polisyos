@@ -36,6 +36,8 @@ export type NaturalLanguageRunRequest = Omit<
   | "policy_spec_ref"
   | "calibration_rule_ref"
 > & {
+  /** Exact enabled runtime profile selected for this launch. */
+  llm_profile_ids?: string[] | null;
   candidate_acquisition_intent?: "bounded_experiment_voi_unknown" | null;
   run_budget_scope?:
     | "hard_total_usd"

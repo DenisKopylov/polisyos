@@ -336,7 +336,12 @@ protected_resource_paths := {
 	},
 	"runtime.evidence.context_candidate.create": {
 		"method": "POST",
-		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+$"},
+		"patterns": {
+			"^/api/v1/evidence/context-candidates/[^/]+$",
+			"^/api/v1/evidence/context-candidates/[^/]+/proposal$",
+			"^/api/v1/evidence/context-candidates/[^/]+/cancel$",
+			"^/api/v1/evidence/context-candidates/[^/]+/confirm$",
+		},
 	},
 	"runtime.evidence.context_candidate.read": {
 		"method": "GET",

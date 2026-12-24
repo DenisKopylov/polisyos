@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { useLaunchNlRun } from "@/api/hooks/useLaunchNlRun";
 import { useLlmProfiles } from "@/api/hooks/useLlmProfiles";
@@ -7,6 +7,7 @@ import { getSseRealtimeTransport } from "@/app/realtime/sseTransport";
 import type { RealtimeSubscription } from "@/app/realtime/types";
 import {
   buildNaturalLanguageLaunchRequest,
+  modelProfileRecipientEndpoint,
   type NaturalLanguageLaunchFormValues,
 } from "@/features/composer";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -19,7 +20,7 @@ type RunActivity = {
 };
 
 export function useClerkNlRun() {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const authz = useAuthz();
   const recoveryScope =
     authz.status === "ready" &&
@@ -34,6 +35,17 @@ export function useClerkNlRun() {
       : null;
   const launchMutation = useLaunchNlRun(recoveryScope);
   const profilesQuery = useLlmProfiles();
+  const profiles = profilesQuery.data?.profiles ?? [];
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
+    null,
+  );
+  const selectedProfile =
+    profiles.find(
+      (profile) =>
+        profile.profile_id === selectedProfileId &&
+        profile.enabled &&
+        modelProfileRecipientEndpoint(profile) !== null,
+    ) ?? null;
   const isStreaming = useChatStore((state) => state.isStreaming);
   const conversationGeneration = useChatStore(
     (state) => state.conversationGeneration,
@@ -65,11 +77,17 @@ export function useClerkNlRun() {
     }
   }, [closeCurrentActivity, conversationGeneration]);
 
-  const defaultModelId = profilesQuery.data?.profiles?.[0]?.model_id ?? null;
-
   const submit = useCallback(
     async (question: string, domainHint?: string) => {
       if (!mountedRef.current) return;
+      if (!selectedProfile) {
+        useChatStore.getState().addSystemMessage({
+          id: `sys_profile_required_${Date.now()}`,
+          content: t("clerk.modelProfileRequired"),
+          timestamp: Date.now(),
+        });
+        return;
+      }
       closeCurrentActivity();
       const store = useChatStore.getState();
       const activity: RunActivity = {
@@ -93,7 +111,7 @@ export function useClerkNlRun() {
       store.setStreaming(true);
 
       try {
-        const defaults = buildClerkFormDefaults(defaultModelId);
+        const defaults = buildClerkFormDefaults(selectedProfile.profile_id);
         const formValues: NaturalLanguageLaunchFormValues = {
           ...defaults,
           nlRequest: question,
@@ -102,6 +120,7 @@ export function useClerkNlRun() {
 
         const body = buildNaturalLanguageLaunchRequest(formValues, {
           locale,
+          llmProfiles: profiles,
           preflightEnabled: true,
           autoMaterializationEnabled: true,
           maxParallelConstraint: 1,
@@ -191,13 +210,24 @@ export function useClerkNlRun() {
         store.setStreaming(false);
       }
     },
-    [closeCurrentActivity, defaultModelId, launchMutation, locale],
+    [
+      closeCurrentActivity,
+      launchMutation,
+      locale,
+      profiles,
+      selectedProfile,
+      t,
+    ],
   );
 
   return {
     submit,
     isLoading: isStreaming,
     recovery: launchMutation.recovery,
-    defaultModelId,
+    profiles,
+    profilesLoading: profilesQuery.isLoading,
+    selectedProfile,
+    selectedProfileId: selectedProfile?.profile_id ?? null,
+    setSelectedProfileId,
   };
 }

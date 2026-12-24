@@ -2046,6 +2046,7 @@ _LAZY_IMPORTS.update(
             "polisyos.core.contracts.control_admission_attempt"
         ),
         "DataNeed": "polisyos.core.contracts.control",
+        "DataNeedSourceRefV1": "polisyos.core.contracts.control",
         "DecisionMonitoringContractRef": "polisyos.core.contracts.scientist",
         "DecisionValidityEventRequest": "polisyos.core.contracts.control",
         "FeedbackConfig": "polisyos.core.contracts.foundry",
@@ -2821,6 +2822,7 @@ __all__.extend(
         "NO_CALL_REASON_VALUES",
         "PRODUCER_CALL_STATE_VALUES",
         "DataNeed",
+        "DataNeedSourceRefV1",
         "DecisionMonitoringContractRef",
         "DecisionValidityEventRequest",
         "EntityAxisMemberId",
@@ -2854,6 +2856,7 @@ if TYPE_CHECKING:
     )
     from .control import (
         DataNeed,
+        DataNeedSourceRefV1,
         DecisionValidityEventRequest,
         PolicyFlags,
     )

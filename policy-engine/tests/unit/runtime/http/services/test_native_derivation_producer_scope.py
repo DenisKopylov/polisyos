@@ -17,8 +17,19 @@ from typing import ClassVar
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactWriteOptions, FileSystemCAS, artifact_ref_for_manifest
-from polisyos.core.llm import LLMSettlementOwnershipError, TracedLLMClient
+from polisyos.core.artifacts import (
+    ArtifactID,
+    ArtifactWriteOptions,
+    FileSystemCAS,
+    artifact_ref_for_manifest,
+)
+from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.llm import (
+    LLMProducerOperationBinding,
+    LLMSettlementOwnershipError,
+    TracedLLMClient,
+    producer_operation_binding_digest,
+)
 from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError, LLMSettledResponse
 from polisyos.core.llm.traced_client import has_managed_prepared_producer_request
 from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
@@ -97,6 +108,30 @@ def _client():
     return client
 
 
+def _operation_binding(spend_identity: str) -> LLMProducerOperationBinding:
+    def ref(index: int) -> SelectedArtifactRef:
+        return SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(f"{index:064x}"),
+            kind="test.native_producer_operation_binding",
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{index + 10:064x}",
+        )
+
+    return LLMProducerOperationBinding(
+        operation_ref=ref(1),
+        input_refs=(ref(2),),
+        input_sha256=f"sha256:{'a' * 64}",
+        result_schema_ref=ref(3),
+        consumer_ref=ref(4),
+        permission_ref=ref(5),
+        profile_id="native-test-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="native-test-operation",
+        spend_identity=spend_identity,
+    )
+
+
 @pytest.mark.asyncio
 async def test_native_scope_reuses_original_ledger_and_settles_actual_begin(tmp_path, monkeypatch):
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
@@ -119,6 +154,51 @@ async def test_native_scope_reuses_original_ledger_and_settles_actual_begin(tmp_
     # Current action admission is separate from original producer attribution.
     assert actual[0].control_job_attempt == 7
     assert observer.observe().producer_spent_usd >= 0
+
+
+@pytest.mark.asyncio
+async def test_native_scope_qualifies_actual_begin_readback_with_operation_binding(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    case, service, window, observer = _producer_case(tmp_path, monkeypatch)
+    binding = _operation_binding(f"nl-run:{case.binding.run_id}")
+    expected_digest = producer_operation_binding_digest(binding)
+    observed_digests: list[str | None] = []
+    resolve = service._llm_producer_settlement_store.resolve_producer_event_safe
+
+    def qualified_readback(event_id: str, *, expected_binding_digest: str | None = None):
+        observed_digests.append(expected_binding_digest)
+        return resolve(event_id, expected_binding_digest=expected_binding_digest)
+
+    monkeypatch.setattr(
+        service._llm_producer_settlement_store,
+        "resolve_producer_event_safe",
+        qualified_readback,
+    )
+    with service.native_derivation_producer_scope(
+        bridge=case.bridge,
+        closure=case.closure,
+        observer=observer,
+        reentry_budget_scope=window.scope,
+    ):
+        client = _client()
+        # The selected binding is supplied by the operation owner. This focused
+        # test checks that the protected readback uses its digest, not a raw ID.
+        client._producer_operation_binding = binding
+        simulated = client.unwrap()
+        generate = simulated.generate
+
+        async def generate_with_physical_identity(*args, **kwargs):
+            response = await generate(*args, **kwargs)
+            response.physical_attempt_id = "d" * 32
+            response.physical_payload_sha256 = "a" * 64
+            return response
+
+        monkeypatch.setattr(simulated, "generate", generate_with_physical_identity)
+        await client.generate(user="bound controlled candidate", temperature=0)
+        assert len(client.unwrap().calls) == 1
+    assert observed_digests == [expected_digest]
 
 
 @pytest.mark.asyncio
@@ -165,7 +245,9 @@ async def test_native_scope_requires_actual_begin_readback_before_dispatch(tmp_p
     ):
         client = _client()
         monkeypatch.setattr(
-            service._llm_producer_settlement_store, "resolve_producer_event_safe", lambda _: None
+            service._llm_producer_settlement_store,
+            "resolve_producer_event_safe",
+            lambda _event_id, *, expected_binding_digest=None: None,
         )
         with pytest.raises(ValueError, match="native_reentry_producer_begin_readback_mismatch"):
             await client.generate(user="must retain real begin", temperature=0)

@@ -1049,6 +1049,29 @@ class NaturalLanguageRunRequest(BaseModel):
     max_iterations: int = Field(default=3, ge=1, le=10)
     llm_model: str | None = None
     llm_models: list[str] | None = None
+    llm_profile_ids: (
+        list[
+            Annotated[
+                str,
+                Field(
+                    min_length=1,
+                    max_length=128,
+                    pattern=r"^[a-z][a-z0-9_]*$",
+                    strict=True,
+                ),
+            ]
+        ]
+        | None
+    ) = Field(
+        default=None,
+        min_length=1,
+        max_length=1,
+        description=(
+            "Exact enabled registry profile selected for this run. The current executor accepts "
+            "one provider profile per run. Model IDs are retained only as a compatibility view "
+            "and must match this profile exactly."
+        ),
+    )
     max_parallel_models: int = Field(default=1, ge=1, le=16)
     run_budget_usd: float | None = Field(default=None, ge=0.0)
     run_budget_scope: RunBudgetScope | None = Field(
@@ -1175,6 +1198,21 @@ class NaturalLanguageRunRequest(BaseModel):
         result = dict(value)
         result["temporal_scope"] = normalized
         return result
+
+    @model_validator(mode="after")
+    def _validate_selected_llm_profile_shape(self) -> Self:
+        """Keep the currently supported NL provider selection to one exact profile."""
+        if self.llm_profile_ids is None:
+            return self
+        if self.llm_models is not None and len(self.llm_models) != 1:
+            raise ValueError("natural_language_llm_profile_selection_shape_mismatch")
+        if (
+            self.llm_model is not None
+            and self.llm_models is not None
+            and self.llm_model != self.llm_models[0]
+        ):
+            raise ValueError("natural_language_llm_profile_model_views_disagree")
+        return self
 
     @model_validator(mode="after")
     def _validate_value_data_profile_selection(self) -> Self:
@@ -1383,6 +1421,54 @@ class IngestResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class DataNeedSourceRefV1(BaseModel):
+    """Locate a candidate need in exact source text without copying that text."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["polisyos.runtime.data_need_source_ref.v1"] = (
+        "polisyos.runtime.data_need_source_ref.v1"
+    )
+    source_kind: Literal[
+        "request_text",
+        "problem_statement",
+        "goal",
+        "constraint",
+        "assumption",
+    ]
+    source_index: int | None = Field(
+        default=None, ge=0, strict=True, exclude_if=lambda value: value is None
+    )
+    source_sha256: str = Field(..., pattern=r"^sha256:[a-f0-9]{64}$")
+    span_sha256: str = Field(..., pattern=r"^sha256:[a-f0-9]{64}$")
+    offset_unit: Literal["unicode_codepoint_half_open"] = "unicode_codepoint_half_open"
+    offset_start: int = Field(..., ge=0, strict=True)
+    offset_end: int = Field(..., gt=0, strict=True)
+
+    @model_validator(mode="after")
+    def _validate_span(self) -> Self:
+        if self.offset_end <= self.offset_start:
+            raise ValueError("data_need_source_span_empty")
+        indexed_kinds = {"goal", "constraint", "assumption"}
+        if self.source_kind in indexed_kinds and self.source_index is None:
+            raise ValueError("data_need_source_index_required")
+        if self.source_kind not in indexed_kinds and self.source_index is not None:
+            raise ValueError("data_need_source_index_unexpected")
+        return self
+
+    def binds_to(self, source_text: str) -> bool:
+        """Check this opaque locator against exact source bytes in memory."""
+
+        if not isinstance(source_text, str):
+            return False
+        source_digest = f"sha256:{hashlib.sha256(source_text.encode('utf-8')).hexdigest()}"
+        if source_digest != self.source_sha256 or self.offset_end > len(source_text):
+            return False
+        excerpt = source_text[self.offset_start : self.offset_end]
+        span_digest = f"sha256:{hashlib.sha256(excerpt.encode('utf-8')).hexdigest()}"
+        return bool(excerpt) and span_digest == self.span_sha256
+
+
 class DataNeed(BaseModel):
     """Describe one metric/geography/time requirement to resolve into fetch plans."""
 
@@ -1395,6 +1481,13 @@ class DataNeed(BaseModel):
     granularity: str = Field(default="annual", max_length=64)
     quality_min: float = Field(default=0.6, ge=0.0, le=1.0)
     purpose: str = Field(default="policy_drafting", min_length=1, max_length=256)
+    source_ref: DataNeedSourceRefV1 | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Opaque source locator only. It does not establish semantic support or authority."
+        ),
+    )
 
 
 class MetricCandidate(BaseModel):
@@ -1956,7 +2049,7 @@ class CapabilityManifestResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     meta: ApiMeta
-    runtime_api_version: str = "1.2.0"
+    runtime_api_version: str = "1.3.0"
     shell_flavor: str = "atlas"
     default_locale: Literal["en", "uk"] = "en"
     supported_locales: list[Literal["en", "uk"]] = Field(default_factory=_default_supported_locales)

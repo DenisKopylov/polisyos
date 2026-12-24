@@ -371,7 +371,7 @@ def test_source_search_distinguishes_disabled_family_from_denial_and_observed_ze
 
 
 def test_model_candidate_reads_exact_rights_and_independent_calculation(
-    authenticated_runtime: SimpleNamespace, tmp_path: Path
+    authenticated_runtime: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base_url = os.getenv("POLISYOS_L04_LOCAL_GATEWAY")
     model = os.getenv("POLISYOS_L04_LOCAL_MODEL")
@@ -496,18 +496,24 @@ def test_model_candidate_reads_exact_rights_and_independent_calculation(
             unit="sites",
         ),
     )
-    case = ContextCandidateCase(
-        tenant_id=local.tenant,
-        cell_id=local.cell,
-        subject="evidence-reader",
-        selection=selection,
-        gateway=GatewayLLMConfig(
+    from tests._helpers.context_candidate import bound_context_case
+
+    case = bound_context_case(
+        local,
+        tmp_path,
+        monkeypatch,
+        rights,
+        cas,
+        GatewayLLMConfig(
             base_url=base_url,
             api_key="",
             timeout_s=20,
+            max_retries=0,
             default_provider="training-gateway",
         ),
-        model=model,
+        model,
+        "evidence-reader",
+        selection,
     )
     wrong_case = ContextCandidateCase(
         tenant_id=case.tenant_id,
@@ -526,7 +532,12 @@ def test_model_candidate_reads_exact_rights_and_independent_calculation(
     with TestClient(app) as client:
         unauthorized = client.post(route, headers=local.headers("different-analyst"))
         assert unauthorized.status_code == 404
-        produced = client.post(route, headers=local.headers())
+        preview = client.post(route + "/proposal", headers=local.headers())
+        assert preview.status_code == 200, preview.text
+        selection_ref = {
+            field: preview.json()[field] for field in ("proposal_id", "profile_id", "digest")
+        }
+        produced = client.post(route + "/confirm", headers=local.headers(), json=selection_ref)
         assert produced.status_code == 200, produced.text
         ref = produced.json()
         params = {

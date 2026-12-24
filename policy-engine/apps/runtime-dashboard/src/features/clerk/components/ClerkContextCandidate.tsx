@@ -8,9 +8,18 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { AuthoredText } from "@/shared/ui/authored-text";
 
 type CandidateReading = components["schemas"]["ContextCandidateReading"];
+type CandidateProposal = components["schemas"]["ContextCandidateProposal"];
+type CandidateConfirmation =
+  components["schemas"]["ContextCandidateConfirmation"];
+type CandidateCancellation =
+  components["schemas"]["ContextCandidateCancellation"];
+type CandidateAudit = NonNullable<CandidateReading["audit"]>;
 type SelectedRef = { artifact: string; profile: string };
 
 const PATH = "/api/v1/evidence/context-candidates/{case_id}";
+const PROPOSAL_PATH = `${PATH}/proposal` as const;
+const CONFIRM_PATH = `${PATH}/confirm` as const;
+const CANCEL_PATH = `${PATH}/cancel` as const;
 const CASE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 
@@ -53,11 +62,30 @@ function CandidatePanel({
 }) {
   const { t } = useI18n();
   const [reading, setReading] = useState<CandidateReading | null>(null);
-  const [pending, setPending] = useState(false);
+  const [proposal, setProposal] = useState<CandidateProposal | null>(null);
+  const [proposalPending, setProposalPending] = useState(false);
+  const [sendPending, setSendPending] = useState(false);
+  const [cancelPending, setCancelPending] = useState(false);
+  const [confirmationChecked, setConfirmationChecked] = useState(false);
+  const [confirmableRequest, setConfirmableRequest] =
+    useState<CandidateConfirmation | null>(null);
+  const [proposalFresh, setProposalFresh] = useState(false);
   const [error, setError] = useState(false);
-  const pendingRequest = useRef<AbortController | null>(null);
+  const [cancelled, setCancelled] = useState<boolean | null>(null);
+  const requestController = useRef<AbortController | null>(null);
+  const cancellationController = useRef<AbortController | null>(null);
+  const proposalInFlight = useRef(false);
+  const requestInFlight = useRef(false);
+  const cancellationInFlight = useRef(false);
+  const confirmationRef = useRef<CandidateConfirmation | null>(null);
 
-  useEffect(() => () => pendingRequest.current?.abort(), []);
+  useEffect(
+    () => () => {
+      requestController.current?.abort();
+      cancellationController.current?.abort();
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!artifact || !profile) return;
@@ -89,13 +117,105 @@ function CandidatePanel({
     return () => controller.abort();
   }, [artifact, caseId, profile]);
 
-  async function produce() {
+  async function requestProposal() {
+    if (
+      proposalInFlight.current ||
+      proposalPending ||
+      sendPending ||
+      requestInFlight.current
+    ) {
+      return;
+    }
     const controller = new AbortController();
-    pendingRequest.current = controller;
-    setPending(true);
+    requestController.current = controller;
+    proposalInFlight.current = true;
+    setProposalPending(true);
+    setProposal(null);
     setError(false);
+    setCancelled(null);
+    setConfirmationChecked(false);
+    setConfirmableRequest(null);
+    setProposalFresh(false);
+    confirmationRef.current = null;
     try {
-      const { data, response } = await runtimeApiClient.POST(PATH, {
+      const { data, response } = await runtimeApiClient.POST(PROPOSAL_PATH, {
+        cache: "no-store",
+        signal: controller.signal,
+        params: { path: { case_id: caseId } },
+      });
+      if (controller.signal.aborted) return;
+      if (response.ok && data) {
+        setProposal(data);
+        const expiresAt = Date.parse(data.expires_at);
+        setProposalFresh(Number.isFinite(expiresAt) && expiresAt > Date.now());
+      } else {
+        setError(true);
+      }
+    } catch {
+      if (!controller.signal.aborted) setError(true);
+    } finally {
+      proposalInFlight.current = false;
+      if (!controller.signal.aborted) setProposalPending(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!proposal || !proposalFresh) return;
+    const expiresAt = Date.parse(proposal.expires_at);
+    const delay = Number.isFinite(expiresAt)
+      ? Math.max(0, expiresAt - Date.now())
+      : 0;
+    const timeout = window.setTimeout(() => setProposalFresh(false), delay);
+    return () => window.clearTimeout(timeout);
+  }, [proposal, proposalFresh]);
+
+  const proposalSourceClasses =
+    proposal?.source_classes.filter(isNonEmptyString) ?? [];
+  const proposalToolNames = proposal?.tools.filter(isString) ?? [];
+  const sourceClassesValid = Boolean(
+    proposal &&
+    proposalSourceClasses.length > 0 &&
+    proposalSourceClasses.length === proposal.source_classes.length &&
+    proposal.source_classes.length > 0,
+  );
+  const toolsAllowed = proposal?.tools.length === 0;
+  const proposalTermsValid = sourceClassesValid && toolsAllowed;
+
+  async function confirmProposal() {
+    if (
+      !proposal ||
+      !proposalFresh ||
+      !proposalTermsValid ||
+      !confirmationChecked ||
+      cancelled === true ||
+      requestInFlight.current
+    ) {
+      if (
+        proposal &&
+        (!Number.isFinite(Date.parse(proposal.expires_at)) ||
+          Date.parse(proposal.expires_at) <= Date.now())
+      ) {
+        setProposalFresh(false);
+        setError(true);
+      }
+      return;
+    }
+    const confirmation: CandidateConfirmation = {
+      proposal_id: proposal.proposal_id,
+      digest: proposal.digest,
+      profile_id: proposal.profile_id,
+    };
+    const controller = new AbortController();
+    requestController.current = controller;
+    requestInFlight.current = true;
+    confirmationRef.current = confirmation;
+    setConfirmableRequest(confirmation);
+    setSendPending(true);
+    setError(false);
+    setCancelled(null);
+    try {
+      const { data, response } = await runtimeApiClient.POST(CONFIRM_PATH, {
+        body: confirmation,
         cache: "no-store",
         signal: controller.signal,
         params: { path: { case_id: caseId } },
@@ -110,13 +230,50 @@ function CandidatePanel({
     } catch {
       if (!controller.signal.aborted) setError(true);
     } finally {
-      if (!controller.signal.aborted) setPending(false);
+      requestInFlight.current = false;
+      if (!controller.signal.aborted) setSendPending(false);
+    }
+  }
+
+  async function cancelRequest() {
+    const confirmation = confirmationRef.current;
+    if (!confirmation || cancellationInFlight.current || cancelPending) return;
+    const controller = new AbortController();
+    cancellationController.current = controller;
+    cancellationInFlight.current = true;
+    setCancelPending(true);
+    setCancelled(null);
+    try {
+      const { data, response } = await runtimeApiClient.POST(CANCEL_PATH, {
+        body: confirmation,
+        cache: "no-store",
+        signal: controller.signal,
+        params: { path: { case_id: caseId } },
+      });
+      if (controller.signal.aborted) return;
+      const result: CandidateCancellation | undefined = data;
+      if (response.ok && result?.cancelled === true) {
+        setCancelled(true);
+        requestController.current?.abort();
+        requestInFlight.current = false;
+        setConfirmableRequest(null);
+        setSendPending(false);
+      } else {
+        setCancelled(false);
+      }
+    } catch {
+      if (!controller.signal.aborted) setCancelled(false);
+    } finally {
+      cancellationInFlight.current = false;
+      if (!controller.signal.aborted) setCancelPending(false);
     }
   }
 
   const hasExactSelection = Boolean(artifact && profile);
   const visible = reading?.status === "candidate_unverified";
   const calculation = reading?.independent_calculation;
+  const audit = reading?.audit;
+  const canCancel = sendPending && confirmableRequest !== null;
 
   return (
     <Card
@@ -126,19 +283,223 @@ function CandidatePanel({
       <h3 className="text-sm font-semibold">
         {t("clerk.contextCandidate.title")}
       </h3>
-      {!hasExactSelection && (
-        <Button size="sm" variant="ghost" disabled={pending} onClick={produce}>
+      {!hasExactSelection && !proposal && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={proposalPending || sendPending}
+          onClick={requestProposal}
+        >
           {t("clerk.contextCandidate.request")}
         </Button>
       )}
-      {(pending || (hasExactSelection && !reading && !error)) && (
+      {proposalPending && (
+        <p role="status" className="text-sm">
+          {t("clerk.contextCandidate.proposalLoading")}
+        </p>
+      )}
+      {proposal && !hasExactSelection && (
+        <section
+          className="grid gap-3"
+          aria-label={t("clerk.contextCandidate.proposalTitle")}
+        >
+          <h4 className="font-semibold">
+            {t("clerk.contextCandidate.proposalTitle")}
+          </h4>
+          <p className="text-sm">
+            {t("clerk.contextCandidate.previewDataLimit")}
+          </p>
+          <dl className="grid gap-2 text-sm sm:grid-cols-[minmax(10rem,auto)_1fr]">
+            <dt>{t("clerk.contextCandidate.caseId")}</dt>
+            <dd>
+              <code>{caseId}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.proposalId")}</dt>
+            <dd>
+              <code className="break-all">{proposal.proposal_id}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.proposalDigest")}</dt>
+            <dd>
+              <code className="break-all">{proposal.digest}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.expiresAt")}</dt>
+            <dd>
+              <time dateTime={proposal.expires_at}>{proposal.expires_at}</time>
+            </dd>
+            <dt>{t("clerk.contextCandidate.profileId")}</dt>
+            <dd>
+              <code>{proposal.profile_id}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.provider")}</dt>
+            <dd>{proposal.provider}</dd>
+            <dt>{t("clerk.contextCandidate.model")}</dt>
+            <dd>{proposal.model}</dd>
+            <dt>{t("clerk.contextCandidate.endpoint")}</dt>
+            <dd>
+              <code className="break-all">{proposal.endpoint}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.purpose")}</dt>
+            <dd>{proposal.purpose}</dd>
+            <dt>{t("clerk.contextCandidate.inputDigest")}</dt>
+            <dd>
+              <code className="break-all">{proposal.input_sha256}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.grantDigest")}</dt>
+            <dd>
+              <code className="break-all">{proposal.grant_sha256}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.operationBindingDigest")}</dt>
+            <dd>
+              <code className="break-all">{proposal.binding_sha256}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.tariffDigest")}</dt>
+            <dd>
+              <code className="break-all">{proposal.tariff_sha256}</code>
+            </dd>
+            <dt>{t("clerk.contextCandidate.capUsd")}</dt>
+            <dd>{proposal.cap_usd}</dd>
+            <dt>{t("clerk.contextCandidate.maxRequestUsd")}</dt>
+            <dd>{proposal.max_request_usd}</dd>
+          </dl>
+          <div className="grid gap-1 text-sm">
+            <h5 className="font-semibold">
+              {t("clerk.contextCandidate.sourceClasses")}
+            </h5>
+            {proposalSourceClasses.length ? (
+              <ul className="list-disc ps-5">
+                {proposalSourceClasses.map((value) => (
+                  <li key={value}>
+                    <code>{value}</code>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>{t("clerk.contextCandidate.noneReported")}</p>
+            )}
+          </div>
+          <div className="grid gap-1 text-sm">
+            <h5 className="font-semibold">
+              {t("clerk.contextCandidate.tools")}
+            </h5>
+            {proposalToolNames.length ? (
+              <ul className="list-disc ps-5">
+                {proposalToolNames.map((value) => (
+                  <li key={value}>
+                    <code>{value}</code>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>{t("clerk.contextCandidate.noneReported")}</p>
+            )}
+            {!sourceClassesValid && (
+              <p role="alert" className="text-sm">
+                {t("clerk.contextCandidate.invalidProposalTerms")}
+              </p>
+            )}
+            {!toolsAllowed && (
+              <p role="alert" className="text-sm">
+                {t("clerk.contextCandidate.unexpectedTools")}
+              </p>
+            )}
+          </div>
+          <AuthoredText
+            author="drafter"
+            className="text-sm whitespace-pre-wrap"
+          >
+            {t("clerk.contextCandidate.unknownProcessingTerms")}
+          </AuthoredText>
+          <p className="text-sm">{t("clerk.contextCandidate.noHiddenRetry")}</p>
+          {!proposalFresh && (
+            <p role="status" className="text-sm">
+              {t("clerk.contextCandidate.proposalExpired")}
+            </p>
+          )}
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={confirmationChecked}
+              disabled={!proposalFresh || sendPending || cancelled === true}
+              onChange={(event) => setConfirmationChecked(event.target.checked)}
+            />
+            <span>{t("clerk.contextCandidate.exactConfirmation")}</span>
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={
+                !proposalFresh ||
+                !proposalTermsValid ||
+                !confirmationChecked ||
+                proposalPending ||
+                cancelled === true ||
+                sendPending
+              }
+              onClick={confirmProposal}
+            >
+              {t("clerk.contextCandidate.confirmAndSend")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={proposalPending || sendPending}
+              onClick={requestProposal}
+            >
+              {t("clerk.contextCandidate.refreshProposal")}
+            </Button>
+          </div>
+        </section>
+      )}
+      {sendPending && (
+        <p role="status" className="text-sm">
+          {t("clerk.contextCandidate.sending")}
+        </p>
+      )}
+      {canCancel && (
+        <div className="grid gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={cancelPending}
+            onClick={cancelRequest}
+          >
+            {cancelPending
+              ? t("clerk.contextCandidate.cancelPending")
+              : t("clerk.contextCandidate.cancel")}
+          </Button>
+          <p className="text-xs">{t("clerk.contextCandidate.cancelLimit")}</p>
+        </div>
+      )}
+      {cancelled !== null && (
+        <p role="status" className="text-sm">
+          {t(
+            cancelled
+              ? "clerk.contextCandidate.cancelAccepted"
+              : "clerk.contextCandidate.cancelUnconfirmed",
+          )}
+        </p>
+      )}
+      {proposal && !hasExactSelection && !sendPending && cancelled === true && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={proposalPending}
+          onClick={requestProposal}
+        >
+          {t("clerk.contextCandidate.refreshProposal")}
+        </Button>
+      )}
+      {hasExactSelection && !reading && !error && (
         <p role="status" className="text-sm">
           {t("clerk.contextCandidate.loading")}
         </p>
       )}
       {error && (
         <p role="status" className="text-sm">
-          {t("clerk.contextCandidate.unavailable")}
+          {proposal && !proposalFresh
+            ? t("clerk.contextCandidate.proposalExpired")
+            : t("clerk.contextCandidate.unavailable")}
         </p>
       )}
       {reading && (
@@ -246,31 +607,80 @@ function CandidatePanel({
               <code className="break-all">{reading.loss.receipt_ref}</code>
             </details>
           )}
-          {reading.audit && (
-            <details className="text-sm">
-              <summary className="cursor-pointer">
-                {t("clerk.contextCandidate.audit")}
-              </summary>
-              <ul className="list-disc ps-5">
-                {[
-                  reading.audit.model,
-                  reading.audit.physical_attempt_id,
-                  reading.audit.provider_response_id,
-                  reading.audit.gateway_request_id,
-                  reading.audit.rule_version,
-                  reading.context_sha256,
-                ]
-                  .filter(Boolean)
-                  .map((value) => (
-                    <li key={value}>
-                      <code className="break-all">{value}</code>
-                    </li>
-                  ))}
-              </ul>
-            </details>
+          {audit && (
+            <ContextAudit
+              audit={audit}
+              contextSha256={reading.context_sha256}
+            />
           )}
         </>
       )}
     </Card>
   );
+}
+
+function ContextAudit({
+  audit,
+  contextSha256,
+}: {
+  audit: CandidateAudit;
+  contextSha256: string | null | undefined;
+}) {
+  const { t } = useI18n();
+  const billingStatus =
+    audit.billing_status === "settled"
+      ? t("clerk.contextCandidate.billingSettled")
+      : audit.billing_status === "unknown"
+        ? t("clerk.contextCandidate.billingUnknown")
+        : audit.billing_status;
+  const fields: Array<[string, string | null | undefined]> = [
+    [
+      t("clerk.contextCandidate.operationBindingStatus"),
+      audit.operation_binding_status,
+    ],
+    [t("clerk.contextCandidate.producerEventId"), audit.producer_event_id],
+    [t("clerk.contextCandidate.physicalAttemptId"), audit.physical_attempt_id],
+    [t("clerk.contextCandidate.profileId"), audit.profile_id],
+    [t("clerk.contextCandidate.billingStatus"), billingStatus],
+    [
+      t("clerk.contextCandidate.billedUsd"),
+      audit.billed_usd ?? t("clerk.contextCandidate.billedUsdUnknown"),
+    ],
+    [t("clerk.contextCandidate.model"), audit.model],
+    [
+      t("clerk.contextCandidate.providerResponseId"),
+      audit.provider_response_id,
+    ],
+    [t("clerk.contextCandidate.gatewayRequestId"), audit.gateway_request_id],
+    [t("clerk.contextCandidate.ruleVersion"), audit.rule_version],
+    [t("clerk.contextCandidate.contextDigest"), contextSha256],
+  ];
+
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer">
+        {t("clerk.contextCandidate.audit")}
+      </summary>
+      <dl className="mt-2 grid gap-2 sm:grid-cols-[minmax(10rem,auto)_1fr]">
+        {fields
+          .filter(([, value]) => value !== null && value !== undefined)
+          .map(([label, value], index) => (
+            <div key={`${label}:${index}`} className="contents">
+              <dt>{label}</dt>
+              <dd>
+                <code className="break-all">{value}</code>
+              </dd>
+            </div>
+          ))}
+      </dl>
+    </details>
+  );
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }

@@ -11,13 +11,13 @@ export const CLERK_DEFAULT_DOMAIN_HINTS = [
 ] as const;
 
 export function buildClerkFormDefaults(
-  defaultModelId: string | null,
+  defaultProfileId: string | null,
 ): NaturalLanguageLaunchFormValues {
   return {
     nlRequest: "",
     executionIntent: "",
     domainHint: "",
-    selectedLlmModels: defaultModelId ? [defaultModelId] : [],
+    selectedLlmModels: defaultProfileId ? [defaultProfileId] : [],
     maxParallelModels: 1,
     runBudgetUsd: "",
     runBudgetScope: "",

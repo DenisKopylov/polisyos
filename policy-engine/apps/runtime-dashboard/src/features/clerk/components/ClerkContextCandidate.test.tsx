@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, it, vi } from "vitest";
@@ -19,12 +19,37 @@ vi.mock("@/shared/lib/constants", async (importOriginal) => ({
 
 const requestPath =
   "http://localhost/api/v1/evidence/context-candidates/training-case";
+const proposalPath = `${requestPath}/proposal`;
+const cancelPath = `${requestPath}/cancel`;
 const ref = {
   artifact_id: "sha256:" + "1".repeat(64),
   manifest_profile_sha256: "sha256:" + "2".repeat(64),
   kind: "runtime.model_context.candidate",
   media_type: "application/json",
 };
+const proposal = {
+  proposal_id: "proposal-01",
+  digest: "sha256:" + "d".repeat(64),
+  expires_at: new Date(Date.now() + 60_000).toISOString(),
+  profile_id: "gonka_profile",
+  provider: "gonka",
+  model: "example-model",
+  endpoint: "https://models.example.test/v1",
+  purpose: "Prepare a context candidate for review",
+  input_sha256: "sha256:" + "3".repeat(64),
+  grant_sha256: "sha256:" + "4".repeat(64),
+  binding_sha256: "sha256:" + "6".repeat(64),
+  tariff_sha256: "sha256:" + "7".repeat(64),
+  cap_usd: "0.25",
+  max_request_usd: "0.10",
+  source_classes: ["public_policy_evidence"],
+  tools: [],
+} satisfies components["schemas"]["ContextCandidateProposal"];
+const confirmation = {
+  proposal_id: proposal.proposal_id,
+  digest: proposal.digest,
+  profile_id: proposal.profile_id,
+} satisfies components["schemas"]["ContextCandidateConfirmation"];
 const blocked = {
   status: "blocked",
   reason: "model_context_scope_mismatch",
@@ -49,23 +74,220 @@ function renderAuthorizedCandidate(entry: string) {
   renderWithProviders(<IdentityBoundCandidate />, { initialEntries: [entry] });
 }
 
-it("opens the exact selected profile from the producer and withholds blocked prose", async () => {
+it("requires exact confirmation before the selected candidate reaches the provider", async () => {
   const requests: URL[] = [];
+  let proposalRequestBody: string | undefined;
+  let confirmationBody: unknown;
   server.use(
-    http.post(requestPath, () => HttpResponse.json(ref)),
+    http.post(proposalPath, async ({ request }) => {
+      proposalRequestBody = await request.text();
+      return HttpResponse.json(proposal);
+    }),
+    http.post(`${requestPath}/confirm`, async ({ request }) => {
+      confirmationBody = await request.json();
+      return HttpResponse.json(ref);
+    }),
     http.get(requestPath, ({ request }) => {
       requests.push(new URL(request.url));
       return HttpResponse.json(blocked);
     }),
   );
   renderAuthorizedCandidate("/?mode=clerk&candidateCase=training-case");
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Run selected model" }),
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Review provider proposal" }),
   );
+
+  expect(
+    await screen.findByRole("heading", {
+      name: "Review the proposed case and route before sending",
+    }),
+  ).toBeVisible();
+  expect(screen.getByText("training-case")).toBeVisible();
+  expect(
+    screen.getByText(
+      "This preview shows fingerprints and source classes. It does not show the raw question or source excerpts.",
+    ),
+  ).toBeVisible();
+  expect(proposalRequestBody).toBe("");
+  expect(confirmationBody).toBeUndefined();
+  expect(screen.getByText("https://models.example.test/v1")).toBeVisible();
+  expect(screen.getByText("public_policy_evidence")).toBeVisible();
+  expect(screen.getByText("None listed")).toBeVisible();
+  expect(
+    screen.getByText(/Provider retention and processing terms are unknown/u),
+  ).toBeVisible();
+  expect(
+    screen.getByText(
+      "The dashboard does not automatically resubmit this request after an unclear response.",
+    ),
+  ).toBeVisible();
+
+  const confirmButton = screen.getByRole("button", {
+    name: "Confirm this proposal and send one request",
+  });
+  expect(confirmButton).toBeDisabled();
+  await user.click(
+    screen.getByLabelText(
+      "I reviewed this case, recipient, purpose, input and grant fingerprints, source classes, tool scope, and cost limits.",
+    ),
+  );
+  expect(confirmButton).toBeEnabled();
+  await user.click(confirmButton);
+
   expect(await screen.findByText("Candidate blocked")).toBeVisible();
   expect(screen.getByText("model_context_scope_mismatch")).toBeVisible();
   expect(screen.queryByText(blocked.explanation)).not.toBeInTheDocument();
+  expect(screen.queryByText("Success")).not.toBeInTheDocument();
+  expect(confirmationBody).toEqual(confirmation);
   expect(requests).toHaveLength(1);
+  expect(requests[0]?.searchParams.get("artifact_id")).toBe(ref.artifact_id);
+  expect(requests[0]?.searchParams.get("manifest_profile_sha256")).toBe(
+    ref.manifest_profile_sha256,
+  );
+});
+
+it("refuses confirmation when a proposal widens the case's empty tool scope", async () => {
+  let confirmationBody: unknown;
+  server.use(
+    http.post(proposalPath, () =>
+      HttpResponse.json({ ...proposal, tools: ["context_lookup"] }),
+    ),
+    http.post(`${requestPath}/confirm`, async ({ request }) => {
+      confirmationBody = await request.json();
+      return HttpResponse.json(ref);
+    }),
+  );
+  renderAuthorizedCandidate("/?mode=clerk&candidateCase=training-case");
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Review provider proposal" }),
+  );
+  await screen.findByText("context_lookup");
+  expect(
+    screen.getByText(
+      "This case permits no tools. This proposal includes a tool scope and cannot be confirmed.",
+    ),
+  ).toBeVisible();
+  await user.click(
+    screen.getByLabelText(
+      "I reviewed this case, recipient, purpose, input and grant fingerprints, source classes, tool scope, and cost limits.",
+    ),
+  );
+  expect(
+    screen.getByRole("button", {
+      name: "Confirm this proposal and send one request",
+    }),
+  ).toBeDisabled();
+  expect(confirmationBody).toBeUndefined();
+});
+
+it("sends the same exact confirmation for cancellation and explains its limit", async () => {
+  let confirmationBody: unknown;
+  let cancellationBody: unknown;
+  let resolveSendStarted!: () => void;
+  const sendStarted = new Promise<void>((resolve) => {
+    resolveSendStarted = resolve;
+  });
+  server.use(
+    http.post(proposalPath, () => HttpResponse.json(proposal)),
+    http.post(`${requestPath}/confirm`, async ({ request }) => {
+      confirmationBody = await request.json();
+      resolveSendStarted();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return HttpResponse.json(ref);
+    }),
+    http.post(cancelPath, async ({ request }) => {
+      cancellationBody = await request.json();
+      return HttpResponse.json({ cancelled: true });
+    }),
+  );
+  renderAuthorizedCandidate("/?mode=clerk&candidateCase=training-case");
+  const user = userEvent.setup();
+  await user.click(
+    await screen.findByRole("button", { name: "Review provider proposal" }),
+  );
+  await user.click(
+    await screen.findByLabelText(
+      "I reviewed this case, recipient, purpose, input and grant fingerprints, source classes, tool scope, and cost limits.",
+    ),
+  );
+  await user.click(
+    screen.getByRole("button", {
+      name: "Confirm this proposal and send one request",
+    }),
+  );
+  await sendStarted;
+  expect(
+    screen.getByText(
+      "Cancellation asks Runtime to stop further work; it cannot undo requests already sent.",
+    ),
+  ).toBeVisible();
+  await user.click(
+    await screen.findByRole("button", { name: "Request cancellation" }),
+  );
+
+  expect(
+    await screen.findByText(
+      "Cancellation was accepted. It cannot undo a request already sent to a provider.",
+    ),
+  ).toBeVisible();
+  expect(confirmationBody).toEqual(confirmation);
+  expect(cancellationBody).toEqual(confirmation);
+});
+
+it("reads an exact artifact by GET and exposes producer, binding, and billing audit", async () => {
+  const requests: URL[] = [];
+  const audited = {
+    status: "candidate_unverified",
+    explanation: "Candidate text",
+    context_sha256: "sha256:" + "5".repeat(64),
+    citations: [],
+    omissions: [],
+    authoritative_for: [],
+    audit: {
+      created_at: "2026-11-30T10:00:00Z",
+      model: "example-model",
+      operation_binding_status: "bound",
+      producer_event_id: "producer-event-01",
+      physical_attempt_id: "physical-attempt-01",
+      profile_id: "gonka_profile",
+      billing_status: "unknown",
+      billed_usd: null,
+      provider_response_id: "provider-response-01",
+      gateway_request_id: "gateway-request-01",
+      rule_version: "context_candidate.v1",
+    },
+  } satisfies components["schemas"]["ContextCandidateReading"];
+  server.use(
+    http.get(requestPath, ({ request }) => {
+      requests.push(new URL(request.url));
+      return HttpResponse.json(audited);
+    }),
+    http.post(proposalPath, () => {
+      throw new Error("An exact artifact read must not request a proposal");
+    }),
+    http.post(`${requestPath}/confirm`, () => {
+      throw new Error("An exact artifact read must not contact the provider");
+    }),
+  );
+  const query = new URLSearchParams({
+    candidateCase: "training-case",
+    candidate: ref.artifact_id,
+    candidateProfile: ref.manifest_profile_sha256,
+  });
+  renderAuthorizedCandidate(`/?${query}`);
+  const user = userEvent.setup();
+  expect(await screen.findByText("Unverified model candidate")).toBeVisible();
+  await user.click(screen.getByText("Model attempt and context version"));
+  expect(await screen.findByText("Operation binding")).toBeVisible();
+  expect(screen.getByText("Producer event")).toBeVisible();
+  expect(screen.getByText("producer-event-01")).toBeVisible();
+  expect(screen.getByText("physical-attempt-01")).toBeVisible();
+  expect(screen.getByText("gonka_profile")).toBeVisible();
+  expect(screen.getByText("Unknown")).toBeVisible();
+  expect(screen.getByText("Not reported")).toBeVisible();
+  await waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0]?.searchParams.get("artifact_id")).toBe(ref.artifact_id);
   expect(requests[0]?.searchParams.get("manifest_profile_sha256")).toBe(
     ref.manifest_profile_sha256,
@@ -106,7 +328,7 @@ it.skipIf(!liveWitness)(
         `${left.quantity} − ${right.quantity} = ${calculation.difference} ${unit}`,
       ),
     ).toBeVisible();
-    expect(screen.getByText(/Excluded by the context limit/)).toBeVisible();
+    expect(screen.getByText(/Excluded by the context limit/u)).toBeVisible();
     for (const citation of sealed.candidate.citations) {
       await userEvent.click(
         screen.getByText(

@@ -13,6 +13,39 @@ getter returns a value only for one owner. Runtime artifact guards check the req
 tenant's membership. CAS reads enforce tenant, cell and selected-view ownership. This index does not grant access to standalone CAS owners
 without a linked run or replace configured authorization.
 
+## Runtime 1.3 model selection and candidate confirmation
+
+Send one enabled registry ID in `llm_profile_ids` for an explicitly selected
+natural-language run. If supplied, the legacy model fields must agree with
+that selection. A model name alone cannot disambiguate providers. A selection
+records intent and never grants permission to send documents. A worker that
+cannot recover the current selection and operation admission must refuse the
+live request. The local simulator does not establish external availability.
+
+For a configured loopback case under
+`/api/v1/evidence/context-candidates/{case_id}`, upgrade the caller as follows.
+
+1. Use `POST /proposal` for the authenticated subject, tenant and cell. Show
+   the recipient, operation, source classes, tool list, spend ceilings and
+   expiration before asking for consent. This operation sends no model request.
+2. After approval, send exactly the returned `proposal_id`, `digest` and
+   `profile_id` as JSON to `POST /confirm`. The deprecated case POST
+   lacks a one-use grant and returns 403 without dispatch. Use that same selection at `POST /cancel` to withdraw it.
+   Cancellation can only stop a body that has yet to be released.
+3. Each case keeps one preview for three minutes in the process that issued
+   it. A new preview supersedes the previous choice. Route both actions to
+   that process. After a restart, expiry or a change of terms, ask for a new
+   preview. Never silently resubmit a confirmed request.
+4. Reopen the returned record with GET. A failed dispatch can retain a
+   physical attempt and an unresolved charge. Show an unknown charge until a
+   verified receipt settles that attempt. A receipt changes only the accounting
+   view. Unbound historical records remain blocked and usable for diagnosis.
+
+Source references on data needs use half-open Unicode code-point offsets into
+the original field, plus digests of both field and excerpt. Reopen the exact
+source before using an excerpt. Matching bytes locate the candidate and leave
+its meaning and authority for separate assessment.
+
 ## Purpose
 
 Use this package for route-adjacent runtime API behavior that needs shared

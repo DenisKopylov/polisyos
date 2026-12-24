@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { NaturalLanguageRunRequest } from "@/api/hooks/useLaunchNlRun";
+import type { ModelProfileInfo } from "@/api/hooks/useLlmProfiles";
 import type { WorkflowRunRequest } from "@/api/hooks/useLaunchRun";
 
 const checkpointPolicySchema = z.enum(["strict", "lenient", "disabled"]);
@@ -34,6 +35,27 @@ const paramSchema = z.object({
   key: z.string(),
   value: z.string(),
 });
+
+/** Return the credential-free recipient shown alongside one selected profile. */
+export function modelProfileRecipientEndpoint(
+  profile: Pick<ModelProfileInfo, "base_url">,
+): string | null {
+  try {
+    const endpoint = new URL(profile.base_url);
+    if (
+      !["http:", "https:"].includes(endpoint.protocol) ||
+      endpoint.username ||
+      endpoint.password ||
+      endpoint.search ||
+      endpoint.hash
+    ) {
+      return null;
+    }
+    return `${endpoint.origin}${endpoint.pathname.replace(/\/+$/u, "")}`;
+  } catch {
+    return null;
+  }
+}
 
 function workflowCustomParams(rows: ParamFormValue[]): Record<string, string> {
   const params: Record<string, string> = {};
@@ -173,7 +195,9 @@ export const naturalLanguageLaunchSchema = z
     nlRequest: z.string().trim().min(1),
     executionIntent: z.string(),
     domainHint: z.string(),
-    selectedLlmModels: z.array(z.string().trim().min(1)).min(1),
+    // The persisted form key is retained for draft compatibility. Its values
+    // are exact profile IDs, never provider model IDs.
+    selectedLlmModels: z.array(z.string().trim().min(1)).length(1),
     maxParallelModels: z.number().int().min(1),
     runBudgetUsd: z.string(),
     runBudgetScope: z
@@ -417,6 +441,7 @@ export function buildNaturalLanguageLaunchRequest(
   values: NaturalLanguageLaunchFormValues,
   context: {
     locale: string;
+    llmProfiles: readonly ModelProfileInfo[];
     preflightEnabled: boolean;
     autoMaterializationEnabled: boolean;
     maxParallelConstraint: number;
@@ -430,13 +455,29 @@ export function buildNaturalLanguageLaunchRequest(
   ) {
     throw new Error("candidate_experiment_budget_scope_or_amount_invalid");
   }
-  const models = Array.from(
-    new Set(
-      values.selectedLlmModels
-        .map((model) => model.trim())
-        .filter((model) => model.length > 0),
-    ),
+  const selectedProfileIds = values.selectedLlmModels.map((value) =>
+    value.trim(),
   );
+  if (selectedProfileIds.length !== 1 || !selectedProfileIds[0]) {
+    throw new Error("model_profile_selection_invalid");
+  }
+  const selectedMatches = context.llmProfiles.filter(
+    (profile) => profile.profile_id === selectedProfileIds[0],
+  );
+  const selectedProfile = selectedMatches[0];
+  if (
+    selectedMatches.length !== 1 ||
+    !selectedProfile ||
+    !selectedProfile.enabled ||
+    !selectedProfile.profile_id.trim() ||
+    !selectedProfile.provider.trim() ||
+    !selectedProfile.model_id.trim() ||
+    !selectedProfile.base_url.trim() ||
+    modelProfileRecipientEndpoint(selectedProfile) === null
+  ) {
+    throw new Error("model_profile_unavailable");
+  }
+  const models = [selectedProfile.model_id];
 
   const parsedRunBudget = values.runBudgetUsd.trim()
     ? Number(values.runBudgetUsd)
@@ -452,16 +493,10 @@ export function buildNaturalLanguageLaunchRequest(
       1,
       Math.min(values.maxIterations, context.maxIterationsConstraint),
     ),
-    llm_model: models[0] ?? null,
-    llm_models: models.length > 0 ? models : null,
-    max_parallel_models: Math.max(
-      1,
-      Math.min(
-        values.maxParallelModels,
-        context.maxParallelConstraint,
-        Math.max(models.length, 1),
-      ),
-    ),
+    llm_model: selectedProfile.model_id,
+    llm_models: models,
+    llm_profile_ids: [selectedProfile.profile_id],
+    max_parallel_models: 1,
     run_budget_usd:
       parsedRunBudget != null && Number.isFinite(parsedRunBudget)
         ? parsedRunBudget

@@ -130,8 +130,11 @@ __all__ = [
     "GatewayLLMConfig",
     "GatewayLLMResponse",
     "GatewayRouteBudget",
+    "SimulatedGatewayLLMClient",
     "gateway_cache_reuse_scope",
     "is_llm_simulation_mode_enabled",
+    "normalize_provider_endpoint",
+    "provider_endpoint_fingerprint",
     "discover_scientist_nodes",
     "get_metrics",
     "get_tracer",
@@ -349,6 +352,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.scientist.orchestration.llm.dispatch_budget",
         "GatewayRouteBudget",
     ),
+    "SimulatedGatewayLLMClient": (
+        "polisyos.scientist.orchestration.llm.simulated_gateway",
+        "SimulatedGatewayLLMClient",
+    ),
     "gateway_cache_reuse_scope": (
         "polisyos.scientist.orchestration.llm.factory",
         "gateway_cache_reuse_scope",
@@ -356,6 +363,14 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "is_llm_simulation_mode_enabled": (
         "polisyos.scientist.orchestration.llm.factory",
         "is_llm_simulation_mode_enabled",
+    ),
+    "normalize_provider_endpoint": (
+        "polisyos.scientist.orchestration.llm.provider_verification",
+        "normalize_provider_endpoint",
+    ),
+    "provider_endpoint_fingerprint": (
+        "polisyos.scientist.orchestration.llm.provider_verification",
+        "provider_endpoint_fingerprint",
     ),
     "discover_scientist_nodes": ("polisyos.scientist.api", "discover_scientist_nodes"),
     "get_metrics": ("polisyos.core.observability", "get_metrics"),

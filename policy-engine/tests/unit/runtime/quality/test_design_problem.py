@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -12,7 +13,96 @@ from polisyos.runtime.quality.design_problem import (
     CandidateAcquisitionTimeRoleV1,
     DesignProblem,
     OutcomeOfInterest,
+    _derive_candidate_baseline_goal_intent,
 )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "From a 40% baseline, increase the outcome by 10%.",
+        "От базового уровня 40% увеличить результат на 10%.",
+    ],
+)
+def test_candidate_baseline_goal_intent_keeps_both_percent_readings_unselected(
+    question: str,
+) -> None:
+    intent = _derive_candidate_baseline_goal_intent(question)
+
+    assert intent is not None
+    assert intent.status == "candidate_unselected"
+    assert intent.baseline.role == "observed_baseline"
+    assert intent.baseline.value == Decimal("40")
+    assert intent.requested_change.role == "requested_change"
+    assert intent.requested_change.value == Decimal("10")
+    assert intent.selected_target is None
+    assert [candidate.value for candidate in intent.target_candidates] == [
+        Decimal("44"),
+        Decimal("50"),
+    ]
+    assert [candidate.interpretation for candidate in intent.target_candidates] == [
+        "relative_percent_change",
+        "percentage_point_change",
+    ]
+    assert intent.baseline.source_span.binds_to(question)
+    assert all(span.binds_to(question) for span in intent.target_candidates[0].source_spans)
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_interpretation", "expected_target"),
+    [
+        (
+            "From a 40% baseline, increase by 10 percentage points.",
+            "percentage_point_change",
+            Decimal("50"),
+        ),
+        (
+            "From a 40% baseline, increase by 10% relative to baseline.",
+            "relative_percent_change",
+            Decimal("44"),
+        ),
+        (
+            "От базового уровня 40% увеличить результат на 10% относительно базы.",
+            "relative_percent_change",
+            Decimal("44"),
+        ),
+        (
+            "From a 40.5% baseline, increase by 10% relative to baseline.",
+            "relative_percent_change",
+            Decimal("44.55"),
+        ),
+    ],
+)
+def test_candidate_baseline_goal_intent_respects_explicit_language_without_selecting(
+    question: str, expected_interpretation: str, expected_target: Decimal
+) -> None:
+    intent = _derive_candidate_baseline_goal_intent(question)
+
+    assert intent is not None
+    assert intent.selected_target is None
+    assert [candidate.interpretation for candidate in intent.target_candidates] == [
+        expected_interpretation
+    ]
+    assert intent.target_candidates[0].value == expected_target
+    assert intent.baseline.source_span.binds_to(question)
+    assert intent.requested_change.source_span.binds_to(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "The observed value is 40%, and the desired goal is 50%.",
+        "From a 40% baseline, increase by 10% and reduce spending by 5%.",
+        "From a 40% baseline, increase by 10% and then by 5%.",
+        "The budget cap is 40%; increase the outcome by 10%.",
+        "From a 40% baseline, increase by 10 units.",
+        "From a 40% baseline, increase by 10 percentage points relative to baseline.",
+    ],
+)
+def test_candidate_baseline_goal_intent_does_not_infer_competing_or_unbound_values(
+    question: str,
+) -> None:
+    assert _derive_candidate_baseline_goal_intent(question) is None
 
 
 def test_candidate_acquisition_time_role_uses_public_data_requirement_owner() -> None:

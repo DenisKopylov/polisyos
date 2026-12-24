@@ -52,6 +52,16 @@ class _ControlJobProducerIntent(BaseModel):
     @model_validator(mode="after")
     def _actual_pending_begin(self) -> _ControlJobProducerIntent:
         receipt, intent = self.begin_receipt, self.intent
+        expected_binding = (
+            intent.operation_binding.model_dump(mode="json")
+            if intent.operation_binding is not None
+            else None
+        )
+        if (
+            receipt.operation_binding != expected_binding
+            or receipt.binding_digest != intent.binding_digest
+        ):
+            raise ValueError("producer_basis_actual_operation_binding_mismatch")
         if (
             receipt.status != "pending"
             or receipt.payload_digest is not None
@@ -84,7 +94,7 @@ class _ControlJobProducerBasis:
         run_binding: BudgetLedgerProducerRunBinding,
         attempt: int,
         persist: Callable[[_ControlJobProducerIntent], ArtifactRef],
-        readback: Callable[[str], object],
+        readback: Callable[[LLMProducerIntent], object],
     ) -> None:
         self._binding, self._attempt = run_binding, attempt
         self._persist, self._readback = persist, readback
@@ -100,7 +110,7 @@ class _ControlJobProducerBasis:
             with self._lock:
                 if self._closed:
                     raise RuntimeError("producer_basis_scope_closed")
-            actual = self._readback(intent.event_id)
+            actual = self._readback(intent)
             if (
                 type(receipt) is not BudgetLedgerProducerRecord
                 or type(actual) is not BudgetLedgerProducerRecord
@@ -143,7 +153,7 @@ def control_job_producer_basis_scope(
     run_binding: BudgetLedgerProducerRunBinding,
     attempt: int,
     persist: Callable[[_ControlJobProducerIntent], ArtifactRef],
-    readback: Callable[[str], object],
+    readback: Callable[[LLMProducerIntent], object],
 ) -> Iterator[_ControlJobProducerBasis]:
     """Persist before work; attach the independent basis on the parent after close."""
     if context.run_manifest.control_job_id != run_binding.control_job_id:

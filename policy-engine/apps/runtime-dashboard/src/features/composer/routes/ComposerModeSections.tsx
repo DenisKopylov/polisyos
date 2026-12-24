@@ -56,6 +56,7 @@ import {
   hasInvalidLimitedRunBudget,
   hasDesignWorkspaceSelection,
   hasInvalidDesignSearchInput,
+  modelProfileRecipientEndpoint,
   naturalLanguageLaunchSchema,
   DESIGN_SEARCH_INPUT_ERROR,
   DESIGN_SEARCH_INPUT_PARAMETER,
@@ -420,12 +421,15 @@ function ModelProfileCard({
   selected: boolean;
 }) {
   const { t } = useI18n();
+  const endpoint = modelProfileRecipientEndpoint(profile);
 
   return (
     <button
       type="button"
       onClick={onToggle}
-      data-testid={`llm-profile-${profile.model_id}`}
+      disabled={!profile.enabled || endpoint === null}
+      data-testid={`llm-profile-${profile.profile_id}`}
+      aria-pressed={selected}
       className={cn(
         "w-full rounded-[22px] border p-4 text-left transition-colors",
         selected
@@ -439,6 +443,9 @@ function ModelProfileCard({
           <p className="text-muted mt-1 font-mono text-[11px]">
             {profile.model_id}
           </p>
+          <p className="text-muted mt-1 font-mono text-[10px]">
+            {profile.profile_id}
+          </p>
         </div>
         <span
           className={cn(
@@ -449,23 +456,34 @@ function ModelProfileCard({
           {profile.provider}
         </span>
       </div>
+      <p className="text-muted mt-2 text-xs break-all">
+        {endpoint
+          ? t("pages.composer.profileRecipient", { endpoint })
+          : t("pages.composer.profileRecipientUnavailable")}
+      </p>
       <p className="text-muted mt-2 text-sm">{profile.description}</p>
+      <Badge kind="neutral" className="mt-2">
+        {t("pages.composer.modelOutputCandidate")}
+      </Badge>
       <div className="text-muted mt-3 flex flex-wrap gap-2 text-xs">
-        {profile.input_cost_per_mtoken_usd != null ? (
-          <span className="border-line rounded-full border px-2 py-1">
-            {t("pages.composer.inputCostPerMillion", {
-              cost: formatCurrency(profile.input_cost_per_mtoken_usd),
-            })}
-          </span>
-        ) : null}
-        {profile.output_cost_per_mtoken_usd != null ? (
-          <span className="border-line rounded-full border px-2 py-1">
-            {t("pages.composer.outputCostPerMillion", {
-              cost: formatCurrency(profile.output_cost_per_mtoken_usd),
-            })}
-          </span>
-        ) : null}
+        <span className="border-line rounded-full border px-2 py-1">
+          {profile.input_cost_per_mtoken_usd != null
+            ? t("pages.composer.inputCostPerMillion", {
+                cost: formatCurrency(profile.input_cost_per_mtoken_usd),
+              })
+            : t("pages.composer.inputCostUnknown")}
+        </span>
+        <span className="border-line rounded-full border px-2 py-1">
+          {profile.output_cost_per_mtoken_usd != null
+            ? t("pages.composer.outputCostPerMillion", {
+                cost: formatCurrency(profile.output_cost_per_mtoken_usd),
+              })
+            : t("pages.composer.outputCostUnknown")}
+        </span>
       </div>
+      <p className="text-muted mt-2 text-xs">
+        {t("pages.composer.totalCostCapNotEnforced")}
+      </p>
     </button>
   );
 }
@@ -950,7 +968,7 @@ function SummaryCards({
 }
 
 function ModelSelectionRail({
-  addCustomModel,
+  selectProfileById,
   formError,
   inputRef,
   llmModelInput,
@@ -958,11 +976,11 @@ function ModelSelectionRail({
   llmProfilesError,
   llmProfilesLoading,
   onModelInputChange,
-  selectedLlmModels,
+  selectedProfileIds,
   selectedProfiles,
   toggleModel,
 }: {
-  addCustomModel: () => void;
+  selectProfileById: () => void;
   formError?: string;
   inputRef: RefObject<HTMLInputElement | null>;
   llmModelInput: string;
@@ -970,7 +988,7 @@ function ModelSelectionRail({
   llmProfilesError: unknown;
   llmProfilesLoading: boolean;
   onModelInputChange: (value: string) => void;
-  selectedLlmModels: string[];
+  selectedProfileIds: string[];
   selectedProfiles: ModelProfileInfo[];
   toggleModel: (modelId: string) => void;
 }) {
@@ -989,7 +1007,7 @@ function ModelSelectionRail({
           })}
         </span>
         <Badge kind="neutral" className="bg-white/10 text-white/70">
-          {formatNumber(selectedLlmModels.length)}
+          {formatNumber(selectedProfileIds.length)}
         </Badge>
       </div>
       <div className="flex gap-2">
@@ -1003,11 +1021,11 @@ function ModelSelectionRail({
             "nl-selected-models-error",
             Boolean(formError),
           )}
-          placeholder={t("pages.composer.modelPlaceholder")}
+          placeholder={t("pages.composer.profileIdPlaceholder")}
           className="border-white/10 bg-white/10 text-white placeholder:text-white/40"
         />
-        <Button type="button" onClick={addCustomModel} variant="ghost">
-          {t("pages.composer.addModel")}
+        <Button type="button" onClick={selectProfileById} variant="ghost">
+          {t("pages.composer.selectProfile")}
         </Button>
       </div>
       <FieldError id="nl-selected-models-error" message={formError} />
@@ -1020,14 +1038,19 @@ function ModelSelectionRail({
           error={llmProfilesError}
         />
       ) : null}
+      {!llmProfilesLoading && !llmProfilesError && llmProfiles.length === 0 ? (
+        <p className="text-muted text-sm">
+          {t("pages.composer.noModelProfiles")}
+        </p>
+      ) : null}
       {!llmProfilesLoading && !llmProfilesError ? (
         <div className="space-y-2">
-          {llmProfiles.slice(0, 4).map((profile) => (
+          {llmProfiles.map((profile) => (
             <ModelProfileCard
               key={profile.profile_id}
               profile={profile}
-              selected={selectedLlmModels.includes(profile.model_id)}
-              onToggle={() => toggleModel(profile.model_id)}
+              selected={selectedProfileIds.includes(profile.profile_id)}
+              onToggle={() => toggleModel(profile.profile_id)}
             />
           ))}
         </div>
@@ -2430,7 +2453,7 @@ export function NaturalLanguageComposerSection({
     control: form.control,
     name: "governanceConstraints",
   });
-  const selectedLlmModels =
+  const selectedProfileIds =
     useWatch({
       control: form.control,
       name: "selectedLlmModels",
@@ -2460,10 +2483,19 @@ export function NaturalLanguageComposerSection({
   const selectedProfiles = useMemo(
     () =>
       llmProfiles.filter((profile) =>
-        selectedLlmModels.includes(profile.model_id),
+        selectedProfileIds.includes(profile.profile_id),
       ),
-    [llmProfiles, selectedLlmModels],
+    [llmProfiles, selectedProfileIds],
   );
+  const selectedProfile = selectedProfiles[0];
+  const profileSelectionReady =
+    !llmProfilesLoading &&
+    !llmProfilesError &&
+    selectedProfileIds.length === 1 &&
+    selectedProfiles.length === 1 &&
+    selectedProfile !== undefined &&
+    selectedProfile.enabled &&
+    modelProfileRecipientEndpoint(selectedProfile) !== null;
 
   function focusInvalidField(name: keyof NaturalLanguageLaunchFormInputValues) {
     if (name === "selectedLlmModels") {
@@ -2507,37 +2539,57 @@ export function NaturalLanguageComposerSection({
     [form, nlConstraints],
   );
 
-  function toggleModel(modelId: string) {
-    const next = selectedLlmModels.includes(modelId)
-      ? selectedLlmModels.filter((value) => value !== modelId)
-      : [...selectedLlmModels, modelId];
+  function toggleModel(profileId: string) {
+    const next = selectedProfileIds.includes(profileId) ? [] : [profileId];
     form.setValue("selectedLlmModels", next, {
       shouldDirty: true,
       shouldValidate: true,
     });
+    form.clearErrors("selectedLlmModels");
   }
 
-  function addCustomModel() {
+  function selectProfileById() {
     const normalized = llmModelInput.trim();
-    if (!normalized || selectedLlmModels.includes(normalized)) {
+    const profile = llmProfiles.find(
+      (candidate) => candidate.profile_id === normalized && candidate.enabled,
+    );
+    if (!profile || modelProfileRecipientEndpoint(profile) === null) {
+      form.setError("selectedLlmModels", {
+        type: "validate",
+        message: "pages.composer.profileSelectionUnavailable",
+      });
+      return;
+    }
+    if (selectedProfileIds[0] === profile.profile_id) {
       setLlmModelInput("");
       return;
     }
-    form.setValue("selectedLlmModels", [...selectedLlmModels, normalized], {
+    form.setValue("selectedLlmModels", [profile.profile_id], {
       shouldDirty: true,
       shouldValidate: true,
     });
+    form.clearErrors("selectedLlmModels");
     setLlmModelInput("");
   }
 
   const submit = form.handleSubmit((values) => {
-    const body = buildNaturalLanguageLaunchRequest(values, {
-      locale,
-      preflightEnabled,
-      autoMaterializationEnabled,
-      maxParallelConstraint,
-      maxIterationsConstraint,
-    });
+    let body: ReturnType<typeof buildNaturalLanguageLaunchRequest>;
+    try {
+      body = buildNaturalLanguageLaunchRequest(values, {
+        locale,
+        llmProfiles,
+        preflightEnabled,
+        autoMaterializationEnabled,
+        maxParallelConstraint,
+        maxIterationsConstraint,
+      });
+    } catch {
+      form.setError("selectedLlmModels", {
+        type: "validate",
+        message: "pages.composer.profileSelectionUnavailable",
+      });
+      return;
+    }
     launchNlMutation.mutate(body, {
       onSuccess: (data) => {
         discardDraft();
@@ -3053,6 +3105,7 @@ export function NaturalLanguageComposerSection({
                 disabled={
                   launchNlMutation.isPending ||
                   !form.formState.isValid ||
+                  !profileSelectionReady ||
                   (experimentSelected && !experimentReady)
                 }
                 variant="primary"
@@ -3073,7 +3126,7 @@ export function NaturalLanguageComposerSection({
           preflightEnabled={preflightEnabled}
         />
         <ModelSelectionRail
-          addCustomModel={addCustomModel}
+          selectProfileById={selectProfileById}
           formError={errors.selectedLlmModels?.message}
           inputRef={modelInput}
           llmModelInput={llmModelInput}
@@ -3081,7 +3134,7 @@ export function NaturalLanguageComposerSection({
           llmProfilesError={llmProfilesError}
           llmProfilesLoading={llmProfilesLoading}
           onModelInputChange={setLlmModelInput}
-          selectedLlmModels={selectedLlmModels}
+          selectedProfileIds={selectedProfileIds}
           selectedProfiles={selectedProfiles}
           toggleModel={toggleModel}
         />

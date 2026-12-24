@@ -107,7 +107,11 @@ from polisyos.runtime.quality.report_registry import (
     runtime_quality_report_owner_identity_issues,
     runtime_quality_report_owner_marker,
 )
-from polisyos.scientist.orchestration.llm.factory import create_traced_gateway_client
+from polisyos.scientist.orchestration.llm.factory import (
+    GatewayLLMConfig,
+    create_traced_gateway_client,
+    is_llm_simulation_mode_enabled,
+)
 from polisyos.scientist.orchestration.llm.prompt_cache import CacheReusePrincipal
 
 from .._control_contracts import (
@@ -206,7 +210,7 @@ if TYPE_CHECKING:
     from polisyos.core.canon import CanonSpec
     from polisyos.core.contracts import CatalogRunProfile
     from polisyos.core.observability import MetricsRegistry, PolicyOSTracer
-    from polisyos.fabric.retrieval import RetrievalProviders
+    from polisyos.fabric.retrieval import ResolveOutcome, RetrievalProviders, RetrievalService
     from polisyos.runtime.http.services.control_plane_store import (
         ControlJobExecutionScope,
         ControlPlaneStore,
@@ -219,9 +223,11 @@ if TYPE_CHECKING:
     from polisyos.scientist.agent import (
         CriticAgent,
         DataNeedExtractorAgent,
+        DataNeedSpec,
         DrafterAgent,
         FormalizerAgent,
         PIAgent,
+        ProblemFrame,
     )
     from polisyos.scientist.orchestration.engine import BudgetMiddleware
 
@@ -530,9 +536,7 @@ _REQUEST_TEXT_SPAN_BOUNDARY = re.compile(
     r"(?<=[.!?])[\"'\u2019\u201d\u00bb\)\]]*\s+|"
     r"(?<=[.!?])[\"'\u2019\u201d\u00bb\)\]]*$|(?:\r?\n){2,}"
 )
-_REQUEST_TEXT_SPAN_CLOSERS = frozenset(
-    {"\"", "'", "\u2019", "\u201d", "\u00bb", ")", "]"}
-)
+_REQUEST_TEXT_SPAN_CLOSERS = frozenset({'"', "'", "\u2019", "\u201d", "\u00bb", ")", "]"})
 
 
 def _request_text_clause_ranges(raw_request: str) -> tuple[tuple[int, int], ...]:
@@ -621,9 +625,7 @@ def _build_request_text_span_index(
             span_sha256=span_sha256,
         )
         candidates[request_span_id] = candidate
-        provider_spans.append(
-            [request_span_id, clause_ordinal, offset_start, offset_end]
-        )
+        provider_spans.append([request_span_id, clause_ordinal, offset_start, offset_end])
 
     return candidates, {
         "schema_version": _REQUEST_TEXT_SPAN_CANDIDATES_SCHEMA,
@@ -719,6 +721,118 @@ def _resolve_request_text_span_selections(
     return resolved
 
 
+def _selected_gateway_config(
+    *,
+    context: Mapping[str, Any],
+    model_name: str,
+) -> GatewayLLMConfig | None:
+    """Reopen the exact selected profile immediately before creating an NL client."""
+    raw = context.get("_policyos_selected_llm_profile")
+    if raw is None:
+        return None
+    from .selected_llm_profile import (
+        SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+        gateway_config_for_selected_profile,
+        verify_selected_profile_payload,
+    )
+
+    profile_registry = context.get(SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY)
+    if profile_registry is None or not callable(getattr(profile_registry, "get", None)):
+        raise ValueError("llm_profile_registry_not_established")
+    selected, profile = verify_selected_profile_payload(
+        raw,
+        profile_registry,
+        model_id=model_name,
+    )
+    if is_llm_simulation_mode_enabled():
+        return None
+    config = GatewayLLMConfig.from_env()
+    if config is None and is_llm_simulation_mode_enabled():
+        return None
+    return gateway_config_for_selected_profile(
+        selected,
+        profile,
+        config,
+        profile_registry=profile_registry,
+    )
+
+
+def _selected_profile_prompt_context(context: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the in-process registry out of the provider-facing candidate prompt."""
+    from .selected_llm_profile import SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY
+
+    return {
+        key: value
+        for key, value in context.items()
+        if key
+        not in {
+            SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+            "_policyos_selected_llm_profile",
+            "_policyos_selected_llm_dispatch",
+        }
+    }
+
+
+def _selected_dispatch_kwargs(
+    *,
+    context: Mapping[str, Any],
+    config: GatewayLLMConfig | None,
+) -> dict[str, Any]:
+    """Require an operation owner for any selected profile that can reach a provider."""
+    if config is None:
+        return {"allow_simulation": True}
+    from polisyos.core.llm import LLMProducerOperationBinding
+    from polisyos.scientist import GatewayRouteBudget
+
+    owner = context.get("_policyos_selected_llm_dispatch")
+    if not isinstance(owner, Mapping) or set(owner) != {
+        "producer_operation_binding",
+        "route_budgets",
+        "dispatch_admission",
+    }:
+        raise NaturalLanguagePipelineRefusalError(
+            "llm_profile_dispatch_admission_not_established",
+            "The selected provider route has no operation-bound spend admission.",
+        )
+    binding = owner.get("producer_operation_binding")
+    route_budgets = owner.get("route_budgets")
+    dispatch_admission = owner.get("dispatch_admission")
+    selected_profile = context.get("_policyos_selected_llm_profile")
+    selected_profile_id = (
+        selected_profile.get("profile_id") if isinstance(selected_profile, Mapping) else None
+    )
+    try:
+        fingerprints = (
+            config.profile_fingerprints(binding.profile_id)
+            if type(binding) is LLMProducerOperationBinding
+            else None
+        )
+    except (TypeError, ValueError) as exc:
+        raise NaturalLanguagePipelineRefusalError(
+            "llm_profile_dispatch_admission_not_established",
+            "The selected provider profile could not be reopened for dispatch.",
+        ) from exc
+    if (
+        type(binding) is not LLMProducerOperationBinding
+        or binding.profile_id != selected_profile_id
+        or not isinstance(route_budgets, Mapping)
+        or not route_budgets
+        or any(type(budget) is not GatewayRouteBudget for budget in route_budgets.values())
+        or not callable(dispatch_admission)
+        or fingerprints != (binding.profile_fingerprint, binding.endpoint_fingerprint)
+    ):
+        raise NaturalLanguagePipelineRefusalError(
+            "llm_profile_dispatch_admission_not_established",
+            "The selected provider route is not bound to its current spend admission.",
+        )
+    return {
+        "allow_simulation": False,
+        "dispatch_admission": dispatch_admission,
+        "producer_operation_binding": binding,
+        "route_budgets": route_budgets,
+    }
+
+
 async def build_design_problem_from_nl_request(
     *,
     nl_request: str,
@@ -744,9 +858,8 @@ async def build_design_problem_from_nl_request(
             callback receives status-preserving usage and settlement data.
         gateway_client: Optional prebuilt gateway client, used by tests and by
             runtime callers that already constructed a traced client.
-        span_support_client: Optional GY-K span-support verifier client for
-            deterministic tests. Production leaves this unset so the
-            citation-faithfulness owner constructs the live bounded-agent judge.
+        span_support_client: Optional legacy verifier client retained for caller
+            compatibility. Its judgment cannot admit a constraint or supply source authority.
         trusted_source_context: Optional owner-replayed scope identity for the
             persisted DesignProblem provenance; untrusted model values cannot
             replace it.
@@ -763,8 +876,12 @@ async def build_design_problem_from_nl_request(
     owns_client = gateway_client is None
     client = gateway_client
     if client is None:
+        selected_config = _selected_gateway_config(context=context, model_name=model_name)
+        dispatch_kwargs = _selected_dispatch_kwargs(context=context, config=selected_config)
         client = create_traced_gateway_client(
             model_name=model_name,
+            config=selected_config,
+            **dispatch_kwargs,
             run_id=run_id,
             call_observer=call_observer,
             producer_settlement_store=(producer_settlement_store if run_id is not None else None),
@@ -775,12 +892,10 @@ async def build_design_problem_from_nl_request(
             "design_problem_gateway_missing",
             "DesignProblem construction requires a gateway-backed model client.",
         )
-    request_span_index, request_span_candidate_payload = _build_request_text_span_index(
-        nl_request
-    )
+    request_span_index, request_span_candidate_payload = _build_request_text_span_index(nl_request)
     compiler_user_payload: dict[str, Any] = {
         "raw_request": nl_request,
-        "context": dict(context),
+        "context": _selected_profile_prompt_context(context),
         "required_semantics": {
             "llm_output": "candidate_only",
             "non_empty_collections": [
@@ -789,7 +904,10 @@ async def build_design_problem_from_nl_request(
                 "candidate_lever_space.allowed_operator_kinds",
                 "candidate_lever_space.candidate_levers",
             ],
-            "constraints": "must cite request_text, authority_profile, or producer_evidence",
+            "constraints": (
+                "this front door admits only request_text literals; other sources need "
+                "separate independent owner resolution"
+            ),
         },
     }
     if request_span_candidate_payload is not None:
@@ -821,12 +939,12 @@ async def build_design_problem_from_nl_request(
                 "request_text, use a supplied request_span_id when one of the pre-bound "
                 "request spans fits; do not copy or rewrite its literal bytes. If none fits, "
                 "use the existing exact source_text path, which remains subject to native "
-                "literal and entailment checks. A span ID is a request-only handle. Candidate "
+                "literal checks. A span ID is a request-only handle. Candidate "
                 "rows are [request_span_id, one_based_clause_ordinal, offset_start, "
                 "offset_end] in raw-request order; the selected text is provenance only and "
-                "grants no authority. Keep "
-                "authority_profile and producer_evidence on their existing source_text or "
-                "evidence_ref paths. "
+                "grants no authority. This front door admits only request_text literals. "
+                "authority_profile and producer_evidence remain unresolved here; provider-written "
+                "profile text or an opaque evidence reference cannot establish admissibility. "
                 + design_problem_compiler_source_semantics_invariant()
             ),
             user=json.dumps(
@@ -904,6 +1022,7 @@ async def build_design_problem_from_nl_request(
             raise DesignProblemAuthorityError("design_problem_validation_failed", str(exc)) from exc
         _assert_design_problem_admissibility_grounded(
             problem,
+            nl_request=nl_request,
             span_support_client=span_support_client,
         )
         return problem
@@ -1154,27 +1273,23 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
 def _assert_design_problem_admissibility_grounded(
     problem: DesignProblem,
     *,
+    nl_request: str,
     span_support_client: _SpanSupportVerifierClient | None,
 ) -> None:
-    """Fail closed unless admitted constraints are entailed by bound source spans."""
+    """Admit exact quotes from the captured request only; provider claims stay candidates."""
 
-    from polisyos.scientist.validation.citation_faithfulness import (
-        evaluate_span_claim_entailment,
-    )
+    del span_support_client
 
-    source_bodies = {
-        "request_text": problem.nl_provenance.raw_request,
-        "authority_profile": " ".join(
-            (
-                problem.authority_profile.requester_authority,
-                problem.authority_profile.mandate,
-                " ".join(problem.authority_profile.authority_refs),
-            )
-        ),
-    }
+    source_bodies = {"request_text": nl_request}
     for constraint in problem.constraints:
-        if constraint.admissibility_basis == "producer_evidence":
-            continue
+        if constraint.admissibility_basis in {"authority_profile", "producer_evidence"}:
+            raise DesignProblemAuthorityError(
+                "design_problem_admissibility_unverified",
+                (
+                    f"invented_admissibility:{constraint.constraint_id}:"
+                    f"source_owner_unresolved:{constraint.admissibility_basis}"
+                ),
+            )
         source_text = constraint.source_text or ""
         source_body = source_bodies.get(constraint.admissibility_basis, "")
         if _normalize_design_problem_text(source_text) not in _normalize_design_problem_text(
@@ -1187,38 +1302,14 @@ def _assert_design_problem_admissibility_grounded(
                     f"source_span_unbound:{constraint.admissibility_basis}"
                 ),
             )
-        evidence_ref = (
-            f"design-problem://{problem.design_problem_id}/"
-            f"{constraint.admissibility_basis}/{constraint.constraint_id}"
-        )
-        result = evaluate_span_claim_entailment(
-            claim={
-                "claim_id": f"design_problem.constraint.{constraint.constraint_id}",
-                "claim_family": "causal",
-                "claim_text": constraint.description,
-                "direction": "positive",
-                "data_refs": [evidence_ref],
-                "source_attribution": evidence_ref,
-                "method_refs": [evidence_ref],
-                "identification_strategy": "source_bound_constraint_span",
-                "citation_refs": [evidence_ref],
-            },
-            evidence={
-                "ref_id": evidence_ref,
-                "source_id": problem.nl_provenance.source_surface,
-                "section": constraint.admissibility_basis,
-                "text": source_text,
-                "source_content_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
-            },
-            client=span_support_client,
-        )
-        if result.get("status") != "pass" or result.get("label") != "supports":
-            reason_codes = ",".join(str(item) for item in result.get("reason_codes") or [])
+        if _normalize_design_problem_text(constraint.description) != _normalize_design_problem_text(
+            source_text
+        ):
             raise DesignProblemAuthorityError(
                 "design_problem_admissibility_unverified",
                 (
                     f"invented_admissibility:{constraint.constraint_id}:"
-                    f"{reason_codes or 'span_support_unverified'}"
+                    "description_not_literal_source_quote"
                 ),
             )
 
@@ -4078,6 +4169,63 @@ def _serialize_critique_report(critique: object) -> dict[str, Any]:
         "overall_quality": getattr(critique, "overall_quality", None),
         "reflexion_hint": getattr(critique, "reflexion_hint", ""),
     }
+
+
+def _build_source_bound_data_needs(
+    problem_frame: ProblemFrame,
+    data_need_specs: Sequence[DataNeedSpec],
+) -> list[DataNeed]:
+    """Project only candidate needs whose opaque locators still bind to the frame."""
+
+    from polisyos.scientist.agent.data_need_extractor import (
+        data_need_source_reference_is_current,
+    )
+
+    data_needs: list[DataNeed] = []
+    for spec in data_need_specs:
+        if not spec.metric or not data_need_source_reference_is_current(
+            problem_frame,
+            spec.source_ref,
+        ):
+            continue
+        data_needs.append(
+            DataNeed(
+                metric=spec.metric,
+                geography=spec.geography,
+                time_start=spec.time_start,
+                time_end=spec.time_end,
+                granularity=spec.granularity,
+                quality_min=spec.quality_min,
+                purpose=spec.purpose,
+                source_ref=spec.source_ref,
+            )
+        )
+    return data_needs
+
+
+async def _resolve_source_bound_needs(
+    retrieval: RetrievalService,
+    needs: list[DataNeed],
+    profile: CatalogRunProfile | None,
+) -> ResolveOutcome:
+    """Skip discovery when no current source justifies a retrieval request."""
+    if not needs:
+        from polisyos.fabric.retrieval import ResolveOutcome
+
+        return ResolveOutcome(
+            mode="none",
+            fetch_plans=[],
+            candidates=[],
+            warnings=["no_data_needs_extracted"],
+            telemetry={"lane_used": "none", "reason": "no_data_needs_extracted"},
+        )
+    request = DataResolveRequest(
+        data_needs=needs,
+        mode="hybrid",
+        allow_explore_fallback=True,
+        catalog_run_profile=profile,
+    )
+    return await run_blocking_async(retrieval.resolve, request, run_profile=profile)
 
 
 class NaturalLanguageRunMixin:
@@ -8925,8 +9073,18 @@ class NaturalLanguageRunMixin:
                 )
 
                 if model_name:
+                    selected_config = _selected_gateway_config(
+                        context=context,
+                        model_name=model_name,
+                    )
+                    dispatch_kwargs = _selected_dispatch_kwargs(
+                        context=context,
+                        config=selected_config,
+                    )
                     llm_client = create_traced_gateway_client(
                         model_name=model_name,
+                        config=selected_config,
+                        **dispatch_kwargs,
                         run_id=run_id,
                         model_variant_id=variant_id,
                         call_observer=_observe_llm_call,
@@ -9259,19 +9417,9 @@ class NaturalLanguageRunMixin:
                         coro=data_need_extractor.extract_data_needs(problem_frame),
                         summary="Data needs extracted from problem frame",
                     )
-                    data_needs = [
-                        DataNeed(
-                            metric=spec.metric,
-                            geography=spec.geography,
-                            time_start=spec.time_start,
-                            time_end=spec.time_end,
-                            granularity=spec.granularity,
-                            quality_min=spec.quality_min,
-                            purpose=spec.purpose,
-                        )
-                        for spec in data_need_specs
-                        if spec.metric
-                    ]
+                    data_needs = _build_source_bound_data_needs(problem_frame, data_need_specs)
+                    if len(data_needs) < sum(bool(spec.metric) for spec in data_need_specs):
+                        notes.append("candidate_data_need_source_reference_unverified")
                     if not data_needs:
                         notes.append("no_data_needs_extracted")
                     retrieval_context_payload["data_needs"] = [
@@ -9538,21 +9686,18 @@ class NaturalLanguageRunMixin:
                     )
                     iteration_state_ref_str = str(iteration_state_ref.artifact_id)
 
-                    resolve_request = DataResolveRequest(
-                        data_needs=data_needs or [DataNeed(metric="generic.policy.context")],
-                        mode="hybrid",
-                        allow_explore_fallback=True,
-                        catalog_run_profile=self._catalog_run_profile,
-                    )
                     resolve_outcome = await _capture_step(
                         agent="source_resolver",
                         action="resolve_fast_lane",
-                        coro=run_blocking_async(
-                            retrieval.resolve,
-                            resolve_request,
-                            run_profile=self._catalog_run_profile,
+                        coro=_resolve_source_bound_needs(
+                            retrieval, data_needs, self._catalog_run_profile
                         ),
-                        summary="Resolved data needs into fetch plans",
+                        status="ok" if data_needs else "warn",
+                        summary=(
+                            "Resolved data needs into fetch plans"
+                            if data_needs
+                            else "Skipped retrieval because no current data need was identified"
+                        ),
                         details={"data_needs": len(data_needs)},
                     )
                     retrieval_telemetry = dict(resolve_outcome.telemetry)

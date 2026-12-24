@@ -23,16 +23,21 @@ from polisyos.core.artifacts import (
     SchemaInfo,
     artifact_manifest_profile_sha256,
 )
-from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.llm import ContextCandidateOutput as _ModelOutput
 from polisyos.core.llm import (
     LLMProducerOperationBinding,
     LLMSettlementOwnershipError,
+    context_candidate_format,
     producer_operation_binding_digest,
 )
-from polisyos.core.llm.context_schema import _ModelOutput, context_candidate_format
 from polisyos.fabric import SourceAccessRefusal, SourceUseRequest
 from polisyos.fabric.docs import DocumentSpan, read_document_span
 from polisyos.ir.loading import FragmentLocator
+from polisyos.runtime.http.services.control.context_confirmation import (
+    ContextCandidateProposal,
+    ContextCandidateTerms,
+)
 from polisyos.runtime.http.services.source_retirement import (
     SourceDeliveryFence,
     SourceDeliveryRefusedError,
@@ -188,6 +193,10 @@ class ContextModelAudit(_ContextContract):
 
     model: str | None = None
     provider: str | None = None
+    profile_id: str | None = None
+    confirmation_sha256: _Digest | None = None
+    billing_status: Literal["unknown", "settled"] = "unknown"
+    billed_usd: str | None = None
     gateway_request_id: str | None = None
     provider_response_id: str | None = None
     physical_attempt_id: str | None = None
@@ -228,6 +237,7 @@ class _ContextCandidateRecord(_ContextContract):
     reason: str | None
     operation_binding: LLMProducerOperationBinding | None = None
     producer_event: _ContextProducerEvent | None = None
+    confirmed_proposal: ContextCandidateProposal | None = None
     audit: ContextModelAudit
     raw_candidate: str | None = Field(repr=False)
     loss_receipt: CompressionLossReceipt
@@ -973,6 +983,96 @@ def _g6_context_receipt(
     )
 
 
+def context_candidate_terms(
+    *,
+    budget: GatewayRouteBudget,
+    provider: str,
+    selection: ContextSelection,
+    classes: tuple[str, ...],
+) -> ContextCandidateTerms:
+    """Resolve the full scope of a choice without contacting a model."""
+    binding = budget.operation_binding
+    if binding is None or binding.spend_identity != budget.budget_key:
+        raise LLMSettlementOwnershipError("model_context_unbound_budget")
+    limit = budget.ledger.snapshot().state.limits[budget.budget_key]
+    tariff = budget.tariff
+    if not limit.max_usd.is_finite() or limit.max_usd < tariff.max_charge_usd:
+        raise LLMSettlementOwnershipError("model_context_ceiling_invalid")
+    return ContextCandidateTerms(
+        profile_id=binding.profile_id,
+        provider=provider,
+        model=tariff.model,
+        endpoint=tariff.provider_route,
+        purpose=selection.task_role,
+        input_sha256=binding.input_sha256,
+        grant_sha256=str(binding.permission_ref.artifact_id),
+        binding_sha256="sha256:" + producer_operation_binding_digest(binding),
+        tariff_sha256=_digest(tariff.model_dump_json().encode()),
+        source_classes=classes,
+        tools=(),
+        cap_usd=str(limit.max_usd),
+        max_request_usd=str(tariff.max_charge_usd),
+    )
+
+
+def preview_context_candidate(
+    *,
+    cas: FileSystemCAS,
+    rights: SourceRightsJournal,
+    scope: AccessScope,
+    selection: ContextSelection,
+    config: GatewayLLMConfig,
+    budget: GatewayRouteBudget,
+) -> ContextCandidateTerms:
+    """Reopen the exact case, real grants, recipient and wire body for a preview."""
+    binding = budget.operation_binding
+    if (
+        binding is None
+        or config.default_provider is None
+        or budget.tariff.provider_route != config.base_url
+        or config.fallback_urls
+        or config.max_retries != 0
+    ):
+        raise LLMSettlementOwnershipError("model_context_route_not_admitted")
+    pack = _assemble_context(
+        cas=cas, rights=rights, scope=scope, selection=selection, effect="model"
+    )
+    profile, endpoint = config.profile_fingerprints(binding.profile_id)
+    if (profile, endpoint) != (binding.profile_fingerprint, binding.endpoint_fingerprint):
+        raise LLMSettlementOwnershipError("model_context_profile_changed")
+    cap = _check_bound_operation_artifacts(
+        cas=cas,
+        rights=rights,
+        scope=scope,
+        selection=selection,
+        pack=pack,
+        binding=binding,
+        profile_id=binding.profile_id,
+        profile_fingerprint=profile,
+        endpoint_fingerprint=endpoint,
+        provider=config.default_provider,
+        model_name=budget.tariff.model,
+        url=config.base_url,
+    )
+    request = _completion_request(selection, pack, max_completion_tokens=cap)
+    if (
+        cap > budget.tariff.max_completion_tokens
+        or config.completion_input_sha256(model_name=budget.tariff.model, request=request)
+        != binding.input_sha256
+    ):
+        raise LLMSettlementOwnershipError("model_context_request_changed")
+    return context_candidate_terms(
+        budget=budget,
+        provider=config.default_provider,
+        selection=selection,
+        classes=_source_classes(pack),
+    )
+
+
+def _source_classes(pack: _ContextPack) -> tuple[str, ...]:
+    return tuple(sorted({item.source_type or "unknown" for item in pack.citations}))
+
+
 async def produce_context_candidate(
     *,
     cas: FileSystemCAS,
@@ -983,6 +1083,8 @@ async def produce_context_candidate(
     model_name: str,
     operation_binding: LLMProducerOperationBinding | None = None,
     admit_route: Callable[[GatewayDispatch], None] | None = None,
+    confirmed_proposal: ContextCandidateProposal | None = None,
+    confirm_dispatch: Callable[[bool], None] | None = None,
     route_budgets: Mapping[str, GatewayRouteBudget] | None = None,
 ) -> ArtifactRef:
     """Produce one candidate with a live source fence before every physical POST."""
@@ -992,6 +1094,8 @@ async def produce_context_candidate(
     )
     selection_sha256 = _digest(selection.model_dump_json().encode())
     grants = _included_grants(selection, pack.citations)
+    if (confirmed_proposal is None) != (confirm_dispatch is None):
+        raise LLMSettlementOwnershipError("model_context_confirmation_incomplete")
     try:
         calc = _recompute_calculation(selection, pack)
     except ValueError:
@@ -1046,6 +1150,8 @@ async def produce_context_candidate(
         request = _completion_request(selection, pack, max_completion_tokens=max_completion_tokens)
         binding_refusal = "model_context_operation_binding_required"
 
+    admitted_attempt: GatewayDispatch | None = None
+
     @contextmanager
     def current_recipient(
         dispatch: GatewayDispatch,
@@ -1053,6 +1159,11 @@ async def produce_context_candidate(
         record_admission: bool,
         refusal_sink: list[Callable[[str], None]] | None = None,
     ) -> Iterator[None]:
+        nonlocal admitted_attempt
+        if record_admission:
+            # The transport has already taken a durable hold. Preserve its
+            # identity even when a later rights or consent check blocks the body.
+            admitted_attempt = dispatch
         model_recipient = None
         refusal = "model_context_dispatch_identity_not_established"
         if isinstance(dispatch, GatewayDispatch) and dispatch.provider is not None:
@@ -1077,6 +1188,8 @@ async def produce_context_candidate(
             ) as report_refusal:
                 if refusal_sink is not None:
                     refusal_sink.append(report_refusal)
+                if confirm_dispatch is not None:
+                    confirm_dispatch(record_admission)
                 yield
         except SourceAccessRefusal as exc:
             raise LLMSettlementOwnershipError(refusal) from exc
@@ -1217,6 +1330,23 @@ async def produce_context_candidate(
                 _, reason = _read_output(raw, pack, calc)
         finally:
             await client.aclose()
+    if (
+        admitted_attempt is not None
+        and operation_binding is not None
+        and producer_event is None
+        and reason in {"model_context_model_failed", "model_context_dispatch_refused"}
+    ):
+        # A response can be lost after authorisation. The attempt identifies the
+        # durable hold, while provider completion and actual price remain unknown.
+        audit = ContextModelAudit(
+            created_at=created_at,
+            operation_binding_status="bound",
+            operation_binding_digest=producer_operation_binding_digest(operation_binding),
+            physical_attempt_id=admitted_attempt.attempt_id,
+            physical_payload_sha256=admitted_attempt.payload_sha256,
+            model=admitted_attempt.model,
+            provider=admitted_attempt.provider,
+        )
     record = _ContextCandidateRecord(
         selection_sha256=selection_sha256,
         context_sha256=pack.digest,
@@ -1227,6 +1357,7 @@ async def produce_context_candidate(
         reason=reason,
         operation_binding=operation_binding,
         producer_event=producer_event,
+        confirmed_proposal=confirmed_proposal,
         audit=audit,
         raw_candidate=raw,
         loss_receipt=_g6_context_receipt(pack, audit=audit, reason=reason),
@@ -1252,6 +1383,7 @@ def read_context_candidate(
     selection: ContextSelection,
     record_ref: ArtifactRef,
     expected_operation_binding: LLMProducerOperationBinding | None = None,
+    confirmed_budget: GatewayRouteBudget | None = None,
 ) -> ContextCandidateReading:
     """Reopen the exact saved candidate and recompute the current scoped reading."""
     tenant, cell, actor = _scope_identity(scope)
@@ -1354,6 +1486,50 @@ def read_context_candidate(
                 return ContextCandidateReading(
                     status="blocked", reason="model_context_operation_binding_refused"
                 )
+        audit = record.audit
+        if confirmed_budget is not None or record.confirmed_proposal is not None:
+            try:
+                if (
+                    confirmed_budget is None
+                    or confirmed_budget.operation_binding != record.operation_binding
+                    or record.confirmed_proposal is None
+                    or record.audit.created_at > record.confirmed_proposal.expires_at
+                    or not record.confirmed_proposal.matches(
+                        context_candidate_terms(
+                            budget=confirmed_budget,
+                            provider=provider,
+                            selection=selection,
+                            classes=_source_classes(pack),
+                        )
+                    )
+                ):
+                    raise ValueError("model_context_confirmation_unavailable")
+                billing: dict[str, object] = {
+                    "billing_status": "unknown",
+                    "billed_usd": None,
+                    "profile_id": record.operation_binding.profile_id,
+                    "confirmation_sha256": record.confirmed_proposal.digest,
+                }
+                attempt = audit.physical_attempt_id
+                if attempt:
+                    reservation = confirmed_budget.read_admitted(
+                        attempt, record.operation_binding.input_sha256.removeprefix("sha256:")
+                    )
+                    if reservation.status == "settled":
+                        payment = confirmed_budget.read_settled(attempt).receipt
+                        if (
+                            audit.provider_response_id is not None
+                            and payment.provider_request_id != audit.provider_response_id
+                        ):
+                            raise ValueError("model_context_provider_receipt_mismatch")
+                        billing.update(billing_status="settled", billed_usd=payment.cost_usd)
+                elif record.status != "blocked":
+                    raise ValueError("model_context_attempt_missing")
+                audit = audit.model_copy(update=billing)
+            except (LookupError, OSError, RuntimeError, ValueError):
+                return ContextCandidateReading(
+                    status="blocked", reason="model_context_confirmation_or_spend_unverified"
+                )
         with rights.hold_source_currentness(
             _included_grants(selection, pack.citations),
             scope=scope,
@@ -1391,10 +1567,14 @@ def read_context_candidate(
                     and record.raw_candidate is None
                     and record.producer_event is None
                     and record.operation_binding is not None
-                    and record.audit
-                    == ContextModelAudit(
-                        created_at=record.audit.created_at, operation_binding_status="bound"
-                    )
+                    and record.audit.candidate_sha256 is None
+                    and record.audit.producer_event_id is None
+                    and record.audit.provider_response_id is None
+                    and record.audit.physical_attempt_id is not None
+                    and record.audit.operation_binding_digest
+                    == producer_operation_binding_digest(record.operation_binding)
+                    and record.audit.physical_payload_sha256
+                    == (record.operation_binding.input_sha256.removeprefix("sha256:"))
                     and selection.calculation is None
                     and receipt.disposition == "exact"
                     and not pack.omissions
@@ -1402,7 +1582,7 @@ def read_context_candidate(
                 return ContextCandidateReading(
                     status="blocked",
                     reason=record.reason,
-                    audit=record.audit,
+                    audit=audit,
                     context_sha256=pack.digest,
                     omissions=pack.omissions,
                     citations=(
@@ -1453,7 +1633,7 @@ def read_context_candidate(
                 context_sha256=pack.digest,
                 citations=pack.citations,
                 omissions=pack.omissions,
-                audit=record.audit,
+                audit=audit,
                 independent_calculation=calc,
                 loss=loss,
             )

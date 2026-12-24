@@ -19,7 +19,15 @@ export function ChatContainer() {
   const { t } = useI18n();
   const { flags } = useFeatureFlags();
   const { messages, isStreaming } = useChatStore();
-  const { submit, isLoading, recovery } = useClerkNlRun();
+  const {
+    profiles,
+    profilesLoading,
+    selectedProfile,
+    setSelectedProfileId,
+    submit,
+    isLoading,
+    recovery,
+  } = useClerkNlRun();
   const ctx = useConversationContext();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -120,7 +128,14 @@ export function ChatContainer() {
         />
       )}
 
-      <ChatInput onSubmit={submit} disabled={isLoading} />
+      <ChatInput
+        onProfileChange={setSelectedProfileId}
+        onSubmit={submit}
+        profiles={profiles}
+        profilesLoading={profilesLoading}
+        selectedProfile={selectedProfile}
+        disabled={isLoading}
+      />
     </div>
   );
 }

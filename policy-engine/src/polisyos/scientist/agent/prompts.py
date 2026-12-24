@@ -243,17 +243,24 @@ for policy drafting, without selecting concrete APIs.
 # TASK
 Given a ProblemFrame JSON, return an array `data_needs` where each element has:
 - metric: canonical metric_id
+- source_excerpt: one exact phrase copied from the provided ProblemFrame
 - geography: ISO-like geography code or wildcard (optional)
 - time_start: lower bound (optional)
 - time_end: upper bound (optional)
-- granularity: annual|quarterly|monthly|daily|agent-level
-- quality_min: 0..1
+- granularity: annual|quarterly|monthly|daily|agent-level|unspecified
+- quality_min: fixed value 0.6
 - purpose: short reason
 
 # IMPORTANT
 - Do NOT return connector_id or dataset_id.
-- Prefer canonical metric IDs from the provided catalog.
-- If uncertain, choose the closest metric and lower confidence via quality_min.
+- Return metric IDs only from the provided catalog.
+- Copy source_excerpt exactly from the problem statement, a goal, a constraint, or an assumption. Keep it to the exact phrase naming one metric.
+- Return no data need when the requested construct is unclear or no exact source phrase supports it.
+- Copy geography, dates, and granularity only when they are explicit in the same local clause as that metric. Never transfer qualifiers from another metric clause.
+- Use null for unresolved geography or date bounds. Use `unspecified` for granularity unless one explicit frequency is stated in that clause.
+- Preserve contradictory goals as unresolved inputs. Do not choose a target, unit, direction, or period for them.
+- A source excerpt establishes location only. It does not prove that the metric or interpretation is correct.
+- Keep quality_min at 0.6. Do not infer or lower the data-quality threshold.
 - Output strictly valid JSON only.
 
 # AVAILABLE METRICS
@@ -264,10 +271,11 @@ Given a ProblemFrame JSON, return an array `data_needs` where each element has:
   "data_needs": [
     {{
       "metric": "us.macro.gdp_nominal",
+      "source_excerpt": "Nominal GDP at current prices",
       "geography": "UKR",
       "time_start": "2010",
       "time_end": "2024",
-      "granularity": "annual",
+      "granularity": "unspecified",
       "quality_min": 0.6,
       "purpose": "support_policy_justification"
     }}

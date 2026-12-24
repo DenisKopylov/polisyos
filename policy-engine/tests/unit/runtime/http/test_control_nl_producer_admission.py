@@ -11,17 +11,30 @@ from typing import Any
 
 import pytest
 
-from polisyos.core.llm import LLMSettlementOwnershipError
+from polisyos.core.artifacts import ArtifactID
+from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.llm import (
+    LLMProducerIntent,
+    LLMProducerOperationBinding,
+    LLMSettlementOwnershipError,
+    producer_operation_binding_digest,
+)
 from polisyos.fabric.connectors.resilience.circuit_breaker import CircuitBreaker
 from polisyos.runtime.http.errors import RuntimeDependencyTimeoutError
 from polisyos.runtime.http.resilience import BlockingDependencyGuard
 from polisyos.runtime.http.services.control.job_nl_context import _ControlNLJobContext
 from polisyos.runtime.http.services.control.job_nl_execution import ControlNLJobExecutionMixin
 from polisyos.runtime.http.services.control.nl_pipeline import NaturalLanguagePipelineRefusalError
-from polisyos.runtime.http.services.control.producer_basis import _ControlJobProducerBasis
+from polisyos.runtime.http.services.control.producer_basis import (
+    _ControlJobProducerBasis,
+    _ControlJobProducerIntent,
+)
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 from polisyos.runtime.quality.evaluation_modes import ExecutionIntentBand
-from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBinding
+from polisyos.scientist.orchestration.engine import (
+    BudgetLedgerProducerRecord,
+    BudgetLedgerProducerRunBinding,
+)
 from polisyos.scientist.orchestration.engine.budget import BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
@@ -83,6 +96,82 @@ def _binding() -> BudgetLedgerProducerRunBinding:
         profile_id="dev",
         control_job_id="job-a",
     )
+
+
+def _operation_binding() -> LLMProducerOperationBinding:
+    def ref(index: int) -> SelectedArtifactRef:
+        return SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(f"{index:064x}"),
+            kind="test.producer_basis_operation_binding",
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{index + 10:064x}",
+        )
+
+    return LLMProducerOperationBinding(
+        operation_ref=ref(1),
+        input_refs=(ref(2),),
+        input_sha256=f"sha256:{'a' * 64}",
+        result_schema_ref=ref(3),
+        consumer_ref=ref(4),
+        permission_ref=ref(5),
+        profile_id="producer-basis-test-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="producer-basis-test-operation",
+        spend_identity="nl-run:run-a",
+    )
+
+
+def test_control_job_producer_basis_does_not_lift_unbound_receipt_into_bound_intent() -> None:
+    binding = _binding()
+    producer_binding = _operation_binding()
+    receipt = BudgetLedgerProducerRecord(
+        event_id="producer-basis-event",
+        request_digest="1" * 64,
+        key=f"nl-run:{binding.run_id}",
+        model="m",
+        provider="p",
+        run_binding=binding,
+        control_job_attempt=1,
+        revision=1,
+    )
+    legacy_intent = LLMProducerIntent(
+        receipt.event_id,
+        receipt.request_digest,
+        receipt.key,
+        receipt.model,
+        receipt.provider,
+    )
+    assert _ControlJobProducerIntent(intent=legacy_intent, begin_receipt=receipt).begin_receipt == (
+        receipt
+    )
+
+    bound_intent = LLMProducerIntent(
+        receipt.event_id,
+        receipt.request_digest,
+        receipt.key,
+        receipt.model,
+        receipt.provider,
+        producer_binding,
+    )
+    with pytest.raises(ValueError, match="producer_basis_actual_operation_binding_mismatch"):
+        _ControlJobProducerIntent(intent=bound_intent, begin_receipt=receipt)
+
+    bound_receipt = BudgetLedgerProducerRecord(
+        event_id=receipt.event_id,
+        request_digest=receipt.request_digest,
+        key=receipt.key,
+        model=receipt.model,
+        provider=receipt.provider,
+        run_binding=receipt.run_binding,
+        control_job_attempt=receipt.control_job_attempt,
+        operation_binding=producer_binding.model_dump(mode="json"),
+        binding_digest=producer_operation_binding_digest(producer_binding),
+        revision=receipt.revision,
+    )
+    assert _ControlJobProducerIntent(
+        intent=bound_intent, begin_receipt=bound_receipt
+    ).begin_receipt == (bound_receipt)
 
 
 def test_legacy_unknown_scope_refuses_llm_work_with_a_scoped_resubmission_path(
@@ -308,7 +397,9 @@ async def test_actual_begin_receipt_with_lost_attempt_is_refused_before_dispatch
         run_binding=_binding(),
         attempt=1,
         persist=persisted.append,
-        readback=middleware.resolve_producer_event_safe,
+        readback=lambda intent: middleware.resolve_producer_event_safe(
+            intent.event_id, expected_binding_digest=intent.binding_digest
+        ),
     )
     with store.job_execution_fence(job_id="job-a", worker_id="worker-a", attempt=leased.attempt):
         admission = store.current_execution_job_admission()

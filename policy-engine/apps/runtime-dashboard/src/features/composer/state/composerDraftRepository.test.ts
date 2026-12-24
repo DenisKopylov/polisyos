@@ -66,7 +66,7 @@ const nlDraft: ComposerDraftRecord = {
     perModelBudgetUsd: "",
     runBudgetUsd: "",
     runBudgetScope: "",
-    selectedLlmModels: ["openai/gpt-5.4"],
+    selectedLlmModels: ["openai_primary"],
   },
 };
 const partialWorkflowDraft: ComposerDraftRecord = {

@@ -7,6 +7,7 @@ export {
 export {
   buildNaturalLanguageLaunchRequest,
   buildWorkflowLaunchRequest,
+  modelProfileRecipientEndpoint,
   naturalLanguageLaunchSchema,
   workflowLaunchSchema,
 } from "./domain/forms";

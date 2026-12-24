@@ -2608,8 +2608,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 1027,
-          "known_export_count": 1027,
+          "export_count": 1028,
+          "known_export_count": 1028,
           "exports": [
             "MIGRATION_RECEIPT_KIND",
             "MIGRATION_RECEIPT_SCHEMA",
@@ -3500,6 +3500,7 @@
             "NO_CALL_REASON_VALUES",
             "PRODUCER_CALL_STATE_VALUES",
             "DataNeed",
+            "DataNeedSourceRefV1",
             "DecisionMonitoringContractRef",
             "DecisionValidityEventRequest",
             "EntityAxisMemberId",
@@ -3663,8 +3664,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 112265,
-                "sha256": "96996b7a79292e6bc0255866dc9ad43218bc643942c65acd26b08d25115194f3"
+                "bytes": 112391,
+                "sha256": "a5d86a3c6977bb6904b1f5da182b2a16357b63ef366aebae618a1c7aefe40c2b"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -4521,11 +4522,12 @@
         {
           "module": "polisyos.core.llm",
           "facade_mode_observed": "eager_exports",
-          "export_count": 33,
-          "known_export_count": 33,
+          "export_count": 38,
+          "known_export_count": 38,
           "exports": [
             "SECRET_AND_PII_SCAN_SCOPES",
             "SECRET_PII_DETECTOR_VERSION",
+            "ContextCandidateOutput",
             "LLMAccountingError",
             "LLMClientProtocol",
             "LLMResponseData",
@@ -4537,6 +4539,7 @@
             "SecretPIIScanResult",
             "TracedLLMClient",
             "capture_llm_usage_observation",
+            "context_candidate_format",
             "estimate_cost",
             "estimate_cost_from_text",
             "estimate_cost_from_tokens",
@@ -4550,13 +4553,16 @@
             "LLMProducerAdmissionGuard",
             "LLMProducerEvent",
             "LLMProducerIntent",
+            "LLMProducerOperationBinding",
             "LLMProducerSettlement",
             "LLMSettledResponse",
             "LLMSettlementAck",
             "LLMSettlementIntegrityError",
             "LLMSettlementOwnershipError",
             "has_managed_prepared_producer_request",
-            "normalize_llm_cost_evidence"
+            "normalize_llm_cost_evidence",
+            "producer_operation_binding_digest",
+            "verify_producer_operation_binding"
           ],
           "has___getattr__": false,
           "has___dir__": false,
@@ -4582,8 +4588,8 @@
                 "path": "src/polisyos/core/llm/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3198,
-                "sha256": "45416b14f8724f57354584cae14f78ae9fa5fd1a002da942f34255ebfb5b728f"
+                "bytes": 3860,
+                "sha256": "451d0cdf233eff552bbd4ea4583914c714ce0ba62195355242116f297fb2e4e6"
               },
               {
                 "path": "src/polisyos/core/llm",
@@ -4605,6 +4611,12 @@
               },
               {
                 "path": "src/polisyos/core/llm/cache_settlement.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/llm/context_schema.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -15846,8 +15858,8 @@
         "polisyos.scientist.publishing"
       ],
       "major_subsystem": true,
-      "export_count": 69,
-      "known_export_count": 69,
+      "export_count": 72,
+      "known_export_count": 72,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -15901,8 +15913,11 @@
         "GatewayLLMConfig",
         "GatewayLLMResponse",
         "GatewayRouteBudget",
+        "SimulatedGatewayLLMClient",
         "gateway_cache_reuse_scope",
         "is_llm_simulation_mode_enabled",
+        "normalize_provider_endpoint",
+        "provider_endpoint_fingerprint",
         "discover_scientist_nodes",
         "get_metrics",
         "get_tracer",
@@ -15928,8 +15943,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 69,
-          "known_export_count": 69,
+          "export_count": 72,
+          "known_export_count": 72,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -15983,8 +15998,11 @@
             "GatewayLLMConfig",
             "GatewayLLMResponse",
             "GatewayRouteBudget",
+            "SimulatedGatewayLLMClient",
             "gateway_cache_reuse_scope",
             "is_llm_simulation_mode_enabled",
+            "normalize_provider_endpoint",
+            "provider_endpoint_fingerprint",
             "discover_scientist_nodes",
             "get_metrics",
             "get_tracer",
@@ -16025,8 +16043,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 17763,
-                "sha256": "e8d46e17a20d0ef865e8d3955c0195bc1725e85c323f739a1900e4d783c355a9"
+                "bytes": 18323,
+                "sha256": "b6fb5067f2a54b25477bb4b03b19ca82e6f53c487d96f52747bb21f32a2f7292"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -22631,6 +22649,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/formal_invariants.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/framing_case.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

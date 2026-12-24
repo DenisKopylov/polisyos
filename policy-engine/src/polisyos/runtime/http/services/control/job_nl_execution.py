@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         ControlJobResponse,
         ControlJobResumeRequest,
     )
+    from polisyos.core.llm import LLMProducerIntent
     from polisyos.core.security import AccessScope
     from polisyos.runtime.http.routes.source_claims import SourceClaimReadProfile
     from polisyos.runtime.http.services.control.generation_cycle import (
@@ -1787,9 +1788,11 @@ class ControlNLJobExecutionMixin:
                 ),
             )
 
-        def readback_producer_intent(event_id: str) -> object:
+        def readback_producer_intent(intent: LLMProducerIntent) -> object:
             return bounded_operation(
-                lambda: self._llm_producer_settlement_store.resolve_producer_event_safe(event_id)
+                lambda: self._llm_producer_settlement_store.resolve_producer_event_safe(
+                    intent.event_id, expected_binding_digest=intent.binding_digest
+                )
             )
 
         def advisory_preparer_for_domain(

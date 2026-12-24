@@ -30,7 +30,22 @@ vi.mock("@/app/authz/AuthzProvider", () => ({
 }));
 
 vi.mock("@/api/hooks/useLlmProfiles", () => ({
-  useLlmProfiles: () => ({ data: { profiles: [{ model_id: "model-1" }] } }),
+  useLlmProfiles: () => ({
+    data: {
+      profiles: [
+        {
+          base_url: "https://api.openai.test/v1",
+          description: "Test model",
+          display_name: "Test model",
+          enabled: true,
+          model_id: "model-1",
+          profile_id: "clerk_primary",
+          provider: "openai",
+        },
+      ],
+    },
+    isLoading: false,
+  }),
 }));
 
 vi.mock("@/app/realtime/sseTransport", () => ({
@@ -39,14 +54,18 @@ vi.mock("@/app/realtime/sseTransport", () => ({
 
 vi.mock("@/features/composer", () => ({
   buildNaturalLanguageLaunchRequest: buildNaturalLanguageLaunchRequestMock,
+  modelProfileRecipientEndpoint: (profile: { base_url: string }) =>
+    profile.base_url,
 }));
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
-  useI18n: () => ({ locale: "en" }),
+  useI18n: () => ({ locale: "en", t: (key: string) => key }),
 }));
 
 vi.mock("../domain/clerkDefaults", () => ({
-  buildClerkFormDefaults: () => ({}),
+  buildClerkFormDefaults: (profileId: string | null) => ({
+    selectedLlmModels: profileId ? [profileId] : [],
+  }),
 }));
 
 import { useClerkNlRun } from "./useClerkNlRun";
@@ -97,6 +116,7 @@ function beginSubmit(
   question: string,
 ) {
   let submission!: Promise<void>;
+  act(() => result.current.setSelectedProfileId("clerk_primary"));
   act(() => {
     submission = result.current.submit(question);
   });
@@ -123,6 +143,41 @@ describe("useClerkNlRun", () => {
       userId: "principal-a",
     });
     expect(result.current.recovery).toEqual({ data: null, error: null });
+  });
+
+  it("refuses a chat request until an explicit profile is selected", async () => {
+    const { result } = renderHook(() => useClerkNlRun());
+
+    await act(async () => result.current.submit("Question without a route"));
+
+    expect(launchMutationMock).not.toHaveBeenCalled();
+    expect(useChatStore.getState().messages).toContainEqual(
+      expect.objectContaining({
+        content: "clerk.modelProfileRequired",
+      }),
+    );
+  });
+
+  it("binds Clerk's launch request to the exact selected profile ID", async () => {
+    launchMutationMock.mockResolvedValue(accepted("profile-bound-run"));
+    const { result } = renderHook(() => useClerkNlRun());
+
+    await beginSubmit(result, "Question with a chosen route");
+
+    expect(buildNaturalLanguageLaunchRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nlRequest: "Question with a chosen route",
+        selectedLlmModels: ["clerk_primary"],
+      }),
+      expect.objectContaining({
+        llmProfiles: [
+          expect.objectContaining({
+            profile_id: "clerk_primary",
+            model_id: "model-1",
+          }),
+        ],
+      }),
+    );
   });
 
   beforeEach(() => {
@@ -167,7 +222,7 @@ describe("useClerkNlRun", () => {
       .mockRejectedValueOnce(new Error("transport unavailable"));
     const { result } = renderHook(() => useClerkNlRun());
 
-    await act(async () => result.current.submit("accepted question"));
+    await beginSubmit(result, "accepted question");
     expect(useChatStore.getState().messages.at(-1)).toMatchObject({
       runId: "run-accepted",
     });
@@ -176,13 +231,13 @@ describe("useClerkNlRun", () => {
     );
 
     resetStore();
-    await act(async () => result.current.submit("rejected question"));
+    await beginSubmit(result, "rejected question");
     expect(useChatStore.getState().messages.at(-1)).not.toHaveProperty(
       "runStatus",
     );
 
     resetStore();
-    await act(async () => result.current.submit("failed question"));
+    await beginSubmit(result, "failed question");
     expect(useChatStore.getState().messages.at(-1)).toMatchObject({
       error: "transport unavailable",
     });
@@ -200,7 +255,7 @@ describe("useClerkNlRun", () => {
     });
     const { result } = renderHook(() => useClerkNlRun());
 
-    await act(async () => result.current.submit("stream question"));
+    await beginSubmit(result, "stream question");
     expect(useChatStore.getState().messages.at(-1)).not.toHaveProperty(
       "runStatus",
     );
@@ -231,7 +286,7 @@ describe("useClerkNlRun", () => {
     });
     const { result } = renderHook(() => useClerkNlRun());
 
-    await act(async () => result.current.submit("stream question"));
+    await beginSubmit(result, "stream question");
     const handlers = subscribeMock.mock.calls[0]?.[1] as {
       onMessage: (event: { data: string }) => void;
     };
@@ -310,7 +365,7 @@ describe("useClerkNlRun", () => {
         .mockReturnValueOnce({ close: closeNew });
       const { result } = renderHook(() => useClerkNlRun());
 
-      await act(async () => result.current.submit("old question"));
+      await beginSubmit(result, "old question");
       const oldStream = streamHandlers(0);
       act(() => {
         if (conversation === "new") {
@@ -369,7 +424,7 @@ describe("useClerkNlRun", () => {
     const saved = useChatStore.getState().saveSession();
     launchMutationMock.mockResolvedValue(accepted("current-run"));
     const { result } = renderHook(() => useClerkNlRun());
-    await act(async () => result.current.submit("active question"));
+    await beginSubmit(result, "active question");
     const currentStream = streamHandlers(0);
 
     const persistence = vi.spyOn(Storage.prototype, "setItem");
@@ -409,7 +464,7 @@ describe("useClerkNlRun", () => {
       .mockResolvedValueOnce(accepted("stream-before-unmount"))
       .mockReturnValueOnce(reply.promise);
     const live = renderHook(() => useClerkNlRun());
-    await act(async () => live.result.current.submit("active question"));
+    await beginSubmit(live.result, "active question");
     const handlers = streamHandlers(0);
     live.unmount();
     const beforeOldEvent = useChatStore.getState();

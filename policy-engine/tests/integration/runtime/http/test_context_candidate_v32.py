@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from contextlib import nullcontext
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -49,6 +48,7 @@ from polisyos.runtime.http.routes.context_candidates import (
     ContextCandidateCase,
     ContextCandidateProfile,
 )
+from polisyos.runtime.http.services.control.context_confirmation import ContextCandidateConfirmation
 from polisyos.runtime.http.services.control.model_context import (
     ContextCalculation,
     ContextOperand,
@@ -60,7 +60,6 @@ from polisyos.runtime.http.services.control.model_context import (
     _completion_request,
     _completion_token_limit,
     _ContextCandidateRecord,
-    _put_binding_artifact,
     hold_candidate_delivery,
     prepare_context_operation_binding,
     produce_context_candidate,
@@ -76,9 +75,14 @@ from polisyos.scientist.orchestration.llm.dispatch_budget import (
     GatewayRouteTariff,
     SignedGatewayProviderReceipt,
 )
-from polisyos.scientist.orchestration.llm.factory import verify_selected_chat
 from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
 from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+from tests._helpers.context_candidate import (
+    bound_context_case as _bound_case,
+)
+from tests._helpers.context_candidate import (
+    measure_context_profile as _measure_context_profile,
+)
 from tests.unit.runtime.http import test_evidence_context_routes
 
 if TYPE_CHECKING:
@@ -89,6 +93,7 @@ if TYPE_CHECKING:
 authenticated_runtime = test_evidence_context_routes.authenticated_runtime
 
 _ROUTE = "/api/v1/evidence/context-candidates/training-case"
+_CONFIRM = _ROUTE + "/confirm"
 _READERS = ("evidence-reader", "second-evidence-reader")
 _QUESTION = "Яка різниця між офіційним записом \u0456 переказом? Збережи умову перевірки."
 _METERED_MODEL = "context-completion-budget-test"
@@ -126,6 +131,19 @@ _DOCUMENTS = {
     ),
     "/instruction": ("secondary_commentary", _INSTRUCTION),
 }
+
+
+def _confirm(client: TestClient, headers: dict[str, str]) -> dict[str, str]:
+    preview = client.post(_ROUTE + "/proposal", headers=headers)
+    assert preview.status_code == 200, preview.text
+    assert preview.headers["Cache-Control"] == "no-store"
+    assert _QUESTION not in preview.text
+    assert all(text not in preview.text for _, text in _DOCUMENTS.values())
+    terms = preview.json()
+    assert terms["tools"] == [] and terms["source_classes"]
+    assert terms["input_sha256"].startswith("sha256:")
+    assert Decimal(terms["cap_usd"]) >= Decimal(terms["max_request_usd"]) > 0
+    return {key: terms[key] for key in ("proposal_id", "profile_id", "digest")}
 
 
 def _response_ref(payload: dict[str, Any]) -> dict[str, str]:
@@ -523,140 +541,6 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
     assert not received
 
 
-def _measure_context_profile(
-    local: SimpleNamespace, config: GatewayLLMConfig, budget: GatewayRouteBudget
-) -> None:
-    """Meter the exact synthetic schema on the selected local recipient first."""
-    base = budget.operation_binding
-    assert base is not None
-    schema = json.loads(budget.cas.get_bytes(base.result_schema_ref))
-    labels = schema["json_schema"]["schema"]["properties"]["citation_ids"]["items"]["enum"]
-    request = config.synthetic_context_probe(tuple(labels))
-    assert request["response_format"] == schema
-    assert config.base_url.startswith("http://127.0.0.1:")
-
-    def fact(kind: str, content: dict[str, object]) -> Any:
-        return _put_binding_artifact(
-            store=budget.cas, tenant=local.tenant, cell=local.cell, kind=kind, payload=content
-        )
-
-    binding = base.model_copy(
-        update={
-            "operation_id": base.operation_id + "-probe",
-            "operation_ref": fact("scientist.gateway.schema_probe", {"schema": "context-v1"}),
-            "consumer_ref": fact("fixture.probe_verifier", {"difference": "11"}),
-            "permission_ref": fact(
-                "fixture.probe_grant", {"synthetic_only": True, "url": config.base_url}
-            ),
-            "input_refs": (
-                fact("fixture.synthetic", {"request_json": json.dumps(request, sort_keys=True)}),
-            ),
-            "input_sha256": config.completion_input_sha256(
-                model_name=budget.tariff.model, request=request
-            ),
-        }
-    )
-    probe = replace(budget, operation_binding=binding)
-    response = asyncio.run(
-        verify_selected_chat(
-            config=config, budget=probe, dispatch_admission=lambda dispatch: nullcontext()
-        )
-    )
-    event = response.settlement.event
-    assert event.physical_attempt_id
-    record = probe.read_admitted(event.physical_attempt_id, event.physical_payload_sha256)
-    assert record.selected_observation_ref is not None
-
-
-def _bound_case(
-    local: SimpleNamespace,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    rights: SourceRightsJournal,
-    store: FileSystemCAS,
-    config: GatewayLLMConfig,
-    model: str,
-    subject: str,
-    selection: ContextSelection,
-    *,
-    ceiling: int = 384,
-    signer: Ed25519PrivateKey | None = None,
-) -> ContextCandidateCase:
-    """Create a server-selected operation with an independently exercised local profile."""
-    account = "test-context"
-    profile_id = "context_" + sha256((config.base_url + model).encode()).hexdigest()[:12]
-    registry = ModelProfileRegistry()
-    registry.register(
-        ModelProfile(
-            profile_id=profile_id,
-            display_name="Bound local profile",
-            provider="training-gateway",
-            model_id=model,
-            base_url=config.base_url,
-            capabilities=["chat", "json_schema"],
-        )
-    )
-    monkeypatch.setattr(ModelProfileRegistry, "_instance", registry)
-    monkeypatch.setattr(provider_verification, "_DEFAULT_VERIFICATION_DIR", tmp_path / "proofs")
-    scope = AccessScope.from_dict(
-        {
-            "tenant_id": local.tenant,
-            "cell_id": local.cell,
-            "user_sub": subject,
-            "roles": ["analyst"],
-        }
-    )
-    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
-        ledger = FileBudgetLedger(tmp_path / "case-budget.json")
-        ledger.load_or_bootstrap(
-            BudgetState(limits={account: BudgetLimit(key=account, max_usd=Decimal("0.04"))})
-        )
-        binding = prepare_context_operation_binding(
-            cas=store,
-            rights=rights,
-            scope=scope,
-            selection=selection,
-            config=config,
-            model_name=model,
-            profile_id=profile_id,
-            operation_id=f"{profile_id}-{subject}",
-            spend_identity=account,
-            max_completion_tokens=ceiling,
-        )
-        tariff = GatewayRouteTariff(
-            tariff_id=profile_id,
-            provider_route=config.base_url,
-            model=model,
-            provider_receipt_public_key=signer.public_key().public_bytes_raw().hex()
-            if signer
-            else None,
-            max_charge_usd=Decimal("0.005"),
-            max_request_bytes=16384,
-            max_completion_tokens=ceiling,
-            max_timeout_s=30,
-            tools_allowed=False,
-            response_format_allowed=True,
-        )
-        budget = GatewayRouteBudget(
-            ledger=ledger,
-            cas=store.for_tenant(local.tenant, local.cell),
-            tariff=tariff,
-            budget_key=account,
-            attempt_number=1,
-            operation_binding=binding,
-        )
-        _measure_context_profile(local, config, budget)
-    return ContextCandidateCase(
-        tenant_id=local.tenant,
-        cell_id=local.cell,
-        subject=subject,
-        selection=selection,
-        gateway=config,
-        model=model,
-        route_budgets={config.base_url: budget},
-    )
-
-
 def test_bound_context_candidate_reads_live_source_event_and_independent_receipt(
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
@@ -1029,7 +913,31 @@ def test_context_candidate_uses_declared_completion_ceiling(
         **local.app_args,
     )
     with TestClient(app) as client:
-        made = client.post(_ROUTE, headers=local.headers())
+        headers = local.headers()
+        assert client.post(_ROUTE, headers=headers).status_code == 403
+        operation = app.openapi()["paths"]["/api/v1/evidence/context-candidates/{case_id}/confirm"][
+            "post"
+        ]
+        body = operation["requestBody"]
+        assert body["required"] is True
+        assert body["content"]["application/json"]["schema"]["$ref"].endswith(
+            "/ContextCandidateConfirmation"
+        )
+        assert client.post(_CONFIRM, headers=headers).status_code == 422
+        cancelled = _confirm(client, headers)
+        assert client.post(_ROUTE + "/cancel", headers=headers, json=cancelled).json() == {
+            "cancelled": True
+        }
+        assert client.post(_CONFIRM, headers=headers, json=cancelled).status_code == 403
+        confirmed = _confirm(client, headers)
+        for change in ({"digest": "sha256:" + "b" * 64}, {"profile_id": "other"}):
+            assert (
+                client.post(_CONFIRM, headers=headers, json={**confirmed, **change}).status_code
+                == 403
+            )
+        assert not received
+        made = client.post(_CONFIRM, headers=headers, json=confirmed)
+        assert client.post(_CONFIRM, headers=headers, json=confirmed).status_code == 403
         assert made.status_code == 200, made.text
         opened = client.get(_ROUTE, params=_response_ref(made.json()), headers=local.headers())
         assert opened.status_code == 200, opened.text
@@ -1067,6 +975,9 @@ def test_context_candidate_uses_declared_completion_ceiling(
     ]["enum"] == ["span-2", "span-3"]
     candidate = opened.json()
     assert candidate["authoritative_for"] == []
+    assert candidate["audit"]["confirmation_sha256"] == confirmed["digest"]
+    assert candidate["audit"]["billing_status"] == "unknown"
+    assert candidate["audit"]["billed_usd"] is None
     if expected_cap >= 768:
         assert candidate["status"] == "candidate_unverified"
         assert candidate["independent_calculation"]["difference"] == "7"
@@ -1097,6 +1008,27 @@ def test_context_candidate_uses_declared_completion_ceiling(
         )
         controlling_budget.settle(signed)
         assert controlling_budget.read_settled(attempt) == signed
+        reopened_case = replace(
+            case,
+            route_budgets={
+                urls[0]: replace(
+                    controlling_budget, ledger=FileBudgetLedger(tmp_path / "case-budget.json")
+                )
+            },
+        )
+        reopened = create_runtime_api_app(
+            cas_root=tmp_path / "metered-runtime",
+            context_candidates=ContextCandidateProfile(
+                FileSystemCAS(tmp_path / "metered-library"), rights, (reopened_case,)
+            ),
+            **local.app_args,
+        )
+        with TestClient(reopened) as fresh:
+            reread = fresh.get(_ROUTE, params=_response_ref(made.json()), headers=local.headers())
+            assert reread.status_code == 200
+            assert reread.json()["audit"]["billing_status"] == "settled"
+            assert reread.json()["audit"]["billed_usd"] == "0.0001"
+            assert len(received) == 1
     else:
         assert candidate["status"] == "blocked"
         assert candidate["reason"] == "model_candidate_response_invalid"
@@ -1155,18 +1087,113 @@ def test_unapproved_fallback_model_route_is_denied_before_request_delivery(
         **local.app_args,
     )
     with TestClient(app) as client:
-        made = client.post(_ROUTE, headers=local.headers())
-        assert made.status_code == 200, made.text
-        opened = client.get(_ROUTE, params=_response_ref(made.json()), headers=local.headers())
-
-    assert opened.status_code == 200, opened.text
-    result = opened.json()
-    assert result["status"] == "blocked"
-    assert result["reason"] == "model_context_operation_binding_refused"
-    assert result["authoritative_for"] == []
+        preview = client.post(_ROUTE + "/proposal", headers=local.headers())
+        assert preview.status_code == 403, preview.text
+        assert client.post(_ROUTE, headers=local.headers()).status_code == 403
     assert not received
     dispatches = _dispatch_events(tmp_path, origin)
     assert dispatches == []
+
+
+@pytest.mark.parametrize(
+    "cancel_at_transport", [False, True], ids=["late-receipt", "cancel-before-body"]
+)
+def test_confirmed_attempt_is_reconcilable_after_transport_interruption(
+    authenticated_runtime: SimpleNamespace,
+    context_origin: tuple[str, _CapturedPrompts],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cancel_at_transport: bool,
+) -> None:
+    """Keep the physical hold even when a body is withheld or an answer is lost."""
+    local = authenticated_runtime
+    origin, received = context_origin
+    store = FileSystemCAS(tmp_path / "faulted-context")
+    url = origin + "/v1"
+    rights, _, _, documents = _authorized_documents(
+        local, tmp_path, origin, store, model_recipients=(_model_recipient(url, _FAULTED_MODEL),)
+    )
+    signer = Ed25519PrivateKey.generate()
+    case = _bound_case(
+        local,
+        tmp_path,
+        monkeypatch,
+        rights,
+        store,
+        GatewayLLMConfig(
+            base_url=url,
+            api_key="",
+            default_provider="training-gateway",
+            max_retries=0,
+            timeout_s=20,
+        ),
+        _FAULTED_MODEL,
+        _READERS[0],
+        _selection(documents[_READERS[0]]),
+        signer=signer,
+    )
+    app = create_runtime_api_app(
+        cas_root=tmp_path / "interrupted-runtime",
+        context_candidates=ContextCandidateProfile(store, rights, (case,)),
+        **local.app_args,
+    )
+    assert case.route_budgets
+    budget = case.route_budgets[url]
+    with TestClient(app) as client:
+        headers = local.headers()
+        selection = _confirm(client, headers)
+        if cancel_at_transport:
+            original_post = aiohttp.ClientSession.post
+
+            def cancel_before_write(
+                session: aiohttp.ClientSession, endpoint: str, *args: Any, **kwargs: Any
+            ) -> Any:
+                assert case.confirmations.cancel(
+                    ContextCandidateConfirmation.model_validate(selection)
+                )
+                return original_post(session, endpoint, *args, **kwargs)
+
+            monkeypatch.setattr(aiohttp.ClientSession, "post", cancel_before_write)
+        made = client.post(_CONFIRM, headers=headers, json=selection)
+        assert made.status_code == 200, made.text
+        params = _response_ref(made.json())
+        result = client.get(_ROUTE, params=params, headers=headers).json()
+        assert result["status"] == "blocked" and not result["authoritative_for"]
+        audit = result["audit"]
+        assert audit and audit["billing_status"] == "unknown"
+        assert audit["provider_response_id"] is None
+        attempt = audit["physical_attempt_id"]
+        payload = audit["physical_payload_sha256"]
+        assert budget.read_admitted(attempt, payload).status == "unknown"
+        if cancel_at_transport:
+            assert not received and not any(received.request_bodies)
+            assert client.post(_CONFIRM, headers=headers, json=selection).status_code == 403
+            return
+        assert len(received) == 1
+        receipt = GatewayProviderReceipt(
+            attempt_id=attempt,
+            payload_sha256=payload,
+            provider_route=url,
+            model=_FAULTED_MODEL,
+            provider_request_id="late-provider-transaction",
+            prompt_tokens=80,
+            completion_tokens=0,
+            cost_usd="0.0001",
+        )
+        encoded = json.dumps(
+            receipt.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode()
+        budget.settle(
+            SignedGatewayProviderReceipt(receipt=receipt, signature=signer.sign(encoded).hex())
+        )
+        after = client.get(_ROUTE, params=params, headers=headers).json()
+        assert after["status"] == "blocked" and not after["authoritative_for"]
+        assert after["audit"]["billing_status"] == "settled"
+        assert after["audit"]["billed_usd"] == "0.0001"
+        assert len(received) == 1
 
 
 def _route_digest(url: str, model: str) -> str:
@@ -1249,7 +1276,11 @@ def test_signed_revocation_between_dispatch_and_body_write_blocks_only_one_recip
     references: dict[str, dict[str, Any]] = {}
     with TestClient(app) as client:
         for subject in _READERS:
-            created = client.post(_ROUTE, headers=local.headers(subject))
+            created = client.post(
+                _CONFIRM,
+                headers=local.headers(subject),
+                json=_confirm(client, local.headers(subject)),
+            )
             assert created.status_code == 200, created.text
             references[subject] = created.json()
 
@@ -1469,6 +1500,15 @@ def test_context_candidate_retains_only_current_exact_sources_after_transport_fa
         return
 
     assert reading.reason == "model_context_model_failed"
+    assert reading.audit.physical_attempt_id
+    assert reading.audit.producer_event_id is None
+    assert reading.audit.billing_status == "unknown"
+    assert case.route_budgets is not None
+    failed_budget = case.route_budgets[case.gateway.base_url]
+    failed = failed_budget.read_admitted(
+        reading.audit.physical_attempt_id, reading.audit.physical_payload_sha256
+    )
+    assert failed.status == "unknown"
     assert reading.audit.candidate_sha256 is None
     if context_chars == 200:
         assert [row["id"] for row in wire["sources"]] == ["span-1"]
@@ -1590,7 +1630,11 @@ def test_fresh_clerk_readers_reopen_exact_held_context_and_refuse_wrong_scope(
     refs = []
     with runtime(cases, rights) as producer:
         for subject in _READERS:
-            response = producer.post(_ROUTE, headers=local.headers(subject))
+            response = producer.post(
+                _CONFIRM,
+                headers=local.headers(subject),
+                json=_confirm(producer, local.headers(subject)),
+            )
             assert response.status_code == 200, response.text
             refs.append(response.json())
 
@@ -1654,7 +1698,9 @@ def test_fresh_clerk_readers_reopen_exact_held_context_and_refuse_wrong_scope(
     with runtime((injected,), reopen()) as new_profile:
         old = new_profile.get(_ROUTE, params=_response_ref(refs[0]), headers=local.headers())
         assert old.json()["reason"] == "model_context_scope_mismatch"
-        adversarial = new_profile.post(_ROUTE, headers=local.headers())
+        adversarial = new_profile.post(
+            _CONFIRM, headers=local.headers(), json=_confirm(new_profile, local.headers())
+        )
         assert adversarial.status_code == 200, adversarial.text
         changed_ref = adversarial.json()
     with runtime((injected,), reopen()) as fresh:

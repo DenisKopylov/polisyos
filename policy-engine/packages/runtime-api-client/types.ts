@@ -1423,9 +1423,70 @@ export interface paths {
         put?: never;
         /**
          * Produce Evidence Context Candidate
-         * @description Run one selected model attempt and return the exact candidate reference.
+         * @deprecated
+         * @description Refuse legacy requests without a one-use grant and direct callers to confirmation.
          */
         post: operations["produce_evidence_context_candidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/context-candidates/{case_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Evidence Context Candidate
+         * @description Withdraw a pending choice without implying that a sent request can be recalled.
+         */
+        post: operations["cancel_evidence_context_candidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/context-candidates/{case_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Evidence Context Candidate
+         * @description Run one selected model attempt and return the exact candidate reference.
+         */
+        post: operations["confirm_evidence_context_candidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/context-candidates/{case_id}/proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Evidence Context Candidate
+         * @description Display current recipient, grant and charge terms without running the model.
+         */
+        post: operations["preview_evidence_context_candidate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6473,7 +6534,7 @@ export interface components {
             meta: components["schemas"]["ApiMeta"];
             /**
              * Runtime Api Version
-             * @default 1.2.0
+             * @default 1.3.0
              */
             runtime_api_version: string;
             /** Security Posture */
@@ -7862,6 +7923,67 @@ export interface components {
             specification: components["schemas"]["ContextCalculation"];
         };
         /**
+         * ContextCandidateCancellation
+         * @description Whether the operation was withdrawn before the body was released.
+         */
+        ContextCandidateCancellation: {
+            /** Cancelled */
+            cancelled: boolean;
+        };
+        /**
+         * ContextCandidateConfirmation
+         * @description The recipient and exact preview the authenticated caller selected.
+         */
+        ContextCandidateConfirmation: {
+            /** Digest */
+            digest: string;
+            /** Profile Id */
+            profile_id: string;
+            /** Proposal Id */
+            proposal_id: string;
+        };
+        /**
+         * ContextCandidateProposal
+         * @description Public preview without the prompt, source text or grant contents.
+         */
+        ContextCandidateProposal: {
+            /** Binding Sha256 */
+            binding_sha256: string;
+            /** Cap Usd */
+            cap_usd: string;
+            /** Digest */
+            digest: string;
+            /** Endpoint */
+            endpoint: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Grant Sha256 */
+            grant_sha256: string;
+            /** Input Sha256 */
+            input_sha256: string;
+            /** Max Request Usd */
+            max_request_usd: string;
+            /** Model */
+            model: string;
+            /** Profile Id */
+            profile_id: string;
+            /** Proposal Id */
+            proposal_id: string;
+            /** Provider */
+            provider: string;
+            /** Purpose */
+            purpose: string;
+            /** Source Classes */
+            source_classes: string[];
+            /** Tariff Sha256 */
+            tariff_sha256: string;
+            /** Tools */
+            tools: unknown[];
+        };
+        /**
          * ContextCandidateReading
          * @description Scoped reader projection from independently reopened context and saved attempt.
          */
@@ -7943,8 +8065,18 @@ export interface components {
          * @description Observed Gateway identity for a bounded model candidate request.
          */
         ContextModelAudit: {
+            /** Billed Usd */
+            billed_usd?: string | null;
+            /**
+             * Billing Status
+             * @default unknown
+             * @enum {string}
+             */
+            billing_status: "unknown" | "settled";
             /** Candidate Sha256 */
             candidate_sha256?: string | null;
+            /** Confirmation Sha256 */
+            confirmation_sha256?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -7954,10 +8086,22 @@ export interface components {
             gateway_request_id?: string | null;
             /** Model */
             model?: string | null;
+            /** Operation Binding Digest */
+            operation_binding_digest?: string | null;
+            /**
+             * Operation Binding Status
+             * @default legacy_unbound
+             * @enum {string}
+             */
+            operation_binding_status: "bound" | "legacy_unbound";
             /** Physical Attempt Id */
             physical_attempt_id?: string | null;
+            /** Physical Payload Sha256 */
+            physical_payload_sha256?: string | null;
             /** Producer Event Id */
             producer_event_id?: string | null;
+            /** Profile Id */
+            profile_id?: string | null;
             /** Provider */
             provider?: string | null;
             /** Provider Response Id */
@@ -9274,10 +9418,45 @@ export interface components {
              * @default 0.6
              */
             quality_min?: number;
+            /** @description Opaque source locator only. It does not establish semantic support or authority. */
+            source_ref?: components["schemas"]["DataNeedSourceRefV1"] | null;
             /** Time End */
             time_end?: string | null;
             /** Time Start */
             time_start?: string | null;
+        };
+        /**
+         * DataNeedSourceRefV1
+         * @description Locate a candidate need in exact source text without copying that text.
+         */
+        DataNeedSourceRefV1: {
+            /** Offset End */
+            offset_end: number;
+            /** Offset Start */
+            offset_start: number;
+            /**
+             * Offset Unit
+             * @default unicode_codepoint_half_open
+             * @constant
+             */
+            offset_unit?: "unicode_codepoint_half_open";
+            /**
+             * Schema Version
+             * @default polisyos.runtime.data_need_source_ref.v1
+             * @constant
+             */
+            schema_version?: "polisyos.runtime.data_need_source_ref.v1";
+            /** Source Index */
+            source_index?: number | null;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "request_text" | "problem_statement" | "goal" | "constraint" | "assumption";
+            /** Source Sha256 */
+            source_sha256: string;
+            /** Span Sha256 */
+            span_sha256: string;
         };
         /**
          * DataPreviewRequest
@@ -17658,6 +17837,11 @@ export interface components {
             llm_model?: string | null;
             /** Llm Models */
             llm_models?: string[] | null;
+            /**
+             * Llm Profile Ids
+             * @description Exact enabled registry profile selected for this run. The current executor accepts one provider profile per run. Model IDs are retained only as a compatibility view and must match this profile exactly.
+             */
+            llm_profile_ids?: string[] | null;
             /**
              * Max Iterations
              * @default 3
@@ -36749,6 +36933,272 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArtifactRef-Output"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    cancel_evidence_context_candidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextCandidateConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextCandidateCancellation"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    confirm_evidence_context_candidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContextCandidateConfirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactRef-Output"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    preview_evidence_context_candidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextCandidateProposal"];
                 };
             };
             /** @description Malformed request payload or parameters. */

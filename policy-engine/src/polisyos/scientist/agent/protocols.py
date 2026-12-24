@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from pydantic import SerializerFunctionWrapHandler, model_serializer
 
+from polisyos.core.contracts import DataNeedSourceRefV1
 from polisyos.scientist.orchestration.engine.convergence import (
     ConvergenceObservation,
     ConvergenceState,
@@ -125,9 +126,10 @@ class SubTask:
 
 @dataclass(frozen=True, slots=True)
 class DataNeedSpec:
-    """Metric-level retrieval need extracted from problem framing."""
+    """Candidate metric-level retrieval need with an opaque source locator."""
 
     metric: str
+    source_ref: DataNeedSourceRefV1 | None = None
     geography: str | None = None
     time_start: str | None = None
     time_end: str | None = None

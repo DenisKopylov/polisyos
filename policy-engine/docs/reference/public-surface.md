@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 72 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 69 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 72 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -395,14 +395,14 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1027 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1028 |
 | `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 17 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
 | `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 48 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 7 |
-| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 33 |
+| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 38 |
 | `polisyos.core.llm.cache_settlement` | `src/polisyos/core/llm/cache_settlement.py` | `eager_exports` | 8 |
 | `polisyos.core.observability` | `src/polisyos/core/observability/__init__.py` | `eager_exports` | 25 |
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 116 |
@@ -849,7 +849,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1027)</summary>
+<details><summary>Entrypoint exports (1028)</summary>
 
 ```text
 MIGRATION_RECEIPT_KIND
@@ -1741,6 +1741,7 @@ CONTROL_PRE_ADMISSION_SETTLEMENT_REQUIRED_PROFILES
 NO_CALL_REASON_VALUES
 PRODUCER_CALL_STATE_VALUES
 DataNeed
+DataNeedSourceRefV1
 DecisionMonitoringContractRef
 DecisionValidityEventRequest
 EntityAxisMemberId
@@ -2132,11 +2133,12 @@ SafetyPass
 - Facade: `eager_exports`
 - Summary: Exports LLM pricing, retry, tracing, and response-normalization helpers.
 
-<details><summary>Entrypoint exports (33)</summary>
+<details><summary>Entrypoint exports (38)</summary>
 
 ```text
 SECRET_AND_PII_SCAN_SCOPES
 SECRET_PII_DETECTOR_VERSION
+ContextCandidateOutput
 LLMAccountingError
 LLMClientProtocol
 LLMResponseData
@@ -2148,6 +2150,7 @@ SecretAndPIIScanReport
 SecretPIIScanResult
 TracedLLMClient
 capture_llm_usage_observation
+context_candidate_format
 estimate_cost
 estimate_cost_from_text
 estimate_cost_from_tokens
@@ -2161,6 +2164,7 @@ LLMManagedProducerOutcomeError
 LLMProducerAdmissionGuard
 LLMProducerEvent
 LLMProducerIntent
+LLMProducerOperationBinding
 LLMProducerSettlement
 LLMSettledResponse
 LLMSettlementAck
@@ -2168,6 +2172,8 @@ LLMSettlementIntegrityError
 LLMSettlementOwnershipError
 has_managed_prepared_producer_request
 normalize_llm_cost_evidence
+producer_operation_binding_digest
+verify_producer_operation_binding
 ```
 
 </details>
@@ -7268,7 +7274,7 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 69 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 72 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 94 |
@@ -7291,7 +7297,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (69)</summary>
+<details><summary>Entrypoint exports (72)</summary>
 
 ```text
 create_n4_producer_binding
@@ -7346,8 +7352,11 @@ GatewayDispatch
 GatewayLLMConfig
 GatewayLLMResponse
 GatewayRouteBudget
+SimulatedGatewayLLMClient
 gateway_cache_reuse_scope
 is_llm_simulation_mode_enabled
+normalize_provider_endpoint
+provider_endpoint_fingerprint
 discover_scientist_nodes
 get_metrics
 get_tracer
@@ -8666,7 +8675,7 @@ publish_decision
 
 </details>
 
-<details><summary>Supported exports (69)</summary>
+<details><summary>Supported exports (72)</summary>
 
 ```text
 create_n4_producer_binding
@@ -8721,8 +8730,11 @@ GatewayDispatch
 GatewayLLMConfig
 GatewayLLMResponse
 GatewayRouteBudget
+SimulatedGatewayLLMClient
 gateway_cache_reuse_scope
 is_llm_simulation_mode_enabled
+normalize_provider_endpoint
+provider_endpoint_fingerprint
 discover_scientist_nodes
 get_metrics
 get_tracer

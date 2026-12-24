@@ -1,5 +1,7 @@
 """Exports LLM pricing, retry, tracing, and response-normalization helpers."""
 
+from .context_schema import _ModelOutput as ContextCandidateOutput
+from .context_schema import context_candidate_format
 from .cost import estimate_cost, estimate_cost_from_text, estimate_cost_from_tokens
 from .protocols import LLMClientProtocol
 from .response import LLMResponseData, extract_llm_response_data
@@ -23,6 +25,7 @@ from .traced_client import LLMAccountingError, PreparedLLMInput, TracedLLMClient
 __all__ = [
     "SECRET_AND_PII_SCAN_SCOPES",
     "SECRET_PII_DETECTOR_VERSION",
+    "ContextCandidateOutput",
     "LLMAccountingError",
     "LLMClientProtocol",
     "LLMResponseData",
@@ -34,6 +37,7 @@ __all__ = [
     "SecretPIIScanResult",
     "TracedLLMClient",
     "capture_llm_usage_observation",
+    "context_candidate_format",
     "estimate_cost",
     "estimate_cost_from_text",
     "estimate_cost_from_tokens",

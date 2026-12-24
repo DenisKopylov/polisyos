@@ -1,12 +1,33 @@
 import {
   buildNaturalLanguageLaunchRequest,
   buildWorkflowLaunchRequest,
+  modelProfileRecipientEndpoint,
   naturalLanguageLaunchSchema,
   workflowLaunchDraftSchema,
   workflowLaunchSchema,
 } from "./forms";
+import type { ModelProfileInfo } from "@/api/hooks/useLlmProfiles";
 
 const VALID_ARTIFACT_ID = `sha256:${"a".repeat(64)}`;
+const OPENAI_PROFILE: ModelProfileInfo = {
+  base_url: "https://api.openai.test/v1",
+  capabilities: ["chat"],
+  description: "Test profile",
+  display_name: "Test model",
+  enabled: true,
+  input_cost_per_mtoken_usd: 0.4,
+  model_id: "openai/gpt-5.4",
+  output_cost_per_mtoken_usd: 1.2,
+  profile_id: "openai_primary",
+  provider: "openai",
+  tags: [],
+};
+const SAME_MODEL_OTHER_RECIPIENT: ModelProfileInfo = {
+  ...OPENAI_PROFILE,
+  base_url: "https://proxy.gonka.test/v1",
+  profile_id: "gonka_alternative",
+  provider: "gonka",
+};
 
 describe("composer form schemas and mappers", () => {
   it("builds workflow payload from valid workflow form values", () => {
@@ -298,16 +319,12 @@ describe("composer form schemas and mappers", () => {
     },
   );
 
-  it("builds nl payload with deduplicated model ids", () => {
+  it("binds the chosen profile when different recipients expose the same model ID", () => {
     const parsed = naturalLanguageLaunchSchema.parse({
       nlRequest: "Assess affordability impacts",
       executionIntent: "Show blockers first",
       domainHint: "labor",
-      selectedLlmModels: [
-        "openai/gpt-5.4",
-        "openai/gpt-5.4",
-        "anthropic/claude",
-      ],
+      selectedLlmModels: ["gonka_alternative"],
       maxParallelModels: 4,
       runBudgetUsd: "25",
       perModelBudgetUsd: "",
@@ -324,6 +341,7 @@ describe("composer form schemas and mappers", () => {
 
     const request = buildNaturalLanguageLaunchRequest(parsed, {
       locale: "uk",
+      llmProfiles: [OPENAI_PROFILE, SAME_MODEL_OTHER_RECIPIENT],
       preflightEnabled: true,
       autoMaterializationEnabled: true,
       maxParallelConstraint: 3,
@@ -334,12 +352,92 @@ describe("composer form schemas and mappers", () => {
     expect(request).toMatchObject({
       request: "Assess affordability impacts",
       llm_model: "openai/gpt-5.4",
-      llm_models: ["openai/gpt-5.4", "anthropic/claude"],
-      max_parallel_models: 2,
+      llm_models: ["openai/gpt-5.4"],
+      llm_profile_ids: ["gonka_alternative"],
+      max_parallel_models: 1,
       run_budget_usd: 25,
       checkpoint_policy: "lenient",
       data_source: { data_snapshot_ref: "sha256:snapshot" },
     });
+  });
+
+  it("requires one current enabled profile before creating a launch request", () => {
+    const value = naturalLanguageLaunchSchema.parse({
+      nlRequest: "Assess affordability",
+      executionIntent: "",
+      domainHint: "custom",
+      selectedLlmModels: ["missing_profile"],
+      maxParallelModels: 1,
+      runBudgetUsd: "",
+      perModelBudgetUsd: "",
+      maxIterations: 1,
+      checkpointPolicy: "strict",
+      nlDataSourceRef: "",
+      expectedOutputs: [{ kind: "candidate", description: "" }],
+      governanceConstraints: [
+        { scope: "budget", rule: "", severity: "warning" },
+      ],
+    });
+    expect(() =>
+      buildNaturalLanguageLaunchRequest(value, {
+        locale: "en",
+        llmProfiles: [OPENAI_PROFILE],
+        preflightEnabled: true,
+        autoMaterializationEnabled: true,
+        maxParallelConstraint: 1,
+        maxIterationsConstraint: 1,
+      }),
+    ).toThrow("model_profile_unavailable");
+
+    const disabled = { ...OPENAI_PROFILE, enabled: false };
+    expect(() =>
+      buildNaturalLanguageLaunchRequest(
+        { ...value, selectedLlmModels: [OPENAI_PROFILE.profile_id] },
+        {
+          locale: "en",
+          llmProfiles: [disabled],
+          preflightEnabled: true,
+          autoMaterializationEnabled: true,
+          maxParallelConstraint: 1,
+          maxIterationsConstraint: 1,
+        },
+      ),
+    ).toThrow("model_profile_unavailable");
+
+    expect(() =>
+      buildNaturalLanguageLaunchRequest(
+        { ...value, selectedLlmModels: [OPENAI_PROFILE.profile_id] },
+        {
+          locale: "en",
+          llmProfiles: [
+            {
+              ...OPENAI_PROFILE,
+              base_url: "https://provider.test/v1?token=secret",
+            },
+          ],
+          preflightEnabled: true,
+          autoMaterializationEnabled: true,
+          maxParallelConstraint: 1,
+          maxIterationsConstraint: 1,
+        },
+      ),
+    ).toThrow("model_profile_unavailable");
+  });
+
+  it("shows only credential-free profile endpoints", () => {
+    expect(modelProfileRecipientEndpoint(OPENAI_PROFILE)).toBe(
+      "https://api.openai.test/v1",
+    );
+    expect(
+      modelProfileRecipientEndpoint({
+        base_url: "https://user:secret@provider.test/v1",
+      }),
+    ).toBeNull();
+    expect(
+      modelProfileRecipientEndpoint({
+        base_url: "https://provider.test/v1?token=secret",
+      }),
+    ).toBeNull();
   });
 
   it.each([
@@ -350,7 +448,7 @@ describe("composer form schemas and mappers", () => {
       nlRequest: "Assess affordability",
       executionIntent: "",
       domainHint: "custom",
-      selectedLlmModels: ["model"],
+      selectedLlmModels: ["openai_primary"],
       maxParallelModels: 1,
       runBudgetUsd: "12.5",
       runBudgetScope: scope,
@@ -365,6 +463,7 @@ describe("composer form schemas and mappers", () => {
     });
     const body = buildNaturalLanguageLaunchRequest(parsed, {
       locale: "en",
+      llmProfiles: [OPENAI_PROFILE],
       preflightEnabled: true,
       autoMaterializationEnabled: true,
       maxParallelConstraint: 1,
@@ -379,7 +478,7 @@ describe("composer form schemas and mappers", () => {
       nlRequest: "Assess affordability",
       executionIntent: "",
       domainHint: "custom",
-      selectedLlmModels: ["model"],
+      selectedLlmModels: ["openai_primary"],
       maxParallelModels: 1,
       runBudgetUsd: "",
       perModelBudgetUsd: "",
@@ -433,7 +532,7 @@ describe("composer form schemas and mappers", () => {
       nlRequest: "Assess affordability",
       executionIntent: "",
       domainHint: "custom",
-      selectedLlmModels: ["model"],
+      selectedLlmModels: ["openai_primary"],
       maxParallelModels: 1,
       runBudgetUsd: "5",
       runBudgetScope: "metered_paid_producers_and_bounded_candidate",
@@ -448,6 +547,7 @@ describe("composer form schemas and mappers", () => {
     });
     const context = {
       locale: "en",
+      llmProfiles: [OPENAI_PROFILE],
       preflightEnabled: true,
       autoMaterializationEnabled: true,
       maxParallelConstraint: 1,
@@ -487,7 +587,7 @@ describe("composer form schemas and mappers", () => {
       nlRequest: "Compare the selected policy candidate.",
       executionIntent: "",
       domainHint: "custom",
-      selectedLlmModels: ["simulated-qwen"],
+      selectedLlmModels: ["openai_primary"],
       maxParallelModels: 1,
       runBudgetUsd: "",
       perModelBudgetUsd: "",
@@ -511,6 +611,7 @@ describe("composer form schemas and mappers", () => {
     });
     const body = buildNaturalLanguageLaunchRequest(parsed, {
       locale: "en",
+      llmProfiles: [OPENAI_PROFILE],
       preflightEnabled: true,
       autoMaterializationEnabled: true,
       maxParallelConstraint: 1,
@@ -561,7 +662,7 @@ describe("composer form schemas and mappers", () => {
       nlRequest: "Compare the selected source revisions.",
       executionIntent: "",
       domainHint: "custom",
-      selectedLlmModels: ["local-model"],
+      selectedLlmModels: ["openai_primary"],
       maxParallelModels: 1,
       runBudgetUsd: "",
       perModelBudgetUsd: "",
@@ -576,6 +677,7 @@ describe("composer form schemas and mappers", () => {
     });
     const context = {
       locale: "en",
+      llmProfiles: [OPENAI_PROFILE],
       preflightEnabled: true,
       autoMaterializationEnabled: true,
       maxParallelConstraint: 1,

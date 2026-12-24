@@ -881,8 +881,8 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
 
 
 def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_change(
-    editions,
-    monkeypatch,  # noqa: F811 - Imported pytest fixture.
+    editions,  # noqa: F811 - Imported pytest fixture.
+    monkeypatch,
 ) -> None:
     client, writer, cell_id, credentials, change_recipient, _cases = editions
     packet_ref = _issue_publication_authorized_test_packet(writer, cell_id)

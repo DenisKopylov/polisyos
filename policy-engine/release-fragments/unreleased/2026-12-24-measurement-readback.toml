@@ -1,0 +1,43 @@
+id = "2026-12-24-measurement-readback"
+title = "Expose measurement scope, cost and limits on acquisition routes"
+type = "changed"
+component = "runtime"
+owner = "team-policyos-runtime"
+summary = "Ordinary acquisition routes now carry a versioned measurement status, reason and action readiness."
+evidence = [
+  "tests/unit/runtime/http/services/test_acquisition_action_service.py",
+  "tests/unit/runtime/quality/test_acquisition_measurement_handoff.py",
+  "apps/runtime-dashboard/src/features/runs/components/AcquisitionRouteDetail.test.tsx",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "Readers retain versions 1.1 and 1.2. Strict consumers of ordinary routes must also accept version 1.3."
+migration = "Regenerate both clients and branch on the version before reading the measurement triplet."
+limitations = "A candidate recommendation still requires review of the source and current collection rights."
+generated_client_compatibility = "breaking_requires_consumer_action"
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+
+[[compatibility_change]]
+id = "measurement-route-http"
+change_class = "schema-openapi-abi"
+impact = "breaking"
+surface = "AcquisitionRouteProjection"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "Retained 1.1 and paid input 1.2 records remain readable."
+release_note = "Upgrade strict readers before enabling version 1.3 responses. Missing status on a retained record cannot imply authority."
+generated_client_compatibility = "breaking_requires_consumer_action"
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/services/README.md"]
+
+[[compatibility_change]]
+id = "measurement-route-client"
+change_class = "js-package-api"
+impact = "breaking"
+surface = "@polisyos/runtime-api-client"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "Legacy record variants remain in the generated schema."
+release_note = "Regenerate clients to support the new route version and its status fields."
+generated_client_compatibility = "breaking_requires_consumer_action"
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/services/README.md"]

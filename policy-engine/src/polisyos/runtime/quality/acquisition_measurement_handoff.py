@@ -19,7 +19,7 @@ if TYPE_CHECKING:
         OrdinaryAcquisitionOffer,
         OrdinaryAcquisitionOfferScope,
     )
-    from polisyos.scientist.methods.search import MeasurementObjectiveResult
+    from polisyos.scientist.methods.search import MeasurementObjectiveResult, MeasurementRequest
 
 
 class MeasurementObservationRule(BaseModel):
@@ -79,6 +79,50 @@ class MeasurementAcquisitionRequestProjection(BaseModel):
     connector_cap_usd: Decimal
     loss_unit: str
     measurement_cost_ceiling: float
+    estimand: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    denominator: dict[str, int] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    horizon_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    required_precision: float | None = Field(
+        default=None, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+    measurement_cost_unit: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    gross_value: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+    net_value: float | None = Field(
+        default=None, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+    changes_current_choice: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    no_response_options: tuple[str, ...] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    no_response_effect: Literal["continue_with_current_options"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    unestablished_requirements: (
+        tuple[
+            Literal[
+                "source_freshness",
+                "source_version",
+                "acquisition_permission",
+                "supplier_terms",
+                "measurement_method",
+                "sample_plan",
+                "extraction_quality",
+                "privacy_storage_profile",
+                "rejected_source_comparison",
+                "request_origin_span",
+            ],
+            ...,
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class MeasurementAcquisitionOutcome(MeasurementAcquisitionRequestProjection):
@@ -179,20 +223,14 @@ def reopen_measurement_acquisition_handoff(
     ):
         raise ValueError("measurement_acquisition_supplier_mismatch")
 
-    scope_unit = catalog.normalize_acquisition_unit(scope.canonical_unit)
-    declared_scope = supplier.entry.source_measure_scope
+    _validate_measurement_supplier_scope(request=request, scope=scope, supplier=supplier)
     if (
-        declared_scope is None
-        or not scope_unit
-        or request.scope.measure != scope.canonical_variable_id
-        or catalog.normalize_acquisition_unit(request.scope.unit) != scope_unit
-        or declared_scope.population != request.scope.population
-        or (
-            declared_scope.denominator is not None
-            and declared_scope.denominator not in request.scope.denominator
-        )
+        comparison.next_action != "request_measurement"
+        or comparison.net_value is None
+        or comparison.net_value <= 0
+        or not request.changes
     ):
-        raise ValueError("measurement_acquisition_scope_mismatch")
+        raise ValueError("measurement_acquisition_recommendation_not_positive")
     if (
         cost_basis.currency != "USD"
         or Decimal(str(cost_basis.total_amount)) > handoff.maximum_connector_cost_usd
@@ -205,6 +243,63 @@ def reopen_measurement_acquisition_handoff(
     return comparison
 
 
+def _source_period_covers_scope(
+    supplier: catalog.AcquisitionSupplierDeclaration, year: int
+) -> bool:
+    """Require the selected supplier declaration to cover the exact route year."""
+    start = _year_from_source_bound(supplier.entry.temporal_start)
+    end = _year_from_source_bound(supplier.entry.temporal_end)
+    return start is not None and end is not None and start <= year <= end
+
+
+def _validate_measurement_supplier_scope(
+    *,
+    request: MeasurementRequest,
+    scope: OrdinaryAcquisitionOfferScope,
+    supplier: catalog.AcquisitionSupplierDeclaration,
+) -> None:
+    """Require the selected supplier to cover the exact variable and route scope."""
+    requested_scope = request.scope
+    declared_scope = supplier.entry.source_measure_scope
+    scope_unit = catalog.normalize_acquisition_unit(scope.canonical_unit)
+    if (
+        declared_scope is None
+        or not scope_unit
+        or requested_scope.measure != scope.canonical_variable_id
+        or catalog.normalize_acquisition_unit(requested_scope.unit) != scope_unit
+        or declared_scope.population != requested_scope.population
+        or (
+            declared_scope.denominator is not None
+            and declared_scope.denominator not in requested_scope.denominator
+        )
+        or (
+            declared_scope.quantity_kind == "share_of_denominator"
+            and set(requested_scope.denominator) != {declared_scope.denominator}
+        )
+        or scope.country_code not in supplier.entry.country_codes
+    ):
+        raise ValueError("measurement_acquisition_scope_mismatch")
+    if not _source_period_is_established(supplier):
+        raise ValueError("measurement_acquisition_source_period_unverified")
+    if not _source_period_covers_scope(supplier, scope.year):
+        raise ValueError("measurement_acquisition_scope_mismatch")
+
+
+def _source_period_is_established(supplier: catalog.AcquisitionSupplierDeclaration) -> bool:
+    """Return whether both supplier period bounds have a known year."""
+    return (
+        _year_from_source_bound(supplier.entry.temporal_start) is not None
+        and _year_from_source_bound(supplier.entry.temporal_end) is not None
+    )
+
+
+def _year_from_source_bound(value: str | None) -> int | None:
+    """Read the year prefix of a catalog period without guessing unknown formats."""
+    if value is None or len(value) < 4 or not value[:4].isdigit():
+        return None
+    return int(value[:4])
+
+
 def project_measurement_acquisition_request(
     *,
     offer: OrdinaryAcquisitionOffer,
@@ -215,6 +310,13 @@ def project_measurement_acquisition_request(
     handoff, request = offer.measurement_handoff, comparison.request
     if handoff is None or request is None:
         raise ValueError("measurement_acquisition_request_unavailable")
+    if comparison.gross_evsi is None or comparison.net_value is None:
+        raise ValueError("measurement_acquisition_value_not_established")
+    changed_choice = any(
+        not set(row.options).intersection(comparison.current_options) for row in request.changes
+    )
+    if comparison.next_action != "request_measurement" or not changed_choice:
+        raise ValueError("measurement_acquisition_recommendation_not_positive")
     return MeasurementAcquisitionRequestProjection(
         report_ref=handoff.report_ref,
         supplier_ref=offer.supplier_ref,
@@ -230,6 +332,28 @@ def project_measurement_acquisition_request(
         connector_cap_usd=handoff.maximum_connector_cost_usd,
         loss_unit=comparison.loss_unit,
         measurement_cost_ceiling=request.cost_ceiling,
+        estimand=request.scope.estimand,
+        denominator=request.scope.denominator,
+        horizon_days=request.scope.horizon_days,
+        required_precision=request.required_precision,
+        measurement_cost_unit=request.cost_unit,
+        gross_value=comparison.gross_evsi,
+        net_value=comparison.net_value,
+        changes_current_choice=changed_choice,
+        no_response_options=comparison.current_options,
+        no_response_effect="continue_with_current_options",
+        unestablished_requirements=(
+            "source_freshness",
+            "source_version",
+            "acquisition_permission",
+            "supplier_terms",
+            "measurement_method",
+            "sample_plan",
+            "extraction_quality",
+            "privacy_storage_profile",
+            "rejected_source_comparison",
+            "request_origin_span",
+        ),
     )
 
 

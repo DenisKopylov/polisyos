@@ -882,13 +882,39 @@ class AcquisitionRouteProjection(BaseModel):
                         "prior_paid_input_admission": {"type": "object"},
                     },
                 },
+                {
+                    "required": [
+                        "schema_version",
+                        "measurement_request_status",
+                        "measurement_request_reason",
+                        "measurement_action_readiness",
+                        "prior_paid_input_admission",
+                    ],
+                    "properties": {
+                        "schema_version": {"const": "AcquisitionRouteProjection@1.3"},
+                        "route_status": {"enum": [None, "costed_actionable"]},
+                        "measurement_request_status": {
+                            "enum": [
+                                "not_applicable",
+                                "candidate",
+                                "current",
+                                "stale",
+                                "blocked",
+                                "review_required",
+                            ]
+                        },
+                        "prior_paid_input_admission": {"type": "null"},
+                    },
+                },
             ]
         },
     )
 
-    schema_version: Literal["AcquisitionRouteProjection@1.1", "AcquisitionRouteProjection@1.2"] = (
-        "AcquisitionRouteProjection@1.1"
-    )
+    schema_version: Literal[
+        "AcquisitionRouteProjection@1.1",
+        "AcquisitionRouteProjection@1.2",
+        "AcquisitionRouteProjection@1.3",
+    ] = "AcquisitionRouteProjection@1.1"
     tenant_id: str
     cell_id: str
     run_id: str
@@ -914,9 +940,32 @@ class AcquisitionRouteProjection(BaseModel):
     measurement_decision: MeasurementAcquisitionOutcome | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    measurement_decision_reason: Literal[
-        "awaiting_admitted_observation", "awaiting_world_reentry", "world_readback_unverified"
-    ] | None = Field(default=None, exclude_if=lambda value: value is None)
+    measurement_decision_reason: (
+        Literal[
+            "awaiting_admitted_observation", "awaiting_world_reentry", "world_readback_unverified"
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    measurement_request_status: (
+        Literal["not_applicable", "candidate", "current", "stale", "blocked", "review_required"]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    measurement_request_reason: (
+        Literal[
+            "no_measurement_handoff",
+            "current_recommendation",
+            "current_world_readback",
+            "measurement_deadline_elapsed",
+            "measurement_scope_or_supplier_mismatch",
+            "measurement_cost_cap_exceeded",
+            "measurement_recommendation_not_positive",
+            "measurement_evidence_unverified",
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    measurement_action_readiness: Literal["not_applicable", "review_required", "blocked"] | None = (
+        Field(default=None, exclude_if=lambda value: value is None)
+    )
     authority_capability: Literal["ready", "producer_missing"]
     execution_capability: Literal["ready", "producer_missing"]
     qualification_status: Literal["pending_epoch_activation", "activated"] = (
@@ -948,11 +997,83 @@ class AcquisitionRouteProjection(BaseModel):
             or self.world_growth == "not_established"
             or self.measurement_decision.model_dump(
                 include=set(MeasurementAcquisitionRequestProjection.model_fields)
-            ) != self.measurement_request.model_dump()
+            )
+            != self.measurement_request.model_dump()
         ):
             raise ValueError("measurement_acquisition_projection_binding_mismatch")
         if self.measurement_decision_reason is not None and self.measurement_request is None:
             raise ValueError("measurement_acquisition_projection_binding_mismatch")
+        if self.schema_version == "AcquisitionRouteProjection@1.3":
+            if self.prior_paid_input_admission is not None or any(
+                value is None
+                for value in (
+                    self.measurement_request_status,
+                    self.measurement_request_reason,
+                    self.measurement_action_readiness,
+                )
+            ):
+                raise ValueError("measurement_acquisition_status_projection_incomplete")
+            if self.measurement_request_status == "not_applicable":
+                if (
+                    self.measurement_request is not None
+                    or self.measurement_decision is not None
+                    or self.measurement_request_reason != "no_measurement_handoff"
+                    or self.measurement_action_readiness != "not_applicable"
+                ):
+                    raise ValueError("measurement_acquisition_status_projection_mismatch")
+            elif self.measurement_request_status == "candidate":
+                if (
+                    self.measurement_request is None
+                    or self.measurement_decision is not None
+                    or self.measurement_request_reason != "current_recommendation"
+                    or self.measurement_action_readiness != "review_required"
+                ):
+                    raise ValueError("measurement_acquisition_status_projection_mismatch")
+            elif self.measurement_request_status == "current":
+                if (
+                    self.measurement_request is None
+                    or self.measurement_decision is None
+                    or self.measurement_request_reason != "current_world_readback"
+                    or self.measurement_action_readiness != "not_applicable"
+                ):
+                    raise ValueError("measurement_acquisition_status_projection_mismatch")
+            elif self.measurement_request_status == "stale":
+                if (
+                    self.measurement_request is not None
+                    or self.measurement_decision is not None
+                    or self.measurement_request_reason != "measurement_deadline_elapsed"
+                    or self.measurement_action_readiness != "blocked"
+                ):
+                    raise ValueError("measurement_acquisition_status_projection_mismatch")
+            elif self.measurement_request_status == "blocked":
+                if (
+                    self.measurement_request is not None
+                    or self.measurement_decision is not None
+                    or self.measurement_request_reason
+                    not in {
+                        "measurement_scope_or_supplier_mismatch",
+                        "measurement_cost_cap_exceeded",
+                        "measurement_recommendation_not_positive",
+                    }
+                    or self.measurement_action_readiness != "blocked"
+                ):
+                    raise ValueError("measurement_acquisition_status_projection_mismatch")
+            elif (
+                self.measurement_request is not None
+                or self.measurement_decision is not None
+                or self.measurement_request_reason != "measurement_evidence_unverified"
+                or self.measurement_action_readiness != "review_required"
+            ):
+                raise ValueError("measurement_acquisition_status_projection_mismatch")
+        elif any(
+            value is not None
+            for value in (
+                self.measurement_request_status,
+                self.measurement_request_reason,
+                self.measurement_action_readiness,
+            )
+        ):
+            raise ValueError("measurement_acquisition_status_legacy_projection_mismatch")
         paid = self.prior_paid_input_admission
         if (self.schema_version == "AcquisitionRouteProjection@1.2") != (paid is not None) or (
             self.route_status == "paid_input_admission_only"
@@ -982,6 +1103,52 @@ class AcquisitionRouteProjection(BaseModel):
         ):
             raise ValueError("acquisition_world_growth_status_delta_mismatch")
         return self
+
+
+def _measurement_request_failure_state(
+    exc: ValueError | OSError,
+) -> tuple[
+    Literal["stale", "blocked", "review_required"],
+    Literal[
+        "measurement_deadline_elapsed",
+        "measurement_scope_or_supplier_mismatch",
+        "measurement_cost_cap_exceeded",
+        "measurement_recommendation_not_positive",
+        "measurement_evidence_unverified",
+    ],
+    Literal["review_required", "blocked"],
+]:
+    """Map private revalidation failures into safe user-facing route states."""
+    code = str(exc) if isinstance(exc, ValueError) else ""
+    if code == "measurement_acquisition_request_not_current":
+        return "stale", "measurement_deadline_elapsed", "blocked"
+    if code == "measurement_acquisition_monetary_cap_exceeded":
+        return "blocked", "measurement_cost_cap_exceeded", "blocked"
+    if code in {
+        "measurement_acquisition_scope_mismatch",
+        "measurement_acquisition_supplier_mismatch",
+        "measurement_acquisition_case_revision_mismatch",
+    }:
+        return "blocked", "measurement_scope_or_supplier_mismatch", "blocked"
+    if code in {
+        "measurement_acquisition_recommendation_not_positive",
+        "measurement_acquisition_request_unavailable",
+    }:
+        return "blocked", "measurement_recommendation_not_positive", "blocked"
+    return "review_required", "measurement_evidence_unverified", "review_required"
+
+
+def _bind_measurement_outcome_to_request(
+    measurement: MeasurementAcquisitionOutcome,
+    request: MeasurementAcquisitionRequestProjection | None,
+) -> MeasurementAcquisitionOutcome:
+    """Copy the exact current request basis into its measured route outcome."""
+    if request is None:
+        raise ValueError("measurement_acquisition_projection_binding_mismatch")
+    values = measurement.model_dump(mode="python")
+    for name in MeasurementAcquisitionRequestProjection.model_fields:
+        values[name] = getattr(request, name)
+    return MeasurementAcquisitionOutcome.model_validate(values)
 
 
 class NativeDerivationLeafRouteProjection(BaseModel):
@@ -6783,44 +6950,88 @@ class AcquisitionActionService:
             raise AcquisitionActionServiceError("acquisition_native_admission_unverified") from exc
         measurement = None
         measurement_request = None
-        measurement_reason: Literal[
-            "awaiting_admitted_observation", "awaiting_world_reentry", "world_readback_unverified"
-        ] | None = None
+        measurement_reason: (
+            Literal[
+                "awaiting_admitted_observation",
+                "awaiting_world_reentry",
+                "world_readback_unverified",
+            ]
+            | None
+        ) = None
+        measurement_status: Literal[
+            "not_applicable", "candidate", "current", "stale", "blocked", "review_required"
+        ] = "not_applicable"
+        measurement_status_reason: Literal[
+            "no_measurement_handoff",
+            "current_recommendation",
+            "current_world_readback",
+            "measurement_deadline_elapsed",
+            "measurement_scope_or_supplier_mismatch",
+            "measurement_cost_cap_exceeded",
+            "measurement_recommendation_not_positive",
+            "measurement_evidence_unverified",
+        ] = "no_measurement_handoff"
+        measurement_action_readiness: Literal["not_applicable", "review_required", "blocked"] = (
+            "not_applicable"
+        )
         offer = closure.ordinary_offer
         handoff = offer.measurement_handoff if offer is not None else None
-        if offer is not None and handoff is not None and handoff.observation_rule is not None:
+        if offer is not None and handoff is not None:
             store = self.control_service._artifact_store
-            try:
-                supplier = catalog.load_acquisition_supplier_declaration(store, offer.supplier_ref)
-                comparison = reopen_measurement_acquisition_handoff(
-                    store,
-                    handoff=handoff,
-                    scope=offer.scope,
-                    supplier_ref=offer.supplier_ref,
-                    supplier=supplier,
-                    cost_basis=closure.cost_basis_record,
-                    at=datetime.now(UTC),
-                )
-                measurement_request = project_measurement_acquisition_request(
-                    offer=offer, comparison=comparison, cost_basis=closure.cost_basis_record
-                )
-            except (ValueError, OSError) as exc:
-                code = str(exc)
-                if not code.isidentifier() or not code.startswith("measurement_acquisition_"):
-                    code = "measurement_acquisition_request_unverified"
-                raise AcquisitionActionServiceError(code) from exc
-            if growth is None or self._production_execution_port is None:
-                measurement_reason = "awaiting_admitted_observation"
+            if handoff.observation_rule is None:
+                measurement_status = "review_required"
+                measurement_status_reason = "measurement_evidence_unverified"
+                measurement_action_readiness = "review_required"
             else:
                 try:
-                    measurement = self._production_execution_port.project_measurement_outcome(
-                        closure, growth
+                    supplier = catalog.load_acquisition_supplier_declaration(
+                        store, offer.supplier_ref
                     )
-                except (SemanticEpochAdmissionResolutionError, ValueError, OSError):
-                    measurement_reason = "world_readback_unverified"
+                    comparison = reopen_measurement_acquisition_handoff(
+                        store,
+                        handoff=handoff,
+                        scope=offer.scope,
+                        supplier_ref=offer.supplier_ref,
+                        supplier=supplier,
+                        cost_basis=closure.cost_basis_record,
+                        at=datetime.now(UTC),
+                    )
+                    measurement_request = project_measurement_acquisition_request(
+                        offer=offer, comparison=comparison, cost_basis=closure.cost_basis_record
+                    )
+                except (ValueError, OSError) as exc:
+                    (
+                        measurement_status,
+                        measurement_status_reason,
+                        measurement_action_readiness,
+                    ) = _measurement_request_failure_state(exc)
                 else:
+                    if growth is None or self._production_execution_port is None:
+                        measurement_reason = "awaiting_admitted_observation"
+                    else:
+                        try:
+                            measurement = (
+                                self._production_execution_port.project_measurement_outcome(
+                                    closure, growth
+                                )
+                            )
+                        except (SemanticEpochAdmissionResolutionError, ValueError, OSError):
+                            measurement_reason = "world_readback_unverified"
+                        else:
+                            if measurement is None:
+                                measurement_reason = "awaiting_world_reentry"
+                            else:
+                                measurement = _bind_measurement_outcome_to_request(
+                                    measurement, measurement_request
+                                )
                     if measurement is None:
-                        measurement_reason = "awaiting_world_reentry"
+                        measurement_status = "candidate"
+                        measurement_status_reason = "current_recommendation"
+                        measurement_action_readiness = "review_required"
+                    else:
+                        measurement_status = "current"
+                        measurement_status_reason = "current_world_readback"
+                        measurement_action_readiness = "not_applicable"
         authority_nonclosures = getattr(
             self._authority_provider,
             "external_nonclosures",
@@ -6836,7 +7047,7 @@ class AcquisitionActionService:
             schema_version=(
                 "AcquisitionRouteProjection@1.2"
                 if closure.prior_paid_input_admission is not None
-                else "AcquisitionRouteProjection@1.1"
+                else "AcquisitionRouteProjection@1.3"
             ),
             tenant_id=closure.tenant_id,
             cell_id=closure.cell_id,
@@ -6853,7 +7064,12 @@ class AcquisitionActionService:
                 if closure.prior_paid_input_admission is not None
                 else (
                     "costed_actionable"
-                    if measurement_request is not None and authority_ready and growth is None
+                    if (
+                        measurement_request is not None
+                        and measurement_action_readiness == "not_applicable"
+                        and authority_ready
+                        and growth is None
+                    )
                     else None
                 )
             ),
@@ -6862,6 +7078,19 @@ class AcquisitionActionService:
             measurement_request=measurement_request,
             measurement_decision=measurement,
             measurement_decision_reason=measurement_reason,
+            measurement_request_status=(
+                None if closure.prior_paid_input_admission is not None else measurement_status
+            ),
+            measurement_request_reason=(
+                None
+                if closure.prior_paid_input_admission is not None
+                else measurement_status_reason
+            ),
+            measurement_action_readiness=(
+                None
+                if closure.prior_paid_input_admission is not None
+                else measurement_action_readiness
+            ),
             authority_capability="ready" if authority_ready else "producer_missing",
             execution_capability=("ready" if execution_ready else "producer_missing"),
             qualification_status="activated" if growth is not None else "pending_epoch_activation",

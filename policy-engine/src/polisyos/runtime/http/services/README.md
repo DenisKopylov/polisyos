@@ -394,6 +394,22 @@ for supported carriers, compatibility, and verification requirements.
   report authenticates its retained report bytes only; it does not confer publication
   or decision authority.
 
+## Measurement route migration
+
+Regenerate the runtime client and dashboard from the same OpenAPI snapshot
+before consuming the new responses. Ordinary acquisition routes emit
+`AcquisitionRouteProjection@1.3`. Version 1.2 stays reserved for paid input
+admission. Retained 1.1 and 1.2 records have no measurement status triplet.
+Leave that status unknown on older records.
+
+Read `measurement_request_status`, `measurement_request_reason` and
+`measurement_action_readiness` together. A positive value-of-information
+estimate can justify review. It cannot authorize collection, payment or
+release. Reopen the selected comparison, check the exact source scope,
+deadline and full cost, then verify current rights with the responsible
+owner. A stale comparison or unavailable measurement leaves the rest of
+the acquisition route visible. Load a fresh report before acting.
+
 ## Public API
 
 - `ArtifactInspectorService`

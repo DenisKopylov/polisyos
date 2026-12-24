@@ -12,7 +12,11 @@ import {
 } from "@/features/composer";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { buildClerkFormDefaults } from "../domain/clerkDefaults";
-import { hasProducerFinishedAt, useChatStore } from "../state/useChatStore";
+import {
+  hasProducerFinishedAt,
+  useChatStore,
+  type FramingSelectionPointer,
+} from "../state/useChatStore";
 
 type RunActivity = {
   conversationGeneration: number;
@@ -78,15 +82,19 @@ export function useClerkNlRun() {
   }, [closeCurrentActivity, conversationGeneration]);
 
   const submit = useCallback(
-    async (question: string, domainHint?: string) => {
-      if (!mountedRef.current) return;
+    async (
+      question: string,
+      domainHint?: string,
+      framingSelection?: FramingSelectionPointer,
+    ): Promise<boolean> => {
+      if (!mountedRef.current) return false;
       if (!selectedProfile) {
         useChatStore.getState().addSystemMessage({
           id: `sys_profile_required_${Date.now()}`,
           content: t("clerk.modelProfileRequired"),
           timestamp: Date.now(),
         });
-        return;
+        return false;
       }
       closeCurrentActivity();
       const store = useChatStore.getState();
@@ -100,7 +108,7 @@ export function useClerkNlRun() {
         useChatStore.getState().conversationGeneration ===
           activity.conversationGeneration;
 
-      const userMsgId = store.addUserMessage(question);
+      const userMsgId = store.addUserMessage(question, framingSelection);
       const systemMsgId = `sys_${userMsgId}`;
       store.addSystemMessage({
         id: systemMsgId,
@@ -126,8 +134,24 @@ export function useClerkNlRun() {
           maxParallelConstraint: 1,
           maxIterationsConstraint: 10,
         });
+        if (framingSelection) {
+          const existingContext =
+            typeof body.context === "object" &&
+            body.context !== null &&
+            !Array.isArray(body.context)
+              ? body.context
+              : {};
+          body.context = {
+            ...existingContext,
+            policy_problem_framing: {
+              revision_ref: framingSelection.revisionRef,
+              frame_id: framingSelection.frameId,
+              frame_scope_ref: framingSelection.frameScopeRef,
+            },
+          };
+        }
         const result = await launchMutation.mutateAsync(body);
-        if (!isCurrentActivity()) return;
+        if (!isCurrentActivity()) return false;
 
         if (result.status !== "accepted" || !result.run_id) {
           closeCurrentActivity();
@@ -137,7 +161,7 @@ export function useClerkNlRun() {
             error: result.message,
           });
           store.setStreaming(false);
-          return;
+          return false;
         }
 
         const runId = result.run_id;
@@ -199,8 +223,9 @@ export function useClerkNlRun() {
         } else {
           subscription.close();
         }
+        return true;
       } catch (err) {
-        if (!isCurrentActivity()) return;
+        if (!isCurrentActivity()) return false;
         closeCurrentActivity();
         store.updateSystemMessage(systemMsgId, {
           content:
@@ -208,6 +233,7 @@ export function useClerkNlRun() {
           error: err instanceof Error ? err.message : "Unknown error",
         });
         store.setStreaming(false);
+        return false;
       }
     },
     [

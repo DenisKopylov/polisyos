@@ -24,6 +24,18 @@ import {
 
 const quotedText =
   'The source says "may" and preserves “must”.\nKeep both lines.';
+const framingSelection = {
+  caseId: "framing-case-1",
+  frameId: "frame-1",
+  frameScopeRef: `sha256:${"b".repeat(64)}`,
+  revisionRef: {
+    artifact_id: "revision-1",
+    kind: "polisyos.problem_framing.revision.v2",
+    manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
+    media_type: "application/json",
+  },
+} as const;
+
 const messages: ChatMessage[] = [
   {
     id: "user-1",
@@ -38,6 +50,7 @@ const messages: ChatMessage[] = [
     timestamp: Date.parse("2026-12-16T10:01:00.000Z"),
     runId: "run-1",
     runStatus: "candidate",
+    framingSelection,
   },
 ];
 
@@ -59,6 +72,12 @@ describe("ExportConversation", () => {
   it("preserves message content and wire roles in all conversation formats", () => {
     expect(toMarkdown(messages)).toContain(quotedText);
     expect(toPlainText(messages)).toContain(quotedText);
+    expect(toMarkdown(messages)).toContain(
+      "Framing candidate: case framing-case-1",
+    );
+    expect(toPlainText(messages)).toContain(
+      "Framing candidate: case framing-case-1",
+    );
 
     const exported = JSON.parse(toJson(messages)) as {
       messages: {
@@ -68,6 +87,7 @@ describe("ExportConversation", () => {
         timestamp: string;
         runId?: string;
         runStatus?: string;
+        framingSelection?: typeof framingSelection;
       }[];
     };
     expect(exported.messages).toEqual([
@@ -84,6 +104,7 @@ describe("ExportConversation", () => {
         timestamp: "2026-12-16T10:01:00.000Z",
         runId: "run-1",
         runStatus: "candidate",
+        framingSelection,
       },
     ]);
   });

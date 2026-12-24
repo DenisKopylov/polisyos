@@ -986,6 +986,39 @@
               "route_status",
               "prior_paid_input_admission"
             ]
+          },
+          {
+            "properties": {
+              "measurement_request_status": {
+                "enum": [
+                  "not_applicable",
+                  "candidate",
+                  "current",
+                  "stale",
+                  "blocked",
+                  "review_required"
+                ]
+              },
+              "prior_paid_input_admission": {
+                "type": "null"
+              },
+              "route_status": {
+                "enum": [
+                  null,
+                  "costed_actionable"
+                ]
+              },
+              "schema_version": {
+                "const": "AcquisitionRouteProjection@1.3"
+              }
+            },
+            "required": [
+              "schema_version",
+              "measurement_request_status",
+              "measurement_request_reason",
+              "measurement_action_readiness",
+              "prior_paid_input_admission"
+            ]
           }
         ],
         "properties": {
@@ -1058,6 +1091,22 @@
             "title": "External Nonclosures",
             "type": "array"
           },
+          "measurement_action_readiness": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_applicable",
+                  "review_required",
+                  "blocked"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measurement Action Readiness"
+          },
           "measurement_decision": {
             "anyOf": [
               {
@@ -1093,6 +1142,46 @@
                 "type": "null"
               }
             ]
+          },
+          "measurement_request_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_measurement_handoff",
+                  "current_recommendation",
+                  "current_world_readback",
+                  "measurement_deadline_elapsed",
+                  "measurement_scope_or_supplier_mismatch",
+                  "measurement_cost_cap_exceeded",
+                  "measurement_recommendation_not_positive",
+                  "measurement_evidence_unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measurement Request Reason"
+          },
+          "measurement_request_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_applicable",
+                  "candidate",
+                  "current",
+                  "stale",
+                  "blocked",
+                  "review_required"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measurement Request Status"
           },
           "planner_record_id": {
             "title": "Planner Record Id",
@@ -1180,7 +1269,8 @@
             "default": "AcquisitionRouteProjection@1.1",
             "enum": [
               "AcquisitionRouteProjection@1.1",
-              "AcquisitionRouteProjection@1.2"
+              "AcquisitionRouteProjection@1.2",
+              "AcquisitionRouteProjection@1.3"
             ],
             "title": "Schema Version",
             "type": "string"
@@ -34719,6 +34809,17 @@
             "title": "Canonical Variable Id",
             "type": "string"
           },
+          "changes_current_choice": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changes Current Choice"
+          },
           "connector_cap_usd": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Connector Cap Usd",
@@ -34733,6 +34834,57 @@
             "title": "Country Code",
             "type": "string"
           },
+          "denominator": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "minProperties": 1,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Denominator"
+          },
+          "estimand": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimand"
+          },
+          "gross_value": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross Value"
+          },
+          "horizon_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon Days"
+          },
           "loss_unit": {
             "title": "Loss Unit",
             "type": "string"
@@ -34740,6 +34892,56 @@
           "measurement_cost_ceiling": {
             "title": "Measurement Cost Ceiling",
             "type": "number"
+          },
+          "measurement_cost_unit": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measurement Cost Unit"
+          },
+          "net_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Value"
+          },
+          "no_response_effect": {
+            "anyOf": [
+              {
+                "const": "continue_with_current_options",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Response Effect"
+          },
+          "no_response_options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Response Options"
           },
           "objective_id": {
             "title": "Objective Id",
@@ -34786,6 +34988,18 @@
             "title": "Request Deadline",
             "type": "string"
           },
+          "required_precision": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Precision"
+          },
           "schema_version": {
             "const": "1.0",
             "default": "1.0",
@@ -34798,6 +35012,32 @@
           },
           "supplier_ref": {
             "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "unestablished_requirements": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "source_freshness",
+                    "source_version",
+                    "acquisition_permission",
+                    "supplier_terms",
+                    "measurement_method",
+                    "sample_plan",
+                    "extraction_quality",
+                    "privacy_storage_profile",
+                    "rejected_source_comparison",
+                    "request_origin_span"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unestablished Requirements"
           },
           "world_limitations": {
             "items": {
@@ -34866,6 +35106,17 @@
             "title": "Canonical Variable Id",
             "type": "string"
           },
+          "changes_current_choice": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changes Current Choice"
+          },
           "connector_cap_usd": {
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Connector Cap Usd",
@@ -34880,6 +35131,57 @@
             "title": "Country Code",
             "type": "string"
           },
+          "denominator": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "minProperties": 1,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Denominator"
+          },
+          "estimand": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimand"
+          },
+          "gross_value": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gross Value"
+          },
+          "horizon_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Horizon Days"
+          },
           "loss_unit": {
             "title": "Loss Unit",
             "type": "string"
@@ -34887,6 +35189,56 @@
           "measurement_cost_ceiling": {
             "title": "Measurement Cost Ceiling",
             "type": "number"
+          },
+          "measurement_cost_unit": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Measurement Cost Unit"
+          },
+          "net_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Value"
+          },
+          "no_response_effect": {
+            "anyOf": [
+              {
+                "const": "continue_with_current_options",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Response Effect"
+          },
+          "no_response_options": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Response Options"
           },
           "objective_id": {
             "title": "Objective Id",
@@ -34911,6 +35263,18 @@
             "title": "Request Deadline",
             "type": "string"
           },
+          "required_precision": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Precision"
+          },
           "schema_version": {
             "const": "1.0",
             "default": "1.0",
@@ -34919,6 +35283,32 @@
           },
           "supplier_ref": {
             "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "unestablished_requirements": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "source_freshness",
+                    "source_version",
+                    "acquisition_permission",
+                    "supplier_terms",
+                    "measurement_method",
+                    "sample_plan",
+                    "extraction_quality",
+                    "privacy_storage_profile",
+                    "rejected_source_comparison",
+                    "request_origin_span"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unestablished Requirements"
           },
           "year": {
             "title": "Year",

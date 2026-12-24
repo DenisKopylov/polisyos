@@ -109,6 +109,34 @@ const measurementRequestSchema = z
     connector_cap_usd: decimalString,
     loss_unit: z.string().min(1),
     measurement_cost_ceiling: z.number().nonnegative(),
+    estimand: z.string().min(1).optional(),
+    denominator: z
+      .record(z.string().min(1), z.number().int().positive())
+      .optional(),
+    horizon_days: z.number().int().positive().optional(),
+    required_precision: z.number().positive().optional(),
+    measurement_cost_unit: z.string().min(1).optional(),
+    gross_value: z.number().nonnegative().optional(),
+    net_value: z.number().optional(),
+    changes_current_choice: z.boolean().optional(),
+    no_response_options: z.array(z.string().min(1)).min(1).optional(),
+    no_response_effect: z.literal("continue_with_current_options").optional(),
+    unestablished_requirements: z
+      .array(
+        z.enum([
+          "source_freshness",
+          "source_version",
+          "acquisition_permission",
+          "supplier_terms",
+          "measurement_method",
+          "sample_plan",
+          "extraction_quality",
+          "privacy_storage_profile",
+          "rejected_source_comparison",
+          "request_origin_span",
+        ]),
+      )
+      .optional(),
   })
   .strict() satisfies z.ZodType<MeasurementAcquisitionRequestProjection>;
 
@@ -148,6 +176,47 @@ const acquisitionRouteV11BaseSchema = acquisitionRouteBaseSchema.extend({
     .nullable()
     .optional(),
 });
+
+const acquisitionRouteV13BaseSchema = acquisitionRouteBaseSchema
+  .extend({
+    schema_version: z.literal("AcquisitionRouteProjection@1.3"),
+    route_status: z.literal("costed_actionable").nullable().optional(),
+    prior_paid_input_admission: z.null().optional(),
+    measurement_request: measurementRequestSchema.nullable().optional(),
+    measurement_decision: measurementDecisionSchema.nullable().optional(),
+    measurement_decision_reason: z
+      .enum([
+        "awaiting_admitted_observation",
+        "awaiting_world_reentry",
+        "world_readback_unverified",
+      ])
+      .nullable()
+      .optional(),
+    measurement_request_status: z.enum([
+      "not_applicable",
+      "candidate",
+      "current",
+      "stale",
+      "blocked",
+      "review_required",
+    ]),
+    measurement_request_reason: z.enum([
+      "no_measurement_handoff",
+      "current_recommendation",
+      "current_world_readback",
+      "measurement_deadline_elapsed",
+      "measurement_scope_or_supplier_mismatch",
+      "measurement_cost_cap_exceeded",
+      "measurement_recommendation_not_positive",
+      "measurement_evidence_unverified",
+    ]),
+    measurement_action_readiness: z.enum([
+      "not_applicable",
+      "review_required",
+      "blocked",
+    ]),
+  })
+  .strict();
 
 const acquisitionRouteV12BaseSchema = acquisitionRouteBaseSchema
   .extend({
@@ -225,6 +294,31 @@ const acquisitionRouteV12GrowthSchema = acquisitionRouteV12BaseSchema.extend({
   world_growth: z.literal("admitted_delta"),
 });
 
+const acquisitionRouteV13PendingSchema = acquisitionRouteV13BaseSchema.extend({
+  admitted_observation_delta: z.null(),
+  authority_badge: z.literal("behavioral_fixture_not_production"),
+  qualification_predicate: z.literal("not_established"),
+  qualification_reason: z.literal("policy_admission_missing"),
+  qualification_status: z.literal("pending_epoch_activation"),
+  world_growth: z.literal("not_established"),
+});
+const acquisitionRouteV13NoGrowthSchema = acquisitionRouteV13BaseSchema.extend({
+  admitted_observation_delta: z.literal(0),
+  authority_badge: z.literal("native_owner_verified"),
+  qualification_predicate: z.literal("independently_reconciled"),
+  qualification_reason: z.literal("native_owner_readback"),
+  qualification_status: z.literal("activated"),
+  world_growth: z.literal("no_growth"),
+});
+const acquisitionRouteV13GrowthSchema = acquisitionRouteV13BaseSchema.extend({
+  admitted_observation_delta: z.number().int().positive(),
+  authority_badge: z.literal("native_owner_verified"),
+  qualification_predicate: z.literal("independently_reconciled"),
+  qualification_reason: z.literal("native_owner_readback"),
+  qualification_status: z.literal("activated"),
+  world_growth: z.literal("admitted_delta"),
+});
+
 // This nongenerated adapter owns the versioned route wire shape until the
 // canonical client is regenerated. Native qualification never supplies the
 // independently owned action-authority capability.
@@ -238,9 +332,15 @@ export const acquisitionRouteProjectionSchema = z
     acquisitionRouteV12PendingSchema,
     acquisitionRouteV12NoGrowthSchema,
     acquisitionRouteV12GrowthSchema,
+    acquisitionRouteV13PendingSchema,
+    acquisitionRouteV13NoGrowthSchema,
+    acquisitionRouteV13GrowthSchema,
   ])
   .superRefine((route, context) => {
-    if (route.schema_version === "AcquisitionRouteProjection@1.1") {
+    if (
+      route.schema_version === "AcquisitionRouteProjection@1.1" ||
+      route.schema_version === "AcquisitionRouteProjection@1.3"
+    ) {
       const decision = route.measurement_decision;
       const reason = route.measurement_decision_reason;
       // Reparse the shared fields in request schema order before comparing.
@@ -261,6 +361,53 @@ export const acquisitionRouteProjectionSchema = z
           message: "measurement outcome does not bind to its route and request",
           path: ["measurement_decision"],
         });
+      }
+      if (route.schema_version === "AcquisitionRouteProjection@1.3") {
+        const status = route.measurement_request_status;
+        const statusReason = route.measurement_request_reason;
+        const readiness = route.measurement_action_readiness;
+        const invalid =
+          (status === "not_applicable" &&
+            (route.measurement_request ||
+              decision ||
+              statusReason !== "no_measurement_handoff" ||
+              readiness !== "not_applicable")) ||
+          (status === "candidate" &&
+            (!route.measurement_request ||
+              decision ||
+              statusReason !== "current_recommendation" ||
+              readiness !== "review_required")) ||
+          (status === "current" &&
+            (!route.measurement_request ||
+              !decision ||
+              statusReason !== "current_world_readback" ||
+              readiness !== "not_applicable")) ||
+          (status === "stale" &&
+            (route.measurement_request ||
+              decision ||
+              statusReason !== "measurement_deadline_elapsed" ||
+              readiness !== "blocked")) ||
+          (status === "blocked" &&
+            (route.measurement_request ||
+              decision ||
+              ![
+                "measurement_scope_or_supplier_mismatch",
+                "measurement_cost_cap_exceeded",
+                "measurement_recommendation_not_positive",
+              ].includes(statusReason) ||
+              readiness !== "blocked")) ||
+          (status === "review_required" &&
+            (route.measurement_request ||
+              decision ||
+              statusReason !== "measurement_evidence_unverified" ||
+              readiness !== "review_required"));
+        if (invalid) {
+          context.addIssue({
+            code: "custom",
+            message: "measurement request status does not match its evidence",
+            path: ["measurement_request_status"],
+          });
+        }
       }
     }
     if (route.schema_version !== "AcquisitionRouteProjection@1.2") return;
@@ -340,6 +487,11 @@ export type PaidInputAdmissionAcquisitionRouteV12 = Extract<
     schema_version: "AcquisitionRouteProjection@1.2";
     route_status: "paid_input_admission_only";
   }
+>;
+
+export type MeasurementAcquisitionRouteV13 = Extract<
+  AcquisitionRouteProjection,
+  { schema_version: "AcquisitionRouteProjection@1.3" }
 >;
 
 export const acquisitionRouteListResponseSchema = z

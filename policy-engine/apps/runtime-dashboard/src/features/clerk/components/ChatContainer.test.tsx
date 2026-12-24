@@ -8,11 +8,13 @@ import { createTestQueryClient } from "@/test/queryClient";
 const {
   useChatStoreMock,
   useClerkNlRunMock,
+  useClerkProblemFramingMock,
   useConversationContextMock,
   useFeatureFlagsMock,
 } = vi.hoisted(() => ({
   useChatStoreMock: vi.fn(),
   useClerkNlRunMock: vi.fn(),
+  useClerkProblemFramingMock: vi.fn(),
   useConversationContextMock: vi.fn(),
   useFeatureFlagsMock: vi.fn(),
 }));
@@ -43,6 +45,11 @@ vi.mock("../hooks/useClerkNlRun", () => ({
   useClerkNlRun: (...args: unknown[]) => useClerkNlRunMock(...args),
 }));
 
+vi.mock("../hooks/useClerkProblemFraming", () => ({
+  useClerkProblemFraming: (...args: unknown[]) =>
+    useClerkProblemFramingMock(...args),
+}));
+
 vi.mock("../hooks/useConversationContext", () => ({
   useConversationContext: (...args: unknown[]) =>
     useConversationContextMock(...args),
@@ -58,6 +65,10 @@ vi.mock("./ChatMessage", () => ({
   ChatMessage: ({ message }: { message: { id: string } }) => (
     <div data-testid={`chat-message-${message.id}`}>{message.id}</div>
   ),
+}));
+
+vi.mock("./ClerkProblemFraming", () => ({
+  ClerkProblemFraming: () => null,
 }));
 
 vi.mock("./ClerkFollowUpBar", () => ({
@@ -80,10 +91,16 @@ describe("ChatContainer", () => {
     useFeatureFlagsMock.mockReturnValue({
       flags: buildFeatureFlags({ enableAtlasV2: true }),
     });
-    useChatStoreMock.mockReturnValue({
+    const chatState = {
+      conversationGeneration: 0,
       isStreaming: false,
       messages: [],
-    });
+    };
+    useChatStoreMock.mockImplementation((selector?: unknown) =>
+      typeof selector === "function"
+        ? (selector as (state: typeof chatState) => unknown)(chatState)
+        : chatState,
+    );
     useClerkNlRunMock.mockReturnValue({
       isLoading: false,
       submit: vi.fn(),
@@ -107,9 +124,102 @@ describe("ChatContainer", () => {
         error: null,
       },
     });
+
+    useClerkProblemFramingMock.mockReturnValue({
+      acceptedSelection: null,
+      answer: vi.fn(),
+      beginRevision: vi.fn(() => null),
+      canReplay: false,
+      clear: vi.fn(),
+      confirmFrame: vi.fn(),
+      declined: false,
+      error: null,
+      invalidateDraft: vi.fn(),
+      isPending: false,
+      previousReadback: null,
+      propose: vi.fn(),
+      question: null,
+      readback: null,
+      replayExact: vi.fn(),
+      restore: vi.fn(),
+      selectFrame: vi.fn(),
+      selectedFrameId: null,
+      status: "idle",
+    });
+
     useConversationContextMock.mockReturnValue({
       contextualSuggestions: ["Follow up on transport readiness"],
     });
+  });
+
+  it("reloads the exact framing pointer stored with the active conversation", () => {
+    const pointer = {
+      caseId: "framing-case-1",
+      frameId: "percentage_point_change",
+      frameScopeRef: "sha256:" + "b".repeat(64),
+      revisionRef: {
+        artifact_id: "revision-2",
+        kind: "polisyos.problem_framing.revision.v2",
+        manifest_profile_sha256: "sha256:" + "a".repeat(64),
+        media_type: "application/json",
+      },
+    };
+    const restore = vi.fn();
+    const chatState = {
+      conversationGeneration: 1,
+      isStreaming: false,
+      messages: [
+        {
+          content: "Raise the rate by five percentage points.",
+          id: "user-message",
+          role: "user",
+          timestamp: 1,
+        },
+        {
+          content: "Candidate framing selected for a possible run.",
+          framingSelection: pointer,
+          id: "selection-message",
+          role: "system",
+          timestamp: 2,
+        },
+      ],
+    };
+    useChatStoreMock.mockImplementation((selector?: unknown) =>
+      typeof selector === "function"
+        ? (selector as (state: typeof chatState) => unknown)(chatState)
+        : chatState,
+    );
+    useClerkProblemFramingMock.mockReturnValue({
+      acceptedSelection: null,
+      answer: vi.fn(),
+      beginRevision: vi.fn(() => null),
+      canReplay: false,
+      clear: vi.fn(),
+      confirmFrame: vi.fn(),
+      declined: false,
+      error: null,
+      invalidateDraft: vi.fn(),
+      isPending: false,
+      previousReadback: null,
+      propose: vi.fn(),
+      question: null,
+      readback: null,
+      replayExact: vi.fn(),
+      restore,
+      selectFrame: vi.fn(),
+      selectedFrameId: null,
+      status: "idle",
+    });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <MemoryRouter>
+          <ChatContainer />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(restore).toHaveBeenCalledWith(pointer);
   });
 
   it("renders the Atlas shell-lite brand treatment when Atlas v2 is enabled", () => {

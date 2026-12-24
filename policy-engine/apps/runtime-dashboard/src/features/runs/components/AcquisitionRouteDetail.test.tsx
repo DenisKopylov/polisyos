@@ -127,6 +127,46 @@ function measurementOutcome() {
   };
 }
 
+function currentMeasurementCandidate() {
+  return {
+    ...measurementBasis(),
+    estimand: "annual national employment share",
+    denominator: { total_labor_force: 12_000_000 },
+    horizon_days: 90,
+    required_precision: 0.25,
+    measurement_cost_unit: "normalized service loss",
+    gross_value: 8,
+    net_value: 3,
+    changes_current_choice: true,
+    no_response_options: ["continue_current_policy"],
+    no_response_effect: "continue_with_current_options",
+    unestablished_requirements: [
+      "source_freshness",
+      "source_version",
+      "acquisition_permission",
+      "supplier_terms",
+      "measurement_method",
+      "sample_plan",
+      "extraction_quality",
+      "privacy_storage_profile",
+      "rejected_source_comparison",
+      "request_origin_span",
+    ],
+  };
+}
+
+function candidateRouteV13() {
+  return {
+    ...runRoute(),
+    measurement_request: currentMeasurementCandidate(),
+    measurement_request_status: "candidate",
+    measurement_request_reason: "current_recommendation",
+    measurement_action_readiness: "review_required",
+    prior_paid_input_admission: null,
+    schema_version: "AcquisitionRouteProjection@1.3",
+  };
+}
+
 function readRoute(packet: Record<string, unknown>) {
   return narrowAcquisitionRouteDetail("run-1", "sha256:route", {
     packet,
@@ -427,6 +467,92 @@ describe("AcquisitionRouteDetail", () => {
       screen.getByRole("button", { name: "Review acquisition" }),
     ).toBeVisible();
   });
+
+  it("shows the exact measurement request basis and its unestablished boundaries", () => {
+    const route = readRoute(candidateRouteV13());
+
+    render(
+      <LocaleProvider>
+        <AcquisitionRouteDetail kind="run" route={route} />
+      </LocaleProvider>,
+    );
+
+    const result = within(
+      screen.getByRole("region", { name: "Measurement recommendation" }),
+    );
+    expect(result.getByText("annual national employment share")).toBeVisible();
+    expect(result.getByText("total_labor_force: 12000000")).toBeVisible();
+    expect(result.getByText("90 days")).toBeVisible();
+    expect(result.getByText("0.25")).toBeVisible();
+    expect(result.getByText("8 normalized service loss")).toBeVisible();
+    expect(result.getByText("3 normalized service loss")).toBeVisible();
+    expect(result.getAllByText("continue_current_policy")).toHaveLength(2);
+    expect(
+      result.getByText(
+        "Permission, terms, source version and freshness are unverified.",
+      ),
+    ).toBeVisible();
+    expect(
+      result.getByText(
+        "Method, sample plan and extraction quality are unverified.",
+      ),
+    ).toBeVisible();
+    expect(
+      result.getByText("Privacy and storage requirements are unverified."),
+    ).toBeVisible();
+    expect(
+      result.getByText(
+        "The exact confirmed text span or typed requirement is not established.",
+      ),
+    ).toBeVisible();
+  });
+
+  it.each([
+    {
+      status: "stale",
+      reason: "measurement_deadline_elapsed",
+      action: "blocked",
+      expected: "The request deadline has passed.",
+    },
+    {
+      status: "blocked",
+      reason: "measurement_scope_or_supplier_mismatch",
+      action: "blocked",
+      expected:
+        "The selected source no longer matches the requested variable, denominator, geography or period.",
+    },
+    {
+      status: "review_required",
+      reason: "measurement_evidence_unverified",
+      action: "review_required",
+      expected:
+        "The request and source basis could not be verified. Review supporting artifacts before collection.",
+    },
+  ])(
+    "shows the changed request state $status",
+    ({ status, reason, action, expected }) => {
+      const route = readRoute({
+        ...runRoute(),
+        measurement_action_readiness: action,
+        measurement_request_reason: reason,
+        measurement_request_status: status,
+        prior_paid_input_admission: null,
+        schema_version: "AcquisitionRouteProjection@1.3",
+      });
+
+      render(
+        <LocaleProvider>
+          <AcquisitionRouteDetail kind="run" route={route} />
+        </LocaleProvider>,
+      );
+
+      const result = within(
+        screen.getByRole("region", { name: "Measurement recommendation" }),
+      );
+      expect(result.getByRole("status")).toHaveTextContent(expected);
+      expect(result.queryByText("no_measurement_handoff")).toBeNull();
+    },
+  );
 
   it("rejects a successful-looking measurement when a deciding property is missing", () => {
     expect(() =>

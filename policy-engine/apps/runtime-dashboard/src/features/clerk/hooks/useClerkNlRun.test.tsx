@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 
 import type { RunLaunchResponse } from "@/api/hooks/useLaunchNlRun";
 import type { RealtimeSubscriptionHandlers } from "@/app/realtime/types";
+import type { FramingSelectionPointer } from "../state/useChatStore";
 
 const {
   buildNaturalLanguageLaunchRequestMock,
@@ -115,7 +116,7 @@ function beginSubmit(
   result: { current: ReturnType<typeof useClerkNlRun> },
   question: string,
 ) {
-  let submission!: Promise<void>;
+  let submission!: Promise<boolean>;
   act(() => result.current.setSelectedProfileId("clerk_primary"));
   act(() => {
     submission = result.current.submit(question);
@@ -177,6 +178,52 @@ describe("useClerkNlRun", () => {
           }),
         ],
       }),
+    );
+  });
+
+  it("passes only the exact framing revision and scope refs through the existing Composer request", async () => {
+    launchMutationMock.mockResolvedValue(accepted("framed-run"));
+    const { result } = renderHook(() => useClerkNlRun());
+    act(() => result.current.setSelectedProfileId("clerk_primary"));
+    const selection: FramingSelectionPointer = {
+      caseId: "case-framing-1",
+      frameId: "percentage_point_change",
+      frameScopeRef: `sha256:${"b".repeat(64)}`,
+      revisionRef: {
+        artifact_id: "sha256:revision-2",
+        kind: "polisyos.problem_framing.revision.v2",
+        manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
+        media_type: "application/json",
+      },
+    };
+
+    let acceptedLaunch = false;
+    await act(async () => {
+      acceptedLaunch = await result.current.submit(
+        "Increase by five points",
+        undefined,
+        selection,
+      );
+    });
+
+    expect(acceptedLaunch).toBe(true);
+    expect(buildNaturalLanguageLaunchRequestMock).toHaveBeenCalledWith(
+      expect.objectContaining({ nlRequest: "Increase by five points" }),
+      expect.any(Object),
+    );
+    expect(launchMutationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: {
+          policy_problem_framing: {
+            revision_ref: selection.revisionRef,
+            frame_id: selection.frameId,
+            frame_scope_ref: selection.frameScopeRef,
+          },
+        },
+      }),
+    );
+    expect(launchMutationMock.mock.calls[0]?.[0].context).not.toHaveProperty(
+      "case_context",
     );
   });
 

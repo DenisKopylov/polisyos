@@ -9,6 +9,18 @@ import {
 
 export type ChatRole = "user" | "system";
 
+export type FramingSelectionPointer = {
+  caseId: string;
+  revisionRef: {
+    artifact_id: string;
+    kind: string;
+    manifest_profile_sha256: string;
+    media_type: string;
+  };
+  frameId: string;
+  frameScopeRef: string;
+};
+
 export type SourceCitation = {
   id: string;
   label: string;
@@ -54,6 +66,8 @@ export type ChatMessage = {
   streamedTokens?: string;
   /** Whether this message is still being progressively built. */
   isProgressive?: boolean;
+  /** Exact candidate revision and frame selected for a later run. */
+  framingSelection?: FramingSelectionPointer;
 };
 
 export function hasProducerFinishedAt(
@@ -102,6 +116,22 @@ const diffPersistenceSchema = z
     sectionLabel: z.string().optional(),
   })
   .strict();
+
+const framingSelectionPersistenceSchema = z
+  .object({
+    caseId: z.string().min(1).max(100),
+    frameId: z.string().min(1).max(128),
+    frameScopeRef: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    revisionRef: z
+      .object({
+        artifact_id: z.string().min(1),
+        kind: z.string().min(1),
+        manifest_profile_sha256: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+        media_type: z.string().min(1),
+      })
+      .strict(),
+  })
+  .strict();
 const structuredResponsePersistenceSchema = z
   .object({
     confidence: z.number().optional(),
@@ -121,6 +151,7 @@ const chatMessagePersistenceSchema = z
     error: z.string().optional(),
     id: z.string(),
     role: z.enum(["system", "user"]),
+    framingSelection: framingSelectionPersistenceSchema.optional(),
     runFinishedAt: z.string().optional(),
     runId: z.string().optional(),
     structured: structuredResponsePersistenceSchema.optional(),
@@ -177,7 +208,11 @@ function encodeStructured(
 }
 
 function encodeMessage(message: ChatMessage): ChatMessage {
+  const pointer = framingSelectionPersistenceSchema.safeParse(
+    message.framingSelection,
+  );
   return {
+    ...(pointer.success ? { framingSelection: pointer.data } : {}),
     content: message.content,
     id: message.id,
     role: message.role,
@@ -291,7 +326,10 @@ type ChatState = {
   sessions: ConversationSession[];
   /** Active session ID. */
   activeSessionId: string | null;
-  addUserMessage: (content: string) => string;
+  addUserMessage: (
+    content: string,
+    framingSelection?: FramingSelectionPointer,
+  ) => string;
   addSystemMessage: (message: Omit<ChatMessage, "role">) => void;
   updateSystemMessage: (id: string, update: Partial<ChatMessage>) => void;
   appendStreamedTokens: (id: string, tokens: string) => void;
@@ -337,12 +375,18 @@ export const useChatStore = create<ChatState>()(
       sessions: [],
       activeSessionId: null,
 
-      addUserMessage: (content) => {
+      addUserMessage: (content, framingSelection) => {
         const id = nextMessageId();
         set((state) => ({
           messages: [
             ...state.messages,
-            { id, role: "user", content, timestamp: Date.now() },
+            {
+              id,
+              role: "user",
+              content,
+              timestamp: Date.now(),
+              ...(framingSelection ? { framingSelection } : {}),
+            },
           ],
         }));
         return id;

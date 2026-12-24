@@ -4,6 +4,7 @@ import hashlib
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -23,6 +24,8 @@ from polisyos.runtime.http.services.acquisition_action_service import (
     AcquisitionActionServiceError,
     AcquisitionExecutionResponse,
     AcquisitionRouteMutationRequest,
+    AcquisitionRouteProjection,
+    AcquisitionRouteReplayPins,
     CandidateExperimentCurrentActionProjection,
     CandidateExperimentReuseActionExecutionRequest,
     CandidateExperimentRouteExecutionRequest,
@@ -34,6 +37,9 @@ from polisyos.runtime.http.services.control_plane_store import (
     ControlJobExecutionScope,
 )
 from polisyos.runtime.quality.acquisition_evaluation import AcquisitionSelectedEvaluation
+from polisyos.runtime.quality.acquisition_measurement_handoff import (
+    MeasurementAcquisitionRequestProjection,
+)
 from polisyos.runtime.quality.acquisition_unpriced_candidate_policy import (
     CandidateUnpricedPolicyScope,
 )
@@ -2154,3 +2160,224 @@ def test_model_input_handler_keeps_completion_inputs_outside_progress(
         )
         assert case.database.current_execution_job_record().state == "running"
     assert "effect" in calls and calls.count("producer") == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "reason", "readiness"),
+    [
+        (
+            "measurement_acquisition_request_not_current",
+            "stale",
+            "measurement_deadline_elapsed",
+            "blocked",
+        ),
+        (
+            "measurement_acquisition_scope_mismatch",
+            "blocked",
+            "measurement_scope_or_supplier_mismatch",
+            "blocked",
+        ),
+        (
+            "measurement_acquisition_monetary_cap_exceeded",
+            "blocked",
+            "measurement_cost_cap_exceeded",
+            "blocked",
+        ),
+        (
+            "measurement_acquisition_source_period_unverified",
+            "review_required",
+            "measurement_evidence_unverified",
+            "review_required",
+        ),
+    ],
+)
+def test_measurement_handoff_failure_keeps_unrelated_route_projection_available(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    status: str,
+    reason: str,
+    readiness: str,
+) -> None:
+    from polisyos.data_forge.read_api import catalog
+
+    service = object.__new__(AcquisitionActionService)
+    service.control_service = SimpleNamespace(_artifact_store=object())
+    service._authority_provider = None
+    service._production_execution_port = None
+    service._production_execution_bridge_installed = lambda: False
+    service._production_execution_bridge_ready = lambda _closure: False
+    pins = AcquisitionRouteReplayPins(
+        source_job_id="source-job",
+        compiled_ref="sha256:" + "1" * 64,
+        compiled_content_hash="sha256:" + "2" * 64,
+        terminal_event_id="terminal-event",
+        design_problem_ref="sha256:" + "3" * 64,
+        cost_basis_hash="sha256:" + "4" * 64,
+    )
+    service._pins = lambda _closure: pins
+    service._native_custody_recovery_descriptor = lambda _closure: None
+    handoff = SimpleNamespace(observation_rule=object())
+    closure = SimpleNamespace(
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        run_id="run-a",
+        source_job_id="source-job",
+        route_id="sha256:" + "5" * 64,
+        current_projection_hash="sha256:" + "6" * 64,
+        planner_report={"fixture": "one route"},
+        planner_record=SimpleNamespace(
+            acquisition_id="acquisition-a",
+            recommended_strategy=SimpleNamespace(value="targeted_primary_data_collection"),
+        ),
+        cost_basis_record=SimpleNamespace(
+            model_dump=lambda **_kwargs: {"currency": "USD", "total_amount": 5.0}
+        ),
+        ordinary_offer=SimpleNamespace(
+            measurement_handoff=handoff,
+            supplier_ref=object(),
+            scope=SimpleNamespace(),
+        ),
+        prior_paid_input_admission=None,
+    )
+    monkeypatch.setattr(
+        catalog,
+        "load_acquisition_supplier_declaration",
+        lambda _store, _supplier_ref: SimpleNamespace(),
+    )
+
+    def reject_reopen(*_args, **_kwargs):
+        raise ValueError(failure)
+
+    monkeypatch.setattr(
+        action_service_module, "reopen_measurement_acquisition_handoff", reject_reopen
+    )
+
+    projection = service._projection(closure)
+
+    assert projection.schema_version == "AcquisitionRouteProjection@1.3"
+    assert projection.measurement_request is None
+    assert projection.measurement_request_status == status
+    assert projection.measurement_request_reason == reason
+    assert projection.measurement_action_readiness == readiness
+    assert projection.route_id == closure.route_id
+    wire = projection.model_dump(mode="json")
+    assert failure not in str(wire)
+
+    legacy = dict(wire)
+    legacy.update(schema_version="AcquisitionRouteProjection@1.1")
+    legacy.pop("measurement_request_status")
+    legacy.pop("measurement_request_reason")
+    legacy.pop("measurement_action_readiness")
+    legacy_route = AcquisitionRouteProjection.model_validate(legacy)
+    legacy_wire = legacy_route.model_dump(mode="json")
+    assert "measurement_request_status" not in legacy_wire
+    assert "measurement_request_reason" not in legacy_wire
+    assert "measurement_action_readiness" not in legacy_wire
+
+
+def test_current_measurement_recommendation_stays_candidate_and_blocks_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.data_forge.read_api import catalog
+
+    supplier_ref = artifacts.ArtifactRef(
+        artifact_id="sha256:" + "1" * 64,
+        kind="catalog.acquisition_supplier_declaration",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "2" * 64,
+    )
+    request = MeasurementAcquisitionRequestProjection(
+        report_ref=artifacts.ArtifactRef(
+            artifact_id="sha256:" + "3" * 64,
+            kind="scientist.voi_run_report",
+            media_type="application/json",
+            manifest_profile_sha256="sha256:" + "4" * 64,
+        ),
+        supplier_ref=supplier_ref,
+        objective_id="service_loss",
+        canonical_variable_id="service.access",
+        canonical_unit="share",
+        population="all_residents",
+        country_code="UKR",
+        year=2024,
+        request_deadline=datetime(2030, 1, 1, tzinfo=UTC),
+        options_before=("continue_current_policy",),
+        connector_cost_basis_usd=Decimal("5"),
+        connector_cap_usd=Decimal("10"),
+        loss_unit="service loss",
+        measurement_cost_ceiling=3,
+        estimand="annual access share",
+        denominator={"all_residents": 1_000},
+        horizon_days=90,
+        required_precision=0.1,
+        measurement_cost_unit="service loss",
+        gross_value=2,
+        net_value=1,
+        changes_current_choice=True,
+        no_response_options=("continue_current_policy",),
+        no_response_effect="continue_with_current_options",
+        unestablished_requirements=("acquisition_permission", "supplier_terms"),
+    )
+    service = object.__new__(AcquisitionActionService)
+    service.control_service = SimpleNamespace(_artifact_store=object())
+    service._authority_provider = SimpleNamespace(
+        authority_available=True,
+        external_nonclosures=(),
+    )
+    service._production_execution_port = None
+    service._production_execution_bridge_installed = lambda: False
+    service._production_execution_bridge_ready = lambda _closure: True
+    service._pins = lambda _closure: AcquisitionRouteReplayPins(
+        source_job_id="source-job",
+        compiled_ref="sha256:" + "5" * 64,
+        compiled_content_hash="sha256:" + "6" * 64,
+        terminal_event_id="terminal-event",
+        design_problem_ref="sha256:" + "7" * 64,
+        cost_basis_hash="sha256:" + "8" * 64,
+    )
+    service._native_custody_recovery_descriptor = lambda _closure: None
+    closure = SimpleNamespace(
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        run_id="run-a",
+        source_job_id="source-job",
+        route_id="sha256:" + "9" * 64,
+        current_projection_hash="sha256:" + "a" * 64,
+        planner_report={"fixture": "current recommendation"},
+        planner_record=SimpleNamespace(
+            acquisition_id="acquisition-a",
+            recommended_strategy=SimpleNamespace(value="targeted_primary_data_collection"),
+        ),
+        cost_basis_record=SimpleNamespace(
+            model_dump=lambda **_kwargs: {"currency": "USD", "total_amount": 5.0}
+        ),
+        ordinary_offer=SimpleNamespace(
+            measurement_handoff=SimpleNamespace(observation_rule=object()),
+            supplier_ref=supplier_ref,
+            scope=SimpleNamespace(),
+        ),
+        prior_paid_input_admission=None,
+    )
+    monkeypatch.setattr(
+        catalog,
+        "load_acquisition_supplier_declaration",
+        lambda _store, _supplier_ref: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        action_service_module,
+        "reopen_measurement_acquisition_handoff",
+        lambda *_args, **_kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        action_service_module,
+        "project_measurement_acquisition_request",
+        lambda **_kwargs: request,
+    )
+
+    projection = service._projection(closure)
+
+    assert projection.measurement_request_status == "candidate"
+    assert projection.measurement_request_reason == "current_recommendation"
+    assert projection.measurement_action_readiness == "review_required"
+    assert projection.measurement_request == request
+    assert projection.route_status is None

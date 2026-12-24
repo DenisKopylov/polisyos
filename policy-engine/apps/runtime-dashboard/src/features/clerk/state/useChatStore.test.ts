@@ -110,10 +110,22 @@ describe("useChatStore", () => {
     vi.setSystemTime(new Date("2026-08-16T12:00:00.000Z"));
     try {
       hydrateChatStoreForIdentity(identityA);
+      const framingSelection = {
+        caseId: "framing-case",
+        frameId: "frame-one",
+        frameScopeRef: `sha256:${"b".repeat(64)}`,
+        revisionRef: {
+          artifact_id: "revision-one",
+          kind: "polisyos.problem_framing.revision.v2",
+          manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
+          media_type: "application/json",
+        },
+      };
       useChatStore.getState().addSystemMessage({
         content: "Safe content",
         controlJobId: "control-1",
         error: "safe diagnostic",
+        framingSelection,
         id: "message-rich",
         isProgressive: true,
         runFinishedAt: "2026-08-16T11:59:00Z",
@@ -175,6 +187,7 @@ describe("useChatStore", () => {
         content: "Safe content",
         controlJobId: "control-1",
         error: "safe diagnostic",
+        framingSelection,
         id: "message-rich",
         runFinishedAt: "2026-08-16T11:59:00Z",
         runId: "run-1",

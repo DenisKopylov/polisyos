@@ -1,9 +1,4 @@
-import {
-  type KeyboardEvent,
-  type SyntheticEvent,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type SyntheticEvent, useRef } from "react";
 
 import { Button } from "@polisyos/atlas-ui";
 import type { ModelProfileInfo } from "@/api/hooks/useLlmProfiles";
@@ -13,8 +8,19 @@ import { formatCurrency } from "@/shared/lib/utils";
 import { CLERK_DEFAULT_DOMAIN_HINTS } from "../domain/clerkDefaults";
 
 type ChatInputProps = {
+  draftQuestion: string;
+  domainHint: string;
+  framingPending: boolean;
+  reviewFraming: boolean;
+  onDraftQuestionChange: (question: string) => void;
+  onDomainHintChange: (domainHint: string) => void;
+  onReviewFramingChange: (enabled: boolean) => void;
   onProfileChange: (profileId: string | null) => void;
-  onSubmit: (question: string, domainHint?: string) => void;
+  onSubmit: (
+    question: string,
+    domainHint: string | undefined,
+    reviewFraming: boolean,
+  ) => void;
   profiles: readonly ModelProfileInfo[];
   profilesLoading: boolean;
   selectedProfile: ModelProfileInfo | null;
@@ -22,6 +28,13 @@ type ChatInputProps = {
 };
 
 export function ChatInput({
+  draftQuestion,
+  domainHint,
+  framingPending,
+  reviewFraming,
+  onDraftQuestionChange,
+  onDomainHintChange,
+  onReviewFramingChange,
   onProfileChange,
   onSubmit,
   profiles,
@@ -30,17 +43,21 @@ export function ChatInput({
   disabled,
 }: ChatInputProps) {
   const { t } = useI18n();
-  const [value, setValue] = useState("");
-  const [domainHint, setDomainHint] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const submitQuestion = () => {
-    const trimmed = value.trim();
-    if (!trimmed || disabled || !selectedProfile) {
+    const trimmed = draftQuestion.trim();
+    const customDomainUnsupported = reviewFraming && Boolean(domainHint.trim());
+    if (
+      !trimmed ||
+      disabled ||
+      framingPending ||
+      (!reviewFraming && !selectedProfile) ||
+      customDomainUnsupported
+    ) {
       return;
     }
-    onSubmit(trimmed, domainHint || undefined);
-    setValue("");
+    onSubmit(trimmed, domainHint || undefined, reviewFraming);
     textareaRef.current?.focus();
   };
 
@@ -63,8 +80,8 @@ export function ChatInput({
     >
       <textarea
         ref={textareaRef}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
+        value={draftQuestion}
+        onChange={(e) => onDraftQuestionChange(e.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={t("clerk.chatPlaceholder")}
         disabled={disabled}
@@ -136,32 +153,67 @@ export function ChatInput({
           </div>
         ) : (
           <p className="mt-2 text-xs text-[var(--slate)]">
-            {t("clerk.modelProfileRequired")}
+            {reviewFraming
+              ? t("clerk.framing.profileOptionalForPreview")
+              : t("clerk.modelProfileRequired")}
           </p>
         )}
       </div>
-      <div className="flex items-center justify-between gap-3">
-        <select
-          value={domainHint}
-          onChange={(e) => setDomainHint(e.target.value)}
-          className="rounded-[var(--radius-pill)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--slate)] focus:border-[var(--teal)] focus:outline-none"
-        >
-          <option value="">{t("clerk.chatDomainAuto")}</option>
-          {CLERK_DEFAULT_DOMAIN_HINTS.map((hint) => (
-            <option key={hint} value={hint}>
-              {hint.charAt(0).toUpperCase() + hint.slice(1).replace("_", " ")}
-            </option>
-          ))}
-        </select>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            aria-label={t("clerk.chatDomainHint")}
+            value={domainHint}
+            onChange={(e) => onDomainHintChange(e.target.value)}
+            disabled={disabled}
+            className="rounded-[var(--radius-pill)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2 text-xs font-semibold text-[var(--slate)] focus:border-[var(--teal)] focus:outline-none"
+          >
+            <option value="">{t("clerk.chatDomainAuto")}</option>
+            {CLERK_DEFAULT_DOMAIN_HINTS.map((hint) => (
+              <option key={hint} value={hint}>
+                {hint.charAt(0).toUpperCase() + hint.slice(1).replace("_", " ")}
+              </option>
+            ))}
+          </select>
+          <label className="flex items-center gap-2 text-xs font-semibold text-[var(--ink)]">
+            <input
+              type="checkbox"
+              checked={reviewFraming}
+              onChange={(event) => onReviewFramingChange(event.target.checked)}
+              disabled={disabled}
+              className="size-4 accent-[var(--teal)]"
+            />
+            {t("clerk.framing.optIn")}
+          </label>
+        </div>
         <Button
           type="submit"
           variant="primary"
           size="md"
-          disabled={disabled || !value.trim() || !selectedProfile}
+          disabled={
+            disabled ||
+            framingPending ||
+            !draftQuestion.trim() ||
+            (reviewFraming ? Boolean(domainHint.trim()) : !selectedProfile)
+          }
         >
-          {disabled ? t("clerk.chatStreaming") : t("clerk.chatSubmit")}
+          {disabled
+            ? t("clerk.chatStreaming")
+            : reviewFraming
+              ? t("clerk.framing.request")
+              : t("clerk.chatSubmit")}
         </Button>
       </div>
+      {reviewFraming ? (
+        <div className="space-y-1 text-xs text-[var(--slate)]">
+          <p>{t("clerk.framing.localPreview")}</p>
+          {domainHint.trim() ? (
+            <p className="text-[var(--danger)]" role="status">
+              {t("clerk.framing.domainNotInProtocol")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </form>
   );
 }

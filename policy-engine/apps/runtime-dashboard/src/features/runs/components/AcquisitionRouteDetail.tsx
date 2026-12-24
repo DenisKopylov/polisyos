@@ -25,23 +25,79 @@ function MeasurementRecommendation({
 }: {
   route: Extract<
     AcquisitionRouteProjection,
-    { schema_version: "AcquisitionRouteProjection@1.1" }
+    {
+      schema_version:
+        | "AcquisitionRouteProjection@1.1"
+        | "AcquisitionRouteProjection@1.3";
+    }
   >;
 }) {
   const { t } = useI18n();
-  const label = (key: string) =>
-    t(`pages.cycleBoard.acquisition.route.measurement.${key}`);
+  const label = (key: string, vars?: Parameters<typeof t>[1]) =>
+    t(`pages.cycleBoard.acquisition.route.measurement.${key}`, vars);
   const outcome = route.measurement_decision;
   const basis = outcome ?? route.measurement_request;
   const reason = route.measurement_decision_reason;
-  if (!basis && !reason) return null;
+  const requestStatus =
+    route.schema_version === "AcquisitionRouteProjection@1.3"
+      ? route.measurement_request_status
+      : null;
+  const requestReason =
+    route.schema_version === "AcquisitionRouteProjection@1.3"
+      ? route.measurement_request_reason
+      : null;
+  if (
+    !basis &&
+    !reason &&
+    (!requestStatus || requestStatus === "not_applicable")
+  ) {
+    return null;
+  }
 
   const reasonMessage = {
     awaiting_admitted_observation: label("awaitingAdmittedObservation"),
     awaiting_world_reentry: label("awaitingWorldReentry"),
     world_readback_unverified: label("worldReadbackUnverified"),
   };
+  const requestReasonMessage = {
+    no_measurement_handoff: label("noMeasurementRequest"),
+    current_recommendation: label("currentRecommendation"),
+    current_world_readback: label("currentWorldReadback"),
+    measurement_deadline_elapsed: label("measurementDeadlineElapsed"),
+    measurement_scope_or_supplier_mismatch: label(
+      "measurementScopeOrSupplierMismatch",
+    ),
+    measurement_cost_cap_exceeded: label("measurementCostCapExceeded"),
+    measurement_recommendation_not_positive: label(
+      "measurementRecommendationNotPositive",
+    ),
+    measurement_evidence_unverified: label("measurementEvidenceUnverified"),
+  };
+  const statusMessage = requestReason
+    ? requestReasonMessage[requestReason]
+    : null;
   const explanation = reason ? reasonMessage[reason] : null;
+  const unestablished = new Set<string>(
+    basis?.unestablished_requirements ?? [],
+  );
+  const hasSourceReview = [
+    "source_freshness",
+    "source_version",
+    "acquisition_permission",
+    "supplier_terms",
+  ].some((item) => unestablished.has(item));
+  const hasMethodReview = [
+    "measurement_method",
+    "sample_plan",
+    "extraction_quality",
+  ].some((item) => unestablished.has(item));
+  const hasHandlingReview = ["privacy_storage_profile"].some((item) =>
+    unestablished.has(item),
+  );
+  const hasSourceComparisonReview = unestablished.has(
+    "rejected_source_comparison",
+  );
+  const hasOriginReview = unestablished.has("request_origin_span");
 
   return (
     <section
@@ -50,6 +106,18 @@ function MeasurementRecommendation({
       data-testid="acquisition-measurement-recommendation"
     >
       <h3 className="font-semibold">{label("title")}</h3>
+      {requestStatus && requestStatus !== "not_applicable" ? (
+        <Badge
+          kind={
+            requestStatus === "candidate" || requestStatus === "current"
+              ? "outline"
+              : "warn"
+          }
+        >
+          {label(`status.${requestStatus}`)}
+        </Badge>
+      ) : null}
+      {statusMessage ? <p role="status">{statusMessage}</p> : null}
       {explanation ? <p role="status">{explanation}</p> : null}
       {basis ? (
         <>
@@ -65,6 +133,34 @@ function MeasurementRecommendation({
               <dt className="font-semibold">{label("currentOptions")}</dt>
               <dd>{basis.options_before.join(", ")}</dd>
             </div>
+            {basis.estimand ? (
+              <div>
+                <dt className="font-semibold">{label("estimand")}</dt>
+                <dd>{basis.estimand}</dd>
+              </div>
+            ) : null}
+            {basis.denominator ? (
+              <div>
+                <dt className="font-semibold">{label("denominator")}</dt>
+                <dd>
+                  {Object.entries(basis.denominator)
+                    .map(([name, count]) => `${name}: ${count}`)
+                    .join(", ")}
+                </dd>
+              </div>
+            ) : null}
+            {basis.horizon_days ? (
+              <div>
+                <dt className="font-semibold">{label("horizon")}</dt>
+                <dd>{label("days", { count: basis.horizon_days })}</dd>
+              </div>
+            ) : null}
+            {basis.required_precision ? (
+              <div>
+                <dt className="font-semibold">{label("requiredPrecision")}</dt>
+                <dd>{basis.required_precision}</dd>
+              </div>
+            ) : null}
             {outcome ? (
               <>
                 <div>
@@ -105,10 +201,67 @@ function MeasurementRecommendation({
             <div>
               <dt className="font-semibold">{label("lossCeiling")}</dt>
               <dd>
-                {basis.measurement_cost_ceiling} {basis.loss_unit}
+                {basis.measurement_cost_ceiling}{" "}
+                {basis.measurement_cost_unit ?? basis.loss_unit}
               </dd>
             </div>
+            {basis.gross_value !== undefined ? (
+              <div>
+                <dt className="font-semibold">{label("grossValue")}</dt>
+                <dd>
+                  {basis.gross_value} {basis.loss_unit}
+                </dd>
+              </div>
+            ) : null}
+            {basis.net_value !== undefined ? (
+              <div>
+                <dt className="font-semibold">{label("netValue")}</dt>
+                <dd>
+                  {basis.net_value} {basis.loss_unit}
+                </dd>
+              </div>
+            ) : null}
+            {basis.no_response_options ? (
+              <div>
+                <dt className="font-semibold">{label("noResponse")}</dt>
+                <dd>{basis.no_response_options.join(", ")}</dd>
+              </div>
+            ) : null}
+            {basis.changes_current_choice !== undefined ? (
+              <div>
+                <dt className="font-semibold">{label("choiceEffect")}</dt>
+                <dd>
+                  {label(
+                    basis.changes_current_choice
+                      ? "choiceMayChange"
+                      : "choiceStable",
+                  )}
+                </dd>
+              </div>
+            ) : null}
+            {route.schema_version === "AcquisitionRouteProjection@1.3" &&
+            route.measurement_action_readiness ? (
+              <div>
+                <dt className="font-semibold">{label("nextStep")}</dt>
+                <dd>{label(`action.${route.measurement_action_readiness}`)}</dd>
+              </div>
+            ) : null}
           </dl>
+          {hasSourceReview ||
+          hasMethodReview ||
+          hasHandlingReview ||
+          hasSourceComparisonReview ||
+          hasOriginReview ? (
+            <ul className="text-muted-foreground list-inside list-disc text-sm">
+              {hasSourceReview ? <li>{label("sourceBasisReview")}</li> : null}
+              {hasMethodReview ? <li>{label("methodPlanReview")}</li> : null}
+              {hasHandlingReview ? <li>{label("handlingReview")}</li> : null}
+              {hasSourceComparisonReview ? (
+                <li>{label("sourceComparisonReview")}</li>
+              ) : null}
+              {hasOriginReview ? <li>{label("requestOriginReview")}</li> : null}
+            </ul>
+          ) : null}
           {outcome && outcome.world_limitations.length > 0 ? (
             <div className="text-sm">
               <h4 className="font-semibold">{label("worldLimitations")}</h4>
@@ -215,7 +368,8 @@ export function AcquisitionRouteDetail(props: AcquisitionRouteDetailProps) {
 
   const visible = presentRunAcquisitionRoute(props.route);
   const measurementRoute =
-    props.route.schema_version === "AcquisitionRouteProjection@1.1"
+    props.route.schema_version === "AcquisitionRouteProjection@1.1" ||
+    props.route.schema_version === "AcquisitionRouteProjection@1.3"
       ? props.route
       : null;
   const worldGrowthLabel = {

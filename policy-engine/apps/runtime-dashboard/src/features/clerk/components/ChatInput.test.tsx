@@ -39,12 +39,26 @@ const profiles: ModelProfileInfo[] = [
   },
 ];
 
-function ChatInputHarness() {
+function ChatInputHarness({
+  framingPending = false,
+}: {
+  framingPending?: boolean;
+} = {}) {
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [draftQuestion, setDraftQuestion] = useState("");
+  const [domainHint, setDomainHint] = useState("");
+  const [reviewFraming, setReviewFraming] = useState(false);
   const selectedProfile =
     profiles.find((profile) => profile.profile_id === profileId) ?? null;
   return (
     <ChatInput
+      draftQuestion={draftQuestion}
+      domainHint={domainHint}
+      framingPending={framingPending}
+      reviewFraming={reviewFraming}
+      onDraftQuestionChange={setDraftQuestion}
+      onDomainHintChange={setDomainHint}
+      onReviewFramingChange={setReviewFraming}
       onProfileChange={setProfileId}
       onSubmit={submitMock}
       profiles={profiles}
@@ -91,6 +105,79 @@ describe("Clerk chat model recipient", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "clerk.chatSubmit" }));
 
-    expect(submitMock).toHaveBeenCalledWith("Check this policy.", undefined);
+    expect(submitMock).toHaveBeenCalledWith(
+      "Check this policy.",
+      undefined,
+      false,
+    );
+  });
+
+  it("keeps the draft and proposes a local frame without requiring a model profile", () => {
+    render(<ChatInputHarness />);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "clerk.framing.optIn" }),
+    );
+    fireEvent.change(screen.getByPlaceholderText("clerk.chatPlaceholder"), {
+      target: { value: "Check this policy." },
+    });
+
+    const review = screen.getByRole("button", {
+      name: "clerk.framing.request",
+    });
+    expect(review).toBeEnabled();
+    fireEvent.click(review);
+
+    expect(submitMock).toHaveBeenCalledWith(
+      "Check this policy.",
+      undefined,
+      true,
+    );
+    expect(screen.getByPlaceholderText("clerk.chatPlaceholder")).toHaveValue(
+      "Check this policy.",
+    );
+    expect(screen.getByText("clerk.framing.localPreview")).toBeInTheDocument();
+  });
+
+  it("prevents a duplicate proposal while keeping the draft editable", () => {
+    render(<ChatInputHarness framingPending />);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "clerk.framing.optIn" }),
+    );
+    fireEvent.change(screen.getByPlaceholderText("clerk.chatPlaceholder"), {
+      target: { value: "Check this policy." },
+    });
+
+    expect(
+      screen.getByPlaceholderText("clerk.chatPlaceholder"),
+    ).not.toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "clerk.framing.request" }),
+    ).toBeDisabled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "clerk.framing.request" }),
+    );
+    expect(submitMock).not.toHaveBeenCalled();
+  });
+
+  it("does not preview a custom domain that the framing protocol cannot bind", () => {
+    render(<ChatInputHarness />);
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "clerk.framing.optIn" }),
+    );
+    fireEvent.change(
+      screen.getByRole("combobox", { name: "clerk.chatDomainHint" }),
+      { target: { value: "labor" } },
+    );
+    fireEvent.change(screen.getByPlaceholderText("clerk.chatPlaceholder"), {
+      target: { value: "Check this policy." },
+    });
+
+    expect(
+      screen.getByRole("button", { name: "clerk.framing.request" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText("clerk.framing.domainNotInProtocol"),
+    ).toBeInTheDocument();
+    expect(submitMock).not.toHaveBeenCalled();
   });
 });

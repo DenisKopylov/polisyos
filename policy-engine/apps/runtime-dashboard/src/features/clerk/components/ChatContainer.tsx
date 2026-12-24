@@ -6,9 +6,12 @@ import { JanusGlyph } from "@/shared/brand/JanusGlyph";
 import { Button } from "@polisyos/atlas-ui";
 import { useChatStore } from "../state/useChatStore";
 import { useClerkNlRun } from "../hooks/useClerkNlRun";
+import { useClerkProblemFraming } from "../hooks/useClerkProblemFraming";
 import { useConversationContext } from "../hooks/useConversationContext";
+import type { FramingSelectionPointer } from "../state/useChatStore";
 import { ChatInput } from "./ChatInput";
 import { ChatMessage } from "./ChatMessage";
+import { ClerkProblemFraming } from "./ClerkProblemFraming";
 import { ClerkFollowUpBar } from "./ClerkFollowUpBar";
 import { ClerkContextCandidate } from "./ClerkContextCandidate";
 import { ExportConversation } from "./ExportConversation";
@@ -19,6 +22,9 @@ export function ChatContainer() {
   const { t } = useI18n();
   const { flags } = useFeatureFlags();
   const { messages, isStreaming } = useChatStore();
+  const conversationGeneration = useChatStore(
+    (state) => state.conversationGeneration,
+  );
   const {
     profiles,
     profilesLoading,
@@ -28,6 +34,11 @@ export function ChatContainer() {
     isLoading,
     recovery,
   } = useClerkNlRun();
+  const framing = useClerkProblemFraming();
+  const [draftQuestion, setDraftQuestion] = useState("");
+  const [domainHint, setDomainHint] = useState("");
+  const [reviewFraming, setReviewFraming] = useState(false);
+  const restoredGenerationRef = useRef<number | null>(null);
   const ctx = useConversationContext();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -35,10 +46,81 @@ export function ChatContainer() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, isStreaming]);
+  }, [framing.status, messages.length, isStreaming]);
+
+  useEffect(() => {
+    if (restoredGenerationRef.current === conversationGeneration) return;
+    restoredGenerationRef.current = conversationGeneration;
+    const lastUserIndex = messages.reduce(
+      (lastIndex, message, index) =>
+        message.role === "user" ? index : lastIndex,
+      -1,
+    );
+    const pointer = [...messages]
+      .map((message, index) => ({ index, pointer: message.framingSelection }))
+      .reverse()
+      .find(({ index, pointer: savedPointer }) =>
+        savedPointer ? index >= lastUserIndex : false,
+      )?.pointer;
+    void framing.restore(pointer);
+  }, [conversationGeneration, framing.restore, messages]);
 
   const handleSuggestionSelect = (question: string) => {
-    submit(question);
+    framing.clear();
+    setReviewFraming(false);
+    setDraftQuestion("");
+    void submit(question);
+  };
+
+  const handleInputSubmit = (
+    question: string,
+    nextDomainHint: string | undefined,
+    shouldReviewFraming: boolean,
+  ) => {
+    if (shouldReviewFraming) {
+      void framing.propose(question, nextDomainHint);
+      return;
+    }
+    framing.clear();
+    setReviewFraming(false);
+    setDraftQuestion("");
+    void submit(question, nextDomainHint);
+  };
+
+  const handleDraftQuestionChange = (question: string) => {
+    setDraftQuestion(question);
+    framing.invalidateDraft(question);
+  };
+
+  const handleReviewFramingChange = (enabled: boolean) => {
+    setReviewFraming(enabled);
+    if (!enabled) framing.clear();
+  };
+
+  const handleDomainHintChange = (nextDomainHint: string) => {
+    setDomainHint(nextDomainHint);
+    if (nextDomainHint.trim()) framing.clear();
+  };
+
+  const handleBeginRevision = () => {
+    const question = framing.beginRevision();
+    if (question === null) return;
+    setReviewFraming(true);
+    setDraftQuestion(question);
+  };
+
+  const handleFramedLaunch = async (selection: FramingSelectionPointer) => {
+    if (!framing.question) return;
+    const accepted = await submit(
+      framing.question,
+      domainHint || undefined,
+      selection,
+    );
+    if (accepted) {
+      setDraftQuestion("");
+      setReviewFraming(false);
+      framing.clear();
+    }
   };
 
   // Build follow-up actions from context
@@ -112,6 +194,29 @@ export function ChatContainer() {
             onSuggestionSelect={handleSuggestionSelect}
           />
         ))}
+        <ClerkProblemFraming
+          acceptedSelection={framing.acceptedSelection}
+          canReplay={framing.canReplay}
+          declined={framing.declined}
+          draftQuestion={draftQuestion}
+          error={framing.error}
+          isPending={framing.isPending || isLoading}
+          previousReadback={framing.previousReadback}
+          profileAvailable={Boolean(selectedProfile)}
+          readback={framing.readback}
+          selectedFrameId={framing.selectedFrameId}
+          status={framing.status}
+          onAnswer={framing.answer}
+          onBeginRevision={handleBeginRevision}
+          onConfirmFrame={framing.confirmFrame}
+          onLaunch={(selection) => void handleFramedLaunch(selection)}
+          onResumeQuestion={(question) => {
+            setDraftQuestion(question);
+            setReviewFraming(true);
+          }}
+          onReplay={() => void framing.replayExact()}
+          onSelectFrame={framing.selectFrame}
+        />
         <div ref={messagesEndRef} />
       </div>
 
@@ -129,8 +234,15 @@ export function ChatContainer() {
       )}
 
       <ChatInput
+        draftQuestion={draftQuestion}
+        domainHint={domainHint}
+        framingPending={framing.isPending}
+        reviewFraming={reviewFraming}
+        onDraftQuestionChange={handleDraftQuestionChange}
+        onDomainHintChange={handleDomainHintChange}
+        onReviewFramingChange={handleReviewFramingChange}
         onProfileChange={setSelectedProfileId}
-        onSubmit={submit}
+        onSubmit={handleInputSubmit}
         profiles={profiles}
         profilesLoading={profilesLoading}
         selectedProfile={selectedProfile}

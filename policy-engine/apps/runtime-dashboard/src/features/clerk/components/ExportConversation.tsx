@@ -87,6 +87,11 @@ function toMarkdown(messages: ChatMessage[]): string {
     if (msg.runStatus) {
       lines.push(`*Status: ${msg.runStatus}*`);
     }
+    if (msg.framingSelection) {
+      lines.push(
+        `*Framing candidate: case ${msg.framingSelection.caseId}; revision ${msg.framingSelection.revisionRef.artifact_id}; frame ${msg.framingSelection.frameId}; scope ${msg.framingSelection.frameScopeRef}*`,
+      );
+    }
 
     lines.push("");
     lines.push("---");
@@ -111,6 +116,11 @@ function toPlainText(messages: ChatMessage[]): string {
       lines.push(`Verdict: ${msg.structured.verdict}`);
     }
     if (msg.runId) lines.push(`Run: ${msg.runId}`);
+    if (msg.framingSelection) {
+      lines.push(
+        `Framing candidate: case ${msg.framingSelection.caseId}; revision ${msg.framingSelection.revisionRef.artifact_id}; frame ${msg.framingSelection.frameId}; scope ${msg.framingSelection.frameScopeRef}`,
+      );
+    }
     lines.push("-".repeat(40));
     lines.push("");
   }
@@ -129,6 +139,7 @@ function toJson(messages: ChatMessage[]): string {
         timestamp: new Date(m.timestamp).toISOString(),
         runId: m.runId,
         runStatus: m.runStatus,
+        framingSelection: m.framingSelection,
         structured: m.structured,
       })),
     },

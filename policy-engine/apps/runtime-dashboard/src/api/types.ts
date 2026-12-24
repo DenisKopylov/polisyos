@@ -3584,6 +3584,10 @@ export interface components {
        *     ]
        */
       external_nonclosures: string[];
+      /** Measurement Action Readiness */
+      measurement_action_readiness?:
+        | ("not_applicable" | "review_required" | "blocked")
+        | null;
       measurement_decision?:
         | components["schemas"]["MeasurementAcquisitionOutcome"]
         | null;
@@ -3597,6 +3601,30 @@ export interface components {
         | null;
       measurement_request?:
         | components["schemas"]["MeasurementAcquisitionRequestProjection"]
+        | null;
+      /** Measurement Request Reason */
+      measurement_request_reason?:
+        | (
+            | "no_measurement_handoff"
+            | "current_recommendation"
+            | "current_world_readback"
+            | "measurement_deadline_elapsed"
+            | "measurement_scope_or_supplier_mismatch"
+            | "measurement_cost_cap_exceeded"
+            | "measurement_recommendation_not_positive"
+            | "measurement_evidence_unverified"
+          )
+        | null;
+      /** Measurement Request Status */
+      measurement_request_status?:
+        | (
+            | "not_applicable"
+            | "candidate"
+            | "current"
+            | "stale"
+            | "blocked"
+            | "review_required"
+          )
         | null;
       /** Planner Record Id */
       planner_record_id: string;
@@ -3643,7 +3671,8 @@ export interface components {
        */
       schema_version:
         | "AcquisitionRouteProjection@1.1"
-        | "AcquisitionRouteProjection@1.2";
+        | "AcquisitionRouteProjection@1.2"
+        | "AcquisitionRouteProjection@1.3";
       /** Tenant Id */
       tenant_id: string;
       /**
@@ -3666,6 +3695,23 @@ export interface components {
           route_status: "paid_input_admission_only";
           /** @constant */
           schema_version: "AcquisitionRouteProjection@1.2";
+        }
+      | {
+          /** @enum {unknown} */
+          measurement_request_status:
+            | "not_applicable"
+            | "candidate"
+            | "current"
+            | "stale"
+            | "blocked"
+            | "review_required";
+          prior_paid_input_admission: null;
+          /** @enum {unknown} */
+          route_status?: null | "costed_actionable";
+          /** @constant */
+          schema_version: "AcquisitionRouteProjection@1.3";
+          measurement_request_reason: unknown;
+          measurement_action_readiness: unknown;
         }
     );
     /**
@@ -17970,16 +18016,36 @@ export interface components {
       canonical_unit: string;
       /** Canonical Variable Id */
       canonical_variable_id: string;
+      /** Changes Current Choice */
+      changes_current_choice?: boolean | null;
       /** Connector Cap Usd */
       connector_cap_usd: string;
       /** Connector Cost Basis Usd */
       connector_cost_basis_usd: string;
       /** Country Code */
       country_code: string;
+      /** Denominator */
+      denominator?: {
+        [key: string]: number;
+      } | null;
+      /** Estimand */
+      estimand?: string | null;
+      /** Gross Value */
+      gross_value?: number | null;
+      /** Horizon Days */
+      horizon_days?: number | null;
       /** Loss Unit */
       loss_unit: string;
       /** Measurement Cost Ceiling */
       measurement_cost_ceiling: number;
+      /** Measurement Cost Unit */
+      measurement_cost_unit?: string | null;
+      /** Net Value */
+      net_value?: number | null;
+      /** No Response Effect */
+      no_response_effect?: "continue_with_current_options" | null;
+      /** No Response Options */
+      no_response_options?: string[] | null;
       /** Objective Id */
       objective_id: string;
       /** Observation Id */
@@ -18000,6 +18066,8 @@ export interface components {
        * Format: date-time
        */
       request_deadline: string;
+      /** Required Precision */
+      required_precision?: number | null;
       /**
        * Schema Version
        * @default 1.0
@@ -18009,6 +18077,21 @@ export interface components {
       /** Signal */
       signal: string;
       supplier_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Unestablished Requirements */
+      unestablished_requirements?:
+        | (
+            | "source_freshness"
+            | "source_version"
+            | "acquisition_permission"
+            | "supplier_terms"
+            | "measurement_method"
+            | "sample_plan"
+            | "extraction_quality"
+            | "privacy_storage_profile"
+            | "rejected_source_comparison"
+            | "request_origin_span"
+          )[]
+        | null;
       /** World Limitations */
       world_limitations: string[];
       /** World Model Record Hash */
@@ -18032,16 +18115,36 @@ export interface components {
       canonical_unit: string;
       /** Canonical Variable Id */
       canonical_variable_id: string;
+      /** Changes Current Choice */
+      changes_current_choice?: boolean | null;
       /** Connector Cap Usd */
       connector_cap_usd: string;
       /** Connector Cost Basis Usd */
       connector_cost_basis_usd: string;
       /** Country Code */
       country_code: string;
+      /** Denominator */
+      denominator?: {
+        [key: string]: number;
+      } | null;
+      /** Estimand */
+      estimand?: string | null;
+      /** Gross Value */
+      gross_value?: number | null;
+      /** Horizon Days */
+      horizon_days?: number | null;
       /** Loss Unit */
       loss_unit: string;
       /** Measurement Cost Ceiling */
       measurement_cost_ceiling: number;
+      /** Measurement Cost Unit */
+      measurement_cost_unit?: string | null;
+      /** Net Value */
+      net_value?: number | null;
+      /** No Response Effect */
+      no_response_effect?: "continue_with_current_options" | null;
+      /** No Response Options */
+      no_response_options?: string[] | null;
       /** Objective Id */
       objective_id: string;
       /** Options Before */
@@ -18054,6 +18157,8 @@ export interface components {
        * Format: date-time
        */
       request_deadline: string;
+      /** Required Precision */
+      required_precision?: number | null;
       /**
        * Schema Version
        * @default 1.0
@@ -18061,6 +18166,21 @@ export interface components {
        */
       schema_version: "1.0";
       supplier_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Unestablished Requirements */
+      unestablished_requirements?:
+        | (
+            | "source_freshness"
+            | "source_version"
+            | "acquisition_permission"
+            | "supplier_terms"
+            | "measurement_method"
+            | "sample_plan"
+            | "extraction_quality"
+            | "privacy_storage_profile"
+            | "rejected_source_comparison"
+            | "request_origin_span"
+          )[]
+        | null;
       /** Year */
       year: number;
     };

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from math import isfinite
 from statistics import linear_regression
 from typing import Any, ClassVar, Literal, cast
@@ -48,6 +49,23 @@ def _series(state: Any, *, key: str = "series") -> np.ndarray:
     if np.any(~np.isfinite(arr)):
         raise ValueError(f"{key} must contain only finite values")
     return arr
+
+
+def _forecast_generated_at(state: Any) -> datetime | None:
+    """Read the run-bound forecast creation time from a replayable state."""
+
+    value = state.get("forecast_generated_at") if isinstance(state, Mapping) else None
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("forecast_generated_at must be an ISO-8601 string")
+    try:
+        generated_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("forecast_generated_at must be a valid ISO-8601 string") from exc
+    if generated_at.tzinfo is None or generated_at.utcoffset() is None:
+        raise ValueError("forecast_generated_at must include a timezone")
+    return generated_at.astimezone(UTC)
 
 
 def _target_id(state: Any) -> str:
@@ -346,6 +364,7 @@ class ExponentialSmoothingEstimator:
                 ),
                 nominal_coverage=nominal_coverage,
                 artifact_store=artifact_store,
+                generated_at=_forecast_generated_at(state),
             ),
         }
 

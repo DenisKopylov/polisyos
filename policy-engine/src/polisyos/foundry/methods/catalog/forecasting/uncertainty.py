@@ -429,8 +429,21 @@ def build_residual_conformal_bundle(
     extra_metadata: Mapping[str, Any] | None = None,
     artifact_store: ArtifactStore | None = None,
     posterior_predictive_samples: np.ndarray | None = None,
+    generated_at: datetime | None = None,
 ) -> ForecastingUncertaintyBundle:
-    """Build a horizon-wise residual bundle from rolling-origin calibration errors."""
+    """Build a horizon-wise residual bundle from rolling-origin calibration errors.
+
+    Args:
+        generated_at: Explicit timezone-aware creation time for deterministic replay.
+            When omitted, the current UTC time is used for ordinary ad hoc forecasts.
+    """
+
+    if generated_at is None:
+        generated_at = _utc_now()
+    elif generated_at.tzinfo is None or generated_at.utcoffset() is None:
+        raise ValueError("generated_at must include a timezone")
+    else:
+        generated_at = generated_at.astimezone(UTC)
 
     if not 0.0 < nominal_coverage < 1.0:
         raise ValueError("nominal_coverage must be between 0 and 1")
@@ -460,8 +473,6 @@ def build_residual_conformal_bundle(
     temporal_split_by_horizon: dict[str, dict[str, Any]] = {}
     interval_hit_sequences: dict[int, list[int]] = {}
     states: list[HorizonDiagnosticState] = []
-    generated_at = _utc_now()
-
     insufficient_windows = False
     for horizon in range(1, horizon_count + 1):
         errors: list[np.ndarray] = []
@@ -738,7 +749,7 @@ def build_residual_conformal_bundle(
                 ForecastCalibrationMethod.BOOTSTRAP if not bundle_gate_eligible else None
             ),
             calibration_window=int(observed.shape[0]),
-            last_recalibrated_at=_utc_now(),
+            last_recalibrated_at=generated_at,
         ),
         horizon_policy=HorizonPolicySpec(
             default_method=ForecastCalibrationMethod.CONFORMAL,

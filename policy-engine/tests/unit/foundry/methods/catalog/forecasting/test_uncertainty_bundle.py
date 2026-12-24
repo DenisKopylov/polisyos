@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import numpy as np
 import pytest
 
@@ -65,6 +67,37 @@ def test_conformal_bundle_reports_finite_sample_rank_and_temporal_holdout(
     )
     assert bundle.metadata["independent_history_count"] == 1
     assert bundle.metadata["horizons_within_history_independent"] is False
+
+
+def test_residual_bundle_replays_with_explicit_generation_time() -> None:
+    history = np.asarray([1.0, 1.2, 1.7, 1.6, 2.1, 2.5, 2.3], dtype=float)
+    generated_at = datetime(2026, 12, 24, 10, 0, tzinfo=UTC)
+    kwargs = {
+        "method_fqn": "forecasting.univariate.exponential_smoothing@1.0.0",
+        "target_id": "replay-time",
+        "history": history,
+        "point_forecast": np.asarray([2.7, 2.9], dtype=float),
+        "forecast_fn": lambda train, horizon: np.full(horizon, float(train[-1])),
+        "generated_at": generated_at,
+    }
+
+    first = build_residual_conformal_bundle(**kwargs)
+    replay = build_residual_conformal_bundle(**kwargs)
+
+    assert first.generated_at == generated_at
+    assert first.model_dump(mode="json") == replay.model_dump(mode="json")
+
+
+def test_residual_bundle_rejects_naive_generation_time() -> None:
+    with pytest.raises(ValueError, match="generated_at must include a timezone"):
+        build_residual_conformal_bundle(
+            method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
+            target_id="naive-time",
+            history=np.asarray([1.0, 1.2, 1.5, 1.9], dtype=float),
+            point_forecast=np.asarray([2.0], dtype=float),
+            forecast_fn=lambda train, horizon: np.full(horizon, float(train[-1])),
+            generated_at=datetime(2026, 12, 24, 10, 0),
+        )
 
 
 def test_temporal_holdout_changes_diagnostics_without_reselecting_interval() -> None:

@@ -2417,9 +2417,44 @@ def test_g2_free_growth_persists_and_replays_live_owner_candidate(
     assert candidate.method_output_digest.startswith("sha256:")
     assert candidate.cost_status == "not_measured"
     assert candidate.uncertainty_status == "not_reconciled"
-    assert candidate.method_replay_status == "not_replayed"
+    assert candidate.method_replay_status == "recomputed"
     assert "candidate_only_no_forecast_authority" in candidate.limitations
-    assert "method_output_not_replayed_on_readback" in candidate.limitations
+    assert "method_output_not_replayed_on_readback" not in candidate.limitations
+    stored_input = g2.Layer3G2FreeGrowthExecutionInput.model_validate(
+        g2.load_core_json_artifact(store, candidate.execution_input_ref)
+    )
+    generated_at = datetime.fromisoformat(
+        stored_input.method_state["forecast_generated_at"].replace("Z", "+00:00")
+    )
+    assert generated_at.tzinfo is not None
+    assert generated_at.utcoffset() is not None
+
+    method_search = g2.search_foundry_methods_for_forecast(request)
+    selected_method = next(
+        entry
+        for entry in method_search.selected_methods
+        if entry.method_ref == candidate.method_ref
+    )
+    replay_method, _, _ = g2._g2_free_growth_method_details(selected_method)
+    original_pure_step = replay_method.pure_step
+
+    def changed_replay(method_state: object, method_params: object) -> dict[str, Any]:
+        result = original_pure_step(method_state, method_params)
+        changed = dict(result)
+        changed["result"] = {**result["result"], "forecast": [999.0, 999.0]}
+        return changed
+
+    with monkeypatch.context() as changed_output:
+        changed_output.setattr(replay_method, "pure_step", staticmethod(changed_replay))
+        with pytest.raises(
+            ValueError,
+            match="layer3_g2_free_growth_method_output_replay_mismatch",
+        ):
+            g2.load_g2_free_growth_candidate(
+                store,
+                report.candidate_artifact_ref,
+                repo_root=tmp_path,
+            )
 
     free_growth_report = report.model_dump(mode="json")
     reconciled_issues: list[Any] = []

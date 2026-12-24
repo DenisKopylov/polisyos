@@ -1109,7 +1109,7 @@ class Layer3G2FreeGrowthCandidate(_G2Model):
     method_source_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     method_output_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     method_execution_status: Literal["executed"] = "executed"
-    method_replay_status: Literal["not_replayed"] = "not_replayed"
+    method_replay_status: Literal["recomputed", "not_replayed"] = "not_replayed"
     population_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     intervention_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
     restriction_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -2002,6 +2002,10 @@ def build_g2_free_growth_report(
         else:
             try:
                 normalized_state = _g2_free_growth_json_value(method_state)
+                normalized_state = _g2_free_growth_prepare_replay_state(
+                    method_candidate,
+                    normalized_state,
+                )
                 params_value = {} if method_params is None else method_params
                 if not isinstance(params_value, Mapping):
                     raise TypeError("method parameters must be a mapping")
@@ -2251,6 +2255,20 @@ def _g2_free_growth_method_details(
     return method, method.signature.abi_digest(), source_digest
 
 
+def _g2_free_growth_prepare_replay_state(
+    candidate: Layer3G2FoundryMethodCandidate,
+    state: JsonValue,
+) -> JsonValue:
+    """Bind an explicit creation time for replay of the ETS uncertainty bundle."""
+
+    if candidate.method_fqn != "forecasting.univariate.exponential_smoothing@1.0.0":
+        return state
+    prepared: dict[str, JsonValue] = dict(state) if isinstance(state, dict) else {"series": state}
+    if prepared.get("forecast_generated_at") is None:
+        prepared["forecast_generated_at"] = datetime.now(UTC).isoformat()
+    return prepared
+
+
 def _g2_manifest_has_exact_inputs(
     store: ArtifactStore,
     selected_ref: ArtifactRef,
@@ -2366,16 +2384,28 @@ def _persist_g2_free_growth_candidate(
     _, actual_abi_digest, actual_source_digest = _g2_free_growth_method_details(method_candidate)
     if actual_source_digest != method_source_digest:
         raise ValueError("layer3_g2_free_growth_method_source_missing")
+    method_replay_status: Literal["recomputed", "not_replayed"] = "not_replayed"
+    if method_candidate.method_fqn == "forecasting.univariate.exponential_smoothing@1.0.0":
+        replay_method, replay_abi_digest, replay_source_digest = _g2_free_growth_method_details(
+            method_candidate
+        )
+        if replay_abi_digest != actual_abi_digest or replay_source_digest != actual_source_digest:
+            raise ValueError("layer3_g2_free_growth_method_registry_version_mismatch")
+        replay_result = replay_method.pure_step(state, params)
+        if replay_result is None or _g2_free_growth_digest(replay_result) != method_output_digest:
+            raise ValueError("layer3_g2_free_growth_method_output_replay_mismatch")
+        method_replay_status = "recomputed"
     limitations = [
         "candidate_only_no_forecast_authority",
         "method_quality_not_calibrated",
         "method_output_not_independently_reconciled",
-        "method_output_not_replayed_on_readback",
         "transitive_method_dependencies_not_bound",
         "method_cost_not_measured",
         "uncertainty_not_reconciled",
         "method_state_not_bound_to_skg_rows",
     ]
+    if method_replay_status != "recomputed":
+        limitations.append("method_output_not_replayed_on_readback")
     if request.population_ref is None:
         limitations.append("population_not_supplied")
     if request.intervention_ref is None:
@@ -2409,7 +2439,7 @@ def _persist_g2_free_growth_candidate(
         "method_source_digest": actual_source_digest,
         "method_output_digest": method_output_digest,
         "method_execution_status": "executed",
-        "method_replay_status": "not_replayed",
+        "method_replay_status": method_replay_status,
         "population_ref": request.population_ref,
         "intervention_ref": request.intervention_ref,
         "restriction_refs": request.restriction_refs,
@@ -2535,12 +2565,19 @@ def load_g2_free_growth_candidate(
     )
     if method_candidate is None:
         raise ValueError("layer3_g2_free_growth_method_registry_version_mismatch")
-    _, method_abi_digest, method_source_digest = _g2_free_growth_method_details(method_candidate)
+    method, method_abi_digest, method_source_digest = _g2_free_growth_method_details(
+        method_candidate
+    )
     if (
         method_abi_digest != candidate.method_abi_digest
         or method_source_digest != candidate.method_source_digest
     ):
         raise ValueError("layer3_g2_free_growth_method_registry_version_mismatch")
+    if candidate.method_replay_status == "recomputed":
+        replay_result = method.pure_step(input_record.method_state, input_record.method_params)
+        replay_digest = _g2_free_growth_digest(replay_result) if replay_result is not None else None
+        if replay_digest != candidate.method_output_digest:
+            raise ValueError("layer3_g2_free_growth_method_output_replay_mismatch")
     expected_identity = _g2_free_growth_candidate_id(
         request_digest=request_digest,
         response_digest=response.response_digest,
@@ -3226,6 +3263,7 @@ def _g2_free_growth_report_is_reconciled(
         and report.get("discovered_method_abi_digest") == candidate.method_abi_digest
         and report.get("discovered_skg_edge_ref") == candidate.selected_skg_edge_refs[0]
         and report.get("method_execution_status") == "executed"
+        and candidate.method_replay_status == "recomputed"
     )
 
 

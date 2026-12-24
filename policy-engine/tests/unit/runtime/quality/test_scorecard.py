@@ -918,7 +918,7 @@ def _complete_quality_evidence() -> dict[str, object]:
         job_id="job-quality",
         tenant_id="tenant-1",
         effective_execution_profile="production",
-        intent_envelope=policy_design_intent_envelope(),
+        intent_envelope=policy_design_intent_envelope(run_id="R_quality", job_id="job-quality"),
         capability_ledger=policy_design_capability_ledger(),
         runtime_authority={
             "authority_role": "producer_authority",
@@ -3450,6 +3450,78 @@ def _fabric_trace_with_report_expectation(expected: list[str]) -> dict[str, obje
     assert isinstance(trace, dict)
     trace["expected_source_families"] = expected
     return trace
+
+
+def test_scorecard_recomputes_selected_legal_version_limits_without_promotion() -> None:
+    normalized = normalize_quality_evidence(
+        {
+            "normative_evidence": {
+                "schema_version": "policyos.lex.normative_applicability_report.v1",
+                "target_context": {
+                    "jurisdiction": "UA",
+                    "policy_domain": "wartime_msme_support",
+                    "as_of": "2026-05-12",
+                },
+                "retrieval_status": "completed",
+                "legal_corpus_snapshot": {"snapshot_ref": _sha("6")},
+                "query_terms": ["credit eligibility"],
+                "candidate_norms": [
+                    {
+                        "norm_id": "norm.ua.credit_eligibility",
+                        "jurisdiction": "UA",
+                        "policy_domain": "wartime_msme_support",
+                        "effective_from": "2024-01-01",
+                        "source_authority": "Verkhovna Rada",
+                        "authority_level": "statute",
+                    }
+                ],
+                "applied_norms": [
+                    {
+                        "norm_id": "norm.ua.credit_eligibility",
+                        "jurisdiction": "UA",
+                        "policy_domain": "wartime_msme_support",
+                        "effective_from": "2024-01-01",
+                        "source_authority": "Verkhovna Rada",
+                        "authority_level": "statute",
+                    }
+                ],
+                "recommendation_coverage": [
+                    {
+                        "claim_id": "rec-credit-eligibility",
+                        "major": True,
+                        "norm_refs": ["norm.ua.credit_eligibility"],
+                    }
+                ],
+                "selected_doc_version_assessment": {
+                    "status": "candidate_only",
+                    "selection_denominator_status": "complete",
+                    "selected_doc_versions": [
+                        {
+                            "norm_pack_id": "normpack-1",
+                            "doc_source_id": "doc-source-1",
+                            "doc_version_id": "doc-version-unknown",
+                            "doc_meta_artifact_id": _sha("7"),
+                            "selection_policy_id": "effective_range_v1",
+                            "effective_from": "2024-01-01",
+                            "effective_to": None,
+                            "effective_to_status": "unknown",
+                            "row_status": "candidate_only",
+                            "limitation_codes": [],
+                        }
+                    ],
+                },
+            }
+        },
+        canary_kind="production",
+    )["normative_evidence"]
+
+    assessment = normalized["selected_doc_version_assessment"]
+    assert assessment["status"] == "limited"
+    assert assessment["selection_denominator_status"] == "not_established"
+    assert assessment["selected_doc_versions"][0]["row_status"] == "limited"
+    assert normalized["applied_norms"] == []
+    assert normalized["selected_norm_refs"] == []
+    assert normalized["status"] == "fail"
 
 
 def test_scorecard_refuses_malformed_present_top_level_fabric_trace() -> None:

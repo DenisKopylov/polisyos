@@ -157,6 +157,7 @@ def test_lifecycle_reissue_report_scopes_ddm_and_rule_events_to_affected_claims(
             "rec_1": ["req.credit_support"],
             "rec_2": ["req.admin"],
         },
+        generated_at="2026-07-03T00:00:00+00:00",
         evidence_ref=sha("4"),
         runtime_event_ref="event://policy-design-case/lifecycle-reissue/1",
     )
@@ -172,6 +173,38 @@ def test_lifecycle_reissue_report_scopes_ddm_and_rule_events_to_affected_claims(
     assert report["public_revision_state"]["affected_claim_ids"] == ["rec_1"]
     assert report["public_revision_state"]["unaffected_claim_ids"] == ["rec_2"]
     assert report["public_revision_state"]["silent_upgrade_allowed"] is False
+    rule_impact = next(
+        row for row in report["event_impacts"] if row["event_family"] == "rule_evolution"
+    )
+    lineage = rule_impact["rule_evolution_lineage"]
+    assert lineage["original_rule_registry_ref"] == replay_context["original_rule_registry_ref"]
+    assert lineage["current_rule_registry_ref"] == replay_context["current_rule_registry_ref"]
+    assert lineage["affected_requirement_ids"] == ["req.credit_support"]
+    assert lineage["logic_hash_mismatches"][0]["original_logic_hash"]
+    assert lineage["logic_hash_mismatches"][0]["current_logic_hash"]
+    assert rule_impact["evidence_refs"] == [
+        replay_context["original_rule_registry_ref"],
+        replay_context["current_rule_registry_ref"],
+    ]
+
+    replayed = build_lifecycle_reissue_report(
+        report_id="lifecycle-reissue-rec-1",
+        case_id="pdc-R_hds_red_control",
+        claim_ids=["rec_1", "rec_2"],
+        implementation_monitoring_evaluation=_implementation_monitoring_record(),
+        rule_evolution_replay_context=replay_context,
+        claim_requirement_bindings={
+            "rec_1": ["req.credit_support"],
+            "rec_2": ["req.admin"],
+        },
+        generated_at="2026-07-03T00:00:00+00:00",
+        evidence_ref=sha("4"),
+        runtime_event_ref="event://policy-design-case/lifecycle-reissue/1",
+    )
+    replayed_rule_impact = next(
+        row for row in replayed["event_impacts"] if row["event_family"] == "rule_evolution"
+    )
+    assert replayed_rule_impact["event_id"] == rule_impact["event_id"]
 
 
 def test_lifecycle_reissue_report_rejects_unscoped_events_without_whole_case_rewrite() -> None:

@@ -36,6 +36,7 @@ from polisyos.lex.legal_evaluation.edition_comparison import (
     read_legal_edition_comparison,
 )
 from polisyos.lex.legal_evaluation.impact_diff import load_norm_impact_report
+from polisyos.lex.normpack.applicability_report import build_normative_applicability_report
 from polisyos.lex.normpack.corpus_review import (
     LegalCorpusAction,
     LegalCorpusDependency,
@@ -349,6 +350,24 @@ def test_exact_editions_competing_sources_and_scoped_exception_removal(tmp_path:
     readback = read_legal_edition_comparison(
         FileSystemCAS(tmp_path / "cas"), exact_ref, trust=source.trust
     )
+    normative_report = build_normative_applicability_report(
+        target_context={"jurisdiction": "UA", "as_of": _START.isoformat()},
+        candidate_norms=[],
+        legal_edition_comparison=readback,
+    )
+    edition_projection = normative_report["legal_edition_assessment"]
+    assert edition_projection["status"] == "candidate_comparison"
+    assert edition_projection["authority_purpose"] == "finite_candidate_interpretation"
+    assert "publication_authority" in edition_projection["may_not_use_for"]
+    assert edition_projection["denominator"]["compared_count"] == readback.compared_count
+    projected_rows = {(row["branch_id"], row["case_id"]): row for row in edition_projection["rows"]}
+    for row in readback.rows:
+        projected = projected_rows[(row.branch_id, row.case_id)]
+        assert projected["candidate_disposition"] == row.candidate_disposition
+        assert projected["source_coverage"] == row.source_coverage
+        assert projected["history_coverage"] == row.history_coverage
+        assert projected["effect_assessment"] == row.effect_assessment
+        assert projected["effect_limitations"] == list(row.effect_limitations)
 
     allowed, blocked = "candidate_compliant", "candidate_blocked"
     expected = {

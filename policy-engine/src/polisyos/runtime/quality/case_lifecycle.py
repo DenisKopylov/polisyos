@@ -1351,6 +1351,52 @@ def _event_lifecycle_impact(
     }
 
 
+def _rule_evolution_lineage(replay_context: Mapping[str, Any]) -> dict[str, Any]:
+    """Retain the exact old/current registry and rule-hash comparison for reissue review."""
+    time_roles = _first_mapping(replay_context.get("time_roles")) or {}
+    mismatches = []
+    for raw in _mapping_rows(replay_context.get("logic_hash_mismatches")):
+        mismatches.append(
+            {
+                key: _text(raw.get(key))
+                for key in (
+                    "requirement_id",
+                    "current_requirement_id",
+                    "original_logic_hash",
+                    "current_logic_hash",
+                )
+            }
+        )
+    mismatches.sort(
+        key=lambda row: (
+            str(row.get("requirement_id") or ""),
+            str(row.get("current_requirement_id") or ""),
+            str(row.get("original_logic_hash") or ""),
+            str(row.get("current_logic_hash") or ""),
+        )
+    )
+    return {
+        "status": "candidate_replay_lineage",
+        "original_rule_registry_ref": _text(replay_context.get("original_rule_registry_ref")),
+        "current_rule_registry_ref": _text(replay_context.get("current_rule_registry_ref")),
+        "original_rule_registry_version": _text(
+            replay_context.get("original_rule_registry_version")
+        ),
+        "current_rule_registry_version": _text(replay_context.get("current_rule_registry_version")),
+        "time_roles": {
+            "closure_time": _text(time_roles.get("closure_time")),
+            "replay_time": _text(time_roles.get("replay_time")),
+            "closed_registry_effective_at": _text(time_roles.get("closed_registry_effective_at")),
+            "current_registry_effective_at": _text(time_roles.get("current_registry_effective_at")),
+        },
+        "logic_hash_mismatches": mismatches,
+        "affected_requirement_ids": _dedupe_texts(
+            [row.get("requirement_id") for row in mismatches]
+        ),
+        "may_not_use_for": ["silent_current_logic_upgrade", "publication_authority"],
+    }
+
+
 def _rule_evolution_lifecycle_impact(
     replay_context: Mapping[str, Any] | None,
     *,
@@ -1383,9 +1429,17 @@ def _rule_evolution_lifecycle_impact(
         claim_requirement_bindings=claim_requirement_bindings,
         claim_ids=claim_ids,
     )
+    lineage = _rule_evolution_lineage(replay_context)
+    lineage_identity = {
+        "original_rule_registry_ref": lineage["original_rule_registry_ref"],
+        "current_rule_registry_ref": lineage["current_rule_registry_ref"],
+        "original_rule_registry_version": lineage["original_rule_registry_version"],
+        "current_rule_registry_version": lineage["current_rule_registry_version"],
+        "logic_hash_mismatches": lineage["logic_hash_mismatches"],
+    }
+    lineage_digest = _stable_ref(lineage_identity).split(":", 1)[1]
     event = {
-        "event_id": "rule-evolution:"
-        + (_text(replay_context.get("current_rule_registry_version")) or "current"),
+        "event_id": f"rule-evolution:{lineage_digest[:24]}",
         "event_type": "rule_evolution_semantic_change",
         "affected_claim_ids": claims,
         "reason": "Rule or taxonomy semantics changed; closed case replays under original logic.",
@@ -1408,6 +1462,10 @@ def _rule_evolution_lifecycle_impact(
     )
     if impact is not None:
         impact["affected_requirement_ids"] = affected_requirements
+        impact["evidence_refs"] = _dedupe_texts(
+            [lineage.get("original_rule_registry_ref"), lineage.get("current_rule_registry_ref")]
+        )
+        impact["rule_evolution_lineage"] = lineage
         impact["public_annotation"] = dict(
             replay_context.get("public_annotation")
             if isinstance(replay_context.get("public_annotation"), Mapping)

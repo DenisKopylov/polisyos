@@ -54,6 +54,112 @@ def test_normative_applicability_keeps_candidate_but_refuses_unverified_authorit
     assert "legal_source_relation_verification_not_established" in report["issue_codes"]
 
 
+def test_normative_applicability_rejects_invalid_nonempty_effective_end() -> None:
+    report = build_normative_applicability_report(
+        target_context={
+            "jurisdiction": "UA",
+            "policy_domain": "wartime_msme_support",
+            "as_of": "2026-05-12",
+        },
+        candidate_norms=[_norm(effective_to="not-a-date")],
+    )
+
+    rejected = {row["norm_id"]: row for row in report["rejected_norms"]}
+    assert rejected["norm.ua.credit_eligibility"]["reason_code"] == "invalid_effective_to"
+    assert "invalid_effective_to" in report["issue_codes"]
+    assert report["applied_norms"] == []
+    assert report["selected_norm_refs"] == []
+
+
+def test_runtime_report_preserves_selected_version_limits_as_candidate_only() -> None:
+    report = build_runtime_normative_applicability_report(
+        context={
+            "target_context": {
+                "jurisdiction": "UA",
+                "policy_domain": "wartime_msme_support",
+                "as_of": "2026-05-12",
+            },
+            "norm_pack": {
+                "pack_id": "normpack-selected-version-audit",
+                "jurisdiction": "UA",
+                "effective_date": "2024-01-01",
+                "norms": [_norm()],
+                "metadata": {
+                    "selected_doc_versions": [
+                        {
+                            "doc_source_id": "doc-source-open",
+                            "doc_version_id": "doc-version-open",
+                            "doc_meta_artifact_id": "sha256:" + "a" * 64,
+                            "selection_policy_id": "effective_range_v1",
+                            "used_version_index_artifact_id": "sha256:" + "b" * 64,
+                            "effective_from": "2024-01-01",
+                            "effective_to": None,
+                            "effective_to_status": "open",
+                        },
+                        {
+                            "doc_source_id": "doc-source-bounded",
+                            "doc_version_id": "doc-version-bounded",
+                            "doc_meta_artifact_id": "sha256:" + "c" * 64,
+                            "selection_policy_id": "effective_range_v1",
+                            "used_version_index_artifact_id": "sha256:" + "b" * 64,
+                            "effective_from": "2024-01-01",
+                            "effective_to": "2027-12-31",
+                            "effective_to_status": "bounded",
+                        },
+                        {
+                            "doc_source_id": "doc-source-unknown",
+                            "doc_version_id": "doc-version-unknown",
+                            "doc_meta_artifact_id": "sha256:" + "d" * 64,
+                            "selection_policy_id": "effective_range_v1",
+                            "used_version_index_artifact_id": "sha256:" + "b" * 64,
+                            "effective_from": "2024-01-01",
+                            "effective_to": None,
+                            "effective_to_status": "unknown",
+                        },
+                    ]
+                },
+            },
+        },
+        domain_hint="Ukraine wartime MSME support policy",
+        selected_variant={},
+    )
+
+    assessment = report["selected_doc_version_assessment"]
+    rows = {row["doc_version_id"]: row for row in assessment["selected_doc_versions"]}
+    assert assessment["status"] == "limited"
+    assert assessment["selection_denominator_status"] == "not_established"
+    assert rows["doc-version-open"]["row_status"] == "candidate_only"
+    assert rows["doc-version-bounded"]["row_status"] == "candidate_only"
+    assert rows["doc-version-unknown"]["row_status"] == "limited"
+    assert "selected_doc_version_end_unknown" in rows["doc-version-unknown"]["limitation_codes"]
+    assert report["candidate_norms"]
+    assert report["applied_norms"] == []
+    assert report["selected_norm_refs"] == []
+
+    forged = {
+        **report,
+        "selected_doc_version_assessment": {**assessment, "status": "candidate_only"},
+    }
+    normalized = normalize_normative_applicability_report(forged)
+    assert normalized["selected_doc_version_assessment"]["status"] == "limited"
+
+
+def test_normative_report_rejects_untyped_legal_corpus_read() -> None:
+    report = build_normative_applicability_report(
+        target_context={"jurisdiction": "UA", "as_of": "2026-05-12"},
+        candidate_norms=[],
+        legal_corpus_read={
+            "authoritative_for": "selected_legal_source_coverage",
+            "segments": [{"action_coverage": {"benefit": "verified_source_basis"}}],
+        },
+    )  # type: ignore[arg-type]
+
+    assert report["legal_source_coverage"]["status"] == "not_established"
+    assert report["legal_source_coverage"]["limitations"] == ["legal_corpus_read_not_typed"]
+    assert report["legal_source_coverage"]["full_legal_corpus_status"] == "not_established"
+    assert report["legal_source_coverage"]["legal_effect_status"] == "not_established"
+
+
 def test_unverified_candidate_remains_visible_without_becoming_selected_authority() -> None:
     report = build_normative_applicability_report(
         target_context={

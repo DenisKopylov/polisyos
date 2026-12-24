@@ -91,11 +91,14 @@ def policy_design_capability_ledger() -> dict[str, Any]:
     )
 
 
-def policy_design_intent_envelope() -> dict[str, Any]:
+def policy_design_intent_envelope(
+    *, run_id: str = "R_hds_red_control", job_id: str = "job-hds-red-control"
+) -> dict[str, Any]:
+    """Capture the fixture intent in the same execution scope as its case."""
     return build_policy_intent_envelope(
-        intent_id="intent-R_hds_red_control",
-        run_id="R_hds_red_control",
-        job_id="job-hds-red-control",
+        intent_id=f"intent-{run_id}",
+        run_id=run_id,
+        job_id=job_id,
         tenant_id="tenant-1",
         policy_problem="Wartime MSMEs face survival risk and constrained credit access.",
         desired_outcome="Improve MSME survival without unbounded fiscal exposure.",

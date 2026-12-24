@@ -11,10 +11,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from datetime import date
 
+    from polisyos.lex.legal_evaluation.edition_comparison import LegalEditionComparisonRead
+
 from polisyos.common import timestamps as _common_timestamps_facade
 from polisyos.data_forge.read_api.legal import (
     current_legal_source_relation_disposition,
 )
+from polisyos.lex.normpack.corpus_review import LegalCorpusRead
 from polisyos.lex.normpack.legal_authority import build_legal_authority_report
 from polisyos.lex.normpack.query_normalization import (
     legal_requirements_from_query_normalization_report,
@@ -660,6 +663,341 @@ def _lex_kg_output_dir(path_raw: str) -> Path:
     return path
 
 
+def _selected_doc_versions_from_runtime_payload(
+    context: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Read selected-version rows from NormPack payloads in runtime context."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for mapping in _walk_mappings(context):
+        packs = [
+            pack for key in _NORM_PACK_KEYS if (pack := _mapping(mapping.get(key))) is not None
+        ]
+        if "pack_id" in mapping and ("norms" in mapping or "rules" in mapping):
+            packs.append(mapping)
+        for pack in packs:
+            pack_id = _to_trimmed_text(pack.get("pack_id"))
+            identity = _stable_ref(pack)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            selected = (_mapping(pack.get("metadata")) or {}).get("selected_doc_versions")
+            rows.extend(
+                {**row, "norm_pack_id": pack_id}
+                for item in _list(selected)
+                if (row := _mapping(item)) is not None
+            )
+    return rows
+
+
+def _selected_doc_version_assessment(value: object) -> dict[str, Any]:
+    """Recompute a candidate-only assessment of selected-version rows."""
+    raw_rows = _mapping_list(value)
+    limitations: set[str] = set()
+    if isinstance(value, list | tuple) and len(raw_rows) != len(value):
+        limitations.add("selected_doc_version_row_invalid")
+    rows: list[dict[str, Any]] = []
+    seen: dict[tuple[str, str, str], int] = {}
+    for raw in raw_rows:
+        pack_id = _to_trimmed_text(raw.get("norm_pack_id"))
+        source_id = _to_trimmed_text(raw.get("doc_source_id"))
+        version_id = _to_trimmed_text(raw.get("doc_version_id"))
+        meta_ref = _to_trimmed_text(raw.get("doc_meta_artifact_id"))
+        start_raw = _to_trimmed_text(raw.get("effective_from"))
+        end_raw = _to_trimmed_text(raw.get("effective_to"))
+        start, end = parse_iso_date(start_raw or None), parse_iso_date(end_raw or None)
+        end_status = _to_trimmed_text(raw.get("effective_to_status"))
+        row_limits: set[str] = set()
+        if not pack_id:
+            row_limits.add("norm_pack_identity_missing")
+        if not source_id or not version_id or not meta_ref:
+            row_limits.add("selected_doc_version_identity_incomplete")
+        if start is None:
+            row_limits.add("selected_doc_version_effective_from_unresolved")
+        if end_raw and end is None:
+            row_limits.add("selected_doc_version_effective_to_invalid")
+        if end_status not in {"open", "bounded", "unknown"}:
+            end_status = "unknown"
+            row_limits.add("selected_doc_version_effective_to_status_missing_or_invalid")
+        if end_status == "bounded" and end is None:
+            row_limits.add("bounded_selected_doc_version_end_missing")
+        if end_status == "bounded" and start is not None and end is not None and end <= start:
+            row_limits.add("selected_doc_version_interval_invalid")
+        if end_status == "open" and end_raw:
+            row_limits.add("open_selected_doc_version_has_end_date")
+        if end_status == "unknown":
+            row_limits.add("selected_doc_version_end_unknown")
+            if end_raw:
+                row_limits.add("unknown_selected_doc_version_has_end_date")
+        row = {
+            "norm_pack_id": pack_id or None,
+            "doc_source_id": source_id or None,
+            "doc_version_id": version_id or None,
+            "doc_meta_artifact_id": meta_ref or None,
+            "used_version_index_artifact_id": _to_trimmed_text(
+                raw.get("used_version_index_artifact_id")
+            )
+            or None,
+            "selection_policy_id": _to_trimmed_text(raw.get("selection_policy_id")) or None,
+            "effective_from": start_raw or None,
+            "effective_to": end_raw or None,
+            "effective_to_status": end_status,
+            "row_status": "limited" if row_limits else "candidate_only",
+            "limitation_codes": sorted(row_limits),
+        }
+        key = (pack_id, source_id, version_id)
+        if key in seen:
+            previous = rows[seen[key]]
+            if previous == row:
+                continue
+            row_limits.add("selected_doc_version_identity_conflict")
+            row["row_status"] = previous["row_status"] = "limited"
+            previous_limits = set(previous["limitation_codes"])
+            previous_limits.add("selected_doc_version_identity_conflict")
+            previous["limitation_codes"] = sorted(previous_limits)
+        else:
+            seen[key] = len(rows)
+        limitations.update(row_limits)
+        rows.append(row)
+    rows.sort(
+        key=lambda row: tuple(
+            str(row.get(field) or "")
+            for field in ("norm_pack_id", "doc_source_id", "doc_version_id", "doc_meta_artifact_id")
+        )
+    )
+    if not rows:
+        status = "not_established"
+        limitations.add("selected_doc_version_rows_not_provided")
+    else:
+        status = "limited" if limitations else "candidate_only"
+    return {
+        "status": status,
+        "authority_purpose": "selected_version_provenance_only",
+        "selected_document_count": len(rows),
+        "selection_denominator_status": "not_established",
+        "selected_doc_versions": rows,
+        "selected_version_to_norm_binding_status": "not_established",
+        "selected_version_to_corpus_read_binding_status": "not_established",
+        "limitations": sorted(limitations),
+        "may_not_use_for": [
+            "complete_legal_corpus",
+            "current_law",
+            "legal_effect",
+            "institutional_authority",
+            "publication",
+        ],
+    }
+
+
+def _artifact_ref_projection(value: object) -> dict[str, str] | None:
+    payload = _mapping(value)
+    if payload is None:
+        return None
+    fields = ("artifact_id", "kind", "media_type", "manifest_profile_sha256")
+    projected = {
+        field: token for field in fields if (token := _to_trimmed_text(payload.get(field)))
+    }
+    return projected or None
+
+
+def _legal_edition_comparison_projection(value: object) -> dict[str, Any] | None:
+    """Project exact comparison rows without promoting their finite findings."""
+    from polisyos.lex.legal_evaluation.edition_comparison import LegalEditionComparisonRead
+
+    if not isinstance(value, LegalEditionComparisonRead):
+        return None
+    request = _mapping(value.request) or {}
+    rows = []
+    for item in value.rows:
+        row = _mapping(item) or {}
+        rows.append(
+            {
+                "branch_id": _to_trimmed_text(row.get("branch_id")),
+                "case_id": _to_trimmed_text(row.get("case_id")),
+                "date": _to_trimmed_text(row.get("date")),
+                "group_id": _to_trimmed_text(row.get("group_id")),
+                "action_id": _to_trimmed_text(row.get("action_id")),
+                "baseline_pack_ref": _artifact_ref_projection(row.get("baseline_pack_ref")),
+                "proposed_pack_ref": _artifact_ref_projection(row.get("proposed_pack_ref")),
+                "effective_edition": _to_trimmed_text(row.get("effective_edition")),
+                "baseline_status": _to_trimmed_text(
+                    (_mapping(row.get("baseline")) or {}).get("status")
+                ),
+                "proposed_status": _to_trimmed_text(
+                    (_mapping(row.get("proposed")) or {}).get("status")
+                ),
+                "candidate_disposition": _to_trimmed_text(row.get("candidate_disposition")),
+                "source_coverage": _to_trimmed_text(row.get("source_coverage")),
+                "open_source_requirements": _text_list(row.get("open_source_requirements")),
+                "history_coverage": _to_trimmed_text(row.get("history_coverage")),
+                "history_limitations": _text_list(row.get("history_limitations")),
+                "semantic_limitations": _text_list(row.get("semantic_limitations")),
+                "effect_assessment": _to_trimmed_text(row.get("effect_assessment")),
+                "effect_limitations": _text_list(row.get("effect_limitations")),
+                "changed_action_sets": _text_list(row.get("changed_action_sets")),
+                "observed_changed_action_sets": _text_list(row.get("observed_changed_action_sets")),
+            }
+        )
+    return {
+        "schema_version": "policyos.lex.legal_edition_assessment_projection.v1",
+        "status": "candidate_comparison",
+        "comparison_ref": _artifact_ref_projection(value.comparison_ref),
+        "assurance_ref": _artifact_ref_projection(value.assurance_ref),
+        "authority_purpose": value.authority_purpose,
+        "may_not_use_for": list(value.may_not_use_for),
+        "denominator": {
+            "requested_branch_ids": [
+                _to_trimmed_text((_mapping(item) or {}).get("branch_id"))
+                for item in _list(request.get("branches"))
+            ],
+            "requested_case_ids": [
+                _to_trimmed_text((_mapping(item) or {}).get("case_id"))
+                for item in _list(request.get("cases"))
+            ],
+            "compared_count": value.compared_count,
+            "changed_count": value.changed_count,
+            "changed_case_ids": list(value.changed_case_ids),
+            "conditional_effect_count": value.conditional_effect_count,
+            "conditional_effect_case_ids": list(value.conditional_effect_case_ids),
+        },
+        "rows": rows,
+    }
+
+
+def _legal_source_coverage_projection(read: LegalCorpusRead) -> dict[str, Any]:
+    """Project a replayed corpus read as coverage of only its declared scope."""
+    request = _mapping(read.request) or {}
+    inventory = []
+    for item in read.inventory:
+        requirement = _mapping(item) or {}
+        versions = []
+        for raw_version in _list(requirement.get("versions")):
+            version = _mapping(raw_version) or {}
+            target = _mapping(version.get("target")) or {}
+            versions.append(
+                {
+                    "act_id": _to_trimmed_text(target.get("act_id")),
+                    "version_id": _to_trimmed_text(target.get("version_id")),
+                    "provision_id": _to_trimmed_text(target.get("provision_id")),
+                    "language": _to_trimmed_text(target.get("language")),
+                    "relation_ref": _artifact_ref_projection(version.get("relation_ref")),
+                    "known_at": _to_trimmed_text(version.get("known_at")),
+                    "effective_from": _to_trimmed_text(version.get("effective_from")),
+                    "effective_until": _to_trimmed_text(version.get("effective_until")) or None,
+                    "event_kind": _to_trimmed_text(version.get("event_kind")),
+                    "dependencies": [
+                        {
+                            key: _to_trimmed_text((_mapping(dep) or {}).get(key)) or None
+                            for key in (
+                                "requirement_id",
+                                "kind",
+                                "effective_from",
+                                "effective_until",
+                            )
+                        }
+                        for dep in _list(version.get("dependencies"))
+                    ],
+                }
+            )
+        inventory.append(
+            {
+                "requirement_id": _to_trimmed_text(requirement.get("requirement_id")),
+                "level": _to_trimmed_text(requirement.get("level")),
+                "versions": versions,
+            }
+        )
+    segments = []
+    action_statuses: list[str] = []
+    for raw_segment in read.segments:
+        segment = _mapping(raw_segment) or {}
+        action_coverage = _mapping(segment.get("action_coverage")) or {}
+        required = _mapping(segment.get("required_by_action")) or {}
+        action_statuses.extend(_to_trimmed_text(value) for value in action_coverage.values())
+        rows = []
+        for raw_row in _list(segment.get("rows")):
+            row = _mapping(raw_row) or {}
+            relation = _mapping(row.get("relation")) or {}
+            target = _mapping(relation.get("target")) or {}
+            rows.append(
+                {
+                    "requirement_id": _to_trimmed_text(row.get("requirement_id")),
+                    "level": _to_trimmed_text(row.get("level")),
+                    "status": _to_trimmed_text(row.get("status")),
+                    "reason": _to_trimmed_text(row.get("reason")) or None,
+                    "expected_relation_refs": [
+                        ref
+                        for item in _list(row.get("expected_relation_refs"))
+                        if (ref := _artifact_ref_projection(item)) is not None
+                    ],
+                    "relation_ref": _artifact_ref_projection(relation.get("relation_ref")),
+                    "selected_target": {
+                        key: _to_trimmed_text(target.get(key))
+                        for key in ("act_id", "version_id", "provision_id", "language")
+                        if _to_trimmed_text(target.get(key))
+                    },
+                }
+            )
+        segments.append(
+            {
+                "start": _to_trimmed_text(segment.get("start")),
+                "end": _to_trimmed_text(segment.get("end")),
+                "action_coverage": {
+                    str(key): _to_trimmed_text(val) for key, val in action_coverage.items()
+                },
+                "required_by_action": {str(key): _text_list(val) for key, val in required.items()},
+                "requirements": rows,
+            }
+        )
+    complete_shape = bool(segments) and all(
+        segment["action_coverage"]
+        and set(segment["action_coverage"]) == set(segment["required_by_action"])
+        for segment in segments
+    )
+    if not action_statuses or not complete_shape:
+        status = "not_established"
+    elif all(item == "verified_source_basis" for item in action_statuses):
+        status = "verified_within_declared_scope"
+    else:
+        status = "limited"
+    if read.unexpected_relations or read.refused_relations:
+        status = "limited"
+    return {
+        "schema_version": "policyos.lex.selected_legal_source_coverage.v1",
+        "status": status,
+        "authoritative_for": read.authoritative_for,
+        "may_not_use_for": list(read.may_not_use_for),
+        "review_ref": _artifact_ref_projection(read.review_ref),
+        "scope": _mapping(read.scope) or {},
+        "request": {
+            "profile_ref": _artifact_ref_projection(request.get("profile_ref")),
+            "relation_refs": [
+                ref
+                for item in _list(request.get("relation_refs"))
+                if (ref := _artifact_ref_projection(item)) is not None
+            ],
+            "start": _to_trimmed_text(request.get("start")),
+            "end": _to_trimmed_text(request.get("end")),
+            "knowledge_cutoff": _to_trimmed_text(request.get("knowledge_cutoff")),
+            "action_ids": _text_list(request.get("action_ids")),
+        },
+        "inventory": {
+            "requirement_count": len(inventory),
+            "requirement_ids": sorted(row["requirement_id"] for row in inventory),
+            "requirements": inventory,
+        },
+        "segments": segments,
+        "future_version_count": len(read.future_versions),
+        "unexpected_relation_refs": [
+            ref
+            for item in read.unexpected_relations
+            if (ref := _artifact_ref_projection(item)) is not None
+        ],
+        "refused_relations": dict(sorted(read.refused_relations.items())),
+        "full_legal_corpus_status": "not_established",
+        "legal_effect_status": "not_established",
+    }
+
+
 def _candidate_norms_from_pack(pack: Mapping[str, Any]) -> list[dict[str, Any]]:
     pack_metadata = _mapping(pack.get("metadata")) or {}
     pack_defaults = {
@@ -920,8 +1258,18 @@ def _classify_norm(
         return None, rejected, issue
 
     if as_of is not None:
-        effective_from = parse_iso_date(_to_trimmed_text(norm.get("effective_from")) or None)
-        effective_to = parse_iso_date(_to_trimmed_text(norm.get("effective_to")) or None)
+        effective_from_raw = _to_trimmed_text(norm.get("effective_from"))
+        effective_to_raw = _to_trimmed_text(norm.get("effective_to"))
+        effective_from = parse_iso_date(effective_from_raw or None)
+        effective_to = parse_iso_date(effective_to_raw or None)
+        if effective_to_raw and effective_to is None:
+            rejected, issue = _reject(
+                norm,
+                reason_code="invalid_effective_to",
+                message=f"Norm {norm_id} has an invalid effective_to date.",
+                next_action="Resolve the active legal version and validate its effective date range.",
+            )
+            return None, rejected, issue
         if effective_from is None:
             rejected, issue = _reject(
                 norm,
@@ -1508,6 +1856,9 @@ def build_normative_applicability_report(
     competence: list[dict[str, Any]] | None = None,
     jurisdiction_fallback_config: Mapping[str, Any] | None = None,
     legal_requirement_specs: list[dict[str, Any]] | None = None,
+    selected_doc_versions: Sequence[Mapping[str, Any]] | None = None,
+    legal_corpus_read: LegalCorpusRead | None = None,
+    legal_edition_comparison: LegalEditionComparisonRead | None = None,
 ) -> dict[str, Any]:
     """Build a strict applicability report from candidate Lex norms."""
     recommendation_claims = recommendation_claims or []
@@ -1715,9 +2066,11 @@ def build_normative_applicability_report(
     )
     selected_norm_refs = [_norm_id(norm) for norm in applied_norms]
     rejected_norm_refs = [_norm_id(norm) for norm in rejected_norms]
+    selected_version_assessment = _selected_doc_version_assessment(selected_doc_versions)
     report = {
         "schema_version": SCHEMA_VERSION,
         "status": status,
+        "selected_doc_version_assessment": selected_version_assessment,
         "retrieval_status": resolved_retrieval_status,
         "legal_corpus_snapshot": corpus_snapshot,
         "query_terms": resolved_query_terms,
@@ -1792,6 +2145,28 @@ def build_normative_applicability_report(
             ),
         },
     }
+    if legal_corpus_read is not None:
+        if isinstance(legal_corpus_read, LegalCorpusRead):
+            report["legal_source_coverage"] = _legal_source_coverage_projection(legal_corpus_read)
+        else:
+            report["legal_source_coverage"] = {
+                "schema_version": "policyos.lex.selected_legal_source_coverage.v1",
+                "status": "not_established",
+                "authoritative_for": "selected_legal_source_coverage",
+                "may_not_use_for": ["legal_effect", "institutional_authority", "publication"],
+                "limitations": ["legal_corpus_read_not_typed"],
+                "full_legal_corpus_status": "not_established",
+                "legal_effect_status": "not_established",
+            }
+    if legal_edition_comparison is not None:
+        edition_projection = _legal_edition_comparison_projection(legal_edition_comparison)
+        report["legal_edition_assessment"] = edition_projection or {
+            "schema_version": "policyos.lex.legal_edition_assessment_projection.v1",
+            "status": "not_established",
+            "authority_purpose": "finite_candidate_interpretation",
+            "may_not_use_for": ["current_law", "legal_effect", "publication"],
+            "limitations": ["legal_edition_read_not_typed"],
+        }
     if spine_context is not None:
         from polisyos.core import contracts as core_contracts
 
@@ -1813,6 +2188,8 @@ def build_runtime_normative_applicability_report(
     selected_variant: Mapping[str, Any] | None = None,
     as_of: str | None = None,
     spine_context: Mapping[str, Any] | None = None,
+    legal_corpus_read: LegalCorpusRead | None = None,
+    legal_edition_comparison: LegalEditionComparisonRead | None = None,
 ) -> dict[str, Any]:
     """Build a normative applicability report from runtime NL context."""
     target_context = _target_context_from_runtime_payload(
@@ -1874,6 +2251,9 @@ def build_runtime_normative_applicability_report(
             context.get("jurisdiction_fallback_config")
             or context.get("legal_jurisdiction_fallback_config")
         ),
+        selected_doc_versions=_selected_doc_versions_from_runtime_payload(context),
+        legal_corpus_read=legal_corpus_read,
+        legal_edition_comparison=legal_edition_comparison,
     )
 
 
@@ -1983,6 +2363,11 @@ def normalize_normative_applicability_report(report: dict[str, Any]) -> dict[str
         retrieval_status=_to_trimmed_text(report.get("retrieval_status")) or None,
         authority_blockers=_mapping_list(
             report.get("authority_blockers") or report.get("blockers")
+        ),
+        selected_doc_versions=_mapping_list(
+            (_mapping(report.get("selected_doc_version_assessment")) or {}).get(
+                "selected_doc_versions"
+            )
         ),
         conflicts=_mapping_list(report.get("conflicts")),
         competence=_mapping_list(report.get("competence")),

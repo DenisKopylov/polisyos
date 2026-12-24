@@ -168,7 +168,10 @@ class _ModelAttempt(_Record):
     model_id: _ID
     result_ref: SimulationResultRef | None = None
     composition_ref: ArtifactRef | None = None
-    failure: Literal["compile_missing", "native_execution_refused"] | None = None
+    failure: (
+        Literal["compile_missing", "native_execution_refused", "temporal_horizon_unsupported"]
+        | None
+    ) = None
 
     @model_validator(mode="after")
     def _exclusive_result(self) -> Self:
@@ -183,7 +186,7 @@ class _JointTrial(_Record):
     ARTIFACT_KIND: ClassVar[str] = _TRIAL_KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.DesignSearchJointTrial"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
 
     registry_ref: ArtifactRef
     decision_ref: MeasuredDecisionResultRef
@@ -191,6 +194,39 @@ class _JointTrial(_Record):
     worlds: dict[str, ArtifactRef]
     compile_reports: dict[str, ArtifactRef]
     attempts: tuple[_ModelAttempt, ...]
+
+
+class _LegacyModelAttempt(_Record):
+    """Read the original trial record shape without changing its meaning."""
+
+    model_id: _ID
+    result_ref: SimulationResultRef | None = None
+    composition_ref: ArtifactRef | None = None
+    failure: Literal["compile_missing", "native_execution_refused"] | None = None
+
+    @model_validator(mode="after")
+    def _exclusive_result(self) -> Self:
+        if (self.result_ref is None) == (self.failure is None) or (
+            self.composition_ref is not None and self.result_ref is None
+        ):
+            raise ValueError("design_search_model_attempt_terminal_ambiguous")
+        return self
+
+
+class _LegacyJointTrial(_Record):
+    """Retain read compatibility for already persisted one-step portfolio trials."""
+
+    ARTIFACT_KIND: ClassVar[str] = _TRIAL_KIND
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.DesignSearchJointTrial"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+
+    registry_ref: ArtifactRef
+    decision_ref: MeasuredDecisionResultRef
+    candidate_id: _ID
+    worlds: dict[str, ArtifactRef]
+    compile_reports: dict[str, ArtifactRef]
+    attempts: tuple[_LegacyModelAttempt, ...]
 
 
 class _PortfolioRecord(_Record):
@@ -217,6 +253,7 @@ class DesignSearchRead(_Record):
     dominated_by: dict[str, tuple[str, ...]]
     value_sets: dict[str, ValueOuterSet]
     coverage: Literal["complete_selected_finite_space", "open_selected_finite_space"]
+    temporal_scope: Literal["single_native_step_only"] = "single_native_step_only"
     actual_work_units: int
     local_compute_charge: Decimal | None
     attempts: int
@@ -236,6 +273,7 @@ class DesignSearchRead(_Record):
         "authorized_social_ranking",
         "publication_authority",
         "unbounded_optimality",
+        "multi_period_effect_or_capacity_feasibility",
     )
 
     @field_validator("value_sets", mode="before")
@@ -262,6 +300,7 @@ class _PreparedPortfolio:
     required_bounds: dict[str, ConstraintSpec]
     attached_bounds: dict[str, ConstraintSpec]
     planned: dict[str, dict[str, ExecuteRequest]]
+    single_step_unsupported: frozenset[str]
 
 
 def _put(
@@ -338,6 +377,39 @@ def _trial_inputs(trial: _JointTrial) -> list[InputRef]:
             if row.composition_ref is not None
         ),
     ]
+
+
+def _load_joint_trial(store: FileSystemCAS, ref: ArtifactRef) -> _JointTrial:
+    """Read current trials and preserve replay of the original one-step schema."""
+    manifest = store.get_manifest(ref)
+    if not store.verify(ref).ok:
+        raise ValueError("design_search_joint_trial_unverified")
+    if manifest.artifact_schema == SchemaInfo(
+        name=_JointTrial.ARTIFACT_SCHEMA_NAME,
+        version=_LegacyJointTrial.ARTIFACT_SCHEMA_VERSION,
+    ):
+        legacy = _LegacyJointTrial.model_validate(load_core_json_artifact(store, ref))
+        return _JointTrial.model_validate(legacy.model_dump(mode="python"))
+    return validate_core_model_json_artifact(_JointTrial, store, ref)
+
+
+def _supports_single_native_step(schedules: tuple[Mapping[str, object], ...]) -> bool:
+    """Return whether every action is explicitly active for exactly Foundry step zero."""
+    if not schedules:
+        return False
+    for schedule in schedules:
+        start = schedule.get("start_step")
+        end = schedule.get("end_step")
+        duration = schedule.get("duration_steps")
+        if (
+            type(start) is not int
+            or start != 0
+            or (end is not None and (type(end) is not int or end != 0))
+            or (duration is not None and (type(duration) is not int or duration != 1))
+            or (end is None and duration is None)
+        ):
+            return False
+    return True
 
 
 def _scope_keys(world: WorldModelRecord) -> tuple[str, str, str, str]:
@@ -510,13 +582,18 @@ def _prepare(
                 raise ValueError("design_search_world_metric_slot_unit_mismatch")
 
     native = {item.candidate_id: item for item in registry.candidates}
-    if request.programs and {row.candidate_id for row in request.programs} != native.keys():
+    program_by_id = {row.candidate_id: row for row in request.programs}
+    if set(program_by_id) != native.keys():
         raise ValueError("design_search_registry_candidate_denominator_mismatch")
     protected = set(rules.protected_groups.values()) if rules is not None else set()
     programs = []
     planned = {}
-    for program in request.programs:
+    single_step_unsupported: set[str] = set()
+    for candidate_id in sorted(native):
+        program = program_by_id[candidate_id]
         candidate = native[program.candidate_id]
+        if not _supports_single_native_step(tuple(action.schedule for action in candidate.actions)):
+            single_step_unsupported.add(program.candidate_id)
         plans = {}
         for model_id, report_ref in program.compile_reports.items():
             planned_request = _compile_input(
@@ -552,6 +629,7 @@ def _prepare(
         required_bounds=required,
         attached_bounds=attached,
         planned=planned,
+        single_step_unsupported=frozenset(single_step_unsupported),
     )
 
 
@@ -610,7 +688,7 @@ def _read_trial(
     program: DesignSearchProgram,
     ref: ArtifactRef,
 ) -> FiniteProgramOutcome:
-    trial = validate_core_model_json_artifact(_JointTrial, store, ref)
+    trial = _load_joint_trial(store, ref)
     _verify_inputs(store, ref, _trial_inputs(trial))
     if (
         trial.registry_ref != request.registry_ref
@@ -632,6 +710,11 @@ def _read_trial(
         expected = model_plans.get(model)
         if attempt.failure == "compile_missing" and expected is None:
             reasons.append(f"{model}:compile_missing_or_refused")
+            continue
+        if program.candidate_id in prepared.single_step_unsupported and expected is not None:
+            if attempt.failure != "temporal_horizon_unsupported":
+                raise ValueError("design_search_temporal_execution_scope_mismatch")
+            reasons.append(f"{model}:temporal_horizon_unsupported")
             continue
         if attempt.failure == "native_execution_refused" and expected is not None:
             reasons.append(f"{model}:native_execution_refused")
@@ -709,6 +792,11 @@ def execute_design_search_portfolio(
             if model not in plans:
                 attempts.append(_ModelAttempt(model_id=model, failure="compile_missing"))
                 continue
+            if candidate.candidate_id in prepared.single_step_unsupported:
+                attempts.append(
+                    _ModelAttempt(model_id=model, failure="temporal_horizon_unsupported")
+                )
+                continue
             try:
                 native, composition_ref = execute_composed_program(
                     store, plans[model], candidate_ref=candidate.candidate_id
@@ -751,14 +839,14 @@ def _check_trial_replay(
     expected_order, expected_schedule = finite_program_schedule(
         prepared.programs, request.budget, request.strategy
     )
-    expected_rows = tuple(program.candidate_id for program in prepared.programs)
     programs = {program.candidate_id: program for program in request.programs}
     if (
         run.cheap_order != expected_order
         or run.scheduled != expected_schedule
         or run.strategy != request.strategy
         or run.budget != request.budget
-        or tuple(row.candidate_id for row in run.trials) != expected_rows
+        or tuple(row.candidate_id for row in run.trials)
+        != tuple(program.candidate_id for program in prepared.programs)
     ):
         raise ValueError("design_search_replay_candidate_denominator_mismatch")
     evaluated = []
@@ -854,13 +942,26 @@ def read_design_search_portfolio(
     _check_trial_replay(store, prepared, record)
     trials = record.run.trials
     models = tuple(prepared.worlds)
-    frontier, dominated = frontier_for_trials(request.axes, models, trials)
+    # Constraint-only measurements stay on the trial for bound checks; Pareto vectors
+    # contain exactly the declared objective axes.
+    frontier_trials = tuple(
+        row.model_copy(
+            update={
+                "model_values": {
+                    model_id: {axis.metric_id: measured[axis.metric_id] for axis in request.axes}
+                    for model_id, measured in row.model_values.items()
+                }
+            }
+        )
+        if row.status == "feasible"
+        else row
+        for row in trials
+    )
+    frontier, dominated = frontier_for_trials(request.axes, models, frontier_trials)
     feasible = [row for row in trials if row.status == "feasible"]
     first = min(feasible, key=lambda row: row.completed_ns or 0) if feasible else None
     attempted = {
-        row.candidate_id: validate_core_model_json_artifact(
-            _JointTrial, store, row.joint_result_ref
-        ).attempts
+        row.candidate_id: _load_joint_trial(store, row.joint_result_ref).attempts
         for row in trials
         if row.joint_result_ref is not None
     }
@@ -877,8 +978,9 @@ def read_design_search_portfolio(
         dominated_by=dominated,
         value_sets={row.candidate_id: _value_set(row, request) for row in feasible},
         coverage="open_selected_finite_space"
-        if any(row.status in {"open", "limited"} for row in trials)
+        if prepared.registry_exclusions or any(row.status in {"open", "limited"} for row in trials)
         else "complete_selected_finite_space",
+        temporal_scope="single_native_step_only",
         actual_work_units=actual_work_units,
         local_compute_charge=None if tariff is None else actual_work_units * tariff,
         attempts=record.run.native_stage_b,

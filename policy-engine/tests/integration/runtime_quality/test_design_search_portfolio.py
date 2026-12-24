@@ -16,6 +16,7 @@ from polisyos.core.artifacts import ArtifactRef, PutOptions, input_ref_from_arti
 from polisyos.core.canon import CanonSpec
 from polisyos.foundry.execute import admit_execution_source, load_state_snapshot
 from polisyos.runtime.quality.design_axes.executed_composition import read_executed_composition
+from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchRead,
     DesignSearchRequest,
@@ -23,6 +24,7 @@ from polisyos.runtime.quality.design_search_portfolio import (
     read_design_search_portfolio,
 )
 from polisyos.scientist.policy_design import FiniteProgramBudget
+from tests._helpers.candidate_mechanism_registry import build_candidate_mechanism_case
 from tests._helpers.design_search_portfolio import (
     ACCESS,
     APPROXIMATION,
@@ -38,6 +40,12 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS
 
 pytestmark = pytest.mark.integration
+
+
+def test_unresolved_population_fact_blocks_before_candidate_registry(tmp_path: Path) -> None:
+    """Keep the original unanswered fact as a blocking negative control."""
+    with pytest.raises(DesignProblemAuthorityError, match="hard_unknown_unanswered"):
+        build_candidate_mechanism_case(tmp_path, unresolved_population_unknown=True)
 
 
 def _oracle() -> dict[str, tuple[Fraction, Fraction]]:
@@ -145,12 +153,34 @@ def _reput(
 def test_native_portfolio_replays_exact_frontier_budget_and_joint_removal(tmp_path: Path) -> None:
     case = build_design_search_case(tmp_path)
     request_path = tmp_path / "request-v32.json"
-    request_path.write_text(case.request.model_dump_json(), encoding="utf-8")
+    reversed_request = case.request.model_copy(
+        update={"programs": tuple(reversed(case.request.programs))}
+    )
+    request_path.write_text(reversed_request.model_dump_json(), encoding="utf-8")
     produced = _cli(case, tmp_path, "--request", request_path)
     locator = tmp_path / "search-ref.json"
     locator.write_text(produced.search_ref.model_dump_json(), encoding="utf-8")
     fresh = _cli(case, tmp_path, "--read", locator)
     assert fresh == produced
+    assert fresh.temporal_scope == "single_native_step_only"
+    assert "multi_period_effect_or_capacity_feasibility" in fresh.may_not_use_for
+    assert tuple(row.candidate_id for row in fresh.trials) == tuple(
+        sorted(row.candidate_id for row in fresh.trials)
+    )
+    expanded_programs = tuple(
+        case.request.programs[index % len(case.request.programs)].model_copy(
+            update={"candidate_id": f"capacity:{index:04d}"}
+        )
+        for index in range(513)
+    )
+    with pytest.raises(ValidationError) as oversized:
+        DesignSearchRequest.model_validate(
+            {**case.request.model_dump(mode="python"), "programs": expanded_programs}
+        )
+    assert any(
+        error["type"] == "too_long" and error.get("ctx", {}).get("max_length") == 512
+        for error in oversized.value.errors()
+    )
     _save_json(tmp_path / "retained-search-v32.json", fresh.model_dump(mode="json"))
 
     winners, points = _independent_frontier(minimize_burden=True)
@@ -164,10 +194,17 @@ def test_native_portfolio_replays_exact_frontier_budget_and_joint_removal(tmp_pa
         "not_compiled": "limited",
         **dict.fromkeys(winners, "feasible"),
     }
+    by_id = {row.candidate_id: row for row in fresh.trials}
+    assert {axis.metric_id for axis in fresh.axes} == {ACCESS, BURDEN}
+    rare_id = case.ids["rare_joint"]
+    assert set(by_id[rare_id].model_values["controlled"]) == {ACCESS, BURDEN, FLOOR}
+    floor_check = fresh.checked_constraints[rare_id]["controlled"]
+    assert len(floor_check) == 1
+    assert floor_check[0].constraint_id == "resident_floor"
+    assert floor_check[0].status == "compliant"
     assert {row.policy_id: row.reason_code for row in fresh.candidate_exclusions} == {
         "unresolved_category": "candidate_operator_or_world_slot_unresolved",
     }
-    by_id = {row.candidate_id: row for row in fresh.trials}
     for label, incomes in _oracle().items():
         candidate = case.ids[label]
         assert by_id[candidate].model_values == {"controlled": points[label]}

@@ -87,6 +87,25 @@ def test_portfolio_search_space_filters_constraints() -> None:
     assert "a|b|c" not in keys
 
 
+def test_combination_key_binds_parameter_overrides_without_becoming_an_evaluation_key() -> None:
+    first = PortfolioCombination(
+        active_policy_ids=frozenset({"a", "b"}),
+        parameter_overrides={"b": {"rate": "0.2"}, "a": {"amount": 3}},
+    )
+    same = PortfolioCombination(
+        active_policy_ids=frozenset({"b", "a"}),
+        parameter_overrides={"a": {"amount": 3}, "b": {"rate": "0.2"}},
+    )
+    changed = PortfolioCombination(
+        active_policy_ids=frozenset({"a", "b"}),
+        parameter_overrides={"a": {"amount": 3}, "b": {"rate": "0.3"}},
+    )
+
+    assert first.combination_key == same.combination_key
+    assert first.combination_key != changed.combination_key
+    assert first.combination_key.startswith("a|b#sha256:")
+
+
 def test_portfolio_search_space_enumeration_limit() -> None:
     portfolio = PolicyPortfolio(
         portfolio_id="large",

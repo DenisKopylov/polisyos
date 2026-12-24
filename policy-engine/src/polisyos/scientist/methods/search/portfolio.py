@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from polisyos.core import canon
 from polisyos.ir.loading.portfolio import PolicyPortfolio
 
 
@@ -30,7 +31,23 @@ class PortfolioCombination:
 
     @property
     def combination_key(self) -> str:
-        return "|".join(sorted(self.active_policy_ids))
+        """Return a stable descriptor key; evaluations need a separate basis key."""
+        policy_key = "|".join(sorted(self.active_policy_ids))
+        if not self.parameter_overrides:
+            return policy_key
+        overrides = {
+            policy_id: {parameter_id: value for parameter_id, value in sorted(parameters.items())}
+            for policy_id, parameters in sorted(self.parameter_overrides.items())
+        }
+        payload = {
+            "active_policy_ids": sorted(self.active_policy_ids),
+            "parameter_overrides": overrides,
+        }
+        digest = canon.content_hash(
+            canon.to_canonical_bytes(payload, canon.CanonSpec(forbid_floats=False)),
+            prefix=True,
+        )
+        return f"{policy_key}#{digest}"
 
 
 @dataclass(frozen=True)

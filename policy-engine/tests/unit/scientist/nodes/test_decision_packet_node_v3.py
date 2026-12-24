@@ -1695,6 +1695,7 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
         method=CausalMethod.SYNTHETIC_CONTROL,
         status=EstimationStatus.SUCCESS,
         estimand="ATT",
+        graph_ref="sha256:" + "a" * 64,
         point_estimate=2.5,
         confidence_interval=(1.0, 4.0),
         confidence_level=0.8,
@@ -1724,6 +1725,16 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
         n_control=12,
         pre_periods=10,
         post_periods=5,
+        transport_result=TransportabilityResult(
+            status=TransportabilityStatus.IDENTIFIED,
+            query="P*(Y|do(X))",
+            final_confidence=0.73,
+            feasible=True,
+            resolution_rounds=2,
+            unsupported_cases=["front-door outside simplified scope"],
+            identification_engine="y0",
+            identification_trace=["symbolic_success:backdoor"],
+        ),
     )
     ir_store = _ensure_ir_artifact_store(store)
     report_ref = persist_causal_effect_report(ir_store, report)
@@ -1749,6 +1760,8 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
 
     assert payload["causal"]["status"] == "success"
     assert payload["causal"]["method"] == "synthetic_control"
+    assert payload["causal"]["graph_ref"] == report.graph_ref
+    assert payload["causal"]["transportability_summary"]["status"] == "identified"
     assert payload["causal"]["refutation_tests_total"] == 2
     assert payload["causal"]["refutation_tests_passed"] == 1
     assert payload["causal"]["refutation_robust"] is False
@@ -1770,6 +1783,51 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
         "envelope_ref": envelope_ref.model_dump(mode="json"),
     }
     assert inspected["uncertainty"]["intervals_by_metric"]["causal_effect"] == interval
+
+    # Removing the graph basis changes the downstream packet while leaving the
+    # independent transportability and numerical result visible.
+    graphless_report_ref = persist_causal_effect_report(
+        ir_store, report.model_copy(update={"graph_ref": None})
+    )
+    state = ExperimentState(
+        run_id="R_packet_causal",
+        inputs={
+            INPUT_TRINITY_BUNDLE_REF: trinity_ref,
+            INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
+            INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
+        },
+        artifacts_index={
+            ARTIFACT_CAUSAL_REPORT_REF: graphless_report_ref,
+            ARTIFACT_CAUSAL_ENVELOPE_REF: envelope_ref,
+        },
+    )
+    packet = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+    inspected = read_core_json_artifact(cold_store, packet).value
+    assert inspected["causal"]["graph_ref"] is None
+    assert inspected["causal"]["status"] == "success"
+    assert inspected["causal"]["transportability_summary"]["status"] == "identified"
+
+    # Removing transfer support does not erase the numeric estimate or invent a
+    # replacement transport claim.
+    unsupported_report_ref = persist_causal_effect_report(
+        ir_store, report.model_copy(update={"transport_result": None})
+    )
+    state = ExperimentState(
+        run_id="R_packet_causal",
+        inputs={
+            INPUT_TRINITY_BUNDLE_REF: trinity_ref,
+            INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
+            INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
+        },
+        artifacts_index={
+            ARTIFACT_CAUSAL_REPORT_REF: unsupported_report_ref,
+            ARTIFACT_CAUSAL_ENVELOPE_REF: envelope_ref,
+        },
+    )
+    packet = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+    inspected = read_core_json_artifact(cold_store, packet).value
+    assert inspected["causal"]["status"] == "success"
+    assert inspected["causal"]["transportability_summary"] is None
 
     selected_envelope = ArtifactRef.model_validate(envelope_ref.model_dump(mode="json"))
     retained = dict(read_core_json_artifact(store, selected_envelope).value)
@@ -1805,6 +1863,12 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
         item["reason"] == "uncertainty_causal_envelope_load_failed"
         for item in inspected["degraded_paths"]
     )
+
+    state.artifacts_index.pop(ARTIFACT_CAUSAL_ENVELOPE_REF)
+    packet = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+    inspected = read_core_json_artifact(cold_store, packet).value
+    assert not inspected["uncertainty"].get("intervals_by_metric")
+    assert inspected["uncertainty_bounds"] is None
 
     failed_report = report.model_copy(
         update={

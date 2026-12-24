@@ -156,6 +156,10 @@ def _populate_causal_report(
                     "status": report.status.value,
                     "status_reason": report.status_reason,
                     "estimand": report.estimand,
+                    # Keep the exact graph basis visible beside the numerical result.
+                    # A successful estimate without this binding remains numerical
+                    # output; it cannot be mistaken for a graph-grounded conclusion.
+                    "graph_ref": report.graph_ref,
                     "point_estimate": report.point_estimate,
                     "confidence_interval": report.confidence_interval,
                     "p_value": report.p_value,

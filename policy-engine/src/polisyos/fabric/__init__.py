@@ -17,6 +17,8 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from polisyos.fabric.claims.conflicts import compare_v1 as compare_v1
+    from polisyos.fabric.claims.conflicts import conflict_key_v1 as conflict_key_v1
     from polisyos.fabric.identity.manifest import (
         MANIFEST_CURRENT_VERSION as MANIFEST_CURRENT_VERSION,
     )
@@ -76,6 +78,8 @@ __all__ = [
     "atomic_write_json",
     "batch_processing_contract",
     "build_source_contract_requirement_bindings",
+    "compare_v1",
+    "conflict_key_v1",
     "execute_world_query",
     "fabric_claim_to_authored_text",
     "fabric_event_to_authored_text",
@@ -155,6 +159,8 @@ class _LazyReexportModule(ModuleType):
 
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "compare_v1": ("polisyos.fabric.claims.conflicts", "compare_v1"),
+    "conflict_key_v1": ("polisyos.fabric.claims.conflicts", "conflict_key_v1"),
     "MANIFEST_CURRENT_VERSION": ("polisyos.fabric.identity.manifest", "MANIFEST_CURRENT_VERSION"),
     "DatasetManifest": ("polisyos.fabric.identity.manifest", "DatasetManifest"),
     "EntityRecord": ("polisyos.fabric.entity_resolution", "EntityRecord"),

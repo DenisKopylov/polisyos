@@ -13,7 +13,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
-from polisyos.core.canon.hashing import artifact_identity_input
+from polisyos.core.canon import artifact_identity_input
 
 from .layer2_readiness import (
     ID_PATTERN,

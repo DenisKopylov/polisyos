@@ -10,12 +10,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import ArtifactRef, ArtifactStore, InputRef, artifact_ref_identity_key
-from polisyos.scholar.search.models import SourceMetadata, SourceQualitySignal, WebEvidenceBundle
-from polisyos.scholar.search.source_lineage import (
+from polisyos.scholar import (
     ScholarCandidateSourceLineageRecord,
     ScholarSourceLineageProjection,
     build_scholar_source_lineage_projection,
 )
+from polisyos.scholar.search.models import SourceMetadata, SourceQualitySignal, WebEvidenceBundle
 
 ClaimFamily = Literal[
     "recommendation",

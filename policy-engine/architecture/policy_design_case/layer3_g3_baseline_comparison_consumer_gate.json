@@ -486,15 +486,15 @@
             ]
           },
           "baseline_refs": [
+            "baseline_b5c67bd47047cfda",
             "baseline_def7605074b2e8a4",
             "baseline_17861029c844d160",
-            "baseline_b5c67bd47047cfda",
             "baseline_f9c117a4639f5d61"
           ],
           "baseline_types_covered": [
-            "no_action",
             "business_as_usual",
             "named_alternative",
+            "no_action",
             "status_quo"
           ],
           "claim_id": "claim_e4838289c699c353",
@@ -522,10 +522,10 @@
           ],
           "comparison_id": "baseline_comparison_97fb6a5619334410",
           "comparison_limitation_refs": [
-            "comparison-option-evidence-missing:8aeb7eb227921fb3",
-            "comparison-option-evidence-missing:77d3db9401512e07",
             "comparison-option-evidence-missing:e0293702e292eaf5",
-            "comparison-option-evidence-missing:059a40d69cfb0d93"
+            "comparison-option-evidence-missing:8aeb7eb227921fb3",
+            "comparison-option-evidence-missing:059a40d69cfb0d93",
+            "comparison-option-evidence-missing:77d3db9401512e07"
           ],
           "comparison_method_refs": [
             "ir.method.g3.default_analytics_search",

@@ -8,8 +8,7 @@ from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict
 
 from polisyos.core.artifacts import ArtifactID, ArtifactRef
-from polisyos.core.contracts import SelectedArtifactRef
-from polisyos.core.contracts.decision_validity import DecisionValidityEvaluation
+from polisyos.core.contracts import DecisionValidityEvaluation, SelectedArtifactRef
 from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
     ResourceBindingSpec,

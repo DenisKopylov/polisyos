@@ -93,14 +93,14 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
-| `polisyos.fabric` | `public_stable` | `lazy_facade` | 72 | `team-polisyos` | `src/polisyos/fabric/README.md` |
+| `polisyos.fabric` | `public_stable` | `lazy_facade` | 74 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 80 | `team-polisyos` | `src/polisyos/scientist/README.md` |
-| `polisyos.evidence` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
+| `polisyos.evidence` | `internal` | `eager_exports` | 21 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 980 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
 | `polisyos.lex` | `public_stable` | `lazy_facade` | 75 | `team-polisyos` | `src/polisyos/lex/README.md` |
-| `polisyos.scholar` | `public_experimental` | `lazy_facade` | 30 | `team-polisyos` | `src/polisyos/scholar/README.md` |
+| `polisyos.scholar` | `public_experimental` | `lazy_facade` | 33 | `team-polisyos` | `src/polisyos/scholar/README.md` |
 | `polisyos.data_forge` | `public_experimental` | `lazy_facade` | 49 | `team-data-forge` | `src/polisyos/data_forge/README.md` |
 | `polisyos.berl` | `public_experimental` | `eager_exports` | 16 | `team-scientist` | `src/polisyos/berl/README.md` |
 | `polisyos.calibration` | `public_experimental` | `lazy_facade` | 26 | `team-scientist` | `src/polisyos/calibration/README.md` |
@@ -392,10 +392,10 @@ timestamps
 | --- | --- | --- | ---: |
 | `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 140 |
 | `polisyos.core.artifacts` | `src/polisyos/core/artifacts/__init__.py` | `lazy_facade` | 148 |
-| `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
+| `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 13 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1037 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1038 |
 | `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 24 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
@@ -731,13 +731,14 @@ capture_environment
 - Facade: `eager_exports`
 - Summary: Exports canonical JSON helpers and hashing utilities for stable artifact identities.
 
-<details><summary>Entrypoint exports (12)</summary>
+<details><summary>Entrypoint exports (13)</summary>
 
 ```text
 CanonSpec
 CanonViolation
 CanonicalResourceLimits
 DeprecatedHashAlgorithm
+artifact_identity_input
 content_hash
 fingerprint
 from_canonical_bytes
@@ -849,7 +850,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1037)</summary>
+<details><summary>Entrypoint exports (1038)</summary>
 
 ```text
 MIGRATION_RECEIPT_KIND
@@ -1795,6 +1796,7 @@ RegisteredDerivedInputProfileRef
 RegisteredDerivedModelInputRequest
 RegisteredMeasurementRole
 RegisteredRoleScope
+RegistrySlotId
 RegistrySlotInputPortSource
 ResolvedDerivedInput
 RestrictedMethodCallWitness
@@ -5300,8 +5302,8 @@ write_participation_requirement_bundle
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 72 |
-| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 72 |
+| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 74 |
+| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 74 |
 | `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 64 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `lazy_facade` | conditional (42/66) |
@@ -5317,7 +5319,7 @@ write_participation_requirement_bundle
 - Facade: `lazy_facade`
 - Summary: Stable Fabric facade for connector ingestion, world-query, and catalog APIs.
 
-<details><summary>Entrypoint exports (72)</summary>
+<details><summary>Entrypoint exports (74)</summary>
 
 ```text
 MANIFEST_CURRENT_VERSION
@@ -5370,6 +5372,8 @@ WorldQueryRequest
 atomic_write_json
 batch_processing_contract
 build_source_contract_requirement_bindings
+compare_v1
+conflict_key_v1
 execute_world_query
 fabric_claim_to_authored_text
 fabric_event_to_authored_text
@@ -5402,7 +5406,7 @@ world
 - Facade: `eager_exports`
 - Summary: Explicit public Fabric API facade and connector bridge.
 
-<details><summary>Entrypoint exports (72)</summary>
+<details><summary>Entrypoint exports (74)</summary>
 
 ```text
 MANIFEST_CURRENT_VERSION
@@ -5455,6 +5459,8 @@ WorldQueryRequest
 atomic_write_json
 batch_processing_contract
 build_source_contract_requirement_bindings
+compare_v1
+conflict_key_v1
 execute_world_query
 fabric_claim_to_authored_text
 fabric_event_to_authored_text
@@ -6043,7 +6049,7 @@ evidence_paths_from_fabric_decision_data
 
 </details>
 
-<details><summary>Supported exports (72)</summary>
+<details><summary>Supported exports (74)</summary>
 
 ```text
 MANIFEST_CURRENT_VERSION
@@ -6096,6 +6102,8 @@ WorldQueryRequest
 atomic_write_json
 batch_processing_contract
 build_source_contract_requirement_bindings
+compare_v1
+conflict_key_v1
 execute_world_query
 fabric_claim_to_authored_text
 fabric_event_to_authored_text
@@ -8832,7 +8840,7 @@ tool_contract_default_blockers
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.evidence` | `src/polisyos/evidence/__init__.py` | `eager_exports` | 20 |
+| `polisyos.evidence` | `src/polisyos/evidence/__init__.py` | `eager_exports` | 21 |
 
 #### `polisyos.evidence`
 
@@ -8840,7 +8848,7 @@ tool_contract_default_blockers
 - Facade: `eager_exports`
 - Summary: Cross-producer evidence graph artifacts for PolicyOS.
 
-<details><summary>Entrypoint exports (20)</summary>
+<details><summary>Entrypoint exports (21)</summary>
 
 ```text
 CONFLICT_PORTFOLIO_INDEX_SCHEMA_VERSION
@@ -8850,6 +8858,7 @@ EFFECTIVE_INDEPENDENCE_GRAPH_SCHEMA_VERSION
 PAIRWISE_MODEL_FORMULA
 ConflictRecordError
 ConflictResolutionRoute
+ConflictSeverity
 EffectiveIndependenceGraphError
 PortfolioConflictType
 annotate_pdc_graph_with_effective_independence
@@ -8867,7 +8876,7 @@ validate_effective_independence_graph_record
 
 </details>
 
-<details><summary>Supported exports (20)</summary>
+<details><summary>Supported exports (21)</summary>
 
 ```text
 CONFLICT_PORTFOLIO_INDEX_SCHEMA_VERSION
@@ -8877,6 +8886,7 @@ EFFECTIVE_INDEPENDENCE_GRAPH_SCHEMA_VERSION
 PAIRWISE_MODEL_FORMULA
 ConflictRecordError
 ConflictResolutionRoute
+ConflictSeverity
 EffectiveIndependenceGraphError
 PortfolioConflictType
 annotate_pdc_graph_with_effective_independence
@@ -11183,7 +11193,7 @@ run_legal_benchmark
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scholar` | `src/polisyos/scholar/__init__.py` | `lazy_facade` | 30 |
+| `polisyos.scholar` | `src/polisyos/scholar/__init__.py` | `lazy_facade` | 33 |
 | `polisyos.scholar.search` | `src/polisyos/scholar/search/__init__.py` | `eager_exports` | 56 |
 
 #### `polisyos.scholar`
@@ -11192,7 +11202,7 @@ run_legal_benchmark
 - Facade: `lazy_facade`
 - Summary: Expose Scholar enrichment entrypoints and contracts via lazy imports.
 
-<details><summary>Entrypoint exports (30)</summary>
+<details><summary>Entrypoint exports (33)</summary>
 
 ```text
 SCHOLAR_ACADEMIC_EVIDENCE_FILENAME
@@ -11203,6 +11213,7 @@ EnrichmentReportV1
 KnowledgeBundlePayloadV1
 ScholarAcquireError
 ScholarBundleError
+ScholarCandidateSourceLineageRecord
 ScholarClaimsError
 ScholarDiscoverError
 ScholarDocsError
@@ -11211,12 +11222,14 @@ ScholarFabricCitation
 ScholarPolicy
 ScholarReconcileError
 ScholarService
+ScholarSourceLineageProjection
 ScholarValidationError
 SourceSnippet
 WebEvidenceBundle
 build_scholar_academic_evidence_report
 build_scholar_academic_evidence_report_from_web_bundle
 build_scholar_policy_case_evidence_binding
+build_scholar_source_lineage_projection
 enrich_topic
 normalize_scholar_academic_evidence_report
 persist_knowledge_bundle_payload
@@ -11298,7 +11311,7 @@ validate_web_evidence_source_binding
 
 </details>
 
-<details><summary>Supported exports (30)</summary>
+<details><summary>Supported exports (33)</summary>
 
 ```text
 SCHOLAR_ACADEMIC_EVIDENCE_FILENAME
@@ -11309,6 +11322,7 @@ EnrichmentReportV1
 KnowledgeBundlePayloadV1
 ScholarAcquireError
 ScholarBundleError
+ScholarCandidateSourceLineageRecord
 ScholarClaimsError
 ScholarDiscoverError
 ScholarDocsError
@@ -11317,12 +11331,14 @@ ScholarFabricCitation
 ScholarPolicy
 ScholarReconcileError
 ScholarService
+ScholarSourceLineageProjection
 ScholarValidationError
 SourceSnippet
 WebEvidenceBundle
 build_scholar_academic_evidence_report
 build_scholar_academic_evidence_report_from_web_bundle
 build_scholar_policy_case_evidence_binding
+build_scholar_source_lineage_projection
 enrich_topic
 normalize_scholar_academic_evidence_report
 persist_knowledge_bundle_payload

@@ -24,8 +24,7 @@ from .nl_local_dispatch import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
-    from polisyos.scientist import GatewayLLMConfig
-    from polisyos.scientist.orchestration.llm.fallback_router import GatewayDispatch
+    from polisyos.scientist import GatewayDispatch, GatewayLLMConfig
 
     from .selected_llm_profile import SelectedLLMProfile
 

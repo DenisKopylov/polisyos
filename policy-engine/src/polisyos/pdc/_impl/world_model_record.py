@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 # Pydantic resolves these selected CAS-view fields when it builds the schema.
 from polisyos.core.artifacts import ArtifactRef
-from polisyos.core.contracts.method_input import RegistrySlotId
+from polisyos.core.contracts import RegistrySlotId
 
 from .gy_waist import gy_artifact_self_identity_projection, gy_content_hash
 

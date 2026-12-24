@@ -1081,13 +1081,13 @@ def build_aipw_synthetic_reference_comparison(
         raise ValueError("aipw_reference_evidence_result_reference_mismatch")
 
     from polisyos.core.artifacts import ensure_ir_artifact_store
-    from polisyos.ir.analytics.causal import (
+    from polisyos.ir import (
         CausalEffectReport,
+        CausalEffectReportRef,
         CausalMethod,
         EstimationStatus,
         load_causal_effect_report,
     )
-    from polisyos.ir.registry.refs import CausalEffectReportRef
 
     report_artifact_ref = CausalEffectReportRef.model_validate(
         causal_report_ref.model_dump(mode="python")

@@ -32,11 +32,11 @@
     "issue_codes": [],
     "registered_method_count": 397,
     "registry_api_route": "polisyos.foundry.methods.selection.registry.MethodRegistry",
-    "registry_snapshot_ref": "foundry-method-registry-snapshot:b4ebbc1de7293cbb8a5d5378",
+    "registry_snapshot_ref": "foundry-method-registry-snapshot:25779bbc4162b116b742d2da",
     "registry_stats": {
       "base_names": 388,
       "input_slots": 295,
-      "last_modified": 1798143473.411485,
+      "last_modified": 1798144060.830462,
       "lazy_methods": 397,
       "loaded_methods": 0,
       "namespaces": 158,
@@ -45,7 +45,7 @@
       "tags": 719,
       "total_methods": 397
     },
-    "registry_version_ref": "foundry-method-registry-version:b4ebbc1de729",
+    "registry_version_ref": "foundry-method-registry-version:25779bbc4162",
     "report_id": "layer3-g2-foundry-method-registry-coverage",
     "status": "pass"
   },

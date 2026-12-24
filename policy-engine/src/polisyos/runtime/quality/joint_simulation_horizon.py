@@ -7941,7 +7941,7 @@ def _scheduled_atoms_by_transition(
     atoms: Sequence[InterventionAtomBinding], steps: tuple[int, ...]
 ) -> tuple[tuple[InterventionAtomBinding, ...], ...]:
     """Resolve selected atom schedules against every requested state transition."""
-    from polisyos.ir.governance.schedule import ScheduleSpec, schedule_range
+    from polisyos.ir.governance import ScheduleSpec, schedule_range
 
     if len(steps) < 2:
         return ()

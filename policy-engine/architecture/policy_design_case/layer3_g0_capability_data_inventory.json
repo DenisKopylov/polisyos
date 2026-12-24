@@ -62,7 +62,7 @@
           "ir"
         ],
         "file_count": 237,
-        "loc": 119644,
+        "loc": 119649,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/core/README.md",
         "package_kind": "support_package",
@@ -145,7 +145,7 @@
           "evidence"
         ],
         "file_count": 6,
-        "loc": 2925,
+        "loc": 2927,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/evidence/README.md",
         "package_kind": "support_package",
@@ -163,7 +163,7 @@
           "ir"
         ],
         "file_count": 328,
-        "loc": 118451,
+        "loc": 118457,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/fabric/README.md",
         "package_kind": "source_package",
@@ -339,7 +339,7 @@
           "scientist"
         ],
         "file_count": 485,
-        "loc": 750116,
+        "loc": 750114,
         "mapped_port_ids": [
           "DESIGNER_ITSELF.closeout"
         ],
@@ -375,7 +375,7 @@
           "scholar_requirement"
         ],
         "file_count": 35,
-        "loc": 13590,
+        "loc": 13614,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/scholar/README.md",
         "package_kind": "source_package",
@@ -409,7 +409,7 @@
           "scientist"
         ],
         "file_count": 681,
-        "loc": 393133,
+        "loc": 393132,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/scientist/README.md",
         "package_kind": "source_package",

@@ -17,7 +17,7 @@ from polisyos.core.artifacts import (
     resolve_authority_envelope_ref,
 )
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
-from polisyos.core.security.tenant_context import (
+from polisyos.core.security import (
     get_current_access_scope_or_none,
     get_current_cell_id,
     get_current_tenant_id_or_none,

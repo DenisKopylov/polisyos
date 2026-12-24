@@ -1,0 +1,33 @@
+id = "2026-12-24-source-and-identity-facades"
+title = "Use supported imports for evidence, artifact identity and registry slots"
+type = "added"
+component = "platform"
+owner = "team-architecture"
+summary = "Core and Fabric expose existing artifact identity, slot and conflict helpers through their supported modules. Scholar exposes its candidate lineage projection through its experimental package entrypoint."
+evidence = [
+  "tests/repo_quality/architecture/test_public_surface_supported_entrypoint_inventory.py",
+  "tests/unit/scientist/evidence/test_source_quality.py",
+  "tests/unit/pdc/test_gy_waist_contracts.py",
+  "tests/unit/runtime/quality/test_joint_simulation_horizon.py",
+  "architecture/public_surface/inventory.json",
+  "docs/reference/public-surface.md",
+]
+compatibility = "The supported entrypoints resolve the same objects as the implementing modules. Stored identities and field types are preserved."
+migration = "Use polisyos.core.canon for artifact_identity_input, polisyos.core.contracts for RegistrySlotId, polisyos.fabric for compare_v1 and conflict_key_v1, and polisyos.scholar for candidate lineage."
+limitations = "The evidence package remains internal. Access to a comparison or lineage helper confers no evidentiary authority."
+change_class = "python-public-api"
+surface_classification = "public_stable: polisyos.core.canon, polisyos.core.contracts, polisyos.fabric and polisyos.fabric.api. public_experimental: polisyos.scholar"
+generated_client_compatibility = "not_applicable"
+# Regenerated and checked against the runtime exports. Release approval is separate.
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "source-and-identity-owner-imports"
+change_class = "python-public-api"
+impact = "additive"
+surface = "polisyos.core.canon, polisyos.core.contracts, polisyos.fabric and polisyos.scholar"
+owner = "team-architecture"
+version_owner = "team-architecture"
+deprecation_window = "not_applicable"
+release_note = "Applications can import artifact identity and registry helpers from Core, conflict comparison from Fabric, and the candidate source lineage projection from Scholar."
+generated_client_compatibility = "not_applicable"

@@ -11,6 +11,7 @@ from .canon_json import (
 )
 from .hashing import (
     DeprecatedHashAlgorithm,
+    artifact_identity_input,
     content_hash,
     fingerprint,
     streaming_hash,
@@ -22,6 +23,7 @@ __all__ = [
     "CanonViolation",
     "CanonicalResourceLimits",
     "DeprecatedHashAlgorithm",
+    "artifact_identity_input",
     "content_hash",
     "fingerprint",
     "from_canonical_bytes",

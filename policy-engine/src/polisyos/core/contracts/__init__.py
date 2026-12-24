@@ -986,6 +986,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "UncertaintyEnvelopeRef",
     ),
     ".method_input": (
+        "RegistrySlotId",
         "MethodInputPortSource",
         "RegistrySlotInputPortSource",
         "MethodOutputInputPortSource",
@@ -3020,6 +3021,7 @@ __all__.extend(
         "RegisteredDerivedModelInputRequest",
         "RegisteredMeasurementRole",
         "RegisteredRoleScope",
+        "RegistrySlotId",
         "RegistrySlotInputPortSource",
         "ResolvedDerivedInput",
         "RestrictedMethodCallWitness",
@@ -3059,6 +3061,7 @@ if TYPE_CHECKING:
     from .method_input import (
         MethodInputPortSource,
         MethodOutputInputPortSource,
+        RegistrySlotId,
         RegistrySlotInputPortSource,
     )
     from .model_input_requirements import (

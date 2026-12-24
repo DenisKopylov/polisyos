@@ -19,6 +19,99 @@ def _inventory() -> list[guardrails.PackageInventory]:
     return guardrails.build_public_surface_inventory(policies)
 
 
+@pytest.mark.parametrize(
+    ("facade_name", "owner_name", "symbols"),
+    [
+        (
+            "polisyos.ir",
+            "polisyos.ir.analytics.causal",
+            (
+                "CausalEffectReport",
+                "CausalMethod",
+                "EstimationStatus",
+                "load_causal_effect_report",
+            ),
+        ),
+        ("polisyos.ir", "polisyos.ir.registry.refs", ("CausalEffectReportRef",)),
+        ("polisyos.core.canon", "polisyos.core.canon.hashing", ("artifact_identity_input",)),
+        ("polisyos.core.contracts", "polisyos.core.contracts.method_input", ("RegistrySlotId",)),
+        (
+            "polisyos.core.contracts",
+            "polisyos.core.contracts.decision_validity",
+            ("DecisionValidityEvaluation",),
+        ),
+        (
+            "polisyos.scientist",
+            "polisyos.scientist.orchestration.llm.fallback_router",
+            ("GatewayDispatch",),
+        ),
+        (
+            "polisyos.ir.governance",
+            "polisyos.ir.governance.schedule",
+            (
+                "ScheduleSpec",
+                "schedule_range",
+            ),
+        ),
+        (
+            "polisyos.core.security",
+            "polisyos.core.security.tenant_context",
+            (
+                "get_current_access_scope_or_none",
+                "get_current_cell_id",
+                "get_current_tenant_id_or_none",
+            ),
+        ),
+        (
+            "polisyos.evidence",
+            "polisyos.evidence.portfolio.conflict_records",
+            ("ConflictSeverity",),
+        ),
+        (
+            "polisyos.fabric",
+            "polisyos.fabric.claims.conflicts",
+            (
+                "compare_v1",
+                "conflict_key_v1",
+            ),
+        ),
+        (
+            "polisyos.ir.world",
+            "polisyos.ir.world.claim",
+            (
+                "Claim",
+                "ClaimSourceKind",
+            ),
+        ),
+        ("polisyos.ir.world", "polisyos.ir.world.conflict", ("ConflictKind",)),
+        (
+            "polisyos.scholar",
+            "polisyos.scholar.search.source_lineage",
+            (
+                "ScholarCandidateSourceLineageRecord",
+                "ScholarSourceLineageProjection",
+                "build_scholar_source_lineage_projection",
+            ),
+        ),
+    ],
+)
+def test_policy_consumers_retain_supported_owner_identity(
+    facade_name: str, owner_name: str, symbols: tuple[str, ...]
+) -> None:
+    """A supported route must resolve the canonical callable or type, including lazy exports."""
+    from importlib import import_module
+
+    policies = guardrails._parse_public_surface(
+        REPO_ROOT / "architecture/public_surface/contract.toml"
+    )
+    assert any(facade_name in policy.supported_entrypoints for policy in policies)
+    facade = import_module(facade_name)
+    owner = import_module(owner_name)
+    for symbol in symbols:
+        assert symbol in facade.__all__
+        assert getattr(facade, symbol) is getattr(owner, symbol)
+
+
 def test_read_api_compliance_module_is_lazily_routed_from_the_owned_map(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

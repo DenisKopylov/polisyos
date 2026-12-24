@@ -22,6 +22,7 @@ __all__ = [
     "KnowledgeBundlePayloadV1",
     "ScholarAcquireError",
     "ScholarBundleError",
+    "ScholarCandidateSourceLineageRecord",
     "ScholarClaimsError",
     "ScholarDiscoverError",
     "ScholarDocsError",
@@ -30,12 +31,14 @@ __all__ = [
     "ScholarPolicy",
     "ScholarReconcileError",
     "ScholarService",
+    "ScholarSourceLineageProjection",
     "ScholarValidationError",
     "SourceSnippet",
     "WebEvidenceBundle",
     "build_scholar_academic_evidence_report",
     "build_scholar_academic_evidence_report_from_web_bundle",
     "build_scholar_policy_case_evidence_binding",
+    "build_scholar_source_lineage_projection",
     "enrich_topic",
     "normalize_scholar_academic_evidence_report",
     "persist_knowledge_bundle_payload",
@@ -59,9 +62,26 @@ if TYPE_CHECKING:
     from polisyos.scholar.orchestrator.bundle import (
         persist_knowledge_bundle_payload as persist_knowledge_bundle_payload,
     )
+    from polisyos.scholar.search.source_lineage import (
+        ScholarCandidateSourceLineageRecord as ScholarCandidateSourceLineageRecord,
+    )
+    from polisyos.scholar.search.source_lineage import (
+        ScholarSourceLineageProjection as ScholarSourceLineageProjection,
+    )
+    from polisyos.scholar.search.source_lineage import (
+        build_scholar_source_lineage_projection as build_scholar_source_lineage_projection,
+    )
 
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "ScholarCandidateSourceLineageRecord": (
+        "polisyos.scholar.search.source_lineage",
+        "ScholarCandidateSourceLineageRecord",
+    ),
+    "ScholarSourceLineageProjection": (
+        "polisyos.scholar.search.source_lineage",
+        "ScholarSourceLineageProjection",
+    ),
     "ScholarService": ("polisyos.scholar.api", "ScholarService"),
     "SourceSnippet": ("polisyos.scholar.search.models", "SourceSnippet"),
     "WebEvidenceBundle": ("polisyos.scholar.search.models", "WebEvidenceBundle"),
@@ -86,6 +106,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "build_scholar_academic_evidence_report_from_web_bundle": (
         "polisyos.scholar._impl.evidence",
         "build_scholar_academic_evidence_report_from_web_bundle",
+    ),
+    "build_scholar_source_lineage_projection": (
+        "polisyos.scholar.search.source_lineage",
+        "build_scholar_source_lineage_projection",
     ),
     "build_scholar_academic_evidence_report": (
         "polisyos.scholar._impl.evidence",

@@ -651,16 +651,15 @@ def persist_source_claim_conflict_projection(
     """
     from polisyos.evidence import (
         ConflictResolutionRoute,
+        ConflictSeverity,
         PortfolioConflictType,
         build_conflict_portfolio_index,
         build_conflict_record,
         validate_conflict_record,
     )
-    from polisyos.evidence.portfolio.conflict_records import ConflictSeverity
-    from polisyos.fabric.claims.conflicts import compare_v1, conflict_key_v1
-    from polisyos.ir.world.claim import Claim as WorldClaim
-    from polisyos.ir.world.claim import ClaimSourceKind
-    from polisyos.ir.world.conflict import ConflictKind
+    from polisyos.fabric import compare_v1, conflict_key_v1
+    from polisyos.ir.world import Claim as WorldClaim
+    from polisyos.ir.world import ClaimSourceKind, ConflictKind
 
     primary_record, primary_result = read_source_claim_view(
         store,

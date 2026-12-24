@@ -585,7 +585,7 @@
       "foundry-method-discovery:entry-points",
       "foundry-method-discovery:dev-scan"
     ],
-    "registry_snapshot_ref": "foundry-method-registry-snapshot:b4ebbc1de7293cbb8a5d5378",
+    "registry_snapshot_ref": "foundry-method-registry-snapshot:25779bbc4162b116b742d2da",
     "rejected_methods": [
       {
         "method_ref": "foundry-method://econometrics.selection.tobit@1.0.0",
@@ -623,7 +623,7 @@
     "report_id": "layer3-g2-foundry-method-registry-search",
     "request_ref": "g2-request:default-causal-forecast-method-search",
     "search_ledger_refs": [
-      "g2-foundry-method-search-ledger:f8a142dd5f2f5385ae41c3ac"
+      "g2-foundry-method-search-ledger:92f4ba89292505f1c1ac399d"
     ],
     "search_strategy": "registry_metadata_predicate_search",
     "selected_methods": [

@@ -248,9 +248,10 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
                 raise ValueError("fixture_intake_trust_not_bound")
             return read_institutional_event_intake(tenant_store, result_ref, trust=bound[1])
 
+    trusted_reader = _TrustedReader()
     service = DecisionValidityService(
         tenant_store,
-        institutional_event_intake_reader=_TrustedReader(),
+        institutional_event_intake_reader=trusted_reader,
     )
     dependency_key = f"policy_spec:{policy_ref.artifact_id}"
     envelope = DecisionValidityEnvelope(
@@ -293,6 +294,47 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
         selected_packet_ref=packet_ref,
     )
 
+    unrelated_dependency_key = f"policy_spec:{other_policy_ref.artifact_id}"
+    unrelated_envelope = DecisionValidityEnvelope(
+        schema_version="1.2",
+        decision_lineage_key="lineage_institutional_harm_unrelated_policy",
+        policy_fingerprint="different-policy-fingerprint",
+        policy_ref=other_policy_ref,
+        normative_basis=DecisionBasisSection(
+            dependencies=[
+                DecisionDependencyRef(
+                    kind=DecisionDependencyKind.POLICY_SPEC,
+                    key=unrelated_dependency_key,
+                    artifact_id=str(other_policy_ref.artifact_id),
+                )
+            ]
+        ),
+    )
+    unrelated_packet_ref = tenant_store.put_json(
+        {
+            "run_id": "run_institutional_harm_unrelated_policy",
+            "policy_id": "different-policy-spec",
+            "decision_validity_envelope": unrelated_envelope.model_dump(mode="json"),
+        },
+        PutOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.DecisionPacket", version="3.4"),
+            tenant_context=ArtifactTenantContextInfo(tenant_id="tenant-a", cell_id="cell-a"),
+        ),
+        return_selected_profile=True,
+    )
+    service.register_decision_packet(
+        packet_ref=str(unrelated_packet_ref.artifact_id),
+        envelope=unrelated_envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=unrelated_envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+            dependency_keys=unrelated_envelope.dependency_keys(),
+        ),
+        selected_packet_ref=unrelated_packet_ref,
+    )
+
     unconfigured_service = DecisionValidityService(tenant_store)
     with pytest.raises(ValueError, match="institutional_intake_reader_not_configured"):
         unconfigured_service.apply_institutional_event_intake(
@@ -322,6 +364,21 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
     assert warning["payload"]["authority_status"] == "unverified_warning_only"
     assert warning["payload"]["declared_response_owner_id"] == "untrusted-declared-owner"
     assert "response_owner_id" not in warning["payload"]
+
+    unrelated_summary = service.get_summary(str(unrelated_packet_ref.artifact_id), force=True)
+    assert unrelated_summary["status"] == "active"
+    assert unrelated_summary["lifecycle"]["events"] == []
+
+    reopened = DecisionValidityService(
+        tenant_store,
+        institutional_event_intake_reader=trusted_reader,
+    )
+    reopened_summary = reopened.get_summary(str(packet_ref.artifact_id), force=True)
+    reopened_unrelated = reopened.get_summary(str(unrelated_packet_ref.artifact_id), force=True)
+    assert reopened_summary["status"] == "requires_human_review"
+    assert len(reopened_summary["lifecycle"]["events"]) == len(events)
+    assert reopened_unrelated["status"] == "active"
+    assert reopened_unrelated["lifecycle"]["events"] == []
 
 
 def test_decision_lineage_requires_the_exact_scope_and_selected_packet(tmp_path: Path) -> None:

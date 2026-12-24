@@ -765,16 +765,20 @@ def create_runtime_api_app(
     if governed_projections_router is not None:
         app.include_router(governed_projections_router)
 
-    if security_middlewares_enabled or any(
-        owner is not None
-        for owner in (
-            local_grants,
-            organization_authority,
-            private_source_service,
-            holder_compute_receiver,
-            source_retirement,
-            context_candidates,
-            source_claims,
+    if (
+        security_middlewares_enabled
+        or runtime_container.control_registry_providers.framing_live_profiles
+        or any(
+            owner is not None
+            for owner in (
+                local_grants,
+                organization_authority,
+                private_source_service,
+                holder_compute_receiver,
+                source_retirement,
+                context_candidates,
+                source_claims,
+            )
         )
     ):
         app.add_middleware(TemporaryArtifactEgressMiddleware)

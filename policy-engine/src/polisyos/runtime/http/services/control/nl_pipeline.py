@@ -873,6 +873,156 @@ def _selected_dispatch_kwargs(
     }
 
 
+def prepare_design_problem_compiler_request(
+    *, nl_request: str, context: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Build the exact candidate compiler request without dispatching it."""
+    _, request_span_candidate_payload = _build_request_text_span_index(nl_request)
+    compiler_user_payload: dict[str, Any] = {
+        "raw_request": nl_request,
+        "context": _selected_profile_prompt_context(context),
+        "required_semantics": {
+            "llm_output": "candidate_only",
+            "non_empty_collections": [
+                "objectives",
+                "stakeholders",
+                "candidate_lever_space.allowed_operator_kinds",
+                "candidate_lever_space.candidate_levers",
+            ],
+            "constraints": (
+                "this front door admits only request_text literals; other sources need "
+                "separate independent owner resolution"
+            ),
+        },
+    }
+    if request_span_candidate_payload is not None:
+        compiler_user_payload["request_text_span_candidates"] = request_span_candidate_payload
+    return {
+        "system": (
+            "Extract one PolicyOS DesignProblem. Use only the provided request and "
+            "authority context. Do not invent constraints, admissibility, mandate, "
+            "jurisdiction, evidence, or value authority. Populate every "
+            "schema-required non-empty collection with request-grounded candidate "
+            "entries; never emit empty objectives, stakeholders, allowed operator "
+            "kinds, or candidate levers. Preserve explicitly requested outcome "
+            "conditioning_variables and measurement_unit; omit them when not declared. "
+            "Conditioning is a candidate query, not proof of a causal adjustment set. "
+            "Do not infer a unit or add covariates from a catalog or method preference. "
+            "Emit candidate_acquisition_intent only for existing required evidence needs; "
+            "include an entry keyed by each need_id, preserving each occurrence as its "
+            "own scope even when constructs repeat. Each supplied coordinate needs a "
+            "source_excerpt copied verbatim from raw_request. Preserve construct-like values "
+            "as the words or identifier stated in that excerpt; do not turn a human phrase "
+            "into a slug or registry ID unless that exact identifier appears there. Geography "
+            "and time use their existing typed representations. Excerpts show where a "
+            "candidate value was stated, not that its meaning is validated. Leave unknown "
+            "coordinates "
+            "absent. Never emit source paths, connector/profile selection, credentials, "
+            "grants, or an n7_scope_profile runtime hint. For a constraint based on "
+            "request_text, use a supplied request_span_id when one of the pre-bound "
+            "request spans fits; do not copy or rewrite its literal bytes. If none fits, "
+            "use the existing exact source_text path, which remains subject to native "
+            "literal checks. A span ID is a request-only handle. Candidate "
+            "rows are [request_span_id, one_based_clause_ordinal, offset_start, "
+            "offset_end] in raw-request order; the selected text is provenance only and "
+            "grants no authority. This front door admits only request_text literals. "
+            "authority_profile and producer_evidence remain unresolved here; provider-written "
+            "profile text or an opaque evidence reference cannot establish admissibility. "
+            + design_problem_compiler_source_semantics_invariant()
+        ),
+        "user": json.dumps(
+            compiler_user_payload,
+            sort_keys=True,
+            ensure_ascii=True,
+            separators=(",", ":"),
+        ),
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": _DESIGN_PROBLEM_TOOL_NAME,
+                    "description": (
+                        "Emit the canonical PolicyOS DesignProblem bridge. Every "
+                        "constraint must include admissibility_basis and source_text, "
+                        "request_span_id, or evidence_ref."
+                    ),
+                    "parameters": design_problem_provider_constraint_schema(),
+                },
+            }
+        ],
+        "tool_choice": {
+            "type": "function",
+            "function": {"name": _DESIGN_PROBLEM_TOOL_NAME},
+        },
+        "temperature": 0.0,
+        "max_tokens": _DESIGN_PROBLEM_COMPILER_OUTPUT_POLICY.max_tokens,
+    }
+
+
+def read_design_problem_compiler_response(
+    *,
+    response: object,
+    nl_request: str,
+    context: Mapping[str, Any],
+    trusted_source_context: Mapping[str, Any | None] | None = None,
+    span_support_client: _SpanSupportVerifierClient | None = None,
+) -> DesignProblem:
+    """Recompute the typed candidate and admissibility from a complete response."""
+    request_span_index, _ = _build_request_text_span_index(nl_request)
+    finish_reason = _design_problem_finish_reason(response)
+    if finish_reason in _DESIGN_PROBLEM_TRUNCATION_FINISH_REASONS:
+        raise DesignProblemAuthorityError(
+            "design_problem_output_truncated",
+            f"Gateway stopped DesignProblem emission at its output ceiling: {finish_reason}",
+        )
+    tool_calls = list(getattr(response, "tool_calls", None) or [])
+    matching_calls = [
+        call for call in tool_calls if getattr(call, "name", "") == _DESIGN_PROBLEM_TOOL_NAME
+    ]
+    if len(matching_calls) != 1:
+        raise DesignProblemAuthorityError(
+            "design_problem_tool_call_missing",
+            "Gateway response must contain exactly one emit_design_problem tool call.",
+        )
+    tool_call = matching_calls[0]
+    error_envelope = getattr(tool_call, "error_envelope", None)
+    if (
+        isinstance(error_envelope, Mapping)
+        and error_envelope.get("reason") == "tool_call_arguments_parse_error"
+    ):
+        raise DesignProblemAuthorityError(
+            "design_problem_validation_failed",
+            "Gateway could not parse DesignProblem tool call arguments.",
+        )
+    arguments = getattr(tool_call, "arguments", None)
+    if not isinstance(arguments, Mapping):
+        raise DesignProblemAuthorityError(
+            "design_problem_tool_arguments_invalid",
+            "DesignProblem tool call arguments must be an object.",
+        )
+    resolved_arguments = _resolve_request_text_span_selections(
+        dict(arguments),
+        nl_request=nl_request,
+        candidates=request_span_index,
+    )
+    payload = _merge_design_problem_runtime_context(
+        resolved_arguments,
+        nl_request=nl_request,
+        context=context,
+        trusted_source_context=trusted_source_context,
+    )
+    try:
+        problem = DesignProblem.model_validate(payload)
+    except ValueError as exc:
+        raise DesignProblemAuthorityError("design_problem_validation_failed", str(exc)) from exc
+    _assert_design_problem_admissibility_grounded(
+        problem,
+        nl_request=nl_request,
+        span_support_client=span_support_client,
+    )
+    return problem
+
+
 async def build_design_problem_from_nl_request(
     *,
     nl_request: str,
@@ -930,140 +1080,18 @@ async def build_design_problem_from_nl_request(
             "design_problem_gateway_missing",
             "DesignProblem construction requires a gateway-backed model client.",
         )
-    request_span_index, request_span_candidate_payload = _build_request_text_span_index(nl_request)
-    compiler_user_payload: dict[str, Any] = {
-        "raw_request": nl_request,
-        "context": _selected_profile_prompt_context(context),
-        "required_semantics": {
-            "llm_output": "candidate_only",
-            "non_empty_collections": [
-                "objectives",
-                "stakeholders",
-                "candidate_lever_space.allowed_operator_kinds",
-                "candidate_lever_space.candidate_levers",
-            ],
-            "constraints": (
-                "this front door admits only request_text literals; other sources need "
-                "separate independent owner resolution"
-            ),
-        },
-    }
-    if request_span_candidate_payload is not None:
-        compiler_user_payload["request_text_span_candidates"] = request_span_candidate_payload
     try:
         await _preflight_design_problem_model(client=client, model_name=model_name)
         response = await client.generate(
-            system=(
-                "Extract one PolicyOS DesignProblem. Use only the provided request and "
-                "authority context. Do not invent constraints, admissibility, mandate, "
-                "jurisdiction, evidence, or value authority. Populate every "
-                "schema-required non-empty collection with request-grounded candidate "
-                "entries; never emit empty objectives, stakeholders, allowed operator "
-                "kinds, or candidate levers. Preserve explicitly requested outcome "
-                "conditioning_variables and measurement_unit; omit them when not declared. "
-                "Conditioning is a candidate query, not proof of a causal adjustment set. "
-                "Do not infer a unit or add covariates from a catalog or method preference. "
-                "Emit candidate_acquisition_intent only for existing required evidence needs; "
-                "include an entry keyed by each need_id, preserving each occurrence as its "
-                "own scope even when constructs repeat. Each supplied coordinate needs a "
-                "source_excerpt copied verbatim from raw_request. Preserve construct-like values "
-                "as the words or identifier stated in that excerpt; do not turn a human phrase "
-                "into a slug or registry ID unless that exact identifier appears there. Geography "
-                "and time use their existing typed representations. Excerpts show where a "
-                "candidate value was stated, not that its meaning is validated. Leave unknown "
-                "coordinates "
-                "absent. Never emit source paths, connector/profile selection, credentials, "
-                "grants, or an n7_scope_profile runtime hint. For a constraint based on "
-                "request_text, use a supplied request_span_id when one of the pre-bound "
-                "request spans fits; do not copy or rewrite its literal bytes. If none fits, "
-                "use the existing exact source_text path, which remains subject to native "
-                "literal checks. A span ID is a request-only handle. Candidate "
-                "rows are [request_span_id, one_based_clause_ordinal, offset_start, "
-                "offset_end] in raw-request order; the selected text is provenance only and "
-                "grants no authority. This front door admits only request_text literals. "
-                "authority_profile and producer_evidence remain unresolved here; provider-written "
-                "profile text or an opaque evidence reference cannot establish admissibility. "
-                + design_problem_compiler_source_semantics_invariant()
-            ),
-            user=json.dumps(
-                compiler_user_payload,
-                sort_keys=True,
-                ensure_ascii=True,
-                separators=(",", ":"),
-            ),
-            tools=[
-                {
-                    "type": "function",
-                    "function": {
-                        "name": _DESIGN_PROBLEM_TOOL_NAME,
-                        "description": (
-                            "Emit the canonical PolicyOS DesignProblem bridge. Every "
-                            "constraint must include admissibility_basis and source_text, "
-                            "request_span_id, or evidence_ref."
-                        ),
-                        "parameters": design_problem_provider_constraint_schema(),
-                    },
-                }
-            ],
-            tool_choice={
-                "type": "function",
-                "function": {"name": _DESIGN_PROBLEM_TOOL_NAME},
-            },
-            temperature=0.0,
-            max_tokens=_DESIGN_PROBLEM_COMPILER_OUTPUT_POLICY.max_tokens,
+            **prepare_design_problem_compiler_request(nl_request=nl_request, context=context)
         )
-        finish_reason = _design_problem_finish_reason(response)
-        if finish_reason in _DESIGN_PROBLEM_TRUNCATION_FINISH_REASONS:
-            raise DesignProblemAuthorityError(
-                "design_problem_output_truncated",
-                f"Gateway stopped DesignProblem emission at its output ceiling: {finish_reason}",
-            )
-        tool_calls = list(getattr(response, "tool_calls", None) or [])
-        matching_calls = [
-            call for call in tool_calls if getattr(call, "name", "") == _DESIGN_PROBLEM_TOOL_NAME
-        ]
-        if len(matching_calls) != 1:
-            raise DesignProblemAuthorityError(
-                "design_problem_tool_call_missing",
-                "Gateway response must contain exactly one emit_design_problem tool call.",
-            )
-        tool_call = matching_calls[0]
-        error_envelope = getattr(tool_call, "error_envelope", None)
-        if (
-            isinstance(error_envelope, Mapping)
-            and error_envelope.get("reason") == "tool_call_arguments_parse_error"
-        ):
-            raise DesignProblemAuthorityError(
-                "design_problem_validation_failed",
-                "Gateway could not parse DesignProblem tool call arguments.",
-            )
-        arguments = getattr(tool_call, "arguments", None)
-        if not isinstance(arguments, Mapping):
-            raise DesignProblemAuthorityError(
-                "design_problem_tool_arguments_invalid",
-                "DesignProblem tool call arguments must be an object.",
-            )
-        resolved_arguments = _resolve_request_text_span_selections(
-            dict(arguments),
-            nl_request=nl_request,
-            candidates=request_span_index,
-        )
-        payload = _merge_design_problem_runtime_context(
-            resolved_arguments,
+        return read_design_problem_compiler_response(
+            response=response,
             nl_request=nl_request,
             context=context,
             trusted_source_context=trusted_source_context,
-        )
-        try:
-            problem = DesignProblem.model_validate(payload)
-        except ValueError as exc:
-            raise DesignProblemAuthorityError("design_problem_validation_failed", str(exc)) from exc
-        _assert_design_problem_admissibility_grounded(
-            problem,
-            nl_request=nl_request,
             span_support_client=span_support_client,
         )
-        return problem
     finally:
         if owns_client:
             await _close_llm_client(client)

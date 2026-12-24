@@ -2190,6 +2190,10 @@ if TYPE_CHECKING:
         TerminalCoreRunSource,
         _TerminalReadBudget,
     )
+    from polisyos.runtime.http.services.control.decision_monitoring_source import (
+        DecisionMonitoringSourceDispatchRequest,
+        DecisionMonitoringSourceRead,
+    )
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
         N4CandidateProposalExecution,
@@ -9782,7 +9786,11 @@ class ControlPlaneService(
                 _producer_budget_reconciler=producer_budget_reconciler,
                 compiler_gateway=compiler_gateway,
                 **(
-                    {"problem_framing_store": self._artifact_store}
+                    {
+                        "problem_framing_store": self._artifact_store,
+                        "framing_proposal_store": self.framing_proposal_store,
+                        "framing_live_profiles": self._registry_providers.framing_live_profiles,
+                    }
                     if FRAMING_CONTEXT_KEY in context
                     else {}
                 ),
@@ -19598,9 +19606,97 @@ class ControlPlaneService(
             or lifecycle_job_digest != dispatch.lifecycle_job_digest
         ):
             raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
-        # The existing feedback consumer only re-reads packet-cached observations.
-        # It cannot establish current source data or metered spend, so it must not
-        # be used to stand in for the consented monitoring source dispatcher.
+        dispatcher = self._registry_providers.decision_monitoring_source_dispatcher
+        if dispatcher is None:
+            with (
+                clear_tenant_context(),
+                tenant_scope(
+                    None,
+                    tenant_id=dispatch.tenant_id,
+                    cell_id=dispatch.cell_id,
+                ),
+            ):
+                blocked = self._decision_validity_service.block_scheduled_monitoring_dispatch(
+                    str(dispatch.decision_packet_ref.artifact_id),
+                    job_id=dispatch.lifecycle_job_id,
+                    recipient_ref=dispatch.recipient_ref,
+                    tenant_id=dispatch.tenant_id,
+                    run_id=dispatch.run_id,
+                    expected_monitoring_contract_ref=dispatch.monitoring_contract_ref,
+                    expected_consent_record_ref=dispatch.consent_record_ref,
+                    expected_cost_assessment_ref=dispatch.cost_assessment_ref,
+                    expected_job_digest=lifecycle_job_digest,
+                    failure_code="decision_monitoring_source_dispatch_not_configured",
+                )
+            if (
+                blocked.state != "pending"
+                or blocked.reason
+                != "dispatch_blocked:decision_monitoring_source_dispatch_not_configured"
+                or blocked.payload.get("dispatch_status") != "blocked"
+                or blocked.payload.get("dispatch_failure_code")
+                != "decision_monitoring_source_dispatch_not_configured"
+            ):
+                raise ValueError("decision_monitoring_dispatch_blocker_readback_mismatch")
+            raise ValueError("decision_monitoring_source_dispatch_not_configured")
+
+        from polisyos.core.contracts.feedback import DecisionMonitoringContract
+        from polisyos.runtime.http.services.control.decision_monitoring_source import (
+            DecisionMonitoringSourceDispatchRequest,
+        )
+        from polisyos.scientist.feedback.core import DecisionFeedbackService
+
+        raw_contract = read_core_json_artifact(
+            self._artifact_store,
+            dispatch.monitoring_contract_ref,
+        ).value
+        contract = DecisionMonitoringContract.model_validate_json(
+            json.dumps(raw_contract, allow_nan=False), strict=True
+        )
+        lifecycle_payload = lifecycle_job.payload
+        try:
+            source_refs = tuple(
+                ArtifactRef.model_validate(raw, strict=True)
+                for raw in lifecycle_payload["source_refs"]
+            )
+            scope_ref = ArtifactRef.model_validate(lifecycle_payload["scope_ref"], strict=True)
+            consent_terms_digest = str(lifecycle_payload["consent_terms_digest"])
+            scope_claim_ids = tuple(str(item) for item in lifecycle_payload["scope_claim_ids"])
+            max_cost_micro_usd = int(lifecycle_payload["estimated_cost_micro_usd"])
+            budget_limit_micro_usd = int(lifecycle_payload["budget_limit_micro_usd"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("decision_monitoring_source_request_binding_invalid") from exc
+        expected_metric_ids = tuple(
+            sorted({metric.source_metric_id for metric in contract.metrics})
+        )
+        if (
+            not expected_metric_ids
+            or max_cost_micro_usd < 0
+            or max_cost_micro_usd > budget_limit_micro_usd
+        ):
+            raise ValueError("decision_monitoring_source_request_cost_or_metrics_invalid")
+        request = DecisionMonitoringSourceDispatchRequest(
+            idempotency_key=dispatch.lifecycle_job_id,
+            decision_packet_ref=dispatch.decision_packet_ref,
+            monitoring_contract_ref=dispatch.monitoring_contract_ref,
+            consent_record_ref=dispatch.consent_record_ref,
+            cost_assessment_ref=dispatch.cost_assessment_ref,
+            recipient_ref=dispatch.recipient_ref,
+            tenant_id=dispatch.tenant_id,
+            cell_id=dispatch.cell_id,
+            run_id=dispatch.run_id,
+            decision_lineage_key=dispatch.decision_lineage_key,
+            consent_terms_digest=consent_terms_digest,
+            scope_ref=scope_ref,
+            scope_claim_ids=scope_claim_ids,
+            source_refs=source_refs,
+            expected_metric_ids=expected_metric_ids,
+            minimum_observed_at=lifecycle_job.scheduled_for,
+            max_cost_micro_usd=max_cost_micro_usd,
+        )
+
+        # Recheck the current consent and cost immediately before the single keyed
+        # source call. The adapter is responsible for replaying this key without a
+        # second paid read if the control worker retries after a lost response.
         with (
             clear_tenant_context(),
             tenant_scope(
@@ -19609,7 +19705,121 @@ class ControlPlaneService(
                 cell_id=dispatch.cell_id,
             ),
         ):
-            blocked = self._decision_validity_service.block_scheduled_monitoring_dispatch(
+            current = self._decision_validity_service.authorize_scheduled_monitoring_job(
+                str(dispatch.decision_packet_ref.artifact_id),
+                dispatch.lifecycle_job_id,
+                recipient_ref=dispatch.recipient_ref,
+                tenant_id=dispatch.tenant_id,
+                run_id=dispatch.run_id,
+                expected_monitoring_contract_ref=dispatch.monitoring_contract_ref,
+                expected_consent_record_ref=dispatch.consent_record_ref,
+                expected_cost_assessment_ref=dispatch.cost_assessment_ref,
+            )
+        if content_hash(to_canonical_bytes(current.model_dump(mode="json")), prefix=True) != (
+            lifecycle_job_digest
+        ):
+            raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
+
+        with (
+            clear_tenant_context(),
+            tenant_scope(
+                None,
+                tenant_id=dispatch.tenant_id,
+                cell_id=dispatch.cell_id,
+            ),
+        ):
+            source_read_ref = dispatcher.dispatch(request)
+        if not isinstance(source_read_ref, ArtifactRef):
+            raise ValueError("decision_monitoring_source_dispatch_receipt_missing")
+        receipt = self._verify_decision_monitoring_source_read(
+            request=request,
+            source_read_ref=source_read_ref,
+        )
+
+        # A revocation or changed price during source access blocks downstream use.
+        with (
+            clear_tenant_context(),
+            tenant_scope(
+                None,
+                tenant_id=dispatch.tenant_id,
+                cell_id=dispatch.cell_id,
+            ),
+        ):
+            current_after_read = self._decision_validity_service.authorize_scheduled_monitoring_job(
+                str(dispatch.decision_packet_ref.artifact_id),
+                dispatch.lifecycle_job_id,
+                recipient_ref=dispatch.recipient_ref,
+                tenant_id=dispatch.tenant_id,
+                run_id=dispatch.run_id,
+                expected_monitoring_contract_ref=dispatch.monitoring_contract_ref,
+                expected_consent_record_ref=dispatch.consent_record_ref,
+                expected_cost_assessment_ref=dispatch.cost_assessment_ref,
+            )
+        if (
+            content_hash(
+                to_canonical_bytes(current_after_read.model_dump(mode="json")), prefix=True
+            )
+            != lifecycle_job_digest
+        ):
+            raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
+
+        samples: dict[str, list[float]] = {metric_id: [] for metric_id in expected_metric_ids}
+        for observation in receipt.observations:
+            samples[observation.metric_id].extend(observation.values)
+        packet_payload_value = read_core_json_artifact(
+            self._artifact_store,
+            dispatch.decision_packet_ref,
+        ).value
+        if not isinstance(packet_payload_value, Mapping):
+            raise ValueError("decision_monitoring_packet_payload_invalid")
+        feedback = DecisionFeedbackService(self._artifact_store)
+        _, feedback_artifacts = feedback.evaluate_packet(
+            run_id=dispatch.run_id,
+            packet_ref=str(dispatch.decision_packet_ref.artifact_id),
+            packet_payload=packet_payload_value,
+            source_actuals_payload={"values": samples},
+            source_read_ref=source_read_ref,
+        )
+        if feedback_artifacts.monitoring_report_ref is None:
+            raise ValueError("decision_monitoring_report_readback_missing")
+        report_manifest = self._artifact_store.get_manifest(
+            artifacts.ArtifactID.model_validate(feedback_artifacts.monitoring_report_ref)
+        )
+        report_ref = artifact_ref_for_manifest(report_manifest)
+        if (
+            report_manifest.kind != "scientist.decision_monitoring_report"
+            or not self._artifact_store.verify(report_ref).ok
+            or not _has_exact_selected_input_edges(
+                report_manifest.inputs,
+                (
+                    (dispatch.decision_packet_ref, "decision_packet"),
+                    (dispatch.monitoring_contract_ref, "monitoring_contract"),
+                    (source_read_ref, "monitoring_source_read"),
+                ),
+            )
+        ):
+            raise ValueError("decision_monitoring_report_manifest_not_established")
+        report_value = read_core_json_artifact(self._artifact_store, report_ref).value
+        if (
+            not isinstance(report_value, Mapping)
+            or report_value.get("run_id") != dispatch.run_id
+            or report_value.get("decision_packet_ref")
+            != str(dispatch.decision_packet_ref.artifact_id)
+            or report_value.get("monitoring_contract_ref")
+            != str(dispatch.monitoring_contract_ref.artifact_id)
+            or f"monitoring_source_read_ref:{source_read_ref.artifact_id}"
+            not in report_value.get("notes", [])
+        ):
+            raise ValueError("decision_monitoring_report_readback_mismatch")
+        with (
+            clear_tenant_context(),
+            tenant_scope(
+                None,
+                tenant_id=dispatch.tenant_id,
+                cell_id=dispatch.cell_id,
+            ),
+        ):
+            completed = self._decision_validity_service.complete_scheduled_monitoring_job(
                 str(dispatch.decision_packet_ref.artifact_id),
                 job_id=dispatch.lifecycle_job_id,
                 recipient_ref=dispatch.recipient_ref,
@@ -19619,18 +19829,132 @@ class ControlPlaneService(
                 expected_consent_record_ref=dispatch.consent_record_ref,
                 expected_cost_assessment_ref=dispatch.cost_assessment_ref,
                 expected_job_digest=lifecycle_job_digest,
-                failure_code="decision_monitoring_source_dispatch_not_configured",
+                source_read_ref=source_read_ref,
+                request_digest=request.content_digest(),
+                monitoring_report_ref=report_ref,
             )
         if (
-            blocked.state != "pending"
-            or blocked.reason
-            != "dispatch_blocked:decision_monitoring_source_dispatch_not_configured"
-            or blocked.payload.get("dispatch_status") != "blocked"
-            or blocked.payload.get("dispatch_failure_code")
-            != "decision_monitoring_source_dispatch_not_configured"
+            completed.state != "completed"
+            or completed.payload.get("dispatch_status") != "completed"
+            or completed.payload.get("source_read_ref") != str(source_read_ref.artifact_id)
+            or completed.payload.get("monitoring_report_ref") != str(report_ref.artifact_id)
         ):
-            raise ValueError("decision_monitoring_dispatch_blocker_readback_mismatch")
-        raise ValueError("decision_monitoring_source_dispatch_not_configured")
+            raise ValueError("decision_monitoring_job_completion_readback_mismatch")
+        self._control_store.complete_job(
+            job_id=job.job_id,
+            run_id=job.run_id,
+            capability_manifest_ref=job.capability_manifest_ref,
+            progress={
+                "state": "completed",
+                "phase": "decision_monitoring_source_read_and_report",
+                "decision_monitoring": {
+                    "lifecycle_job_id": dispatch.lifecycle_job_id,
+                    "request_digest": request.content_digest(),
+                    "source_read_ref": source_read_ref.model_dump(mode="json"),
+                    "monitoring_report_ref": report_ref.model_dump(mode="json"),
+                    "metering_status": receipt.metering_status,
+                    "actual_cost_micro_usd": receipt.actual_cost_micro_usd,
+                },
+            },
+            expected_lease_owner=job.lease_owner,
+            expected_attempt=job.attempt,
+        )
+
+    def _verify_decision_monitoring_source_read(
+        self,
+        *,
+        request: DecisionMonitoringSourceDispatchRequest,
+        source_read_ref: ArtifactRef,
+    ) -> DecisionMonitoringSourceRead:
+        """Cold-read a fresh source receipt and bind it to its consented inputs."""
+        from polisyos.core.artifacts import ArtifactTenantContextInfo
+        from polisyos.runtime.http.services.control.decision_monitoring_source import (
+            DecisionMonitoringSourceRead,
+        )
+
+        if (
+            source_read_ref.kind != "runtime.decision_monitoring_source_read"
+            or source_read_ref.media_type != "application/json"
+            or source_read_ref.manifest_profile_sha256 is None
+            or not self._artifact_store.verify(source_read_ref).ok
+        ):
+            raise ValueError("decision_monitoring_source_read_unavailable")
+        manifest = self._artifact_store.get_manifest(source_read_ref)
+        selected_ref = artifact_ref_for_manifest(manifest)
+        expected_edges = (
+            (request.decision_packet_ref, "decision_packet"),
+            (request.monitoring_contract_ref, "monitoring_contract"),
+            (request.consent_record_ref, "monitoring_consent"),
+            (request.cost_assessment_ref, "monitoring_cost_assessment"),
+            (request.scope_ref, "monitoring_scope"),
+            *tuple(
+                (reference, f"monitoring_source_{index}")
+                for index, reference in enumerate(request.source_refs)
+            ),
+        )
+        if (
+            selected_ref != source_read_ref
+            or manifest.kind != "runtime.decision_monitoring_source_read"
+            or manifest.media_type != "application/json"
+            or manifest.artifact_schema
+            != SchemaInfo(name="polisyos.runtime.DecisionMonitoringSourceRead", version="1.0")
+            or manifest.tenant_context
+            != ArtifactTenantContextInfo(tenant_id=request.tenant_id, cell_id=request.cell_id)
+            or not _has_exact_selected_input_edges(manifest.inputs, expected_edges)
+            or manifest.producer is None
+            or not str(manifest.producer.component).strip()
+        ):
+            raise ValueError("decision_monitoring_source_read_manifest_not_established")
+        try:
+            receipt_payload = read_core_json_artifact(self._artifact_store, source_read_ref).value
+            receipt = DecisionMonitoringSourceRead.model_validate_json(
+                json.dumps(receipt_payload, allow_nan=False),
+                strict=True,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("decision_monitoring_source_read_invalid") from exc
+        expected_identity = (
+            receipt.idempotency_key == request.idempotency_key
+            and receipt.request_digest == request.content_digest()
+            and receipt.decision_packet_ref == request.decision_packet_ref
+            and receipt.monitoring_contract_ref == request.monitoring_contract_ref
+            and receipt.consent_record_ref == request.consent_record_ref
+            and receipt.cost_assessment_ref == request.cost_assessment_ref
+            and receipt.recipient_ref == request.recipient_ref
+            and receipt.tenant_id == request.tenant_id
+            and receipt.cell_id == request.cell_id
+            and receipt.run_id == request.run_id
+            and receipt.decision_lineage_key == request.decision_lineage_key
+            and receipt.consent_terms_digest == request.consent_terms_digest
+            and receipt.scope_ref == request.scope_ref
+            and receipt.scope_claim_ids == request.scope_claim_ids
+            and receipt.source_refs == request.source_refs
+        )
+        if not expected_identity:
+            raise ValueError("decision_monitoring_source_read_binding_mismatch")
+        if (
+            receipt.observed_at < request.minimum_observed_at
+            or receipt.actual_cost_micro_usd > request.max_cost_micro_usd
+        ):
+            raise ValueError("decision_monitoring_source_read_time_or_cost_exceeded")
+        expected_metrics = set(request.expected_metric_ids)
+        observed_metrics = {observation.metric_id for observation in receipt.observations}
+        if observed_metrics != expected_metrics or any(
+            observation.source_ref not in request.source_refs
+            for observation in receipt.observations
+        ):
+            raise ValueError("decision_monitoring_source_read_metric_scope_mismatch")
+        metric_source_pairs = tuple(
+            (
+                observation.metric_id,
+                str(observation.source_ref.artifact_id),
+                observation.source_ref.manifest_profile_sha256,
+            )
+            for observation in receipt.observations
+        )
+        if len(metric_source_pairs) != len(set(metric_source_pairs)):
+            raise ValueError("decision_monitoring_source_read_metric_duplicate")
+        return receipt
 
     def _verify_decision_monitoring_job_payload_manifest(
         self,
@@ -21285,6 +21609,7 @@ class ControlPlaneService(
                     principal.tenant_id,
                     principal.cell_id,
                     principal.subject,
+                    live_profiles=self._registry_providers.framing_live_profiles,
                 ).require_current(request.context[FRAMING_CONTEXT_KEY], question=request.request)
             except (FileNotFoundError, ValueError, PermissionError) as exc:
                 raise unprocessable_entity(

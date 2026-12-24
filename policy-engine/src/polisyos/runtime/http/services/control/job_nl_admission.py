@@ -341,6 +341,7 @@ class ControlNLJobAdmissionMixin:
                 execution_scope.tenant_id,
                 execution_scope.cell_id,
                 execution_scope.actor_subject,
+                live_profiles=self._registry_providers.framing_live_profiles,
             ).require_queued_selection(stored_context, raw_request=raw_request)
         if raw_selection is not None:
             if not isinstance(raw_request, Mapping):

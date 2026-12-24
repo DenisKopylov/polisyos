@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -13,6 +14,12 @@ from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, ProducerI
 from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
+from polisyos.core.contracts.decision_validity import (
+    DecisionValidityEnvelope,
+    DecisionValidityEvaluation,
+    DecisionValidityStatus,
+)
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.scientist.evidence.claims.export import ClaimExportAudience, ClaimLedgerExport
 from polisyos.scientist.evidence.claims.head_index import (
     ArtifactStoreDecisionPacketRootRepository,
@@ -20,6 +27,7 @@ from polisyos.scientist.evidence.claims.head_index import (
     ClaimLedgerHeadResolutionNonReceipt,
     FilesystemArtifactStoreClaimRootWalk,
     _RepositoryClaimLedgerOwner,
+    project_claim_ledger_current_head,
 )
 from polisyos.scientist.evidence.claims.lifecycle import ClaimLifecycleAction
 from polisyos.scientist.evidence.claims.models import (
@@ -67,6 +75,12 @@ from polisyos.scientist.governance.human_review.models import (
     ReviewerSignature,
 )
 from polisyos.scientist.governance.human_review.packets import persist_review_packet
+from polisyos.scientist.orchestration.orchestrator.decision_card import DecisionCard
+from polisyos.scientist.publishing.publisher import (
+    _blocked_summary_from_export,
+    _claim_summary_from_export,
+)
+from polisyos.scientist.validation.decision_validity import DecisionValidityService
 from tests.unit.scientist.evidence.claims.test_head_index import (
     _fixture_policy,
     _FixtureIssuanceVerifier,
@@ -88,7 +102,19 @@ def owner_event_case(tmp_path: Path):
 def claim_objection_case(tmp_path: Path):
     """Use explicit currentness and reviewer appointment fixtures for one objection."""
 
-    store = FileSystemCAS(tmp_path / "objection-cas")
+    with tenant_scope(None, tenant_id="tenant-claim-objection", cell_id="cell-claim-objection"):
+        yield _build_claim_objection_case(tmp_path)
+
+
+def _build_claim_objection_case(tmp_path: Path):
+    """Build the scoped owners and exact signed objection artifacts."""
+
+    store = FileSystemCAS(
+        tmp_path / "objection-cas",
+        tenant_id="tenant-claim-objection",
+        cell_id="cell-claim-objection",
+        ownership_enforced=True,
+    )
     policy = _fixture_policy(store)
     owner = _RepositoryClaimLedgerOwner(
         store=store,
@@ -130,6 +156,27 @@ def claim_objection_case(tmp_path: Path):
         owner=owner,
         store=store,
         ledger=ledger,
+        selected_packet=True,
+    )
+    validity_envelope = DecisionValidityEnvelope(
+        decision_lineage_key="claim-objection-probe-lineage",
+        policy_fingerprint="claim-objection-probe-policy",
+    )
+    validity = DecisionValidityService(store)
+    validity.register_decision_packet(
+        packet_ref=str(decision_packet_ref.artifact_id),
+        envelope=validity_envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=validity_envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+        ),
+        selected_packet_ref=decision_packet_ref,
+    )
+    assert validity.is_current_selected_packet(decision_packet_ref)
+    owner = replace(
+        owner,
+        completed_batches=validity,
+        decision_packet_currentness_reader=validity,
     )
     review_packet = HumanReviewPacket(
         packet_id="review-claim-objection-probe",
@@ -206,6 +253,8 @@ def claim_objection_case(tmp_path: Path):
     owner = replace(owner, claim_objection_authority=authority)
     return {
         "store": store,
+        "decision_validity": validity,
+        "validity_envelope": validity_envelope,
         "owner": owner,
         "prepared": prepared,
         "decision_packet_ref": decision_packet_ref,
@@ -681,6 +730,33 @@ def test_signed_claim_objection_advances_only_the_exact_claim_and_replays(
     assert public_export.metadata["lifecycle_limitation_by_claim"] == {"target": "review_required"}
     public_claims = {claim.claim_id: claim for claim in public_export.claims}
     assert public_claims["target"].visible is False
+    assert public_claims["sibling"].visible is True
+
+    current_head = owner.resolve_current(owner_key=prepared.owner_key)
+    assert not isinstance(current_head, ClaimLedgerHeadResolutionNonReceipt)
+    current_projection = project_claim_ledger_current_head(
+        head=current_head,
+        claim_export=public_export,
+    )
+    card_payload = {
+        "schema_version": "1.1",
+        "run_id": public_export.run_id,
+        "audience": "public",
+        "continuous_governance": {"status": "valid"},
+        "trust_provenance": {"continuous_governance_status": "valid"},
+        "claim_current_head": current_projection.model_dump(mode="json"),
+        "claim_ledger_summary": _claim_summary_from_export(public_export),
+        "blocked_claim_summary": _blocked_summary_from_export(public_export),
+        "claim_ledger_export": public_export.model_dump(mode="json"),
+    }
+    card = DecisionCard.from_decision_grade_export(
+        SimpleNamespace(run_id=public_export.run_id, audience="public", payload=card_payload)
+    )
+    assert card.decision_status == "valid"
+    assert card.decision_suitability == "limited"
+    assert card.decision_can_authorize_action is False
+    assert "claim_ledger_summary.review_required_claim_ids=present" in card.decision_warnings
+
     expert_export = owner.export_current(
         owner_key=prepared.owner_key,
         audience=ClaimExportAudience.EXPERT,
@@ -698,6 +774,128 @@ def test_signed_claim_objection_advances_only_the_exact_claim_and_replays(
     )
     assert isinstance(duplicate, ClaimLedgerHeadAdvanced)
     assert duplicate.new_head == current
+
+    validity = case["decision_validity"]
+    successor_packet_ref = store.put_json(
+        {
+            "schema_version": "fixture.decision-packet.v1",
+            "packet_revision": "superseding-duplicate-replay",
+        },
+        ArtifactWriteOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.decision-packet", version="1"),
+        ),
+        return_selected_profile=True,
+    )
+    envelope = case["validity_envelope"]
+    validity.register_decision_packet(
+        packet_ref=str(successor_packet_ref.artifact_id),
+        envelope=envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+        ),
+        selected_packet_ref=successor_packet_ref,
+        expected_head_packet_ref=case["decision_packet_ref"],
+    )
+    assert not validity.is_current_selected_packet(event.decision_packet_ref)
+    replay_after_supersession = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(replay_after_supersession, ClaimLedgerHeadAdvanced)
+    assert replay_after_supersession.new_head == current
+
+
+def test_claim_objection_requires_the_exact_registered_current_packet_head(
+    claim_objection_case,
+) -> None:
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    packet_ref = case["decision_packet_ref"]
+    validity = case["decision_validity"]
+    prepared = case["prepared"]
+
+    candidate = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+    assert isinstance(candidate, ArtifactRef)
+    assert validity.is_current_selected_packet(packet_ref)
+    default_view = ArtifactRef(
+        artifact_id=packet_ref.artifact_id,
+        kind=packet_ref.kind,
+        media_type=packet_ref.media_type,
+    )
+    assert not validity.is_current_selected_packet(default_view)
+
+    missing_reader = replace(owner, decision_packet_currentness_reader=None)
+    missing = missing_reader.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(missing, ClaimLedgerHeadResolutionNonReceipt)
+    assert (missing.status, missing.code) == (
+        "not_established",
+        "claim_objection_decision_currentness_not_established",
+    )
+
+    changed_unregistered_packet = store.put_json(
+        {
+            "schema_version": "fixture.decision-packet.v1",
+            "packet_revision": "unregistered",
+        },
+        ArtifactWriteOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.decision-packet", version="1"),
+        ),
+        return_selected_profile=True,
+    )
+    assert not validity.is_current_selected_packet(changed_unregistered_packet)
+
+    current_packet = store.put_json(
+        {
+            "schema_version": "fixture.decision-packet.v1",
+            "packet_revision": "successor",
+        },
+        ArtifactWriteOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.decision-packet", version="1"),
+        ),
+        return_selected_profile=True,
+    )
+    envelope = case["validity_envelope"]
+    validity.register_decision_packet(
+        packet_ref=str(current_packet.artifact_id),
+        envelope=envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+        ),
+        selected_packet_ref=current_packet,
+        expected_head_packet_ref=packet_ref,
+    )
+    assert validity.is_current_selected_packet(current_packet)
+    assert not validity.is_current_selected_packet(packet_ref)
+    assert resolve_claim_objection_owner_event(
+        store=store,
+        owner_event_ref=candidate,
+        authority=owner.claim_objection_authority,
+        expected_owner_key=prepared.owner_key,
+    )
+
+    stale = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(stale, ClaimLedgerHeadResolutionNonReceipt)
+    assert stale.code == "claim_objection_decision_packet_not_current"
+    assert owner.resolve_current(owner_key=prepared.owner_key) == case["initial"].new_head
 
 
 def test_claim_objection_appointment_rotation_replays_history_and_limits_old_scope(

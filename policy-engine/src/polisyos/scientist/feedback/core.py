@@ -10,7 +10,14 @@ from typing import Any
 
 from polisyos.core.artifacts import artifact_ref_for_manifest, read_core_json_artifact
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import ArtifactManifest, InputRef, ProducerInfo, SchemaInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactManifest,
+    ArtifactRef,
+    ArtifactTenantContextInfo,
+    InputRef,
+    ProducerInfo,
+    SchemaInfo,
+)
 from polisyos.core.artifacts.protocol import ArtifactStore
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
@@ -257,6 +264,8 @@ class DecisionFeedbackService:
         run_id: str,
         packet_ref: str,
         packet_payload: Mapping[str, Any],
+        source_actuals_payload: Mapping[str, Any] | None = None,
+        source_read_ref: ArtifactRef | None = None,
     ) -> tuple[DecisionMonitoringReport, FeedbackArtifacts]:
         refs = self.load_feedback_refs(packet_ref)
         contract_ref = refs.monitoring_contract_ref or _extract_feedback_ref(
@@ -266,6 +275,15 @@ class DecisionFeedbackService:
             raise ValueError("feedback monitoring contract is missing")
         contract = self._load_model(contract_ref, DecisionMonitoringContract)
 
+        if (source_actuals_payload is None) != (source_read_ref is None):
+            raise ValueError("feedback_monitoring_source_read_binding_incomplete")
+        if source_read_ref is not None and (
+            source_read_ref.kind != "runtime.decision_monitoring_source_read"
+            or source_read_ref.media_type != "application/json"
+            or source_read_ref.manifest_profile_sha256 is None
+            or not self._store.verify(source_read_ref).ok
+        ):
+            raise ValueError("feedback_monitoring_source_read_not_established")
         cached_report_ref = refs.monitoring_report_ref
         cached_report = self._load_reusable_monitoring_report(
             cached_report_ref,
@@ -273,6 +291,15 @@ class DecisionFeedbackService:
             packet_ref=packet_ref,
             contract_ref=contract_ref,
         )
+        if cached_report is not None and source_read_ref is not None:
+            cached_manifest = self._store.get_manifest(ArtifactID.model_validate(cached_report_ref))
+            if not any(
+                edge.role == "monitoring_source_read"
+                and edge.artifact_id == source_read_ref.artifact_id
+                and edge.manifest_profile_sha256 == source_read_ref.manifest_profile_sha256
+                for edge in cached_manifest.inputs
+            ):
+                cached_report = None
         if cached_report is not None:
             assert cached_report_ref is not None
             compare_report_ref = refs.compare_report_ref
@@ -337,7 +364,11 @@ class DecisionFeedbackService:
                 ),
             )
 
-        actuals_payload = self._load_actuals_payload(packet_payload)
+        actuals_payload = (
+            source_actuals_payload
+            if source_actuals_payload is not None
+            else self._load_actuals_payload(packet_payload)
+        )
         degraded_reasons: list[str] = []
         metric_results: list[MonitoringMetricResult] = []
         refuted_metric_ids: list[str] = []
@@ -391,14 +422,18 @@ class DecisionFeedbackService:
             metrics=metric_results,
             refuted_metric_ids=refuted_metric_ids,
             degraded_reasons=degraded_reasons,
-            notes=[],
+            notes=(
+                [
+                    f"monitoring_source_read_ref:{source_read_ref.artifact_id}",
+                    "monitoring_source_currentness:consumer_asserted",
+                ]
+                if source_read_ref is not None
+                else []
+            ),
         )
-        report_ref = self._put_model(
-            report,
-            kind="scientist.decision_monitoring_report",
-            schema_name="polisyos.scientist.DecisionMonitoringReport",
-            schema_version=report.schema_version,
-            inputs=[
+        source_tenant_context: ArtifactTenantContextInfo | None = None
+        if source_read_ref is None:
+            report_inputs = [
                 InputRef(
                     artifact_id=ArtifactID.model_validate(packet_ref),
                     role="decision_packet",
@@ -407,8 +442,41 @@ class DecisionFeedbackService:
                     artifact_id=ArtifactID.model_validate(contract_ref),
                     role="monitoring_contract",
                 ),
-            ],
+            ]
+        else:
+            source_manifest = self._store.get_manifest(source_read_ref)
+            source_tenant_context = source_manifest.tenant_context
+            if source_tenant_context is None:
+                raise ValueError("feedback_monitoring_source_tenant_context_not_established")
+            report_inputs = []
+            for artifact_id, role in (
+                (packet_ref, "decision_packet"),
+                (contract_ref, "monitoring_contract"),
+                (str(source_read_ref.artifact_id), "monitoring_source_read"),
+            ):
+                parent_manifest = self._store.get_manifest(ArtifactID.model_validate(artifact_id))
+                selected_parent_ref = artifact_ref_for_manifest(parent_manifest)
+                if (
+                    selected_parent_ref.manifest_profile_sha256 is None
+                    or not self._store.verify(selected_parent_ref).ok
+                    or (role == "monitoring_source_read" and selected_parent_ref != source_read_ref)
+                ):
+                    raise ValueError("feedback_monitoring_source_parent_not_established")
+                report_inputs.append(
+                    InputRef(
+                        artifact_id=selected_parent_ref.artifact_id,
+                        role=role,
+                        manifest_profile_sha256=selected_parent_ref.manifest_profile_sha256,
+                    )
+                )
+        report_ref = self._put_model(
+            report,
+            kind="scientist.decision_monitoring_report",
+            schema_name="polisyos.scientist.DecisionMonitoringReport",
+            schema_version=report.schema_version,
+            inputs=report_inputs,
             producer=_MONITORING_REPORT_PRODUCER,
+            tenant_context=source_tenant_context,
         )
 
         compare_report_ref: str | None = None
@@ -1111,6 +1179,7 @@ class DecisionFeedbackService:
         schema_version: str,
         inputs: list[InputRef] | None = None,
         producer: ProducerInfo | None = None,
+        tenant_context: ArtifactTenantContextInfo | None = None,
     ):
         return self._store.put_json(
             model,
@@ -1120,6 +1189,7 @@ class DecisionFeedbackService:
                 schema=SchemaInfo(name=schema_name, version=schema_version),
                 inputs=inputs,
                 producer=producer,
+                tenant_context=tenant_context,
             ),
             canon_spec=CanonSpec(forbid_floats=False),
         )

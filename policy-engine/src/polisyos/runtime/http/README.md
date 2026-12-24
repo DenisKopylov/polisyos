@@ -399,9 +399,9 @@ Every natural-language launch with requested models first records its immutable 
 ## Candidate policy framing
 
 For a server-managed case use `POST /api/v1/control/runs/nl/framing/proposal`
-with the question, language, case ID and an `Idempotency-Key`. The local
-simulation compiles one candidate and saves the original constraints. It
-starts no run, fetches no data and has no live model permission. A choice
+with the question, language, case ID and an `Idempotency-Key`. In simulation
+mode the local compiler saves a candidate with the original constraints.
+It starts no run, fetches no data and has no live model permission. A choice
 between relative change and percentage points remains open until the
 author selects an offered option at `POST /api/v1/control/runs/nl/framing/answer`
 with the previous revision, frame scope, question ID and a fresh key.
@@ -409,6 +409,25 @@ Declining a required choice leaves the decision unresolved. A new proposal
 can edit the question by citing the current revision. Only the current
 selection can enter a run. An exact retry with its original key recovers
 even a superseded response without making it current again.
+
+For an external compiler, the operator must install exactly one matching
+`FramingLiveProfile` with the authenticated author, case, permitted source,
+recipient, model, tariff and budget. The default is empty. An endpoint and
+API key alone cannot enable it. Outside simulation the compiler requires a
+measured capability for the exact named tool and request bounds, with its
+observation in the selected store and ledger. The synthetic rehearsal tests
+transmission and argument fidelity. It cannot certify interpretation quality.
+
+Before enabling the profile, regenerate the OpenAPI clients and test a v3
+revision through proposal, answer and readback. V3 carries an evidence
+reference, producer `gateway`, status `candidate_unverified` and billing
+`unconfirmed`. Resolve the profile, current source rights and selected records
+again on read and use. Missing or revoked access prevents delivery. V1 and v2
+retain local-only semantics. Preserve the original artifacts, source journal
+and reservation ledger when rolling back. Disable the profile to stop new
+external proposals. Older clients cannot interpret v3, so keep its delivery
+disabled for them. A reservation and a provider response do not independently
+establish a final charge.
 
 The control store creates head and reservation tables on initialization.
 Keep these tables together with the revision artifacts across restarts.

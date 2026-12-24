@@ -16,6 +16,10 @@ if TYPE_CHECKING:
     from polisyos.core.contracts import CapabilityResolverPort, CatalogRunProfile
     from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
     from polisyos.ir.kernel import MetricRegistry
+    from polisyos.runtime.http.services.control.decision_monitoring_source import (
+        DecisionMonitoringSourceDispatcher,
+    )
+    from polisyos.runtime.http.services.control.framing_live import FramingLiveProfile
     from polisyos.runtime.quality.acquisition_unpriced_candidate_policy import (
         CandidateUnpricedExperimentPolicyTemplate,
         CandidateUnpricedPolicyBinding,
@@ -169,6 +173,8 @@ class ControlRegistryProviders:
     catalog_run_profile: CatalogRunProfile | None = None
     catalog_source_selection: CatalogServingSourceSelection | None = None
     source_progress_readers: tuple[FiniteSourceProgressReader, ...] = ()
+    decision_monitoring_source_dispatcher: DecisionMonitoringSourceDispatcher | None = None
+    framing_live_profiles: tuple[FramingLiveProfile, ...] = ()
     capability_resolver: CapabilityResolverPort | None = None
     candidate_unpriced_policy_bindings: tuple[CandidateUnpricedPolicyBinding, ...] = ()
     candidate_unpriced_policy_templates: tuple[CandidateUnpricedExperimentPolicyTemplate, ...] = ()
@@ -184,6 +190,10 @@ class ControlRegistryProviders:
         _validate_candidate_unpriced_policy_templates(self.candidate_unpriced_policy_templates)
         _validate_advisory_memory_profiles(self.advisory_memory_profiles)
         _validate_metric_registry(self.metric_registry)
+        if self.decision_monitoring_source_dispatcher is not None and not callable(
+            getattr(self.decision_monitoring_source_dispatcher, "dispatch", None)
+        ):
+            raise ValueError("decision_monitoring_source_dispatcher_invalid")
         if self.catalog_source_selection is not None:
             profile = self.catalog_source_selection.catalog_run_profile
             if self.catalog_run_profile not in (None, profile):
@@ -243,6 +253,8 @@ def resolve_control_registry_providers(
     catalog_run_profile: CatalogRunProfile | None = None,
     catalog_source_selection: CatalogServingSourceSelection | None = None,
     source_progress_readers: tuple[FiniteSourceProgressReader, ...] = (),
+    decision_monitoring_source_dispatcher: DecisionMonitoringSourceDispatcher | None = None,
+    framing_live_profiles: tuple[FramingLiveProfile, ...] = (),
     capability_resolver: CapabilityResolverPort | None = None,
     candidate_unpriced_policy_bindings: tuple[CandidateUnpricedPolicyBinding, ...] = (),
     candidate_unpriced_policy_templates: tuple[CandidateUnpricedExperimentPolicyTemplate, ...] = (),
@@ -355,6 +367,8 @@ def resolve_control_registry_providers(
         catalog_run_profile=catalog_run_profile,
         catalog_source_selection=catalog_source_selection,
         source_progress_readers=source_progress_readers,
+        decision_monitoring_source_dispatcher=decision_monitoring_source_dispatcher,
+        framing_live_profiles=framing_live_profiles,
         capability_resolver=capability_resolver,
         candidate_unpriced_policy_bindings=candidate_unpriced_policy_bindings,
         candidate_unpriced_policy_templates=candidate_unpriced_policy_templates,

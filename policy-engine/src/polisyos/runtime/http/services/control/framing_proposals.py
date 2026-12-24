@@ -35,9 +35,13 @@ from polisyos.runtime.quality.problem_framing import (
 )
 from polisyos.scientist import SimulatedGatewayLLMClient, is_llm_simulation_mode_enabled
 
+from .framing_live import FramingLiveProfile, framing_compiler_context
 from .nl_pipeline import build_design_problem_from_nl_request
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+
     from polisyos.runtime.http.services.framing_proposal_store import FramingProposalStore
 
 
@@ -128,14 +132,18 @@ def _drafts(case: FramingCaseContext) -> tuple[ProblemFramingDraft, ...]:
                     FramingPopulation(
                         population_id=item.stakeholder_id,
                         name=item.name,
-                        eligibility="Unspecified in the local simulation.",
+                        eligibility="Unspecified in the submitted question.",
                     )
                     for item in problem.stakeholders
                     if item.role == "beneficiary"
                 ),
                 jurisdiction_time=problem.jurisdiction_time,
                 outcome=problem.outcome_of_interest.model_copy(update={"direction": direction}),
-                measurement_version="local_candidate_v1",
+                measurement_version=(
+                    "local_candidate_v1"
+                    if case.producer_kind == "local_simulation"
+                    else "gateway_candidate_v1"
+                ),
                 candidate_lever_space=problem.candidate_lever_space,
                 evidence_needs=tuple(needs),
                 unknowns=tuple(questions),
@@ -145,34 +153,48 @@ def _drafts(case: FramingCaseContext) -> tuple[ProblemFramingDraft, ...]:
 
 
 async def _compile_proposal(
-    body: FramingProposalRequest, *, actor_subject: str
+    body: FramingProposalRequest,
+    *,
+    actor_subject: str,
+    live_profile: FramingLiveProfile | None = None,
+    request_key: str = "",
+    recipient_guard: Callable[[], AbstractContextManager[Callable[[], None]]] | None = None,
 ) -> ProblemFramingSubmission:
-    if not is_llm_simulation_mode_enabled():
-        raise DesignProblemAuthorityError("framing_live_admission_not_established")
-    # Pin the transport itself so environment changes cannot redirect a local proposal.
-    model = "policyos-framing-local-v1"
-    simulator = SimulatedGatewayLLMClient(model=model, supported_model_ids=(model,))
-    context = {
-        "framing_preview": True,
-        "language": body.language,
-        "jurisdiction": "unspecified",
-        "policy_time": "unspecified",
-        "data_time": "unspecified",
-        "desired_outcome": body.question,
-        "target_population": "Unspecified",
-        "proposed_intervention": "Unspecified candidate",
-    }
-    problem = await build_design_problem_from_nl_request(
-        nl_request=body.question,
-        context=context,
-        model_name=model,
-        gateway_client=simulator,
-    )
-    if len(simulator.calls) != 1 or simulator.calls[0]["tool_name"] != "emit_design_problem":
-        raise DesignProblemAuthorityError("framing_compiler_call_not_established")
-    input_sha256 = simulator.calls[0]["input_sha256"]
-    if not isinstance(input_sha256, str) or len(input_sha256) != 71:
-        raise DesignProblemAuthorityError("framing_compiler_input_digest_not_established")
+    if live_profile is not None:
+        if is_llm_simulation_mode_enabled():
+            raise DesignProblemAuthorityError("framing_live_in_simulation_forbidden")
+        if recipient_guard is None:
+            raise DesignProblemAuthorityError("framing_live_recipient_guard_missing")
+        model = live_profile.tariff.model
+        problem, evidence_ref, input_sha256 = await live_profile.compile(
+            question=body.question,
+            language=body.language,
+            parent=body.previous_revision_ref,
+            request_key=request_key,
+            recipient_guard=recipient_guard,
+        )
+        evidence_ref = ArtifactRef.model_validate(evidence_ref.model_dump(mode="json"))
+        producer_kind = "gateway"
+        billing_status = "unconfirmed"
+    else:
+        if not is_llm_simulation_mode_enabled():
+            raise DesignProblemAuthorityError("framing_live_admission_not_established")
+        model = "policyos-framing-local-v1"
+        simulator = SimulatedGatewayLLMClient(model=model, supported_model_ids=(model,))
+        problem = await build_design_problem_from_nl_request(
+            nl_request=body.question,
+            context=framing_compiler_context(question=body.question, language=body.language),
+            model_name=model,
+            gateway_client=simulator,
+        )
+        if len(simulator.calls) != 1 or simulator.calls[0]["tool_name"] != "emit_design_problem":
+            raise DesignProblemAuthorityError("framing_compiler_call_not_established")
+        input_sha256 = simulator.calls[0]["input_sha256"]
+        if not isinstance(input_sha256, str) or len(input_sha256) != 71:
+            raise DesignProblemAuthorityError("framing_compiler_input_digest_not_established")
+        evidence_ref = None
+        producer_kind = "local_simulation"
+        billing_status = "unrun"
     completed_at = datetime.now(UTC)
     question_sha256 = "sha256:" + sha256(body.question.encode()).hexdigest()
     output_sha256 = framing_compiler_output_sha256(problem)
@@ -186,16 +208,23 @@ async def _compile_proposal(
         model=model,
         input_sha256=input_sha256,
         output_sha256=output_sha256,
-        producer_kind="local_simulation",
-        billing_status="unrun",
+        producer_kind=producer_kind,
+        billing_status=billing_status,
+        live_evidence_ref=evidence_ref,
     )
     case = FramingCaseContext(
-        schema_version="polisyos.problem_framing.case.v2",
+        schema_version=(
+            "polisyos.problem_framing.case.v3"
+            if live_profile
+            else "polisyos.problem_framing.case.v2"
+        ),
         case_id=body.case_id,
         question_sha256=question_sha256,
         compiler_input_sha256=input_sha256,
         compiler_model=model,
-        producer_kind="local_simulation",
+        producer_kind=producer_kind,
+        billing_status=billing_status,
+        compiler_live_evidence_ref=evidence_ref,
         compiled_problem=problem,
         targets=candidate_targets(body.question),
         compiler_actor_subject=actor_subject,
@@ -280,6 +309,40 @@ class FramingProposals:
     tenant_id: str
     cell_id: str
     actor_subject: str
+    live_profiles: tuple[FramingLiveProfile, ...] = ()
+    recipient_guard: Callable[[], AbstractContextManager[Callable[[], None]]] | None = None
+
+    def _live_for(self, question: str, case_id: str) -> FramingLiveProfile | None:
+        question_sha = "sha256:" + sha256(question.encode()).hexdigest()
+        selected = [
+            profile
+            for profile in self.live_profiles
+            if (
+                type(profile) is FramingLiveProfile
+                and profile.matches(
+                    tenant=self.tenant_id,
+                    cell=self.cell_id,
+                    subject=self.actor_subject,
+                    case_id=case_id,
+                )
+                and profile.source.source_sha256 == question_sha
+            )
+        ]
+        if len(selected) > 1:
+            raise DesignProblemAuthorityError("framing_live_profile_ambiguous")
+        return selected[0] if selected else None
+
+    def _verify_case(self, case: FramingCaseContext) -> None:
+        if case.producer_kind == "gateway":
+            profile = self._live_for(case.compiled_problem.nl_provenance.raw_request, case.case_id)
+            if profile is None:
+                raise DesignProblemAuthorityError("framing_live_admission_not_established")
+            try:
+                profile.verify_case(case)
+            except DesignProblemAuthorityError:
+                raise
+            except (LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                raise DesignProblemAuthorityError("framing_live_evidence_not_reconciled") from exc
 
     def require_queued_selection(self, context: object, *, raw_request: object) -> None:
         """Reject insertion, replacement or removal of the authorized framing in transit."""
@@ -324,9 +387,10 @@ class FramingProposals:
             head is None
             or head.proposal_ref != chosen.revision_ref
             or head.revision != revision.revision_number
-            or not is_llm_simulation_mode_enabled()
+            or (case.producer_kind == "local_simulation" and not is_llm_simulation_mode_enabled())
         ):
             raise DesignProblemAuthorityError("framing_current_local_selection_required")
+        self._verify_case(case)
 
     def _read(self, ref: ArtifactRef, case_id: str) -> ProblemFramingReadback:
         current = self.repository.read_for_actor(
@@ -340,6 +404,7 @@ class FramingProposals:
             or case.case_id != case_id
         ):
             raise DesignProblemAuthorityError("framing_case_scope_mismatch")
+        self._verify_case(case)
         return current
 
     async def submit(
@@ -355,6 +420,11 @@ class FramingProposals:
         elif previous is not None:
             self._read(previous, body.case_id)
 
+        live = (
+            self._live_for(body.question, body.case_id)
+            if isinstance(body, FramingProposalRequest) and not is_llm_simulation_mode_enabled()
+            else None
+        )
         admission = self.store.reserve_framing_proposal(
             tenant_id=self.tenant_id,
             cell_id=self.cell_id,
@@ -364,7 +434,8 @@ class FramingProposals:
             previous_revision_ref=previous,
             request_digest=_digest(body.model_dump(mode="json")),
             replay_only=isinstance(body, FramingProposalRequest)
-            and not is_llm_simulation_mode_enabled(),
+            and not is_llm_simulation_mode_enabled()
+            and live is None,
         )
         if admission.status == "replay" and admission.proposal_ref is not None:
             return self._read(admission.proposal_ref, body.case_id)
@@ -378,7 +449,13 @@ class FramingProposals:
             raise DesignProblemAuthorityError("framing_case_stale_or_in_progress")
         try:
             if isinstance(body, FramingProposalRequest):
-                update = await _compile_proposal(body, actor_subject=self.actor_subject)
+                update = await _compile_proposal(
+                    body,
+                    actor_subject=self.actor_subject,
+                    live_profile=live,
+                    request_key=key,
+                    recipient_guard=self.recipient_guard,
+                )
             result = self.repository.submit(
                 update,
                 tenant_id=self.tenant_id,

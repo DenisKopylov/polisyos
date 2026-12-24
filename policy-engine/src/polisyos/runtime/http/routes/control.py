@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.core.artifacts import ArtifactOwnershipError
@@ -90,6 +91,7 @@ from polisyos.runtime.http.execution_policy import RuntimePrincipal
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.resource_binding import allows_legacy_control_job_status_fixture
 from polisyos.runtime.http.routes._export_replay import bind_export_replay_or_conflict
+from polisyos.runtime.http.routes.private_sources import hold_source_recipient
 from polisyos.runtime.http.security import PolicyOSRole, is_fixture_identity_claims
 from polisyos.runtime.http.services.control.framing_proposals import (
     FramingProposalRequest,
@@ -111,6 +113,7 @@ from polisyos.runtime.http.services.control_plane_store import (
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
 from polisyos.runtime.http.services.sae_spatial_service import SAESpatialService
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
+from polisyos.runtime.http.temporary_artifact_egress import mark_source_use_delivery
 from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
 from polisyos.runtime.quality.framing_case import (
     FramingAnswer,  # noqa: TC001 - FastAPI resolves this DTO.
@@ -123,6 +126,8 @@ from polisyos.runtime.quality.problem_framing import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from fastapi import APIRouter, Depends, Header, Query, Request, Response
 
     from polisyos.runtime.http.services.control import ControlPlaneService
@@ -724,6 +729,57 @@ async def launch_nl_run(
     return result
 
 
+def _installed_framing_profiles(request: Request) -> tuple[Any, ...]:
+    """Read only the server-installed set, never caller-supplied profile values."""
+    installed = getattr(
+        _get_control_service(request)._registry_providers, "framing_live_profiles", ()
+    )
+    return installed if type(installed) is tuple else ()
+
+
+@contextmanager
+def _hold_framing_recipient(request: Request) -> Iterator[Callable[[], None]]:
+    """Recheck the authenticated recipient while a source-bound body is sent."""
+    scope = require_access_scope(request)
+    with ExitStack() as stack:
+        check = hold_source_recipient(request, stack, scope)
+        check()
+        yield check
+
+
+def _mark_live_framing_delivery(
+    request: Request, owner: FramingProposals, result: ProblemFramingReadback
+) -> None:
+    """Keep the recipient and source current through delivery of a model candidate."""
+    case = result.revision.submission.case_context
+    if case is None or case.producer_kind != "gateway":
+        return
+    question = case.compiled_problem.nl_provenance.raw_request
+    profile = owner._live_for(question, case.case_id)
+    if profile is None:
+        raise forbidden("The framing candidate is unavailable in this scope.")
+    scope = require_access_scope(request)
+    if not profile.matches(
+        tenant=scope.tenant_id,
+        cell=scope.cell_id or "",
+        subject=scope.user_sub,
+        case_id=case.case_id,
+    ):
+        raise forbidden("The framing candidate is unavailable in this scope.")
+
+    def admit(stack: ExitStack) -> Callable[[], None]:
+        check_recipient = hold_source_recipient(request, stack, scope)
+        check_source = stack.enter_context(profile.hold_delivery(question))
+
+        def check_delivery() -> None:
+            check_recipient()
+            check_source()
+
+        return check_delivery
+
+    mark_source_use_delivery(request, admit=admit)
+
+
 async def _update_framing_case(
     body: FramingProposalRequest | FramingAnswer,
     request: Request,
@@ -739,9 +795,13 @@ async def _update_framing_case(
         tenant,
         cell,
         subject,
+        live_profiles=_installed_framing_profiles(request),
+        recipient_guard=lambda: _hold_framing_recipient(request),
     )
     try:
-        return await owner.submit(body, key=key)
+        result = await owner.submit(body, key=key)
+        _mark_live_framing_delivery(request, owner, result)
+        return result
     except (ArtifactOwnershipError, FileNotFoundError) as exc:
         raise not_found(
             "Policy framing revision is unavailable.", code="nl_framing_unavailable"
@@ -768,7 +828,7 @@ async def propose_nl_problem_framing(
     ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=256),
 ) -> ProblemFramingReadback:
-    """Compile a local, unverified candidate without a full job or data retrieval."""
+    """Compile an unverified candidate through an admitted local or model profile."""
     return await _update_framing_case(body, request, response, ctx, key)
 
 
@@ -851,9 +911,22 @@ def get_nl_problem_framing(
             media_type="application/json",
             manifest_profile_sha256=manifest_profile_sha256,
         )
-        return ProblemFramingRepository(ctx.store).read_for_actor(
+        repository = ProblemFramingRepository(ctx.store)
+        result = repository.read_for_actor(
             revision_ref, tenant_id=tenant_id, cell_id=cell_id, actor_subject=subject
         )
+        if result.revision.submission.case_context is not None:
+            owner = FramingProposals(
+                repository,
+                _get_control_service(request).framing_proposal_store,
+                tenant_id,
+                cell_id,
+                subject,
+                live_profiles=_installed_framing_profiles(request),
+            )
+            owner._verify_case(result.revision.submission.case_context)
+            _mark_live_framing_delivery(request, owner, result)
+        return result
     except (ValueError, ArtifactOwnershipError, FileNotFoundError) as exc:
         raise not_found(
             "Policy framing revision is unavailable.", code="nl_framing_unavailable"

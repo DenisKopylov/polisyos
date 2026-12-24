@@ -7,6 +7,7 @@ do not establish a production appointment or real human approval.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,12 @@ from typing import Any
 import pytest
 
 from polisyos.core.artifacts import artifact_ref_for_manifest
-from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo, SchemaInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactTenantContextInfo,
+    InputRef,
+    ProducerInfo,
+    SchemaInfo,
+)
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.decision_validity import (
@@ -24,8 +30,17 @@ from polisyos.core.contracts.decision_validity import (
     DecisionValidityEvaluation,
     DecisionValidityStatus,
 )
-from polisyos.core.contracts.feedback import DecisionMonitoringContract
+from polisyos.core.contracts.feedback import (
+    DecisionMonitoringContract,
+    MonitoredMetric,
+    MonitoringRange,
+)
 from polisyos.runtime.http.services import human_decision_contracts as contracts
+from polisyos.runtime.http.services.control.decision_monitoring_source import (
+    DecisionMonitoringMetricSamples,
+    DecisionMonitoringSourceDispatchRequest,
+    DecisionMonitoringSourceRead,
+)
 from polisyos.runtime.quality import (
     build_decision_rights_matrix,
     build_delegation_contract,
@@ -94,7 +109,17 @@ def _monitoring_case(tmp_path: Path, *, principal_role: str) -> dict[str, Any]:
         run_id=run_id,
         decision_lineage_key=lineage_key,
         anchor_at=hds_fixtures.NOW,
-        notes=["test-only consent contract; no source access or scheduling"],
+        metrics=[
+            MonitoredMetric(
+                metric_id="site-count",
+                source_metric_id="site_count",
+                baseline_value=10.0,
+                confirm_range=MonitoringRange(lower=9.0, upper=11.0),
+                refute_range=MonitoringRange(lower=5.0, upper=15.0),
+                min_observations=2,
+            )
+        ],
+        notes=["test-only consent contract"],
     )
     from polisyos.scientist.validation import decision_validity
 
@@ -360,6 +385,90 @@ def test_hds_rejection_never_establishes_monitoring_consent(
     assert state.lifecycle_jobs == []
 
 
+class _FixtureMonitoringSourceDispatcher:
+    """Write a synthetic, consent-scoped source receipt with stable retry identity."""
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._receipts: dict[str, tuple[str, Any]] = {}
+        self.calls = 0
+        self.requests: list[DecisionMonitoringSourceDispatchRequest] = []
+
+    def dispatch(self, request: DecisionMonitoringSourceDispatchRequest) -> Any:
+        existing = self._receipts.get(request.idempotency_key)
+        if existing is not None:
+            if existing[0] != request.content_digest():
+                raise ValueError("fixture_source_dispatch_idempotency_conflict")
+            return existing[1]
+        self.calls += 1
+        self.requests.append(request)
+        receipt = DecisionMonitoringSourceRead(
+            idempotency_key=request.idempotency_key,
+            request_digest=request.content_digest(),
+            decision_packet_ref=request.decision_packet_ref,
+            monitoring_contract_ref=request.monitoring_contract_ref,
+            consent_record_ref=request.consent_record_ref,
+            cost_assessment_ref=request.cost_assessment_ref,
+            recipient_ref=request.recipient_ref,
+            tenant_id=request.tenant_id,
+            cell_id=request.cell_id,
+            run_id=request.run_id,
+            decision_lineage_key=request.decision_lineage_key,
+            consent_terms_digest=request.consent_terms_digest,
+            scope_ref=request.scope_ref,
+            scope_claim_ids=request.scope_claim_ids,
+            source_refs=request.source_refs,
+            observed_at=request.minimum_observed_at,
+            actual_cost_micro_usd=0,
+            observations=(
+                DecisionMonitoringMetricSamples(
+                    metric_id="site_count",
+                    source_ref=request.source_refs[0],
+                    values=(10.0, 10.5),
+                ),
+            ),
+        )
+        edges = [
+            (request.decision_packet_ref, "decision_packet"),
+            (request.monitoring_contract_ref, "monitoring_contract"),
+            (request.consent_record_ref, "monitoring_consent"),
+            (request.cost_assessment_ref, "monitoring_cost_assessment"),
+            (request.scope_ref, "monitoring_scope"),
+            *[(ref, f"monitoring_source_{index}") for index, ref in enumerate(request.source_refs)],
+        ]
+        ref = self._store.put_json(
+            receipt.model_dump(mode="json"),
+            PutOptions(
+                kind="runtime.decision_monitoring_source_read",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.runtime.DecisionMonitoringSourceRead",
+                    version="1.0",
+                ),
+                producer=ProducerInfo(
+                    component="tests.runtime.decision_monitoring_source",
+                    version="1.0.0",
+                ),
+                inputs=[
+                    InputRef(
+                        artifact_id=selected.artifact_id,
+                        manifest_profile_sha256=selected.manifest_profile_sha256,
+                        role=role,
+                    )
+                    for selected, role in edges
+                ],
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=request.tenant_id,
+                    cell_id=request.cell_id,
+                ),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        self._receipts[request.idempotency_key] = (request.content_digest(), ref)
+        return ref
+
+
 class _FixtureMonitoringCostReader:
     """Return one exact test-only cost fixture; never used in Runtime composition."""
 
@@ -392,11 +501,13 @@ class _FixtureMonitoringCostReader:
         return self._assessment
 
 
-def test_durable_monitoring_worker_scopes_and_blocks_before_source_access(
+@pytest.mark.parametrize("source_dispatch_enabled", [False, True])
+def test_durable_monitoring_worker_scopes_and_dispatches_only_with_source_port(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    source_dispatch_enabled: bool,
 ) -> None:
-    """The real consent path queues durably, then blocks without a source adapter."""
+    """The worker blocks without a port and cold-reads its fresh receipt with one."""
     from polisyos.scientist.validation import decision_validity
 
     case = _monitoring_case(tmp_path, principal_role="budget_owner")
@@ -464,6 +575,14 @@ def test_durable_monitoring_worker_scopes_and_blocks_before_source_access(
 
     control = _build_control_service(tmp_path, artifact_store=case["base"].store)
     control._decision_validity_service = validity
+    source_dispatcher = (
+        _FixtureMonitoringSourceDispatcher(case["base"].store) if source_dispatch_enabled else None
+    )
+    if source_dispatcher is not None:
+        control._registry_providers = replace(
+            control._registry_providers,
+            decision_monitoring_source_dispatcher=source_dispatcher,
+        )
     try:
         assert control._control_store.get_job(lifecycle_job.job_id) is None
         assert control.reconcile_pending_decision_monitoring_jobs() == 1
@@ -515,18 +634,71 @@ def test_durable_monitoring_worker_scopes_and_blocks_before_source_access(
             )
             == lifecycle_job.job_id
         )
-        failed = control._control_store.get_job(lifecycle_job.job_id)
-        assert failed is not None
-        assert failed.state == "failed"
-        assert failed.error_message == "decision_monitoring_source_dispatch_not_configured"
+        completed_job = control._control_store.get_job(lifecycle_job.job_id)
+        assert completed_job is not None
         state = validity._state.load_packet(packet_id)
         assert state is not None
-        blocked = next(job for job in state.lifecycle_jobs if job.job_id == lifecycle_job.job_id)
-        assert blocked.state == "pending"
-        assert (
-            blocked.reason == "dispatch_blocked:decision_monitoring_source_dispatch_not_configured"
-        )
-        assert blocked.payload["dispatch_status"] == "blocked"
-        assert validity.list_pending_monitoring_jobs() == ()
+        lifecycle = next(job for job in state.lifecycle_jobs if job.job_id == lifecycle_job.job_id)
+        if source_dispatcher is None:
+            assert completed_job.state == "failed"
+            assert (
+                completed_job.error_message == "decision_monitoring_source_dispatch_not_configured"
+            )
+            assert lifecycle.state == "pending"
+            assert (
+                lifecycle.reason
+                == "dispatch_blocked:decision_monitoring_source_dispatch_not_configured"
+            )
+            assert lifecycle.payload["dispatch_status"] == "blocked"
+            assert validity.list_pending_monitoring_jobs() == ()
+        else:
+            assert completed_job.state == "completed", completed_job.error_message
+            assert completed_job.progress["state"] == "completed"
+            assert completed_job.progress["phase"] == "decision_monitoring_source_read_and_report"
+            decision_progress = completed_job.progress["decision_monitoring"]
+            assert decision_progress["lifecycle_job_id"] == lifecycle_job.job_id
+            assert (
+                decision_progress["source_read_ref"]["artifact_id"]
+                == lifecycle.payload["source_read_ref"]
+            )
+            assert (
+                decision_progress["monitoring_report_ref"]["artifact_id"]
+                == lifecycle.payload["monitoring_report_ref"]
+            )
+            assert decision_progress["metering_status"] == "consumer_asserted"
+            assert decision_progress["actual_cost_micro_usd"] == 0
+            assert lifecycle.state == "completed"
+            assert lifecycle.completed_at is not None
+            assert lifecycle.payload["dispatch_status"] == "completed"
+            assert lifecycle.payload["source_read_ref"]
+            assert lifecycle.payload["monitoring_report_ref"]
+            assert validity.list_pending_monitoring_jobs() == ()
+            assert source_dispatcher.calls == 1
+            assert (
+                source_dispatcher.dispatch(source_dispatcher.requests[0])
+                == (source_dispatcher._receipts[lifecycle_job.job_id][1])
+            )
+            assert source_dispatcher.calls == 1
+            assert control.reconcile_pending_decision_monitoring_jobs() == 0
+            from polisyos.core.artifacts import read_core_json_artifact
+            from polisyos.scientist.feedback.core import DecisionFeedbackService
+
+            feedback_refs = DecisionFeedbackService(case["base"].store).load_feedback_refs(
+                packet_id
+            )
+            assert feedback_refs.monitoring_report_ref == lifecycle.payload["monitoring_report_ref"]
+            report = read_core_json_artifact(
+                case["base"].store,
+                feedback_refs.monitoring_report_ref,
+            ).value
+            assert report["metrics"][0]["actual_value"] == 10.5
+            assert report["metrics"][0]["observed_count"] == 2
+            assert "monitoring_source_currentness:consumer_asserted" in report["notes"]
+            report_manifest = case["base"].store.get_manifest(feedback_refs.monitoring_report_ref)
+            assert any(
+                edge.role == "monitoring_source_read"
+                and str(edge.artifact_id) == lifecycle.payload["source_read_ref"]
+                for edge in report_manifest.inputs
+            )
     finally:
         control.close()

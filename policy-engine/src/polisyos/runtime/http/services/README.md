@@ -201,6 +201,13 @@ digest and observation time. `read_delivery_history()` reopens the former grant,
 membership revision, and verified receipt after revocation. Existing operators
 can rerun `initialize()` to provision the new journal before enabling delivery.
 
+The LLM recipient admission remains a bounded process-local waiter queue. The internal
+`control/dispatch_settlement.py` receipt records a typed pre-POST refusal or an unknown
+provider outcome on the exact control-job attempt. The worker and normal failure publisher
+persist it with the job's existing progress and terminal failure; an unknown outcome is not
+automatically replayed. The receipt is visible through existing job progress and diagnostics.
+This does not persist queued waiters or establish a per-tenant admission quota.
+
 Ordinary NL compilation binds every factory client to the live job's logical run,
 actual attempt, producer ledger and cache dependencies. `control/producer_basis.py`
 reopens each actual returned pending ledger begin before dispatch and persists its typed

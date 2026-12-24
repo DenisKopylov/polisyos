@@ -2879,6 +2879,188 @@ class DecisionValidityService:
         return job
 
     @_owner_transactional
+    def complete_scheduled_monitoring_job(
+        self,
+        packet_ref: str,
+        *,
+        job_id: str,
+        recipient_ref: str,
+        tenant_id: str,
+        run_id: str,
+        expected_monitoring_contract_ref: ArtifactRef,
+        expected_consent_record_ref: ArtifactRef,
+        expected_cost_assessment_ref: ArtifactRef,
+        expected_job_digest: str,
+        source_read_ref: ArtifactRef,
+        request_digest: str,
+        monitoring_report_ref: ArtifactRef,
+    ) -> DecisionLifecycleJob:
+        """Complete one admitted monitoring job after source and report readback."""
+        from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo
+
+        job = self.authorize_scheduled_monitoring_job(
+            packet_ref,
+            job_id,
+            recipient_ref=recipient_ref,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            expected_monitoring_contract_ref=expected_monitoring_contract_ref,
+            expected_consent_record_ref=expected_consent_record_ref,
+            expected_cost_assessment_ref=expected_cost_assessment_ref,
+        )
+        if content_hash(to_canonical_bytes(job.model_dump(mode="json")), prefix=True) != (
+            expected_job_digest
+        ):
+            raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
+        state = self._state.load_packet(packet_ref)
+        if state is None or state.owner is None or state.owner.scope[0] != tenant_id:
+            raise ValueError("decision_monitoring_job_completion_owner_not_established")
+        cell_id = state.owner.scope[1]
+        if (
+            not cell_id
+            or state.owner.scope[0] != tenant_id
+            or state.owner.selected_packet_ref.kind != "scientist.decision_packet"
+            or str(state.owner.selected_packet_ref.artifact_id) != packet_ref
+            or not self._store.verify(state.owner.selected_packet_ref).ok
+        ):
+            raise ValueError("decision_monitoring_job_completion_owner_not_established")
+        if (
+            source_read_ref.kind != "runtime.decision_monitoring_source_read"
+            or source_read_ref.media_type != "application/json"
+            or source_read_ref.manifest_profile_sha256 is None
+            or not self._store.verify(source_read_ref).ok
+            or monitoring_report_ref.kind != "scientist.decision_monitoring_report"
+            or monitoring_report_ref.media_type != "application/json"
+            or monitoring_report_ref.manifest_profile_sha256 is None
+            or not self._store.verify(monitoring_report_ref).ok
+        ):
+            raise ValueError("decision_monitoring_job_completion_artifacts_not_established")
+        try:
+            source_manifest = self._store.get_manifest(source_read_ref)
+            report_manifest = self._store.get_manifest(monitoring_report_ref)
+            source_read = read_core_json_artifact(self._store, source_read_ref).value
+            report = read_core_json_artifact(self._store, monitoring_report_ref).value
+            raw_source_refs = job.payload["source_refs"]
+            source_refs = tuple(ArtifactRef.model_validate(ref) for ref in raw_source_refs)
+            scope_ref = ArtifactRef.model_validate(job.payload["scope_ref"])
+            consent_terms_digest = job.payload["consent_terms_digest"]
+            estimated_cost_micro_usd = job.payload["estimated_cost_micro_usd"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("decision_monitoring_job_completion_readback_invalid") from exc
+        if not isinstance(source_read, dict) or not isinstance(report, dict):
+            raise ValueError("decision_monitoring_job_completion_readback_invalid")
+        expected_source_edges = (
+            (state.owner.selected_packet_ref, "decision_packet"),
+            (expected_monitoring_contract_ref, "monitoring_contract"),
+            (expected_consent_record_ref, "monitoring_consent"),
+            (expected_cost_assessment_ref, "monitoring_cost_assessment"),
+            (scope_ref, "monitoring_scope"),
+            *tuple((ref, f"monitoring_source_{index}") for index, ref in enumerate(source_refs)),
+        )
+        expected_report_edges = (
+            (state.owner.selected_packet_ref, "decision_packet"),
+            (expected_monitoring_contract_ref, "monitoring_contract"),
+            (source_read_ref, "monitoring_source_read"),
+        )
+
+        def input_edges_match(manifest: Any, expected: tuple[tuple[ArtifactRef, str], ...]) -> bool:
+            actual = sorted(
+                (
+                    str(edge.artifact_id),
+                    edge.manifest_profile_sha256,
+                    edge.role,
+                )
+                for edge in manifest.inputs
+            )
+            target = sorted(
+                (str(ref.artifact_id), ref.manifest_profile_sha256, role) for ref, role in expected
+            )
+            return actual == target
+
+        expected_scope = ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
+        try:
+            observed_at = datetime.fromisoformat(
+                str(source_read.get("observed_at")).replace("Z", "+00:00")
+            )
+        except ValueError as exc:
+            raise ValueError("decision_monitoring_source_read_time_invalid") from exc
+        if (
+            observed_at.tzinfo is None
+            or observed_at < job.scheduled_for
+            or observed_at > utc_now() + timedelta(minutes=2)
+            or source_manifest.kind != "runtime.decision_monitoring_source_read"
+            or source_manifest.media_type != "application/json"
+            or source_manifest.artifact_schema
+            != SchemaInfo(name="polisyos.runtime.DecisionMonitoringSourceRead", version="1.0")
+            or source_manifest.tenant_context != expected_scope
+            or not input_edges_match(source_manifest, expected_source_edges)
+            or report_manifest.kind != "scientist.decision_monitoring_report"
+            or report_manifest.media_type != "application/json"
+            or report_manifest.tenant_context != expected_scope
+            or not input_edges_match(report_manifest, expected_report_edges)
+            or source_read.get("idempotency_key") != job_id
+            or source_read.get("request_digest") != request_digest
+            or source_read.get("tenant_id") != tenant_id
+            or source_read.get("cell_id") != cell_id
+            or source_read.get("run_id") != run_id
+            or source_read.get("recipient_ref") != recipient_ref
+            or source_read.get("decision_lineage_key") != job.decision_lineage_key
+            or source_read.get("scope_claim_ids") != job.payload.get("scope_claim_ids")
+            or not isinstance(source_read.get("decision_packet_ref"), dict)
+            or not isinstance(source_read.get("monitoring_contract_ref"), dict)
+            or not isinstance(source_read.get("consent_record_ref"), dict)
+            or not isinstance(source_read.get("cost_assessment_ref"), dict)
+            or source_read["decision_packet_ref"].get("artifact_id") != packet_ref
+            or source_read["monitoring_contract_ref"].get("artifact_id")
+            != str(expected_monitoring_contract_ref.artifact_id)
+            or source_read["consent_record_ref"].get("artifact_id")
+            != str(expected_consent_record_ref.artifact_id)
+            or source_read["cost_assessment_ref"].get("artifact_id")
+            != str(expected_cost_assessment_ref.artifact_id)
+            or source_read.get("consent_terms_digest") != consent_terms_digest
+            or source_read.get("scope_ref") != scope_ref.model_dump(mode="json")
+            or source_read.get("source_refs")
+            != [ref.model_dump(mode="json") for ref in source_refs]
+            or source_read.get("metering_status") != "consumer_asserted"
+            or type(source_read.get("actual_cost_micro_usd")) is not int
+            or source_read.get("actual_cost_micro_usd", estimated_cost_micro_usd + 1)
+            > estimated_cost_micro_usd
+            or report.get("run_id") != run_id
+            or report.get("decision_packet_ref") != packet_ref
+            or report.get("monitoring_contract_ref")
+            != str(expected_monitoring_contract_ref.artifact_id)
+            or f"monitoring_source_read_ref:{source_read_ref.artifact_id}"
+            not in report.get("notes", [])
+        ):
+            raise ValueError("decision_monitoring_job_completion_readback_mismatch")
+        if sum(item.job_id == job_id for item in state.lifecycle_jobs) != 1:
+            raise ValueError("decision_monitoring_job_not_unique")
+        completed = job.model_copy(
+            update={
+                "state": "completed",
+                "reason": "consented_source_read_and_report_reconciled",
+                "completed_at": utc_now(),
+                "payload": {
+                    **job.payload,
+                    "dispatch_status": "completed",
+                    "source_read_ref": str(source_read_ref.artifact_id),
+                    "monitoring_report_ref": str(monitoring_report_ref.artifact_id),
+                },
+            }
+        )
+        self._state.save_packet(
+            state.model_copy(
+                update={
+                    "lifecycle_jobs": [
+                        completed if item.job_id == job_id else item
+                        for item in state.lifecycle_jobs
+                    ]
+                }
+            )
+        )
+        return completed
+
+    @_owner_transactional
     def block_scheduled_monitoring_dispatch(
         self,
         packet_ref: str,
@@ -3166,6 +3348,39 @@ class DecisionValidityService:
         """Read current owner state plus a restart-safe pending-batch overlay."""
 
         return self._read_current_projection(packet_ref, self._state.load_packet(packet_ref))
+
+    @_owner_transactional
+    def is_current_selected_packet(self, packet_ref: ArtifactRef) -> bool:
+        """Check that an exact scoped packet view is the registered lineage head."""
+        if (
+            packet_ref.kind != "scientist.decision_packet"
+            or packet_ref.media_type != "application/json"
+            or packet_ref.manifest_profile_sha256 is None
+        ):
+            return False
+        try:
+            owner_scope = self._state.artifact_owner_scope()
+            if owner_scope is None or not self._store.verify(packet_ref).ok:
+                return False
+            state = self._state.load_packet(str(packet_ref.artifact_id))
+            if (
+                state is None
+                or state.owner is None
+                or state.owner.scope != owner_scope
+                or state.owner.selected_packet_ref != packet_ref
+            ):
+                return False
+            head = self._state.load_lineage(
+                state.decision_lineage_key,
+                owner_scope=owner_scope,
+            )
+            return bool(
+                head is not None
+                and head.head_packet_ref == str(packet_ref.artifact_id)
+                and head.selected_head_packet_ref == packet_ref
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return False
 
     def read_registered_packet_ref(self, packet_ref: str) -> ArtifactRef | None:
         """Resolve the scoped owner's exact selected packet view when registered."""

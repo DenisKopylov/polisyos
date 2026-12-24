@@ -308,6 +308,8 @@ class ClaimLedgerHeadResolutionNonReceipt(_StrictFrozenModel):
         "claim_objection_authority_unappointed",
         "claim_objection_candidate_rejected",
         "claim_objection_rejected",
+        "claim_objection_decision_currentness_not_established",
+        "claim_objection_decision_packet_not_current",
         "claim_historical_transition_profile_unsupported",
     ]
 
@@ -2733,6 +2735,14 @@ class ClaimLedgerOwnerPort(Protocol):
         ...
 
 
+class CurrentDecisionPacketHeadReader(Protocol):
+    """Resolve whether one exact decision-packet view is the current lineage head."""
+
+    def is_current_selected_packet(self, packet_ref: ArtifactRef) -> bool:
+        """Return whether the profiled packet is the registered scoped current head."""
+        ...
+
+
 class ClaimObjectionOwnerPort(Protocol):
     """Optional claim-objection capability without expanding the runtime owner contract."""
 
@@ -3211,6 +3221,7 @@ class _RepositoryClaimLedgerOwner:
     )
     owner_event_authority: ClaimSupersessionAuthority | None = None
     claim_objection_authority: ClaimObjectionAuthority | None = None
+    decision_packet_currentness_reader: CurrentDecisionPacketHeadReader | None = None
 
     def _head_cas(self) -> _LockedClaimLedgerHeadCAS:
         """Build the sole pointer mutator with the owner's closure verifier."""
@@ -4745,15 +4756,15 @@ class _RepositoryClaimLedgerOwner:
         )
 
         try:
-            current = self.resolve_current(owner_key=owner_key)
-            if isinstance(current, ClaimLedgerHeadResolutionNonReceipt):
-                return current
             event = resolve_claim_objection_owner_event(
                 store=self.store,
                 owner_event_ref=owner_event_ref,
                 authority=self.claim_objection_authority,
                 expected_owner_key=owner_key,
             )
+            current = self.resolve_current(owner_key=owner_key)
+            if isinstance(current, ClaimLedgerHeadResolutionNonReceipt):
+                return current
             for bridge_ref in current.statement.bridge_result_refs:
                 if bridge_ref.kind != OWNER_EVENT_BRIDGE_KIND:
                     continue
@@ -4780,6 +4791,17 @@ class _RepositoryClaimLedgerOwner:
                         owner_key=owner_key,
                         expected_bridge_result_ref=bridge_ref,
                     )
+            currentness_reader = self.decision_packet_currentness_reader
+            if currentness_reader is None:
+                return ClaimLedgerHeadResolutionNonReceipt(
+                    status="not_established",
+                    code="claim_objection_decision_currentness_not_established",
+                )
+            if not currentness_reader.is_current_selected_packet(event.decision_packet_ref):
+                return ClaimLedgerHeadResolutionNonReceipt(
+                    status="rejected",
+                    code="claim_objection_decision_packet_not_current",
+                )
             if (
                 event.prior_ledger_ref != current.statement.ledger_artifact_ref
                 or event.prior_ledger_content_hash != current.statement.ledger_raw_cas_hash

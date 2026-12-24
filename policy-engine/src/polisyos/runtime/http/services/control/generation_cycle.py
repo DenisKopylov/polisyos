@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta  # Pydantic resolves at runtime
 from pathlib import Path
@@ -73,10 +73,12 @@ from polisyos.scientist import BudgetState
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from contextlib import AbstractContextManager
 
     from polisyos.core.artifacts import ArtifactStore
     from polisyos.core.contracts import CapabilityResolverPort, CatalogRunProfile
     from polisyos.fabric import FastLaneResolutionPolicy
+    from polisyos.runtime.http.services.control.framing_live import FramingLiveProfile
     from polisyos.runtime.http.services.control.nl_pipeline import (
         _DesignProblemGatewayClient,
         _SpanSupportVerifierClient,
@@ -84,6 +86,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.control_registry_providers import (
         AdvisoryMemoryRetentionProfile,
     )
+    from polisyos.runtime.http.services.framing_proposal_store import FramingProposalStore
     from polisyos.runtime.quality.acquisition_planner import (
         AcquisitionRequirementBasisBinding,
         AuthoredJointRequirementReportSource,
@@ -2280,6 +2283,8 @@ async def compile_and_run_recursive_generation_cycle(
     promotion_runtime: PromotionRuntime | None = None,
     measurement_root_execution_binding: MeasurementRootExecutionBinding | None = None,
     problem_framing_store: ArtifactStore | None = None,
+    framing_proposal_store: FramingProposalStore | None = None,
+    framing_live_profiles: tuple[FramingLiveProfile, ...] = (),
     n4_advisory_preparer_for_domain: Callable[
         [str], Callable[[], _N4FirstDraftAdvisory | None] | None
     ]
@@ -2581,15 +2586,45 @@ async def compile_and_run_recursive_generation_cycle(
         physical_n5_budget_scope.require_current_physical_budget_scope()
         try:
             selection = ProblemFramingSelectionRequest.model_validate(context[FRAMING_CONTEXT_KEY])
-            problem = ProblemFramingRepository(problem_framing_store).resolve_for_n4(
-                selection,
-                question=raw_request,
+            repository = ProblemFramingRepository(problem_framing_store)
+            selected = repository.read_for_actor(
+                selection.revision_ref,
                 tenant_id=physical_n5_budget_scope.tenant_id,
                 cell_id=physical_n5_budget_scope.cell_id,
                 actor_subject=physical_n5_budget_scope.actor_subject,
-                job_id=physical_n5_budget_scope.job_id,
-                run_id=physical_n5_budget_scope.run_id,
             )
+            selected_case = selected.revision.submission.case_context
+            source_fence: AbstractContextManager[Callable[[], None]] = nullcontext(lambda: None)
+            if selected_case is not None and selected_case.producer_kind == "gateway":
+                if framing_proposal_store is None:
+                    raise DesignProblemAuthorityError("framing_live_currentness_owner_missing")
+                from .framing_proposals import FramingProposals
+
+                owner = FramingProposals(
+                    repository,
+                    framing_proposal_store,
+                    physical_n5_budget_scope.tenant_id,
+                    physical_n5_budget_scope.cell_id,
+                    physical_n5_budget_scope.actor_subject,
+                    live_profiles=framing_live_profiles,
+                )
+                owner.require_current(selection, question=raw_request)
+                live_profile = owner._live_for(raw_request, selected_case.case_id)
+                if live_profile is None:
+                    raise DesignProblemAuthorityError("framing_live_admission_not_established")
+                source_fence = live_profile.hold_delivery(raw_request)
+            with source_fence as check_source_current:
+                check_source_current()
+                problem = repository.resolve_for_n4(
+                    selection,
+                    question=raw_request,
+                    tenant_id=physical_n5_budget_scope.tenant_id,
+                    cell_id=physical_n5_budget_scope.cell_id,
+                    actor_subject=physical_n5_budget_scope.actor_subject,
+                    job_id=physical_n5_budget_scope.job_id,
+                    run_id=physical_n5_budget_scope.run_id,
+                )
+                check_source_current()
         except DesignProblemAuthorityError:
             raise
         except (artifacts.ArtifactUnavailableError, ValueError) as exc:

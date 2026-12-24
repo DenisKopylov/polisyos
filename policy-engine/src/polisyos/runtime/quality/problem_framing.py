@@ -629,7 +629,10 @@ class ProblemFramingRevision(_Model):
             if case.compiled_problem.nl_provenance.raw_request != self.submission.question:
                 raise ValueError("pdc_framing_case_question_mismatch")
             answers = case.answers
-            if case.schema_version == "polisyos.problem_framing.case.v2" and (
+            if case.schema_version in {
+                "polisyos.problem_framing.case.v2",
+                "polisyos.problem_framing.case.v3",
+            } and (
                 case.compiler_actor_subject != self.actor_subject
                 or case.compiler_language != self.submission.language
                 or (

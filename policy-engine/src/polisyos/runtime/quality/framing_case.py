@@ -95,15 +95,20 @@ class FramingCaseContext(_Frozen):
     """Server-owned local compiler result retained for replay without a second call."""
 
     schema_version: Literal[
-        "polisyos.problem_framing.case.v1", "polisyos.problem_framing.case.v2"
+        "polisyos.problem_framing.case.v1",
+        "polisyos.problem_framing.case.v2",
+        "polisyos.problem_framing.case.v3",
     ] = "polisyos.problem_framing.case.v1"
     case_id: _Case
     question_sha256: _Hash
     compiler_input_sha256: _Hash
     compiler_model: str = Field(min_length=1, max_length=256)
-    producer_kind: Literal["local_simulation"]
+    producer_kind: Literal["local_simulation", "gateway"]
     status: Literal["candidate_unverified"] = "candidate_unverified"
-    billing_status: Literal["unrun"] = "unrun"
+    billing_status: Literal["unrun", "unconfirmed"] = "unrun"
+    compiler_live_evidence_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     compiled_problem: DesignProblem
     targets: tuple[FramingTarget, ...] = Field(max_length=2)
     answers: tuple[FramingAnswerRecord, ...] = Field(default=(), max_length=32)
@@ -132,6 +137,20 @@ class FramingCaseContext(_Frozen):
             self.compiler_output_sha256,
             self.compiler_turn_sha256,
         )
+        if self.schema_version == "polisyos.problem_framing.case.v3":
+            if (
+                self.producer_kind != "gateway"
+                or self.billing_status != "unconfirmed"
+                or self.compiler_live_evidence_ref is None
+                or not self.compiler_live_evidence_ref.manifest_profile_sha256
+            ):
+                raise ValueError("framing_live_compiler_evidence_required")
+        elif (
+            self.producer_kind != "local_simulation"
+            or self.billing_status != "unrun"
+            or self.compiler_live_evidence_ref is not None
+        ):
+            raise ValueError("framing_legacy_compiler_scope_invalid")
         if self.schema_version == "polisyos.problem_framing.case.v1":
             if any(value is not None for value in turn_fields) or (
                 self.compiler_parent_revision_ref is not None
@@ -155,6 +174,7 @@ class FramingCaseContext(_Frozen):
             output_sha256=output_sha256,
             producer_kind=self.producer_kind,
             billing_status=self.billing_status,
+            live_evidence_ref=self.compiler_live_evidence_ref,
         )
         if self.compiler_turn_sha256 != turn_sha256:
             raise ValueError("framing_compiler_turn_digest_mismatch")
@@ -184,8 +204,9 @@ def framing_compiler_turn_sha256(
     model: str,
     input_sha256: str,
     output_sha256: str,
-    producer_kind: Literal["local_simulation"],
-    billing_status: Literal["unrun"],
+    producer_kind: Literal["local_simulation", "gateway"],
+    billing_status: Literal["unrun", "unconfirmed"],
+    live_evidence_ref: ArtifactRef | None = None,
 ) -> str:
     """Bind one local candidate result to its author, exact request and predecessor."""
     payload = {
@@ -205,6 +226,8 @@ def framing_compiler_turn_sha256(
         "status": "candidate_unverified",
         "billing_status": billing_status,
     }
+    if live_evidence_ref is not None:
+        payload["live_evidence_ref"] = live_evidence_ref.model_dump(mode="json")
     raw = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     ).encode("utf-8")

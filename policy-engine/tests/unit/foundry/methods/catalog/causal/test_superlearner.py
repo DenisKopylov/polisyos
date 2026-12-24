@@ -13,6 +13,7 @@ from polisyos.foundry.methods.catalog.causal.superlearner import (
     _discrete_sl,
     _nnls_weights,
     _project_simplex,
+    _screen_features,
 )
 
 # ---------------------------------------------------------------------------
@@ -278,3 +279,44 @@ class TestSuperLearnerConfigAndModes:
         )
         assert fitted.feature_indices is not None
         assert len(fitted.feature_indices) == 1
+
+    def test_oof_screening_uses_only_each_fold_training_outcomes(self):
+        rng = np.random.default_rng(24)
+        X = rng.normal(size=(60, 2))
+        Y = 3.0 * X[:, 0]
+        seed = 13
+        folds = np.array_split(np.random.default_rng(seed).permutation(len(Y)), 3)
+        held_out = folds[0]
+        changed_Y = Y.copy()
+        changed_Y[held_out] = 100.0 * X[held_out, 1]
+
+        assert _screen_features(X, Y, top_k=1).tolist() == [0]
+        assert _screen_features(X, changed_Y, top_k=1).tolist() == [1]
+
+        fit_original = SuperLearnerNuisance.fit(
+            X,
+            Y,
+            library=["ols"],
+            v_folds=3,
+            seed=seed,
+            screen=True,
+            screen_top_k=1,
+        )
+        fit_changed = SuperLearnerNuisance.fit(
+            X,
+            changed_Y,
+            library=["ols"],
+            v_folds=3,
+            seed=seed,
+            screen=True,
+            screen_top_k=1,
+        )
+
+        np.testing.assert_array_equal(fit_original.cv_feature_indices[0], np.array([0]))
+        np.testing.assert_array_equal(
+            fit_original.cv_feature_indices[0], fit_changed.cv_feature_indices[0]
+        )
+        np.testing.assert_array_equal(fit_original.weights, fit_changed.weights)
+        np.testing.assert_array_equal(
+            fit_original.cv_predictions[held_out], fit_changed.cv_predictions[held_out]
+        )

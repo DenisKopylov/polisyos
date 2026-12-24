@@ -304,6 +304,8 @@ class FittedSuperLearner:
     meta_learner   : 'nnls' (continuous) or 'nnls_logit' (binary).
     n_folds        : number of CV folds used.
     binary         : whether the outcome is binary (uses probabilities).
+    cv_feature_indices: feature mask selected using each fold's training rows.
+    cv_predictions : (n, K) out-of-fold predictions used to fit the meta-learner.
     """
 
     weights: np.ndarray
@@ -315,6 +317,8 @@ class FittedSuperLearner:
     binary: bool = False
     feature_indices: np.ndarray | None = None
     nested_cv_risk: float | None = None
+    cv_feature_indices: list[np.ndarray] = dataclasses.field(default_factory=list)
+    cv_predictions: np.ndarray | None = None
 
     def predict(self, X_new: np.ndarray) -> np.ndarray:
         """Return weighted ensemble prediction on new covariates."""
@@ -368,8 +372,10 @@ def _cv_risk(
     binary: bool,
     seed: int,
     feature_indices: np.ndarray | None = None,
+    screen: bool = False,
+    screen_top_k: int = 20,
 ) -> float:
-    """Return the cross-validated risk for a single learner."""
+    """Return cross-validated risk with supervised screening inside each fold."""
     X = np.asarray(X, dtype=float)
     Y = np.asarray(Y, dtype=float).ravel()
     if feature_indices is not None and feature_indices.size > 0:
@@ -381,8 +387,19 @@ def _cv_risk(
     preds = np.zeros(len(Y), dtype=float)
     for fold_k, val_idx in enumerate(folds):
         tr_idx = np.concatenate([folds[j] for j in range(n_folds) if j != fold_k])
-        learner = _fit_learner(learner_name, X[tr_idx], Y[tr_idx], binary=binary)
-        preds[val_idx] = _predict_learner(learner, X[val_idx], binary=binary)
+        X_tr = X[tr_idx]
+        X_val = X[val_idx]
+        if screen:
+            fold_feature_indices = _screen_features(
+                X_tr,
+                Y[tr_idx],
+                top_k=screen_top_k,
+            )
+            if fold_feature_indices.size > 0:
+                X_tr = X_tr[:, fold_feature_indices]
+                X_val = X_val[:, fold_feature_indices]
+        learner = _fit_learner(learner_name, X_tr, Y[tr_idx], binary=binary)
+        preds[val_idx] = _predict_learner(learner, X_val, binary=binary)
     if binary:
         p = np.clip(preds, 1e-10, 1.0 - 1e-10)
         return float(-np.mean(Y * np.log(p) + (1 - Y) * np.log(1 - p)))
@@ -437,7 +454,16 @@ def _nested_cv_weights(
     weights = np.zeros(len(library), dtype=float)
     if method == "discrete":
         risks = {
-            name: _cv_risk(name, X, Y, n_folds=n_inner, binary=binary, seed=seed + 17)
+            name: _cv_risk(
+                name,
+                X,
+                Y,
+                n_folds=n_inner,
+                binary=binary,
+                seed=seed + 17,
+                screen=screen,
+                screen_top_k=screen_top_k,
+            )
             for name in library
         }
         weights[library.index(_discrete_sl(risks))] = 1.0
@@ -513,24 +539,27 @@ class SuperLearnerNuisance:
         learner_names = list(library)
         K = len(learner_names)
 
-        feature_indices = (
-            _screen_features(X, Y, top_k=screen_top_k)
-            if screen
-            else np.arange(X.shape[1], dtype=int)
-        )
-        X_work = X[:, feature_indices] if feature_indices.size > 0 else X
-
         # ---------- V-fold cross-validation ----------
         rng = np.random.default_rng(seed)
         idx = rng.permutation(n)
         folds: list[np.ndarray] = np.array_split(idx, v_folds)
 
         Z = np.zeros((n, K), dtype=float)  # stacked OOF predictions
+        cv_feature_indices: list[np.ndarray] = []
 
         for fold_k, val_idx in enumerate(folds):
             tr_idx = np.concatenate([folds[j] for j in range(v_folds) if j != fold_k])
-            X_tr, Y_tr = X_work[tr_idx], Y[tr_idx]
-            X_val = X_work[val_idx]
+            X_tr, Y_tr = X[tr_idx], Y[tr_idx]
+            X_val = X[val_idx]
+            fold_feature_indices = (
+                _screen_features(X_tr, Y_tr, top_k=screen_top_k)
+                if screen
+                else np.arange(X.shape[1], dtype=int)
+            )
+            cv_feature_indices.append(fold_feature_indices.copy())
+            if fold_feature_indices.size > 0:
+                X_tr = X_tr[:, fold_feature_indices]
+                X_val = X_val[:, fold_feature_indices]
             for l_idx, name in enumerate(learner_names):
                 lrn = _fit_learner(name, X_tr, Y_tr, binary=binary)
                 Z[val_idx, l_idx] = _predict_learner(lrn, X_val, binary=binary)
@@ -571,6 +600,14 @@ class SuperLearnerNuisance:
                 screen_top_k=screen_top_k,
             )
 
+        # The production refit may use every row reserved for model training.
+        feature_indices = (
+            _screen_features(X, Y, top_k=screen_top_k)
+            if screen
+            else np.arange(X.shape[1], dtype=int)
+        )
+        X_work = X[:, feature_indices] if feature_indices.size > 0 else X
+
         # ---------- Refit on full data ----------
         fitted_learners = [_fit_learner(name, X_work, Y, binary=binary) for name in learner_names]
 
@@ -587,6 +624,8 @@ class SuperLearnerNuisance:
             binary=binary,
             feature_indices=feature_indices,
             nested_cv_risk=nested_cv_risk,
+            cv_feature_indices=cv_feature_indices,
+            cv_predictions=Z,
         )
 
 

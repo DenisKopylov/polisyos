@@ -336,6 +336,46 @@ class SyntheticWorldSample(BaseModel):
         return json_safe(value)
 
 
+class _SyntheticHoldoutLinearModel(BaseModel):
+    """Persisted linear diagnostic fitted from one synthetic training sample."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.foundry.synthetic_holdout_linear_model.v1"] = (
+        "policyos.foundry.synthetic_holdout_linear_model.v1"
+    )
+    authority_purpose: Literal["synthetic_diagnostic_only"] = "synthetic_diagnostic_only"
+    training_sample_ref: ArtifactRef
+    world_id: str = Field(min_length=1)
+    config_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    target_column: str = Field(min_length=1)
+    feature_columns: tuple[str, ...] = Field(min_length=1)
+    coefficients: tuple[float, ...] = Field(min_length=2)
+    fit_method: Literal["numpy_lstsq_v1"] = "numpy_lstsq_v1"
+    training_row_count: int = Field(gt=1)
+
+    @model_validator(mode="after")
+    def _validate_fitted_model(self) -> _SyntheticHoldoutLinearModel:
+        if (
+            type(self.training_sample_ref) is not ArtifactRef
+            or self.training_sample_ref.kind != "foundry.agent_sim.synthetic_world_sample"
+            or self.training_sample_ref.media_type != "application/json"
+            or self.training_sample_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("synthetic_holdout_model_training_ref_not_selected")
+        if (
+            not self.target_column.strip()
+            or len(self.feature_columns) != len(set(self.feature_columns))
+            or any(not name.strip() for name in self.feature_columns)
+            or self.target_column in self.feature_columns
+            or "unit_id" in self.feature_columns
+            or len(self.coefficients) != len(self.feature_columns) + 1
+            or not all(np.isfinite(coefficient) for coefficient in self.coefficients)
+        ):
+            raise ValueError("synthetic_holdout_model_parameters_invalid")
+        return self
+
+
 class _SyntheticHoldoutBinding(BaseModel):
     """Persist exact synthetic train/test sources and the predictions scored on test."""
 
@@ -347,10 +387,15 @@ class _SyntheticHoldoutBinding(BaseModel):
     authority_purpose: Literal["synthetic_diagnostic_only"] = "synthetic_diagnostic_only"
     training_sample_ref: ArtifactRef
     heldout_sample_ref: ArtifactRef
+    fitted_model_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     actual_columns: dict[str, str] = Field(min_length=1)
     predictions: dict[str, Any] = Field(min_length=1)
     group_by: tuple[str, ...] = ()
-    training_usage_status: Literal["consumer_asserted"] = "consumer_asserted"
+    training_usage_status: Literal["consumer_asserted", "owner_recomputed_linear_fit"] = (
+        "consumer_asserted"
+    )
 
     @model_validator(mode="after")
     def _validate_binding(self) -> _SyntheticHoldoutBinding:
@@ -367,6 +412,16 @@ class _SyntheticHoldoutBinding(BaseModel):
             == self.heldout_sample_ref.manifest_profile_sha256
         ):
             raise ValueError("synthetic_holdout_training_and_test_sources_identical")
+        if self.fitted_model_ref is not None and (
+            type(self.fitted_model_ref) is not ArtifactRef
+            or self.fitted_model_ref.kind != "foundry.agent_sim.synthetic_holdout_linear_model"
+            or self.fitted_model_ref.media_type != "application/json"
+            or self.fitted_model_ref.manifest_profile_sha256 is None
+            or self.training_usage_status != "owner_recomputed_linear_fit"
+        ):
+            raise ValueError("synthetic_holdout_model_ref_not_selected")
+        if self.fitted_model_ref is None and self.training_usage_status != "consumer_asserted":
+            raise ValueError("synthetic_holdout_model_provenance_missing")
         if set(self.actual_columns) != set(self.predictions):
             raise ValueError("synthetic_holdout_prediction_target_binding_mismatch")
         if any(

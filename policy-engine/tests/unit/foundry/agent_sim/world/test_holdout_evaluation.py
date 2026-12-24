@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from polisyos.core.artifacts import FileSystemCAS, PutOptions, load_core_json_artifact
+from polisyos.core.artifacts import FileSystemCAS, PutOptions, SchemaInfo, load_core_json_artifact
 from polisyos.core.canon import CanonSpec
 from polisyos.foundry.agent_sim.world import (
     SyntheticWorld,
@@ -168,6 +168,78 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
     )
     with pytest.raises(ValueError, match="synthetic_holdout_evaluation_replay_mismatch"):
         SyntheticWorld.persist_evaluation(store, forged_policy)
+
+
+def test_fitted_holdout_replays_training_model_and_binds_disjoint_test_readback(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    world = _world("synthetic.fitted-holdout", seed=331)
+    training_ref = world.persist_sample(store, split="train")
+    heldout_ref = world.persist_sample(store, split="test")
+    training = world.sample(split="train")
+    heldout = world.sample(split="test")
+    assert set(training.columns["unit_id"]).isdisjoint(set(heldout.columns["unit_id"]))
+
+    fitted_ref = world.fit_holdout_linear_model(
+        store,
+        training_sample_ref=training_ref,
+        target_column="outcome",
+        feature_columns=("feature_0", "feature_1", "treatment"),
+    )
+    model_manifest = store.get_manifest(fitted_ref)
+    assert len(model_manifest.inputs) == 1
+    assert model_manifest.inputs[0].role == "training_sample"
+    run = world.evaluate_fitted_holdout(
+        store,
+        fitted_model_ref=fitted_ref,
+        heldout_sample_ref=heldout_ref,
+        group_by=("treatment",),
+    )
+    assert run.holdout_binding is not None
+    assert run.holdout_binding.training_sample_ref == training_ref
+    assert run.holdout_binding.fitted_model_ref == fitted_ref
+    assert run.evaluation_policy["training_usage_status"] == "owner_recomputed_linear_fit"
+
+    evaluation_ref = SyntheticWorld.persist_evaluation(store, run)
+    evaluation_manifest = store.get_manifest(evaluation_ref)
+    assert {edge.role for edge in evaluation_manifest.inputs} == {
+        "training_sample",
+        "heldout_sample",
+        "fitted_model",
+    }
+    fresh = FileSystemCAS.open_existing_read_only(store.root)
+    assert SyntheticWorld.read_evaluation(fresh, evaluation_ref) == run
+
+    with pytest.raises(ValueError, match="synthetic_holdout_fitted_model_test_source_mismatch"):
+        world.evaluate_fitted_holdout(
+            store,
+            fitted_model_ref=fitted_ref,
+            heldout_sample_ref=training_ref,
+        )
+
+    model_payload = load_core_json_artifact(store, fitted_ref)
+    model_payload["coefficients"][0] += 1.0
+    tampered_ref = store.put_json(
+        model_payload,
+        PutOptions(
+            kind="foundry.agent_sim.synthetic_holdout_linear_model",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name="polisyos.foundry.agent_sim.SyntheticHoldoutLinearModel",
+                version="1.0.0",
+            ),
+            inputs=model_manifest.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="synthetic_holdout_linear_model_replay_mismatch"):
+        world.evaluate_fitted_holdout(
+            store,
+            fitted_model_ref=tampered_ref,
+            heldout_sample_ref=heldout_ref,
+        )
 
 
 def test_synthetic_holdout_refuses_validation_split_as_final_test(tmp_path: Path) -> None:

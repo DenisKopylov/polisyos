@@ -34,6 +34,7 @@ from .models import (
     WorldArtifact,
     WorldFamily,
     _SyntheticHoldoutBinding,
+    _SyntheticHoldoutLinearModel,
     json_safe,
 )
 from .templates import (
@@ -150,6 +151,117 @@ def _load_persisted_synthetic_sample(
     ) != _sanitize_non_finite(sample.model_dump(mode="json")):
         raise ValueError("synthetic_world_sample_replay_mismatch")
     return sample, spec
+
+
+_SYNTHETIC_LINEAR_MODEL_KIND = "foundry.agent_sim.synthetic_holdout_linear_model"
+
+
+def _finite_numeric_column(sample: SyntheticWorldSample, name: str, *, role: str) -> np.ndarray:
+    if name not in sample.columns:
+        raise ValueError(f"synthetic_holdout_{role}_column_missing")
+    try:
+        values = np.asarray(sample.columns[name], dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"synthetic_holdout_{role}_column_not_numeric") from exc
+    if values.ndim != 1 or values.size != sample.row_count or not np.isfinite(values).all():
+        raise ValueError(f"synthetic_holdout_{role}_column_invalid")
+    return values
+
+
+def _fit_synthetic_linear_parameters(
+    sample: SyntheticWorldSample, *, target_column: str, feature_columns: tuple[str, ...]
+) -> tuple[float, ...]:
+    if (
+        sample.split != "train"
+        or sample.family is not WorldFamily.CROSS_SECTIONAL
+        or "unit_id" not in sample.columns
+    ):
+        raise ValueError("synthetic_holdout_linear_training_source_invalid")
+    ids = np.asarray(sample.columns["unit_id"])
+    if ids.ndim != 1 or len(set(ids.tolist())) != sample.row_count:
+        raise ValueError("synthetic_holdout_training_entity_ids_invalid")
+    target = _finite_numeric_column(sample, target_column, role="training_target")
+    features = np.column_stack(
+        [_finite_numeric_column(sample, name, role="training_feature") for name in feature_columns]
+    )
+    design = np.column_stack((np.ones(sample.row_count, dtype=float), features))
+    if np.linalg.matrix_rank(design) != design.shape[1]:
+        raise ValueError("synthetic_holdout_linear_training_rank_deficient")
+    coefficients, *_ = np.linalg.lstsq(design, target, rcond=None)
+    if not np.isfinite(coefficients).all():
+        raise ValueError("synthetic_holdout_linear_coefficients_non_finite")
+    return tuple(float(value) for value in coefficients)
+
+
+def _predict_synthetic_linear_model(
+    sample: SyntheticWorldSample, model: _SyntheticHoldoutLinearModel
+) -> list[float]:
+    if sample.family is not WorldFamily.CROSS_SECTIONAL or "unit_id" not in sample.columns:
+        raise ValueError("synthetic_holdout_linear_scoring_source_invalid")
+    ids = np.asarray(sample.columns["unit_id"])
+    if ids.ndim != 1 or len(set(ids.tolist())) != sample.row_count:
+        raise ValueError("synthetic_holdout_scoring_entity_ids_invalid")
+    design = np.column_stack(
+        (
+            np.ones(sample.row_count, dtype=float),
+            *(
+                _finite_numeric_column(sample, name, role="scoring_feature")
+                for name in model.feature_columns
+            ),
+        )
+    )
+    values = design @ np.asarray(model.coefficients, dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError("synthetic_holdout_linear_prediction_non_finite")
+    return [float(value) for value in values]
+
+
+def _load_persisted_synthetic_linear_model(
+    store: FileSystemCAS, ref: ArtifactRef
+) -> tuple[_SyntheticHoldoutLinearModel, SyntheticWorldSample, SyntheticWorldDGP]:
+    from polisyos.core.artifacts import (
+        ArtifactRef,
+        input_ref_from_artifact_ref,
+        load_core_json_artifact,
+    )
+
+    if (
+        type(ref) is not ArtifactRef
+        or ref.kind != _SYNTHETIC_LINEAR_MODEL_KIND
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+        or not store.verify(ref).ok
+    ):
+        raise ValueError("synthetic_holdout_linear_model_ref_unverified")
+    manifest = store.get_manifest(ref)
+    if (
+        manifest.kind != _SYNTHETIC_LINEAR_MODEL_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != "polisyos.foundry.agent_sim.SyntheticHoldoutLinearModel"
+        or manifest.artifact_schema.version != "1.0.0"
+        or len(manifest.inputs) != 1
+        or manifest.inputs[0].role != "training_sample"
+    ):
+        raise ValueError("synthetic_holdout_linear_model_manifest_invalid")
+    model = _SyntheticHoldoutLinearModel.model_validate(load_core_json_artifact(store, ref))
+    if manifest.inputs[0] != input_ref_from_artifact_ref(
+        model.training_sample_ref, role="training_sample"
+    ):
+        raise ValueError("synthetic_holdout_linear_model_training_edge_mismatch")
+    sample, spec = _load_persisted_synthetic_sample(store, model.training_sample_ref)
+    coefficients = _fit_synthetic_linear_parameters(
+        sample, target_column=model.target_column, feature_columns=model.feature_columns
+    )
+    if (
+        sample.world_id != model.world_id
+        or sample.config_hash != model.config_hash
+        or sample.row_count != model.training_row_count
+        or spec.family is not WorldFamily.CROSS_SECTIONAL
+        or model.coefficients != coefficients
+    ):
+        raise ValueError("synthetic_holdout_linear_model_replay_mismatch")
+    return model, sample, spec
 
 
 def _holdout_vector(
@@ -297,6 +409,24 @@ def _verify_synthetic_holdout_evaluation(
     heldout, _heldout_spec = _load_persisted_synthetic_sample(store, binding.heldout_sample_ref)
     if training.split != "train" or heldout.split != "test":
         raise ValueError("synthetic_holdout_source_split_invalid")
+    if binding.fitted_model_ref is not None:
+        model, fitted_training, training_spec = _load_persisted_synthetic_linear_model(
+            store, binding.fitted_model_ref
+        )
+        _, heldout_spec = _load_persisted_synthetic_sample(store, binding.heldout_sample_ref)
+        if (
+            model.training_sample_ref != binding.training_sample_ref
+            or fitted_training != training
+            or training_spec.model_dump(mode="json") != heldout_spec.model_dump(mode="json")
+            or model.target_column not in training.columns
+            or binding.actual_columns.get(model.target_column) != model.target_column
+            or binding.predictions
+            != {model.target_column: _predict_synthetic_linear_model(heldout, model)}
+            or not set(np.asarray(training.columns["unit_id"]).tolist()).isdisjoint(
+                set(np.asarray(heldout.columns["unit_id"]).tolist())
+            )
+        ):
+            raise ValueError("synthetic_holdout_fitted_model_binding_mismatch")
     expected_metrics, expected_diagnostics = _compute_synthetic_holdout_metrics(binding, heldout)
     expected_policy = {
         "authority_purpose": binding.authority_purpose,
@@ -316,16 +446,16 @@ def _verify_synthetic_holdout_evaluation(
     ):
         raise ValueError("synthetic_holdout_evaluation_replay_mismatch")
     if manifest is not None:
-        expected_inputs = tuple(
-            sorted(
-                (
-                    input_ref_from_artifact_ref(
-                        binding.training_sample_ref, role="training_sample"
-                    ),
-                    input_ref_from_artifact_ref(binding.heldout_sample_ref, role="heldout_sample"),
-                ),
-                key=lambda item: (str(item.artifact_id), item.role),
+        expected_input_rows = [
+            input_ref_from_artifact_ref(binding.training_sample_ref, role="training_sample"),
+            input_ref_from_artifact_ref(binding.heldout_sample_ref, role="heldout_sample"),
+        ]
+        if binding.fitted_model_ref is not None:
+            expected_input_rows.append(
+                input_ref_from_artifact_ref(binding.fitted_model_ref, role="fitted_model")
             )
+        expected_inputs = tuple(
+            sorted(expected_input_rows, key=lambda item: (str(item.artifact_id), item.role))
         )
         actual_inputs = tuple(
             sorted(manifest.inputs, key=lambda item: (str(item.artifact_id), item.role))
@@ -653,6 +783,100 @@ class SyntheticWorld:
             return_selected_profile=True,
         )
 
+    def fit_holdout_linear_model(
+        self,
+        store: FileSystemCAS,
+        *,
+        training_sample_ref: ArtifactRef,
+        target_column: str,
+        feature_columns: Iterable[str],
+    ) -> ArtifactRef:
+        """Fit and persist one replayable cross-sectional synthetic diagnostic."""
+        from polisyos.core.artifacts import PutOptions, SchemaInfo, input_ref_from_artifact_ref
+        from polisyos.core.canon import CanonSpec as CoreCanonSpec
+
+        training, spec = _load_persisted_synthetic_sample(store, training_sample_ref)
+        features = tuple(str(name) for name in feature_columns)
+        coefficients = _fit_synthetic_linear_parameters(
+            training, target_column=target_column, feature_columns=features
+        )
+        model = _SyntheticHoldoutLinearModel(
+            training_sample_ref=training_sample_ref,
+            world_id=training.world_id,
+            config_hash=training.config_hash,
+            target_column=target_column,
+            feature_columns=features,
+            coefficients=coefficients,
+            training_row_count=training.row_count,
+        )
+        if training.world_id != spec.world_id or spec.family is not WorldFamily.CROSS_SECTIONAL:
+            raise ValueError("synthetic_holdout_linear_training_spec_mismatch")
+        return store.put_json(
+            model.model_dump(mode="json"),
+            PutOptions(
+                kind=_SYNTHETIC_LINEAR_MODEL_KIND,
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.foundry.agent_sim.SyntheticHoldoutLinearModel",
+                    version="1.0.0",
+                ),
+                inputs=[input_ref_from_artifact_ref(training_sample_ref, role="training_sample")],
+            ),
+            canon_spec=CoreCanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+
+    def evaluate_fitted_holdout(
+        self,
+        store: FileSystemCAS,
+        *,
+        fitted_model_ref: ArtifactRef,
+        heldout_sample_ref: ArtifactRef,
+        group_by: Iterable[str] = (),
+    ) -> EvaluationRun:
+        """Reopen a train-bound model and score it against a disjoint held-out split."""
+        model, training, training_spec = _load_persisted_synthetic_linear_model(
+            store, fitted_model_ref
+        )
+        heldout, heldout_spec = _load_persisted_synthetic_sample(store, heldout_sample_ref)
+        if (
+            heldout.split != "test"
+            or heldout_spec.model_dump(mode="json") != training_spec.model_dump(mode="json")
+            or heldout.world_id != model.world_id
+            or heldout.config_hash != model.config_hash
+            or "unit_id" not in heldout.columns
+        ):
+            raise ValueError("synthetic_holdout_fitted_model_test_source_mismatch")
+        training_ids = set(np.asarray(training.columns["unit_id"]).tolist())
+        heldout_ids = set(np.asarray(heldout.columns["unit_id"]).tolist())
+        if not training_ids.isdisjoint(heldout_ids):
+            raise ValueError("synthetic_holdout_training_test_entities_overlap")
+        predictions = {model.target_column: _predict_synthetic_linear_model(heldout, model)}
+        run = self.evaluate_holdout(
+            store,
+            training_sample_ref=model.training_sample_ref,
+            heldout_sample_ref=heldout_sample_ref,
+            predictions=predictions,
+            actual_columns={model.target_column: model.target_column},
+            group_by=group_by,
+        )
+        assert run.holdout_binding is not None
+        binding = run.holdout_binding.model_copy(
+            update={
+                "fitted_model_ref": fitted_model_ref,
+                "training_usage_status": "owner_recomputed_linear_fit",
+            }
+        )
+        return run.model_copy(
+            update={
+                "holdout_binding": binding,
+                "evaluation_policy": {
+                    **run.evaluation_policy,
+                    "training_usage_status": binding.training_usage_status,
+                },
+            }
+        )
+
     def evaluate_holdout(
         self,
         store: FileSystemCAS,
@@ -733,6 +957,11 @@ class SyntheticWorld:
                         binding.training_sample_ref, role="training_sample"
                     ),
                     input_ref_from_artifact_ref(binding.heldout_sample_ref, role="heldout_sample"),
+                    *(
+                        [input_ref_from_artifact_ref(binding.fitted_model_ref, role="fitted_model")]
+                        if binding.fitted_model_ref is not None
+                        else []
+                    ),
                 ],
             ),
             canon_spec=CoreCanonSpec(forbid_floats=False),

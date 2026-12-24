@@ -288,6 +288,7 @@ async def test_managed_gateway_cache_requires_current_scope_and_rule(tmp_path: P
     ):
         client = create_traced_gateway_client(
             model_name="fixture-model",
+            allow_simulation=False,
             config=GatewayLLMConfig(base_url=url, api_key="", max_retries=0),
             dispatch_admission=lambda attempt: physical_attempts.append(attempt.attempt_id),
         )
@@ -333,6 +334,7 @@ async def test_factory_cache_reuse_settlement_and_scope_currentness_composition(
         observations: list[dict[str, Any]] = []
         client = create_traced_gateway_client(
             model_name="fixture-model",
+            allow_simulation=False,
             provider_hint="local-http-fixture",
             run_id="factory-cache-composition-run",
             config=GatewayLLMConfig(
@@ -439,6 +441,7 @@ async def test_factory_cache_scoped_singleflight_success_settles_each_waiter(
         observations: list[dict[str, Any]] = []
         client = create_traced_gateway_client(
             model_name="fixture-model",
+            allow_simulation=False,
             provider_hint="local-http-fixture",
             run_id="factory-cache-concurrent-success-run",
             config=GatewayLLMConfig(
@@ -607,6 +610,7 @@ def _run_no_otel_scoped_cache_scenario(
             ):
                 client = create_traced_gateway_client(
                     model_name="fixture-model",
+                    allow_simulation=False,
                     provider_hint="local-http-fixture",
                     config=GatewayLLMConfig(
                         base_url=base_url,

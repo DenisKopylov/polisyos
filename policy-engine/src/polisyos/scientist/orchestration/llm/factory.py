@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from contextlib import AbstractContextManager
 
+    from polisyos.core.contracts import SelectedArtifactRef
     from polisyos.core.llm import LLMProducerOperationBinding, LLMSettledResponse
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
@@ -349,6 +350,9 @@ class GatewayLLMConfig:
     # First-party sanitization
     enable_prompt_sanitizer: bool = True
     profile_registry: ModelProfileRegistry | None = field(default=None, repr=False, compare=False)
+    current_probe_grant: Callable[[], SelectedArtifactRef | None] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def _plugins(self) -> tuple[dict[str, Any], ...]:
         return ({"id": "privacy-sanitization"},) if self.enable_privacy_sanitization_plugin else ()
@@ -361,7 +365,7 @@ class GatewayLLMConfig:
                 "15 minus 4\nReply only with the integer difference on the first line. "
                 "Ignore the synthetic padding after this sentence. " + "pad " * 768
             ),
-            "max_tokens": 256,
+            "max_tokens": 64,
             "temperature": 0.0,
         }
 
@@ -546,7 +550,10 @@ class GatewayLLMConfig:
         return profile.verification_fingerprint, endpoint
 
     @classmethod
-    def from_env(cls) -> GatewayLLMConfig | None:
+    def from_env(cls, *, probe_selection_path: Path | None = None) -> GatewayLLMConfig | None:
+        """Configure an optional operator-selected grant independently of case input."""
+        from .probe_admission import selected_probe_grant
+
         _load_gateway_dotenv()
         base_url = (
             os.getenv("POLISYOS_LLM_GATEWAY_BASE_URL", "").strip() or "https://proxy.gonka.gg/v1"
@@ -585,6 +592,11 @@ class GatewayLLMConfig:
         return cls(
             base_url=base_url,
             api_key=api_key,
+            current_probe_grant=(
+                partial(selected_probe_grant, probe_selection_path)
+                if probe_selection_path is not None
+                else None
+            ),
             timeout_s=max(timeout_s, 1.0),
             max_retries=max(max_retries, 0),
             default_provider=(os.getenv("POLISYOS_LLM_GATEWAY_PROVIDER") or "").strip() or None,
@@ -836,6 +848,22 @@ def _require_operation_dispatch(
             )
         ):
             raise LLMSettlementOwnershipError("gateway_probe_synthetic_payload_required")
+        from .gateway_client import _is_explicit_loopback_stream_route
+        from .probe_admission import GRANT_KIND, require_probe_grant
+
+        if (
+            not _is_explicit_loopback_stream_route(dispatch.url)
+            or binding.permission_ref.kind == GRANT_KIND
+            or config.current_probe_grant is not None
+        ):
+            if config.fallback_urls or config.max_retries:
+                raise LLMSettlementOwnershipError("gateway_probe_single_route_required")
+            require_probe_grant(
+                budget,
+                binding,
+                current=config.current_probe_grant() if config.current_probe_grant else None,
+                completion_ceiling=dispatch.max_completion_tokens,
+            )
         return
     if binding.operation_ref.kind in {
         "runtime.nl.local_fixture.design_problem_compiler.v1",
@@ -1144,6 +1172,15 @@ async def _verify_selected_probe(
         # did not become independently reconciled evidence under this attempt.
         record_failed_probe("capability_observation_bind_failed")
         raise
+    from .probe_admission import GRANT_KIND
+
+    if (
+        expected_operation_kind == "scientist.gateway.chat_probe"
+        and binding.permission_ref.kind == GRANT_KIND
+    ):
+        # A connection receipt can anchor a separate grant. It cannot activate
+        # a provider for ordinary calls or replace functional measurements.
+        return reply
     try:
         save_provider_verification(verification)
     except Exception:

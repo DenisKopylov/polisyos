@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -142,6 +143,7 @@ class GatewayRouteBudget:
     budget_key: str
     attempt_number: int
     operation_binding: LLMProducerOperationBinding | None = None
+    functional_probe_key: str | None = None
 
     def __post_init__(self) -> None:
         """Require the configured operation scope to use the canonical typed binding."""
@@ -312,6 +314,14 @@ class GatewayRouteBudget:
             # probe. New dispatches still require the full current request.
             legacy = {key: value for key, value in request.items() if key != "system"}
             body = config._completion_bytes(self.tariff.model, legacy)
+        if (
+            binding.operation_ref.kind == "scientist.gateway.chat_probe"
+            and "sha256:" + sha256(body).hexdigest() != binding.input_sha256
+        ):
+            # Retained receipts for the earlier, larger synthetic body remain
+            # readable. The live dispatch path always constructs the 64-token cap.
+            request = {**request, "max_tokens": 256}
+            body = config._completion_bytes(self.tariff.model, request)
         fmt = request.get("response_format")
         tools = request.get("tools")
         format_digest = sha256(freeze_wire_object(fmt)).hexdigest() if fmt else None
@@ -459,14 +469,69 @@ class GatewayRouteBudget:
         self._check_observed_probe(observed, verification)
         ref = _store(self.cas, observed, _ObservationKind)
         self.ledger.bind_provider_observation(record.event_id, record.request_digest, ref)
-        if not self.reconcile_capability_observation(verification):
+        if not self._reconcile_observation(verification, allow_connection=True):
             raise ValueError("gateway_capability_readback_failed")
         return ref
+
+    def require_connection_observation(
+        self, attempt_id: str, binding: LLMProducerOperationBinding, *, issued_at: datetime
+    ) -> None:
+        """Reopen a prior measured connection on its own stage account."""
+        from .probe_admission import GRANT_KIND, reopen_probe_grant
+        from .provider_verification import ProviderCapabilityVerification
+
+        record = self.ledger.resolve_compute(self._event_id(attempt_id))
+        origin = record.provider_dispatch if record else None
+        prior = origin.operation_binding if origin else None
+        if (
+            record is None
+            or origin is None
+            or record.key == self.budget_key
+            or record.selected_observation_ref is None
+            or prior is None
+            or prior.permission_ref.kind != GRANT_KIND
+            or prior.permission_ref == binding.permission_ref
+            or prior.operation_ref.kind != "scientist.gateway.chat_probe"
+            or prior.profile_id != binding.profile_id
+            or prior.profile_fingerprint != binding.profile_fingerprint
+            or prior.endpoint_fingerprint != binding.endpoint_fingerprint
+        ):
+            raise ValueError("gateway_probe_connection_required")
+        observed = _ObservedProbe.model_validate_json(
+            self.cas.get_bytes(record.selected_observation_ref)
+        )
+        verification = ProviderCapabilityVerification.model_validate(observed.verification)
+        source = replace(self, budget_key=record.key)
+        grant, _ = reopen_probe_grant(source, prior, tariff_sha256=origin.profile_sha256)
+        if (
+            not grant.issued_at <= verification.checked_at <= issued_at
+            or observed.event.physical_attempt_id != attempt_id
+            or observed.completion_tokens > 64
+            or not source._reconcile_observation(verification, allow_connection=True)
+        ):
+            raise ValueError("gateway_probe_connection_unverified")
 
     def reconcile_capability_observation(
         self, verification: ProviderCapabilityVerification
     ) -> bool:
-        """Resolve the complete probe record through its original attempt and selected CAS view."""
+        """Resolve a functional observation. A connection alone cannot admit dispatch."""
+        if self.functional_probe_key is not None:
+            if (
+                not self.functional_probe_key.strip()
+                or self.functional_probe_key == self.budget_key
+            ):
+                return False
+            return replace(self, budget_key=self.functional_probe_key)._reconcile_observation(
+                verification, allow_connection=False
+            )
+        return self._reconcile_observation(verification, allow_connection=False)
+
+    def _reconcile_observation(
+        self, verification: ProviderCapabilityVerification, *, allow_connection: bool
+    ) -> bool:
+        from .gateway_client import _is_explicit_loopback_stream_route
+        from .probe_admission import GRANT_KIND
+
         if verification.diagnostic_only or not verification.successful_probe_observations:
             return False
         first = verification.successful_probe_observations[0]
@@ -518,6 +583,16 @@ class GatewayRouteBudget:
                 attempt_number=origin.control_job_attempt,
                 operation_binding=origin.operation_binding,
             )
+            if not allow_connection and (
+                self.functional_probe_key is not None
+                or not _is_explicit_loopback_stream_route(original.tariff.provider_route)
+                or origin.operation_binding.permission_ref.kind == GRANT_KIND
+            ):
+                if (
+                    origin.operation_binding.permission_ref.kind != GRANT_KIND
+                    or origin.operation_binding.operation_ref.kind == "scientist.gateway.chat_probe"
+                ):
+                    return False
             original._check_observed_probe(observed, verification)
             return (
                 original.read_admitted(first.physical_attempt_id, first.probe_payload_sha256)

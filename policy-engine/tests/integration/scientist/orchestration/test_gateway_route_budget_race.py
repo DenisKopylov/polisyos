@@ -1219,3 +1219,233 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
             worker.kill()
             worker.join(timeout=5)
     assert worker.exitcode == 0
+
+
+@pytest.mark.asyncio
+async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise both permission stages through actual HTTP and a fresh ledger owner."""
+    from polisyos.core.artifacts import (
+        ArtifactGovernanceInfo,
+        FileSystemCAS,
+        PutOptions,
+        SchemaInfo,
+    )
+    from polisyos.core.contracts import SelectedArtifactRef
+    from polisyos.core.llm import LLMProducerOperationBinding, LLMSettlementOwnershipError
+    from polisyos.scientist.orchestration.engine import BudgetLimit, BudgetState, FileBudgetLedger
+    from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteBudget
+    from polisyos.scientist.orchestration.llm.factory import (
+        GatewayLLMConfig,
+        verify_selected_chat,
+        verify_selected_tool,
+    )
+    from polisyos.scientist.orchestration.llm.probe_admission import (
+        GRANT_KIND,
+        LiveProbeGrant,
+        ProbeSelection,
+    )
+    from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
+    from polisyos.scientist.orchestration.llm.provider_verification import (
+        load_provider_verification,
+    )
+
+    root = tmp_path / "provider"
+    root.mkdir()
+    (root / "release-success").touch()
+    worker = multiprocessing.get_context("spawn").Process(target=_serve_metered_model, args=(root,))
+    worker.start()
+    try:
+        endpoints = json.loads(await _read_when_present(root / "ready.json", timeout=45))
+        url = endpoints["primary"]["url"]
+        registry = ModelProfileRegistry()
+        monkeypatch.setattr(ModelProfileRegistry, "_instance", registry)
+        monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path / "proofs"))
+        registry.register(
+            ModelProfile(
+                profile_id="primary",
+                display_name="Local",
+                provider="primary",
+                model_id=_MODEL,
+                base_url=url,
+            )
+        )
+        selection = tmp_path / "operator-selection.json"
+        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-local-only-probe-fixture")
+        configured = GatewayLLMConfig.from_env(probe_selection_path=selection)
+        assert configured is not None and configured.current_probe_grant is not None
+        config = GatewayLLMConfig(
+            base_url=url,
+            default_provider="primary",
+            api_key="",
+            timeout_s=4,
+            max_retries=0,
+            profile_registry=registry,
+            current_probe_grant=configured.current_probe_grant,
+        )
+        fp, ep = config.profile_fingerprints("primary")
+        cas = FileSystemCAS(tmp_path / "scoped-cas")
+        ledger = FileBudgetLedger(tmp_path / "scoped-ledger.json")
+        cap = Decimal("0.02")
+        ledger.load_or_bootstrap(
+            BudgetState(
+                limits={key: BudgetLimit(key=key, max_usd=cap) for key in (_ACCOUNT, _TOOL_ACCOUNT)}
+            )
+        )
+        now = datetime.now(UTC)
+
+        def prepare(*, prior: str | None = None, **override: object) -> GatewayRouteBudget:
+            account = _ACCOUNT if prior is None else _TOOL_ACCOUNT
+            request = (
+                config.synthetic_chat_probe() if prior is None else config.synthetic_tool_probe()
+            )
+            op = "scientist.gateway.chat_probe" if prior is None else "scientist.gateway.tool_probe"
+            tariff = _route_tariff("primary", endpoints["primary"]).model_copy(
+                update={
+                    "max_charge_usd": Decimal("0.01"),
+                    "max_request_bytes": 6000,
+                    "max_completion_tokens": request["max_tokens"],
+                    "tools_allowed": prior is not None,
+                }
+            )
+            proposed = GatewayRouteBudget(ledger, cas, tariff, account, 1)
+            digest = config.completion_input_sha256(model_name=_MODEL, request=request)
+            row = ProbeSelection(
+                operation_kind=op,
+                operation_id=op,
+                profile_id="primary",
+                input_sha256=digest,
+                profile_fingerprint=fp,
+                endpoint_fingerprint=ep,
+                tariff_sha256=proposed._profile(),
+                connection_attempt=prior,
+            )
+            grant = LiveProbeGrant(
+                schema_version=GRANT_KIND,
+                issuer="operator",
+                purpose="connection" if prior is None else "functional",
+                issued_at=datetime.now(UTC) if prior else now - timedelta(minutes=1),
+                expires_at=now + timedelta(minutes=5),
+                ledger_id=ledger.snapshot().ledger_id,
+                spend_identity=account,
+                max_usd=cap,
+                selections=(row,),
+            ).model_dump(mode="json")
+            for field in ("endpoint_fingerprint", "input_sha256"):
+                if field in override:
+                    grant["selections"][0][field] = override.pop(field)
+            grant.update(override)
+            ref = cas.put_json(
+                grant,
+                PutOptions(
+                    kind=GRANT_KIND,
+                    media_type="application/json",
+                    schema=SchemaInfo(name=GRANT_KIND, version="1"),
+                    governance=ArtifactGovernanceInfo(classification="restricted"),
+                ),
+                return_selected_profile=True,
+            )
+            active = SelectedArtifactRef.model_validate(ref, from_attributes=True)
+            selection.write_text(active.model_dump_json())
+            binding = LLMProducerOperationBinding(
+                operation_ref=_operation_ref(cas, op, "test"),
+                input_refs=(_operation_ref(cas, "test.input", digest),),
+                input_sha256=digest,
+                result_schema_ref=_operation_ref(cas, "test.schema", "synthetic"),
+                consumer_ref=_operation_ref(cas, "test.consumer", op),
+                permission_ref=active,
+                operation_id=op,
+                profile_id="primary",
+                profile_fingerprint=fp,
+                endpoint_fingerprint=ep,
+                spend_identity=account,
+            )
+            return replace(proposed, operation_binding=binding)
+
+        def count() -> int:
+            return len(list((root / "received").glob("*.json")))
+
+        def admit(_dispatch):
+            return nullcontext()
+
+        for override in (
+            {"expires_at": (now - timedelta(seconds=1)).isoformat()},
+            {"expires_at": (now + timedelta(hours=2)).isoformat()},
+            {"endpoint_fingerprint": "sha256:" + "1" * 64},
+            {"input_sha256": "sha256:" + "2" * 64},
+            {"max_usd": "0.04"},
+            {"ledger_id": "unrelated"},
+            {"purpose": "functional"},
+        ):
+            budget = prepare(**override)
+            with pytest.raises(
+                LLMSettlementOwnershipError, match="gateway_probe_grant_not_admitted"
+            ):
+                await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
+        budget = prepare()
+        saved = selection.read_bytes()
+        selection.unlink()
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_grant_not_current"):
+            await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
+        selection.write_text("{}")
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_grant_not_current"):
+            await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
+        selection.write_bytes(saved)
+        changed = replace(budget, tariff=budget.tariff.model_copy(update={"tariff_id": "other"}))
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_grant_not_admitted"):
+            await verify_selected_chat(config=config, budget=changed, dispatch_admission=admit)
+        assert count() == 0 and not ledger.snapshot().compute_reservations
+
+        assert config.synthetic_chat_probe()["max_tokens"] == 64
+        reply = await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
+        attempt = reply.settlement.event.physical_attempt_id
+        assert attempt and count() == 1
+        assert (
+            load_provider_verification(provider="primary", model_id=_MODEL, profile_id="primary")
+            is None
+        )
+        ledger = FileBudgetLedger(tmp_path / "scoped-ledger.json")
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_grant_not_admitted"):
+            await verify_selected_tool(
+                config=config, budget=prepare(prior="e" * 32), dispatch_admission=admit
+            )
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_grant_not_admitted"):
+            await verify_selected_tool(
+                config=config,
+                budget=prepare(prior=attempt, issued_at=now.isoformat()),
+                dispatch_admission=admit,
+            )
+        selection.write_bytes(saved)
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_route_budget_inconsistent"):
+            await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
+        assert count() == 1
+        tool = prepare(prior=attempt)
+        measured = await verify_selected_tool(config=config, budget=tool, dispatch_admission=admit)
+        assert measured.tool_calls[0].arguments == {"value": 7}
+        assert count() == 2
+        proof = load_provider_verification(
+            provider="primary", model_id=_MODEL, profile_id="primary"
+        )
+        assert proof and tool.reconcile_capability_observation(proof)
+        # A consumer with a separate spending account must select the exact
+        # functional budget. It cannot borrow proof from another stage.
+        consumer = replace(tool, budget_key="case-budget", operation_binding=None)
+        assert not consumer.reconcile_capability_observation(proof)
+        assert not replace(
+            consumer, functional_probe_key=_ACCOUNT
+        ).reconcile_capability_observation(proof)
+        assert replace(
+            consumer, functional_probe_key=_TOOL_ACCOUNT
+        ).reconcile_capability_observation(proof)
+        assert {r.key for r in ledger.snapshot().compute_reservations.values()} == {
+            _ACCOUNT,
+            _TOOL_ACCOUNT,
+        }
+    finally:
+        (root / "stop").touch()
+        worker.join(timeout=5)
+        if worker.is_alive():
+            worker.kill()
+            worker.join(timeout=5)
+    assert worker.exitcode == 0

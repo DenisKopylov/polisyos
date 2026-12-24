@@ -1502,6 +1502,157 @@ def _require_invocation_digest(value: str, error_code: str) -> None:
         raise ValueError(error_code)
 
 
+_LIVE_PROBE_PERMISSION_KIND = "scientist.gateway.live_probe_grant.v1"
+_LIVE_PROBE_CONNECTION_KIND = "scientist.gateway.chat_probe"
+_LIVE_PROBE_SEMANTIC_KINDS = frozenset(
+    {
+        "scientist.gateway.schema_probe",
+        "scientist.gateway.tool_probe",
+        "scientist.gateway.framing_probe",
+    }
+)
+
+
+def _live_probe_reservation_scope(
+    binding: LLMProducerOperationBinding | None,
+) -> tuple[str, str, str, str, str, str] | None:
+    """Return grant, stage, spend key, profile ID, fingerprint, and operation kind."""
+    if binding is None or binding.permission_ref.kind != _LIVE_PROBE_PERMISSION_KIND:
+        return None
+    operation_kind = binding.operation_ref.kind
+    if operation_kind == _LIVE_PROBE_CONNECTION_KIND:
+        stage = "connection"
+    elif operation_kind in _LIVE_PROBE_SEMANTIC_KINDS:
+        stage = "semantic"
+    else:
+        raise ValueError("compute_live_probe_operation_not_admitted")
+    return (
+        str(binding.permission_ref.artifact_id),
+        stage,
+        binding.spend_identity,
+        binding.profile_id,
+        binding.profile_fingerprint,
+        operation_kind,
+    )
+
+
+def _enforce_live_probe_reservation_scope(
+    snapshot: BudgetLedgerSnapshot,
+    *,
+    key: str,
+    provider_dispatch: BudgetLedgerComputeProviderDispatch | None,
+) -> None:
+    """Apply one grant's physical-call limits while the ledger writer lock is held."""
+    binding = provider_dispatch.operation_binding if provider_dispatch is not None else None
+    scope = _live_probe_reservation_scope(binding)
+    grant_id = scope[0] if scope is not None else None
+    stage = scope[1] if scope is not None else None
+
+    same_grant: list[BudgetLedgerComputeReservation] = []
+    scoped_account: list[BudgetLedgerComputeReservation] = []
+    for prior in snapshot.compute_reservations.values():
+        prior_binding = (
+            prior.provider_dispatch.operation_binding
+            if prior.provider_dispatch is not None
+            else None
+        )
+        prior_is_live_probe = (
+            prior_binding is not None
+            and prior_binding.permission_ref.kind == _LIVE_PROBE_PERMISSION_KIND
+        )
+        prior_grant_id = (
+            str(prior_binding.permission_ref.artifact_id) if prior_is_live_probe else None
+        )
+        if prior.key == key:
+            if scope is None:
+                if prior_is_live_probe:
+                    raise ValueError("compute_live_probe_account_not_exclusive")
+                continue
+            if not prior_is_live_probe or prior_grant_id != grant_id:
+                raise ValueError("compute_live_probe_account_not_exclusive")
+            prior_scope = _live_probe_reservation_scope(prior_binding)
+            assert prior_scope is not None
+            if prior_scope[1] != stage:
+                raise ValueError("compute_live_probe_grant_stage_conflict")
+            if prior_scope[2] != key or prior.key != prior_scope[2]:
+                raise ValueError("compute_live_probe_spend_identity_conflict")
+            scoped_account.append(prior)
+        elif scope is not None and prior_is_live_probe and prior_grant_id == grant_id:
+            prior_scope = _live_probe_reservation_scope(prior_binding)
+            assert prior_scope is not None
+            if prior_scope[1] != stage:
+                raise ValueError("compute_live_probe_grant_stage_conflict")
+            if prior_scope[2] != key or prior.key != key:
+                raise ValueError("compute_live_probe_spend_identity_conflict")
+
+        if scope is not None and prior_is_live_probe and prior_grant_id == grant_id:
+            same_grant.append(prior)
+
+    if scope is None:
+        return
+
+    # Non-compute settlement and receipt routes cannot share a stage account.
+    if any(record.key == key for record in snapshot.producer_settlements.values()):
+        raise ValueError("compute_live_probe_account_not_exclusive")
+    account_receipts = [
+        receipt for receipt in snapshot.spend_receipts.values() if receipt.key == key
+    ]
+    if any(
+        receipt.event_id not in snapshot.compute_reservations
+        or snapshot.compute_reservations[receipt.event_id].key != key
+        or snapshot.compute_reservations[receipt.event_id].status != "settled"
+        or snapshot.compute_reservations[receipt.event_id].actual_amount != receipt.amount
+        for receipt in account_receipts
+    ):
+        raise ValueError("compute_live_probe_account_not_exclusive")
+
+    # Reconcile aggregate account state, including mutations without a scoped record.
+    expected_reserved = sum(
+        (
+            prior.reserved_amount
+            for prior in scoped_account
+            if prior.status in {"reserved", "unknown"}
+        ),
+        Decimal(0),
+    )
+    expected_spent = sum(
+        (
+            prior.actual_amount
+            for prior in scoped_account
+            if prior.status == "settled" and prior.actual_amount is not None
+        ),
+        Decimal(0),
+    )
+    if (
+        snapshot.state.reserved.get(key, Decimal(0)) != expected_reserved
+        or snapshot.state.spent.get(key, Decimal(0)) != expected_spent
+    ):
+        raise ValueError("compute_live_probe_account_not_exclusive")
+
+    if stage == "connection":
+        if any(
+            prior.provider_dispatch is not None
+            and prior.provider_dispatch.operation_binding is not None
+            and prior.provider_dispatch.operation_binding.profile_id == scope[3]
+            and prior.provider_dispatch.operation_binding.profile_fingerprint == scope[4]
+            for prior in same_grant
+        ):
+            raise ValueError("compute_live_probe_profile_repeated")
+        if len(same_grant) >= 2:
+            raise ValueError("compute_live_probe_attempt_limit_exhausted")
+        return
+
+    if any(
+        prior.provider_dispatch is not None
+        and prior.provider_dispatch.operation_binding is not None
+        and prior.provider_dispatch.operation_binding.profile_id == scope[3]
+        and prior.provider_dispatch.operation_binding.profile_fingerprint == scope[4]
+        and prior.provider_dispatch.operation_binding.operation_ref.kind == scope[5]
+        for prior in same_grant
+    ):
+        raise ValueError("compute_live_probe_semantic_attempt_repeated")
+
+
 class FileBudgetLedger:
     """Atomic JSON budget ledger shared across threads/processes."""
 
@@ -1903,6 +2054,9 @@ class FileBudgetLedger:
                 return existing, False
             if event_id in snapshot.spend_receipts or event_id in snapshot.producer_settlements:
                 raise ValueError("compute_reservation_event_conflict")
+            _enforce_live_probe_reservation_scope(
+                snapshot, key=key, provider_dispatch=provider_dispatch
+            )
             pending = [
                 item
                 for item in snapshot.compute_reservations.values()

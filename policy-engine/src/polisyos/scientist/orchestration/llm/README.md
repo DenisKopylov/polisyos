@@ -54,6 +54,27 @@ No implicit alternate, cache hit, redirect, unpriced extension or automatic
 retry is eligible on this path. An alternative needs its own selected
 recipient, authorization, evidence and physical admission under the same cap.
 
+For external probes the trusted runner can call
+`GatewayLLMConfig.from_env(probe_selection_path=...)` with the absolute path
+of its operator-owned `SelectedArtifactRef` file. The owner replaces this file
+atomically under the dispatch fence or removes it to revoke the selection.
+Neither case input, ordinary environment defaults nor a caller-supplied CAS
+object selects a grant. Disable retries and fallback for this configuration.
+The grant binds one ledger and a dedicated spending account, its exact USD
+limit, the operation, tariff, profile, endpoint and synthetic request digest.
+An approval lasts at most 15 minutes. The ledger consumes each selection
+under its writer lock, including attempts with unknown outcomes.
+
+The connection stage allows up to two profiles and one POST per profile,
+with a ceiling of 64 completion tokens. It cannot publish capability evidence.
+Issue a separate functional grant after the measured connection and before
+its expiry. Each functional selection names that attempt on the same ledger
+and spends from a different account. A consumer on another account must
+explicitly select `functional_probe_key` for readback. A forced tool result
+tests the exact wire operation. The probe never executes an action on the
+provider's behalf. External streaming remains disabled. Local HTTP fixtures
+exercise the protocol without measuring a real provider.
+
 `verify_selected_chat` sends only the built-in synthetic body with a separate
 admission and charge reservation. It reconciles the physical attempt with the
 ledger and checks the answer independently before recording observed chat

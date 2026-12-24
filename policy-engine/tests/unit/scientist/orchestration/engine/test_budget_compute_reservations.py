@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
@@ -37,34 +38,72 @@ def _selected_ref(kind: str, seed: str) -> SelectedArtifactRef:
     )
 
 
-def _provider_dispatch(operation_kind: str) -> BudgetLedgerComputeProviderDispatch:
+def _provider_dispatch(
+    operation_kind: str,
+    *,
+    permission_kind: str = "scientist.gateway.capability_probe_permission",
+    permission_seed: str = "5",
+    profile_id: str = "probe-profile",
+    profile_fingerprint: str = "b" * 64,
+    operation_id: str = "probe-operation",
+    spend_identity: str = "run",
+) -> BudgetLedgerComputeProviderDispatch:
+    payload_sha256 = hashlib.sha256(operation_id.encode()).hexdigest()
     binding = LLMProducerOperationBinding(
         operation_ref=_selected_ref(operation_kind, "1"),
         input_refs=(_selected_ref("scientist.gateway.capability_probe_input", "2"),),
-        input_sha256=f"sha256:{'a' * 64}",
+        input_sha256=f"sha256:{payload_sha256}",
         result_schema_ref=_selected_ref("scientist.gateway.capability_probe_schema", "3"),
         consumer_ref=_selected_ref("scientist.gateway.capability_probe_consumer", "4"),
-        permission_ref=_selected_ref("scientist.gateway.capability_probe_permission", "5"),
-        profile_id="probe-profile",
-        profile_fingerprint=f"sha256:{'b' * 64}",
+        permission_ref=_selected_ref(permission_kind, permission_seed),
+        profile_id=profile_id,
+        profile_fingerprint=f"sha256:{profile_fingerprint}",
         endpoint_fingerprint=f"sha256:{'c' * 64}",
-        operation_id="probe-operation",
-        spend_identity="run",
+        operation_id=operation_id,
+        spend_identity=spend_identity,
     )
     return BudgetLedgerComputeProviderDispatch(
-        profile_sha256="b" * 64,
+        profile_sha256=profile_fingerprint,
         control_job_attempt=1,
-        payload_sha256="a" * 64,
+        payload_sha256=payload_sha256,
         operation_binding=binding,
     )
 
 
-def _owner(path: Path) -> FileBudgetLedger:
+def _owner(path: Path, keys: tuple[str, ...] = ("run",)) -> FileBudgetLedger:
     ledger = FileBudgetLedger(path)
     ledger.load_or_bootstrap(
-        BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("1"))})
+        BudgetState(limits={key: BudgetLimit(key=key, max_usd=Decimal("1")) for key in keys})
     )
     return ledger
+
+
+def _live_probe_reserve(
+    owner: FileBudgetLedger,
+    *,
+    event_id: str,
+    operation_kind: str,
+    key: str,
+    grant_seed: str = "5",
+    profile_id: str = "probe-profile",
+    profile_fingerprint: str = "b" * 64,
+) -> tuple[BudgetLedgerComputeReservation, bool]:
+    dispatch = _provider_dispatch(
+        operation_kind,
+        permission_kind="scientist.gateway.live_probe_grant.v1",
+        permission_seed=grant_seed,
+        profile_id=profile_id,
+        profile_fingerprint=profile_fingerprint,
+        operation_id=event_id,
+        spend_identity=key,
+    )
+    return owner.reserve_compute_once(
+        event_id,
+        hashlib.sha256(f"request:{event_id}".encode()).hexdigest(),
+        key,
+        Decimal("0.1"),
+        provider_dispatch=dispatch,
+    )
 
 
 def test_two_racing_reservations_share_the_actual_ledger_lock(tmp_path: Path) -> None:
@@ -506,3 +545,233 @@ def test_two_processes_compete_on_one_durable_owner(tmp_path: Path) -> None:
     snapshot = owner.snapshot()
     assert len(snapshot.compute_reservations) == 1
     assert snapshot.state.reserved["run"] == Decimal("0.75")
+
+
+def test_live_probe_connection_grant_is_atomic_per_profile_and_two_attempts_total(
+    tmp_path: Path,
+) -> None:
+    owner = _owner(tmp_path / "budget.json", ("connection",))
+    _, first_created = _live_probe_reserve(
+        owner,
+        event_id="chat-one",
+        operation_kind="scientist.gateway.chat_probe",
+        key="connection",
+        profile_id="profile-a",
+        profile_fingerprint="a" * 64,
+    )
+    assert first_created
+    with pytest.raises(ValueError, match="compute_live_probe_profile_repeated"):
+        _live_probe_reserve(
+            FileBudgetLedger(tmp_path / "budget.json"),
+            event_id="chat-one-again",
+            operation_kind="scientist.gateway.chat_probe",
+            key="connection",
+            profile_id="profile-a",
+            profile_fingerprint="a" * 64,
+        )
+
+    _, second_created = _live_probe_reserve(
+        FileBudgetLedger(tmp_path / "budget.json"),
+        event_id="chat-two",
+        operation_kind="scientist.gateway.chat_probe",
+        key="connection",
+        profile_id="profile-b",
+        profile_fingerprint="b" * 64,
+    )
+    assert second_created
+    with pytest.raises(ValueError, match="compute_live_probe_attempt_limit_exhausted"):
+        _live_probe_reserve(
+            FileBudgetLedger(tmp_path / "budget.json"),
+            event_id="chat-three",
+            operation_kind="scientist.gateway.chat_probe",
+            key="connection",
+            profile_id="profile-c",
+            profile_fingerprint="c" * 64,
+        )
+    assert len(owner.snapshot().compute_reservations) == 2
+
+
+def test_live_probe_semantic_grant_is_limited_per_profile_and_operation(tmp_path: Path) -> None:
+    owner = _owner(tmp_path / "budget.json", ("semantic",))
+    _, created = _live_probe_reserve(
+        owner,
+        event_id="tool-one",
+        operation_kind="scientist.gateway.tool_probe",
+        key="semantic",
+        profile_id="profile-a",
+        profile_fingerprint="a" * 64,
+    )
+    assert created
+    with pytest.raises(ValueError, match="compute_live_probe_semantic_attempt_repeated"):
+        _live_probe_reserve(
+            FileBudgetLedger(tmp_path / "budget.json"),
+            event_id="tool-one-again",
+            operation_kind="scientist.gateway.tool_probe",
+            key="semantic",
+            profile_id="profile-a",
+            profile_fingerprint="a" * 64,
+        )
+
+    # Another capability and another profile are each independently countable
+    # within this semantic-stage grant and its dedicated account.
+    assert _live_probe_reserve(
+        FileBudgetLedger(tmp_path / "budget.json"),
+        event_id="schema-one",
+        operation_kind="scientist.gateway.schema_probe",
+        key="semantic",
+        profile_id="profile-a",
+        profile_fingerprint="a" * 64,
+    )[1]
+    assert _live_probe_reserve(
+        FileBudgetLedger(tmp_path / "budget.json"),
+        event_id="tool-two",
+        operation_kind="scientist.gateway.tool_probe",
+        key="semantic",
+        profile_id="profile-b",
+        profile_fingerprint="b" * 64,
+    )[1]
+
+
+def test_live_probe_grant_cannot_change_stage_or_spend_account(tmp_path: Path) -> None:
+    owner = _owner(tmp_path / "budget.json", ("connection", "renamed", "semantic"))
+    _live_probe_reserve(
+        owner,
+        event_id="chat-one",
+        operation_kind="scientist.gateway.chat_probe",
+        key="connection",
+    )
+    with pytest.raises(ValueError, match="compute_live_probe_spend_identity_conflict"):
+        _live_probe_reserve(
+            FileBudgetLedger(tmp_path / "budget.json"),
+            event_id="chat-renamed-account",
+            operation_kind="scientist.gateway.chat_probe",
+            key="renamed",
+        )
+    with pytest.raises(ValueError, match="compute_live_probe_grant_stage_conflict"):
+        _live_probe_reserve(
+            FileBudgetLedger(tmp_path / "budget.json"),
+            event_id="tool-same-grant",
+            operation_kind="scientist.gateway.tool_probe",
+            key="semantic",
+        )
+
+
+def test_live_probe_stage_accounts_refuse_unrelated_reservations(tmp_path: Path) -> None:
+    before_path = tmp_path / "unscoped-first.json"
+    before = _owner(before_path, ("stage",))
+    before.reserve_compute("old-unscoped", REQUEST, "stage", Decimal("0.1"))
+    with pytest.raises(ValueError, match="compute_live_probe_account_not_exclusive"):
+        _live_probe_reserve(
+            FileBudgetLedger(before_path),
+            event_id="scoped-after-unscoped",
+            operation_kind="scientist.gateway.chat_probe",
+            key="stage",
+        )
+
+    after_path = tmp_path / "scoped-first.json"
+    after = _owner(after_path, ("stage",))
+    _live_probe_reserve(
+        after,
+        event_id="scoped-first",
+        operation_kind="scientist.gateway.chat_probe",
+        key="stage",
+    )
+    with pytest.raises(ValueError, match="compute_live_probe_account_not_exclusive"):
+        FileBudgetLedger(after_path).reserve_compute(
+            "unscoped-after", REQUEST, "stage", Decimal("0.1")
+        )
+    with pytest.raises(ValueError, match="compute_live_probe_account_not_exclusive"):
+        _live_probe_reserve(
+            FileBudgetLedger(after_path),
+            event_id="other-grant-same-stage-account",
+            operation_kind="scientist.gateway.chat_probe",
+            key="stage",
+            grant_seed="6",
+            profile_id="profile-other",
+            profile_fingerprint="c" * 64,
+        )
+
+
+@pytest.mark.parametrize("status", ["unknown", "settled"])
+def test_live_probe_attempt_remains_consumed_after_unknown_or_settlement(
+    tmp_path: Path, status: str
+) -> None:
+    path = tmp_path / f"{status}.json"
+    owner = _owner(path, ("stage",))
+    reservation, created = _live_probe_reserve(
+        owner,
+        event_id="first-attempt",
+        operation_kind="scientist.gateway.chat_probe",
+        key="stage",
+    )
+    assert created
+    if status == "unknown":
+        owner.mark_compute_unknown(reservation.event_id, reservation.request_digest)
+    else:
+        owner.settle_compute(
+            reservation.event_id,
+            reservation.request_digest,
+            SETTLEMENT,
+            Decimal("0.03"),
+            selected_receipt_ref=_selected_ref("scientist.gateway.provider_receipt", "8"),
+        )
+
+    with pytest.raises(ValueError, match="compute_live_probe_profile_repeated"):
+        _live_probe_reserve(
+            FileBudgetLedger(path),
+            event_id="second-attempt",
+            operation_kind="scientist.gateway.chat_probe",
+            key="stage",
+        )
+    with pytest.raises(ValueError, match="compute_live_probe_spend_identity_conflict"):
+        _live_probe_reserve(
+            FileBudgetLedger(path),
+            event_id="renamed-account-attempt",
+            operation_kind="scientist.gateway.chat_probe",
+            key="renamed-stage-account",
+            profile_id="different-profile",
+            profile_fingerprint="c" * 64,
+        )
+
+
+def test_live_probe_grant_rejects_unadmitted_operation_kind(tmp_path: Path) -> None:
+    owner = _owner(tmp_path / "budget.json", ("stage",))
+    dispatch = _provider_dispatch(
+        "scientist.gateway.other_probe",
+        permission_kind="scientist.gateway.live_probe_grant.v1",
+        operation_id="not-admitted",
+        spend_identity="stage",
+    )
+    with pytest.raises(ValueError, match="compute_live_probe_operation_not_admitted"):
+        owner.reserve_compute_once(
+            "not-admitted",
+            hashlib.sha256(b"request:not-admitted").hexdigest(),
+            "stage",
+            Decimal("0.1"),
+            provider_dispatch=dispatch,
+        )
+
+
+def test_live_probe_racing_distinct_physical_attempts_share_one_grant_lock(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path, ("stage",))
+
+    def attempt(event_id: str) -> str:
+        try:
+            _, created = _live_probe_reserve(
+                FileBudgetLedger(path),
+                event_id=event_id,
+                operation_kind="scientist.gateway.chat_probe",
+                key="stage",
+            )
+        except ValueError as exc:
+            return str(exc)
+        return "created" if created else "replayed"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        outcomes = list(executor.map(attempt, ("racing-attempt-a", "racing-attempt-b")))
+    assert outcomes.count("created") == 1
+    assert outcomes.count("compute_live_probe_profile_repeated") == 1
+    assert len(owner.snapshot().compute_reservations) == 1

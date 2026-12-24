@@ -29,6 +29,7 @@ from polisyos.core.llm import (
     LLMProducerOperationBinding,
     LLMSettlementOwnershipError,
     context_candidate_format,
+    parse_llm_usage_quantity,
     producer_operation_binding_digest,
 )
 from polisyos.fabric import SourceAccessRefusal, SourceUseRequest
@@ -227,6 +228,28 @@ class _ContextProducerEvent(_ContextContract):
     physical_payload_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
+class _ReportedQuantity(_ContextContract):
+    """Record response counters separately from a signed provider charge."""
+
+    status: Literal["known", "missing", "invalid"]
+    prompt_tokens: int | None = Field(ge=0)
+    completion_tokens: int | None = Field(ge=0)
+    total_tokens: int | None = Field(ge=0)
+    total_basis: Literal["reported", "derived", "unavailable"]
+
+    @classmethod
+    def from_response(cls, payload: object) -> _ReportedQuantity:
+        """Preserve the raw container's presence without normalized zero defaults."""
+        quantity = parse_llm_usage_quantity(payload)
+        return cls(
+            status=quantity.status,
+            prompt_tokens=quantity.prompt_tokens,
+            completion_tokens=quantity.completion_tokens,
+            total_tokens=quantity.total_tokens,
+            total_basis=quantity.total_basis,
+        )
+
+
 class _ContextCandidateRecord(_ContextContract):
     selection_sha256: _Digest
     context_sha256: _Digest
@@ -237,6 +260,7 @@ class _ContextCandidateRecord(_ContextContract):
     reason: str | None
     operation_binding: LLMProducerOperationBinding | None = None
     producer_event: _ContextProducerEvent | None = None
+    reported_usage: _ReportedQuantity | None = None
     confirmed_proposal: ContextCandidateProposal | None = None
     audit: ContextModelAudit
     raw_candidate: str | None = Field(repr=False)
@@ -1231,6 +1255,7 @@ async def produce_context_candidate(
                 else "model_context_dispatch_refused"
             )
     raw = None
+    reported_usage = None
     created_at = datetime.now(UTC)
     audit = ContextModelAudit(
         created_at=created_at,
@@ -1265,6 +1290,8 @@ async def produce_context_candidate(
             physical_attempt_id = getattr(event, "physical_attempt_id", None)
             physical_payload_sha256 = getattr(event, "physical_payload_sha256", None)
             if event is not None:
+                if event.kind == "provider" and event.physical_attempt_id:
+                    reported_usage = _ReportedQuantity.from_response(result.raw)
                 producer_event = _ContextProducerEvent(
                     event_id=event.event_id,
                     payload_digest=event.payload_digest,
@@ -1357,6 +1384,7 @@ async def produce_context_candidate(
         reason=reason,
         operation_binding=operation_binding,
         producer_event=producer_event,
+        reported_usage=reported_usage,
         confirmed_proposal=confirmed_proposal,
         audit=audit,
         raw_candidate=raw,
@@ -1367,7 +1395,7 @@ async def produce_context_candidate(
         PutOptions(
             kind=CANDIDATE_KIND,
             media_type="application/json",
-            schema=SchemaInfo(name=CANDIDATE_KIND, version="1"),
+            schema=SchemaInfo(name=CANDIDATE_KIND, version="2"),
             governance=ArtifactGovernanceInfo(classification="restricted"),
             tenant_context=ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell),
         ),
@@ -1397,11 +1425,23 @@ def read_context_candidate(
         payload = store.get_bytes(record_ref)
         if (
             manifest.kind != CANDIDATE_KIND
+            or manifest.artifact_schema is None
+            or manifest.artifact_schema.name != CANDIDATE_KIND
+            or manifest.artifact_schema.version not in {"1", "2"}
             or manifest.tenant_context != ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell)
             or _digest(payload) != str(record_ref.artifact_id)
         ):
             raise ValueError("model_context_record_integrity")
         record = _ContextCandidateRecord.model_validate_json(payload)
+        event = record.producer_event
+        expects_usage = (
+            manifest.artifact_schema.version == "2"
+            and event is not None
+            and event.kind == "provider"
+            and bool(event.physical_attempt_id)
+        )
+        if (record.reported_usage is not None) != expects_usage:
+            raise ValueError("model_context_usage_observation_mismatch")
     except (LookupError, OSError, ValueError):
         return ContextCandidateReading(status="blocked", reason="model_context_record_unavailable")
     if (record.tenant_id, record.cell_id, record.actor_subject) != (

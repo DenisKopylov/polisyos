@@ -19,7 +19,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
-from polisyos.core.artifacts import ArtifactTenantContextInfo, FileSystemCAS
+from polisyos.core.artifacts import (
+    ArtifactGovernanceInfo,
+    ArtifactTenantContextInfo,
+    FileSystemCAS,
+    PutOptions,
+    SchemaInfo,
+)
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts.scholar import SourceSpec
 from polisyos.core.llm import producer_operation_binding_digest
@@ -107,6 +113,7 @@ class _CapturedPrompts(list[dict[str, Any]]):
     def __init__(self) -> None:
         super().__init__()
         self.probes: list[bytes] = []
+        self.include_usage = False
         self.request_paths: list[str] = []
         self.request_bodies: list[bytes] = []
 
@@ -299,6 +306,11 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                     json.dumps(
                         {
                             "id": "bound-context-event",
+                            **(
+                                {"usage": {"prompt_tokens": 80, "completion_tokens": 24}}
+                                if received.include_usage
+                                else {}
+                            ),
                             "model": payload["model"],
                             "choices": [
                                 {
@@ -541,7 +553,9 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
     assert not received
 
 
+@pytest.mark.parametrize("include_usage", [False, True])
 def test_bound_context_candidate_reads_live_source_event_and_independent_receipt(
+    include_usage: bool,
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
     tmp_path: Path,
@@ -551,6 +565,7 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     local = authenticated_runtime
     origin, received = context_origin
     model_url = origin + "/v1"
+    received.include_usage = include_usage
     library = tmp_path / "bound-context-library"
     cas = FileSystemCAS(library)
     model = _BOUND_MODEL
@@ -725,8 +740,50 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
         == producer_operation_binding_digest(binding)
     )
     assert saved_record.producer_event.physical_attempt_id == request["attempt_id"]
-    assert saved_record.producer_event.cost_origin == "unknown"
-    assert saved_record.producer_event.amount_observation is None
+    store = FileSystemCAS(library).for_tenant(local.tenant, local.cell)
+    assert store.get_manifest(record_ref).artifact_schema == SchemaInfo(
+        name=record_ref.kind, version="2"
+    )
+    assert saved_record.reported_usage is not None
+    if include_usage:
+        assert saved_record.producer_event.cost_origin == "estimated"
+        assert saved_record.producer_event.amount_observation is not None
+        assert saved_record.reported_usage.status == "known"
+        assert saved_record.reported_usage.total_tokens == 104
+        assert saved_record.reported_usage.total_basis == "derived"
+    else:
+        assert saved_record.producer_event.cost_origin == "unknown"
+        assert saved_record.producer_event.amount_observation is None
+        assert saved_record.reported_usage.status == "missing"
+        assert saved_record.reported_usage.total_tokens is None
+    for version in ("1", "2"):
+        # Same bytes, different selected manifest. Legacy records predate quantity capture.
+        retained = store.put_json(
+            saved_record.model_dump(mode="json", exclude={"reported_usage"}),
+            PutOptions(
+                kind=record_ref.kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=record_ref.kind, version=version),
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=local.tenant, cell_id=local.cell
+                ),
+                governance=ArtifactGovernanceInfo(classification="restricted"),
+            ),
+            return_selected_profile=True,
+        )
+        reopened = read_context_candidate(
+            cas=FileSystemCAS(library),
+            rights=reader,
+            scope=scope,
+            selection=selection,
+            record_ref=retained,
+            expected_operation_binding=binding,
+        )
+        assert reopened.status == ("candidate_unverified" if version == "1" else "blocked")
+        if version == "2":
+            assert reopened.reason == "model_context_record_unavailable"
+    assert reading.audit.billing_status == "unknown"
+    assert reading.audit.billed_usd is None
 
     receipt = GatewayProviderReceipt(
         attempt_id=request["attempt_id"],

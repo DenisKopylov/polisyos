@@ -2138,8 +2138,17 @@ def test_intervention_substrate_free_grows_knobs_laws_and_families_without_code_
     assert missing_owner.value.code == "knob_owner_mechanism_unresolved"
 
 
-def test_intervention_substrate_behavior_report_exercises_real_space_and_mutations() -> None:
+def test_intervention_substrate_behavior_report_exercises_real_space_and_mutations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality import intervention_substrate as owner
+
+    def refuse_shared_snapshot(_root: str) -> None:
+        pytest.fail("A repeatable audit cannot write the shared world snapshot")
+
+    monkeypatch.setattr(owner, "_production_composed_world_model_record", refuse_shared_snapshot)
     report = intervention_substrate_behavior_report(REPO_ROOT)
+    assert "policyos-l6-audit-" not in json.dumps(report)
 
     assert report["coverage"]["world_slot"]["bound"] == report["coverage"]["world_slot"]["total"]
     assert (
@@ -2272,12 +2281,18 @@ def test_behavior_report_opens_selected_lex_database_through_public_facade(
         "load_l6_intervention_substrate",
         lambda _root: SimpleNamespace(content_hash="fixture-content"),
     )
-    monkeypatch.setattr(
-        owner,
-        "_production_composed_world_model_record",
-        lambda _root: object(),
-    )
 
+    workspaces: list[Path] = []
+
+    def build_world(root: Path, *, workspace_dir: Path) -> object:
+        assert root == tmp_path.resolve()
+        assert workspace_dir.is_dir()
+        assert not workspace_dir.resolve().is_relative_to(root)
+        workspaces.append(workspace_dir)
+        (workspace_dir / "snapshot").touch(exist_ok=False)
+        return object()
+
+    monkeypatch.setattr(owner, "production_composed_world_model_record", build_world)
     store_type = knowledge.LegalKnowledgeStore
     opened: list[store_type] = []
 
@@ -2288,10 +2303,13 @@ def test_behavior_report_opens_selected_lex_database_through_public_facade(
 
     monkeypatch.setattr(knowledge, "LegalKnowledgeStore", TrackedLegalKnowledgeStore)
 
-    with pytest.raises(owner.InterventionSubstrateError) as refusal:
-        owner.intervention_substrate_behavior_report(tmp_path)
+    for _ in range(2):
+        with pytest.raises(owner.InterventionSubstrateError) as refusal:
+            owner.intervention_substrate_behavior_report(tmp_path)
+        assert refusal.value.code == "representative_l3_threshold_unresolved"
+        assert not workspaces[-1].exists()
 
-    assert refusal.value.code == "representative_l3_threshold_unresolved"
-    assert len(opened) == 1
-    assert opened[0]._db_path == db_path
-    opened[0].close()
+    assert len(set(workspaces)) == len(opened) == 2
+    for store in opened:
+        assert store._db_path == db_path
+        store.close()

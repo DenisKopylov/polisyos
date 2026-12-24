@@ -649,6 +649,7 @@ def persist_source_claim_conflict_projection(
     previous ledger is linked as history but is not rewritten when either
     source later becomes unavailable.
     """
+    import polisyos.ir.world as world_ir
     from polisyos.evidence import (
         ConflictResolutionRoute,
         ConflictSeverity,
@@ -658,8 +659,6 @@ def persist_source_claim_conflict_projection(
         validate_conflict_record,
     )
     from polisyos.fabric import compare_v1, conflict_key_v1
-    from polisyos.ir.world import Claim as WorldClaim
-    from polisyos.ir.world import ClaimSourceKind, ConflictKind
 
     primary_record, primary_result = read_source_claim_view(
         store,
@@ -702,7 +701,7 @@ def persist_source_claim_conflict_projection(
         candidate: SourceClaimCandidate,
         candidate_ref: ArtifactRef,
         assertion: CausalEstimate,
-    ) -> WorldClaim:
+    ) -> world_ir.Claim:
         estimand = {
             "measure": assertion.measure,
             "intervention": assertion.intervention,
@@ -711,7 +710,7 @@ def persist_source_claim_conflict_projection(
             "applicability": assertion.applicability,
         }
         window = assertion.observation_window
-        return WorldClaim(
+        return world_ir.Claim(
             claim_id=_stable_id("source-claim", candidate.claim_id),
             predicate_id=_stable_id("causal-estimand", estimand),
             subject_id=_stable_id("population", assertion.population),
@@ -719,7 +718,7 @@ def persist_source_claim_conflict_projection(
             value_decimal=Decimal(assertion.value),
             unit_id=_stable_id("unit", assertion.unit),
             confidence=Decimal("0"),
-            source_kind=ClaimSourceKind.DERIVED,
+            source_kind=world_ir.ClaimSourceKind.DERIVED,
             source_artifacts=[str(candidate.representation_ref.artifact_id)],
             domain="source-claim-causal-estimate",
             valid_from=datetime.combine(window.start, time.min, UTC),
@@ -822,17 +821,17 @@ def persist_source_claim_conflict_projection(
                 primary_result.study_design != opposing_assertion.study_design
                 or primary_result.identification != opposing_assertion.identification
             )
-            if kind is ConflictKind.DUPLICATE:
+            if kind is world_ir.ConflictKind.DUPLICATE:
                 comparison = (
                     "same_source_repetition"
                     if same_source
                     else "matching_result_without_independence"
                 )
-            elif kind is ConflictKind.UNIT_MISMATCH:
+            elif kind is world_ir.ConflictKind.UNIT_MISMATCH:
                 comparison = "unit_mismatch"
                 conflict_type = PortfolioConflictType.METHODOLOGICAL
                 resolution_route = ConflictResolutionRoute.METHOD_ARBITRATION
-            elif kind is ConflictKind.VALUE_MISMATCH:
+            elif kind is world_ir.ConflictKind.VALUE_MISMATCH:
                 comparison = (
                     "methodological_divergence" if method_differs else "empirical_result_divergence"
                 )

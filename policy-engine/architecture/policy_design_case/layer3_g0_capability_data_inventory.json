@@ -339,7 +339,7 @@
           "scientist"
         ],
         "file_count": 485,
-        "loc": 750114,
+        "loc": 750120,
         "mapped_port_ids": [
           "DESIGNER_ITSELF.closeout"
         ],
@@ -409,7 +409,7 @@
           "scientist"
         ],
         "file_count": 681,
-        "loc": 393132,
+        "loc": 393131,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/scientist/README.md",
         "package_kind": "source_package",

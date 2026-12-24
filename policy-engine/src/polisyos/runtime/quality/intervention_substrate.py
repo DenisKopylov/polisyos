@@ -21,6 +21,7 @@ from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args, get_origin
 
@@ -1751,17 +1752,22 @@ def intervention_substrate_behavior_report(repo_root: Path) -> dict[str, Any]:
 
     repo_root = repo_root.resolve()
     bundle = load_l6_intervention_substrate(repo_root)
-    world_record = _production_composed_world_model_record(repo_root.as_posix())
-    with closing(
-        LegalKnowledgeStore(
-            repo_root / DEFAULT_L3_LEX_DB_PATH,
-            (repo_root / DEFAULT_L3_LEX_DB_PATH).parent,
-            canonical_db_ref_path=DEFAULT_L3_LEX_DB_PATH,
+    # This audit constructs a new immutable snapshot, including on repeated CLI runs.
+    # Keep the working files alive through the last reader and out of the shared cache.
+    with TemporaryDirectory(prefix="policyos-l6-audit-") as scratch:
+        world_record = production_composed_world_model_record(
+            repo_root, workspace_dir=Path(scratch)
         )
-    ) as lex_store:
-        return _report_intervention_substrate_owner_behavior(
-            repo_root, bundle, world_record, lex_store
-        )
+        with closing(
+            LegalKnowledgeStore(
+                repo_root / DEFAULT_L3_LEX_DB_PATH,
+                (repo_root / DEFAULT_L3_LEX_DB_PATH).parent,
+                canonical_db_ref_path=DEFAULT_L3_LEX_DB_PATH,
+            )
+        ) as lex_store:
+            return _report_intervention_substrate_owner_behavior(
+                repo_root, bundle, world_record, lex_store
+            )
 
 
 def _report_intervention_substrate_owner_behavior(

@@ -4221,121 +4221,121 @@
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "foundry",
-        "line": 38,
+        "line": 39,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.foundry.validation",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:38:foundry"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:39:foundry"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "foundry",
-        "line": 96,
+        "line": 97,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.foundry.methods.selection",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:96:foundry"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:97:foundry"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "lex",
-        "line": 98,
+        "line": 99,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.lex.knowledge",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:98:lex"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:99:lex"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "foundry",
-        "line": 1658,
+        "line": 1659,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.foundry.methods.selection",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1658:foundry"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1659:foundry"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "lex",
-        "line": 1750,
+        "line": 1751,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.lex.knowledge",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1750:lex"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1751:lex"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "data_forge",
-        "line": 1774,
+        "line": 1780,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.data_forge.read_api.legal",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1774:data_forge"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1780:data_forge"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "lex",
-        "line": 1775,
+        "line": 1781,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.lex.knowledge",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1775:lex"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:1781:lex"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "data_forge",
-        "line": 3578,
+        "line": 3584,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.data_forge.read_api.legal",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:3578:data_forge"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:3584:data_forge"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "data_forge",
-        "line": 3698,
+        "line": 3704,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.data_forge.read_api.legal",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:3698:data_forge"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:3704:data_forge"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "lex",
-        "line": 3699,
+        "line": 3705,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.lex.knowledge",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:3699:lex"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:3705:lex"
       },
       {
         "admission_allowed": false,
         "existing_source_truth_adapter_path_ref": null,
         "file": "src/polisyos/runtime/quality/intervention_substrate.py",
         "import_root": "foundry",
-        "line": 4547,
+        "line": 4553,
         "quarantine_check_result": "not_blocked",
         "registration_status": "registered_pre_admission",
         "source_module": "polisyos.foundry.methods.selection",
-        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:4547:foundry"
+        "touchpoint_id": "src/polisyos/runtime/quality/intervention_substrate.py:4553:foundry"
       },
       {
         "admission_allowed": false,

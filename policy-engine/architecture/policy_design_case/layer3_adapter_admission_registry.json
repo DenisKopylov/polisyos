@@ -7223,7 +7223,7 @@
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-38-foundry",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-39-foundry",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7234,15 +7234,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:38:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:39:foundry"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:38:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:39:foundry"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-96-foundry",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-97-foundry",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7253,15 +7253,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:96:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:97:foundry"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:96:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:97:foundry"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-98-lex",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-99-lex",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7272,15 +7272,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:98:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:99:lex"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:98:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:99:lex"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1658-foundry",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1659-foundry",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7291,15 +7291,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1658:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1659:foundry"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1658:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1659:foundry"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1750-lex",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1751-lex",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7310,15 +7310,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1750:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1751:lex"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1750:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1751:lex"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1774-data-forge",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1780-data-forge",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7329,15 +7329,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1774:data_forge"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1780:data_forge"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1774:data_forge"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1780:data_forge"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1775-lex",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-1781-lex",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7348,15 +7348,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1775:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1781:lex"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:1775:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:1781:lex"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-3578-data-forge",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-3584-data-forge",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7367,15 +7367,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:3578:data_forge"
+          "src/polisyos/runtime/quality/intervention_substrate.py:3584:data_forge"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:3578:data_forge"
+          "src/polisyos/runtime/quality/intervention_substrate.py:3584:data_forge"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-3698-data-forge",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-3704-data-forge",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7386,15 +7386,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:3698:data_forge"
+          "src/polisyos/runtime/quality/intervention_substrate.py:3704:data_forge"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:3698:data_forge"
+          "src/polisyos/runtime/quality/intervention_substrate.py:3704:data_forge"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-3699-lex",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-3705-lex",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7405,15 +7405,15 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:3699:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:3705:lex"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:3699:lex"
+          "src/polisyos/runtime/quality/intervention_substrate.py:3705:lex"
         ]
       },
       {
         "adapter_contract_path_refs": [],
-        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-4547-foundry",
+        "adapter_id": "layer3-g0-shadow-src-polisyos-runtime-quality-intervention-substrate-py-4553-foundry",
         "admission_state": "candidate_shadow_only",
         "admitted": false,
         "conformance_status": "not_run_pre_adapter",
@@ -7424,10 +7424,10 @@
         "promotion_state": "shadow",
         "quarantine_check": "not_blocked",
         "source_ids": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:4547:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:4553:foundry"
         ],
         "source_touchpoint_refs": [
-          "src/polisyos/runtime/quality/intervention_substrate.py:4547:foundry"
+          "src/polisyos/runtime/quality/intervention_substrate.py:4553:foundry"
         ]
       },
       {

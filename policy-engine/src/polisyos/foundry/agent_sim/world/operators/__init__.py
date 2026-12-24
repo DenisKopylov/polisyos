@@ -3,6 +3,7 @@
 from .interventions import (
     dynamic_treatment_assignments,
     spatial_intervention_assignments,
+    spatial_treatment_exposure_by_period,
     static_treatment_assignments,
     survey_unit_treatment_assignments,
     survey_wave_treatment_assignments,
@@ -19,6 +20,7 @@ __all__ = [
     "apply_survey_sampling",
     "dynamic_treatment_assignments",
     "spatial_intervention_assignments",
+    "spatial_treatment_exposure_by_period",
     "static_treatment_assignments",
     "survey_unit_treatment_assignments",
     "survey_wave_treatment_assignments",

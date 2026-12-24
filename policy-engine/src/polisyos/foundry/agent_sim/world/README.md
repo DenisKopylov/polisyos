@@ -34,5 +34,7 @@ Phase-0 seed coverage:
 
 - world families: `cross_sectional`, `survey_repeated_cross_section`, `panel_dynamic`, `spatio_temporal`
 - observation operators: interventions, measurement error, MCAR/MAR/MNAR missingness, survey/entity sampling
+- spatio-temporal interventions support a mid-period cancellation time; replayable samples expose the
+  event-augmented grid and per-period treatment exposure fraction
 - truth families: Bayesian prior/posterior/latent-state, ML regression/classification/calibration, forecasting mean/interval/distribution, econometrics FE/IV/IRF, survey weights/DEFF/design variance, distributional quantile/CDF/PDF/tail risk, causal ATE/CATE/ITE/mediation/dynamic value
 - lineage: deterministic replay, config hashing, manifest versions, artifact refs

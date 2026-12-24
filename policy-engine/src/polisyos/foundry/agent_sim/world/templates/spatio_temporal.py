@@ -12,6 +12,7 @@ from polisyos.foundry.agent_sim.world.operators import (
     apply_measurement_error,
     apply_missingness,
     spatial_intervention_assignments,
+    spatial_treatment_exposure_by_period,
 )
 from polisyos.foundry.agent_sim.world.targets import (
     register_distributional_targets,
@@ -57,6 +58,13 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
     treatment_start = spec.intervention.treatment_start_period
     if treatment_start is None:
         treatment_start = max(1, n_periods // 2)
+    cancellation_time = spec.intervention.treatment_cancellation_time
+    period_exposure = spatial_treatment_exposure_by_period(
+        n_periods=n_periods,
+        treatment_start_period=treatment_start,
+        cancellation_time=cancellation_time,
+    )
+    treatment_exposure_fraction = np.zeros((n_regions, n_periods), dtype=float)
 
     for period in range(n_periods):
         previous = state[:, period - 1] if period > 0 else np.zeros(n_regions, dtype=float)
@@ -69,14 +77,16 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
             + shock
             + rng.normal(scale=spec.noise_scale, size=n_regions)
         )
-        intervention[:, period] = spatial_intervention_assignments(
+        assigned_treatment = spatial_intervention_assignments(
             n_regions=n_regions,
             period=period,
             treatment_start_period=treatment_start,
         )
+        intervention[:, period] = assigned_treatment * int(period_exposure[period] > 0.0)
+        treatment_exposure_fraction[:, period] = assigned_treatment * period_exposure[period]
         outcome[:, period] = (
             state[:, period]
-            + region_effect * intervention[:, period]
+            + region_effect * treatment_exposure_fraction[:, period]
             + rng.normal(scale=spec.noise_scale, size=n_regions)
         )
 
@@ -95,6 +105,7 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
         "time": repeated_time,
         "latent_state": state[sampled_regions].reshape(-1),
         "treatment": intervention[sampled_regions].reshape(-1),
+        "treatment_exposure_fraction": treatment_exposure_fraction[sampled_regions].reshape(-1),
         "outcome": outcome[sampled_regions].reshape(-1),
         "feature_0": np.repeat(region_feature[sampled_regions], n_periods),
         "treatment_effect": np.repeat(region_effect[sampled_regions], n_periods),
@@ -251,21 +262,42 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
         "sampled_entities": int(sampled_regions.shape[0]),
         "population_size": n_regions,
         "temporal_schedule": {
-            "time_unit": "integer_period",
+            "time_unit": "period",
             "period_bounds": [
                 {"period_id": period, "start": period, "end": period + 1}
                 for period in range(n_periods)
             ],
+            "time_grid": sorted(
+                {
+                    *(float(period) for period in range(n_periods + 1)),
+                    float(treatment_start),
+                    *((float(cancellation_time),) if cancellation_time is not None else ()),
+                }
+            ),
+            "events": [
+                {"event": "intervention_start", "time": float(treatment_start)},
+                *(
+                    [{"event": "intervention_cancel", "time": float(cancellation_time)}]
+                    if cancellation_time is not None
+                    else []
+                ),
+            ],
             "event_order": [
                 "read_previous_state",
                 "update_state_from_spatial_lag",
-                "assign_intervention",
+                "apply_active_intervention_interval",
                 "generate_outcome",
                 "record_period_observation",
             ],
             "intervention_start_period": int(treatment_start),
-            "event_resolution": "period_boundary",
-            "mid_period_cancellation": "unsupported",
+            "intervention_cancellation_time": cancellation_time,
+            "event_resolution": "event_augmented_period_grid",
+            "cancellation_semantics": "half_open_time_interval",
+            "mid_period_cancellation": (
+                "not_scheduled"
+                if cancellation_time is None
+                else ("period_boundary" if float(cancellation_time).is_integer() else "applied")
+            ),
         },
     }
     return MaterializedWorldPayload(

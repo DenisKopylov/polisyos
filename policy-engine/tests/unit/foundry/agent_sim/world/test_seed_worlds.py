@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from polisyos.core.artifacts import FileSystemCAS
 from polisyos.foundry.agent_sim.world import (
     InterventionSpec,
     SyntheticWorld,
@@ -22,6 +23,8 @@ from polisyos.foundry.agent_sim.world.templates.panel_dynamic import (
 from polisyos.foundry.agent_sim.world.templates.spatio_temporal import (
     materialize_spatio_temporal_world,
 )
+from polisyos.foundry.agent_sim.world.world import _load_persisted_synthetic_sample
+from polisyos.ir.model_layer.canon import CanonSpec, content_hash, to_canonical_bytes
 
 
 def _required_targets(family: WorldFamily) -> set[str]:
@@ -325,7 +328,84 @@ def test_spatio_temporal_world_has_bounded_axes_and_matches_exact_small_oracle()
         {"period_id": 2, "start": 2, "end": 3},
     ]
     assert schedule["intervention_start_period"] == 1
-    assert schedule["mid_period_cancellation"] == "unsupported"
+    assert schedule["time_grid"] == [0.0, 1.0, 2.0, 3.0]
+    assert schedule["event_resolution"] == "event_augmented_period_grid"
+    assert schedule["mid_period_cancellation"] == "not_scheduled"
+
+
+def test_spatio_temporal_cancellation_cold_reads_old_and_corrected_time_grids(
+    tmp_path: Path,
+) -> None:
+    """Keep both versions readable and distinguish exposure in the next two periods."""
+    store = FileSystemCAS(tmp_path / "cancellation-replay-cas")
+
+    def build_spec(cancellation_time: float | None) -> SyntheticWorldDGP:
+        return SyntheticWorldDGP(
+            world_id="spatio-temporal-cancellation-correction",
+            family=WorldFamily.SPATIO_TEMPORAL,
+            seed=29,
+            n_regions=8,
+            n_periods=3,
+            noise_scale=0.2,
+            treatment_effect=0.7,
+            heterogeneity_scale=0.0,
+            autoregressive_scale=0.0,
+            spatial_scale=0.0,
+            intervention=InterventionSpec(
+                treatment_start_period=1,
+                treatment_cancellation_time=cancellation_time,
+            ),
+        )
+
+    base_spec = build_spec(None)
+    legacy_payload = base_spec.model_dump(mode="python", exclude={"seed"})
+    legacy_payload["intervention"].pop("treatment_cancellation_time", None)
+    legacy_hash = content_hash(
+        to_canonical_bytes(legacy_payload, spec=CanonSpec(forbid_floats=False)), prefix=True
+    )
+    assert base_spec.config_hash() == legacy_hash
+    with pytest.raises(ValueError, match="treatment_cancellation_requires_spatio_temporal_world"):
+        SyntheticWorldDGP(
+            world_id="panel-cancellation-refused",
+            family=WorldFamily.PANEL_DYNAMIC,
+            intervention=InterventionSpec(treatment_cancellation_time=1.5),
+        )
+
+    old_world = SyntheticWorld.from_spec(build_spec(2.5))
+    corrected_world = SyntheticWorld.from_spec(build_spec(1.5))
+    old_ref = old_world.persist_sample(store, split="all")
+    corrected_ref = corrected_world.persist_sample(store, split="all")
+    assert old_ref.artifact_id != corrected_ref.artifact_id
+    assert old_world.spec.config_hash() != corrected_world.spec.config_hash()
+
+    fresh_store = FileSystemCAS.open_existing_read_only(store.root)
+    old_sample, old_spec = _load_persisted_synthetic_sample(fresh_store, old_ref)
+    corrected_sample, corrected_spec = _load_persisted_synthetic_sample(fresh_store, corrected_ref)
+    old_schedule = old_sample.metadata["temporal_schedule"]
+    corrected_schedule = corrected_sample.metadata["temporal_schedule"]
+    assert old_spec.intervention.treatment_cancellation_time == 2.5
+    assert corrected_spec.intervention.treatment_cancellation_time == 1.5
+    assert old_schedule["time_grid"] == [0.0, 1.0, 2.0, 2.5, 3.0]
+    assert corrected_schedule["time_grid"] == [0.0, 1.0, 1.5, 2.0, 3.0]
+    assert old_schedule["events"][-1] == {"event": "intervention_cancel", "time": 2.5}
+    assert corrected_schedule["events"][-1] == {"event": "intervention_cancel", "time": 1.5}
+    assert old_schedule["mid_period_cancellation"] == "applied"
+    assert corrected_schedule["mid_period_cancellation"] == "applied"
+
+    old_exposure = np.asarray(old_sample.columns["treatment_exposure_fraction"]).reshape(8, 3)
+    corrected_exposure = np.asarray(
+        corrected_sample.columns["treatment_exposure_fraction"]
+    ).reshape(8, 3)
+    np.testing.assert_array_equal(old_exposure[4], [0.0, 1.0, 0.5])
+    np.testing.assert_array_equal(corrected_exposure[4], [0.0, 0.5, 0.0])
+    np.testing.assert_array_equal(old_exposure[:4], np.zeros((4, 3)))
+    np.testing.assert_array_equal(corrected_exposure[:4], np.zeros((4, 3)))
+
+    old_outcome = np.asarray(old_sample.columns["outcome"]).reshape(8, 3)
+    corrected_outcome = np.asarray(corrected_sample.columns["outcome"]).reshape(8, 3)
+    expected_delta = np.zeros((8, 3), dtype=float)
+    expected_delta[4:, 1:] = 0.35
+    np.testing.assert_allclose(old_outcome - corrected_outcome, expected_delta)
 
 
 def test_panel_dynamic_world_records_its_period_event_order() -> None:

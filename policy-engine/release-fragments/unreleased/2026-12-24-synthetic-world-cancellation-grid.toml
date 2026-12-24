@@ -1,0 +1,18 @@
+id = "2026-12-24-synthetic-world-cancellation-grid"
+title = "Record mid-period intervention cancellation on the synthetic-world time grid"
+type = "changed"
+component = "foundry"
+owner = "team-foundry"
+summary = "Spatio-temporal worlds can cancel an intervention at a period fraction, emit the exposure fraction and record the event-augmented time grid. Persisted samples retain the complete generating schedule for cold replay."
+evidence = [
+  "src/polisyos/foundry/agent_sim/world/models.py",
+  "src/polisyos/foundry/agent_sim/world/templates/spatio_temporal.py",
+  "tests/unit/foundry/agent_sim/world/test_seed_worlds.py",
+]
+compatibility = "The optional cancellation time defaults to absent and leaves existing treatment trajectories unchanged. Existing no-cancellation config hashes remain stable."
+migration = "No input change is required. Readers of a cancelled spatio-temporal world can use treatment_exposure_fraction and temporal_schedule.time_grid."
+limitations = "Mid-period cancellation is supported for spatio-temporal worlds only. The panel-dynamic template remains period-boundary stochastic treatment and does not claim cancellation semantics."
+surface_classification = "public_experimental: polisyos.foundry.agent_sim.world"
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/foundry/agent_sim/world/README.md"]

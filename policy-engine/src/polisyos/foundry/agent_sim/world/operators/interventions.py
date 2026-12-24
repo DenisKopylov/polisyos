@@ -57,6 +57,41 @@ def spatial_intervention_assignments(
     return (treated & (period >= treatment_start_period)).astype(int)
 
 
+def spatial_treatment_exposure_by_period(
+    *,
+    n_periods: int,
+    treatment_start_period: int,
+    cancellation_time: float | None = None,
+) -> np.ndarray:
+    """Return the treatment-active fraction of each period on an event-augmented grid.
+
+    Periods are half-open intervals ``[period, period + 1)``. Treatment begins at
+    ``treatment_start_period`` and, when supplied, ends at ``cancellation_time``.
+    A cancellation at 1.5 therefore contributes half exposure in period 1 and no
+    exposure in period 2.
+    """
+    if isinstance(n_periods, bool) or not isinstance(n_periods, (int, np.integer)) or n_periods < 1:
+        raise ValueError("spatial_treatment_period_count_invalid")
+    if (
+        isinstance(treatment_start_period, bool)
+        or not isinstance(treatment_start_period, (int, np.integer))
+        or not 0 <= treatment_start_period <= n_periods
+    ):
+        raise ValueError("spatial_treatment_start_period_invalid")
+
+    end_time = float(n_periods) if cancellation_time is None else float(cancellation_time)
+    if not np.isfinite(end_time) or end_time > n_periods:
+        raise ValueError("spatial_treatment_cancellation_time_invalid")
+    if cancellation_time is not None and end_time <= treatment_start_period:
+        raise ValueError("spatial_treatment_cancellation_time_invalid")
+
+    period_starts = np.arange(n_periods, dtype=float)
+    overlap = np.minimum(period_starts + 1.0, end_time) - np.maximum(
+        period_starts, float(treatment_start_period)
+    )
+    return np.clip(overlap, 0.0, 1.0)
+
+
 def survey_wave_treatment_assignments(
     *,
     wave_index: np.ndarray,

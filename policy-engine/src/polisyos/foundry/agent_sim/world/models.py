@@ -122,13 +122,19 @@ class SamplingDesignSpec(BaseModel):
 
 
 class InterventionSpec(BaseModel):
-    """Declare how interventions are routed through the world."""
+    """Declare intervention assignment and time bounds.
+
+    For spatio-temporal worlds, ``treatment_cancellation_time`` is an exclusive
+    end instant measured in period units. A fractional instant creates partial-
+    period treatment exposure.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     style: InterventionStyle = InterventionStyle.STATIC
     treatment_share: float = Field(default=0.5, ge=0.0, le=1.0)
     treatment_start_period: int | None = Field(default=None, ge=0)
+    treatment_cancellation_time: float | None = Field(default=None, ge=0.0)
     instrument_strength: float = Field(default=0.5, ge=0.0, le=10.0)
     mediation_strength: float = Field(default=0.25, ge=0.0, le=10.0)
 
@@ -197,9 +203,26 @@ class SyntheticWorldDGP(BaseModel):
     sampling: SamplingDesignSpec = Field(default_factory=SamplingDesignSpec)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def _validate_treatment_cancellation(self) -> SyntheticWorldDGP:
+        """Keep cancellation times inside a supported spatio-temporal treatment interval."""
+        cancellation_time = self.intervention.treatment_cancellation_time
+        if cancellation_time is None:
+            return self
+        if self.family is not WorldFamily.SPATIO_TEMPORAL:
+            raise ValueError("treatment_cancellation_requires_spatio_temporal_world")
+        start_period = self.intervention.treatment_start_period
+        if start_period is None:
+            start_period = max(1, self.n_periods // 2)
+        if not float(start_period) < cancellation_time <= float(self.n_periods):
+            raise ValueError("treatment_cancellation_time_outside_intervention_interval")
+        return self
+
     def config_hash(self) -> str:
         """Stable hash over the configuration excluding the runtime seed."""
         payload = self.model_dump(mode="python", exclude={"seed"})
+        if payload["intervention"].get("treatment_cancellation_time") is None:
+            payload["intervention"].pop("treatment_cancellation_time", None)
         canonical = to_canonical_bytes(payload, spec=CanonSpec(forbid_floats=False))
         return content_hash(canonical, prefix=True)
 

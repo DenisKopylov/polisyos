@@ -217,8 +217,15 @@ class DecisionMonitoringCostAssessmentReader(Protocol):
     ) -> DecisionMonitoringCostAssessment: ...
 
 
+class InstitutionalWithdrawalFact(Protocol):
+    """An exact revision target from an independently replayed source cut."""
+
+    kind: Literal["withdrawal"]
+    target_event_ref: ArtifactRef
+
+
 class InstitutionalHarmSignalFact(Protocol):
-    kind: str
+    kind: Literal["harm_signal"]
     signal_id: str
     severity: str
     concern_code: str
@@ -234,6 +241,9 @@ class InstitutionalEventScopeView(Protocol):
 
 class InstitutionalEventEnvelopeView(Protocol):
     scope: InstitutionalEventScopeView
+    source_id: str
+    sequence: int
+    issued_at: datetime
     received_at: datetime
     effective_at: datetime
 
@@ -241,7 +251,7 @@ class InstitutionalEventEnvelopeView(Protocol):
 class AdmittedInstitutionalEventView(Protocol):
     event_ref: ArtifactRef
     event: InstitutionalEventEnvelopeView
-    fact: InstitutionalHarmSignalFact
+    fact: InstitutionalHarmSignalFact | InstitutionalWithdrawalFact
 
 
 class InstitutionalRefusalView(Protocol):
@@ -262,6 +272,7 @@ class InstitutionalIntakeRequestView(Protocol):
 class VerifiedInstitutionalEventIntake(Protocol):
     result_ref: ArtifactRef
     request: InstitutionalIntakeRequestView
+    events: tuple[AdmittedInstitutionalEventView, ...]
     active_events: tuple[AdmittedInstitutionalEventView, ...]
     refused: tuple[InstitutionalRefusalView, ...]
 
@@ -3809,8 +3820,29 @@ class DecisionValidityService:
         dependency = self._state.load_dependency(dependency_key)
         if dependency is None or packet_ref not in dependency.packet_refs:
             raise ValueError("decision_institutional_policy_dependency_not_registered")
-        if any(getattr(row.fact, "kind", None) != "harm_signal" for row in intake.active_events):
-            raise ValueError("decision_institutional_event_kind_not_supported")
+        # Resolve all revisions before applying any lifecycle effects. A
+        # withdrawal is relevant here only when the replayed predecessor is
+        # itself an admitted harm signal, including a corrected one.
+        harm_rows: list[tuple[AdmittedInstitutionalEventView, InstitutionalHarmSignalFact]] = []
+        for row in intake.active_events:
+            if row.fact.kind == "harm_signal":
+                harm_rows.append((row, row.fact))
+                continue
+            if row.fact.kind != "withdrawal":
+                raise ValueError("decision_institutional_event_kind_not_supported")
+            target_ref = row.fact.target_event_ref
+            predecessors = [item for item in intake.events if item.event_ref == target_ref]
+            if (
+                len(predecessors) != 1
+                or predecessors[0].fact.kind != "harm_signal"
+                or predecessors[0].event.scope != row.event.scope
+                or predecessors[0].event.source_id != row.event.source_id
+                or predecessors[0].event.sequence >= row.event.sequence
+                or target_ref.manifest_profile_sha256 is None
+                or not self._store.verify(target_ref).ok
+            ):
+                raise ValueError("decision_institutional_event_kind_not_supported")
+            harm_rows.append((row, predecessors[0].fact))
 
         evaluations: dict[str, DecisionValidityEvaluation] = {}
 
@@ -3830,10 +3862,8 @@ class DecisionValidityService:
             ):
                 evaluations[evaluation.decision_packet_ref or packet_ref] = evaluation
 
-        for row in intake.active_events:
+        for row, prior_signal in harm_rows:
             fact = row.fact
-            if getattr(fact, "kind", None) != "harm_signal":
-                continue
             if row.event.scope.policy_ref != envelope.policy_ref:
                 raise ValueError("decision_institutional_harm_scope_mismatch")
             if (
@@ -3841,6 +3871,34 @@ class DecisionValidityService:
                 or not self._store.verify(row.event_ref).ok
             ):
                 raise ValueError("decision_institutional_harm_event_ref_unavailable")
+            if fact.kind == "withdrawal":
+                event_id = _institutional_event_key(
+                    "harm_withdrawal", policy_ref=envelope.policy_ref, event_ref=row.event_ref
+                )
+                _apply(
+                    DecisionDependencyEvent(
+                        event_id=event_id,
+                        dedupe_key=event_id,
+                        occurred_at=row.event.effective_at,
+                        trigger_type=DecisionTriggerType.EXPERT_REVIEW,
+                        status=DecisionValidityStatus.REQUIRES_HUMAN_REVIEW,
+                        reason="institutional_harm_withdrawal_requires_owner_review",
+                        dependency_keys=[dependency_key],
+                        source_ref=str(row.event_ref.artifact_id),
+                        payload={
+                            "institutional_event_ref": row.event_ref.model_dump(mode="json"),
+                            "withdrawn_event_ref": fact.target_event_ref.model_dump(mode="json"),
+                            "policy_ref": envelope.policy_ref.model_dump(mode="json"),
+                            "signal_id": prior_signal.signal_id,
+                            "response_owner_id": prior_signal.response_owner_id,
+                            "review_by": prior_signal.review_by.isoformat(),
+                            "issued_at": row.event.issued_at.isoformat(),
+                            "received_at": row.event.received_at.isoformat(),
+                            "effective_at": row.event.effective_at.isoformat(),
+                        },
+                    )
+                )
+                continue
             severity = getattr(fact, "severity", None)
             response_owner_id = getattr(fact, "response_owner_id", None)
             review_by = getattr(fact, "review_by", None)

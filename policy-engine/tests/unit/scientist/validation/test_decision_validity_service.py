@@ -50,11 +50,14 @@ from polisyos.runtime.quality.epoch_validity_cascade import (
     resolve_owner_target_dispositions,
 )
 from polisyos.runtime.quality.institutional_event_intake import (
+    InstitutionalCorrection,
     InstitutionalEventScope,
     InstitutionalEvidenceEvent,
     InstitutionalExecution,
     InstitutionalHarmSignal,
+    InstitutionalIntent,
     InstitutionalOutcome,
+    InstitutionalWithdrawal,
     persist_institutional_evidence_event,
     read_institutional_event_intake,
 )
@@ -510,6 +513,111 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
     assert len(reopened_summary["lifecycle"]["events"]) == len(events)
     assert reopened_unrelated["status"] == "active"
     assert reopened_unrelated["lifecycle"]["events"] == []
+
+    # Reopen successive signed cuts. Only the current harm signal can be
+    # withdrawn, and the institution cannot close the owner's review.
+    fixture = InstitutionalIntakeFixture(tenant_store, first_scope)
+    source = fixture.add_source(
+        "revision-owner",
+        permissions=("harm_signal", "correction", "withdrawal"),
+        harm_review_owner_id="district-safety-reviewer",
+    )
+
+    def at(hour: int) -> datetime:
+        return EVENT_FIXTURE_START + timedelta(hours=hour)
+
+    def apply_cut(hour: int) -> ArtifactRef:
+        source.seal(at(hour))
+        ref, trust = fixture.publish(at(hour))
+        trusted_results[str(ref.artifact_id)] = (ref, trust)
+        body = InstitutionalIntakeApplyRequest(
+            packet_ref=packet_ref.artifact_id,
+            intake_result_ref=InstitutionalIntakeSelection.model_validate(
+                ref.model_dump(mode="json")
+            ),
+        )
+        for _ in range(2):
+            apply_institutional_event_intake(
+                packet_ref=str(packet_ref.artifact_id),
+                body=body,
+                request=request,
+                ctx=route_context,
+            )
+        return ref
+
+    signal = InstitutionalHarmSignal(
+        signal_id="cluster-revisions",
+        severity="serious",
+        concern_code="adverse-event-cluster",
+        response_owner_id="district-safety-reviewer",
+        review_by=at(24),
+    )
+    original = source.record(signal, received_at=at(1))
+    first_cut = apply_cut(2)
+    corrected = source.record(
+        InstitutionalCorrection(
+            target_event_ref=original,
+            replacement=signal.model_copy(update={"severity": "critical"}),
+            reason="Revised clinical count",
+        ),
+        received_at=at(3),
+    )
+    second_cut = apply_cut(4)
+    withdrawn = source.record(
+        InstitutionalWithdrawal(target_event_ref=corrected, reason="Retracted source evidence"),
+        issued_at=at(5),
+        received_at=at(6),
+        effective_at=at(7),
+    )
+    third_cut = apply_cut(8)
+    history = [
+        trusted_reader.read_verified_intake(ref) for ref in (first_cut, second_cut, third_cut)
+    ]
+    assert [[r.event_ref for r in cut.active_events] for cut in history] == [
+        [original],
+        [corrected],
+        [withdrawn],
+    ]
+    assert history[1].active_events[0].event.fact.target_event_ref == original
+    assert history[2].active_events[0].event.fact.target_event_ref == corrected
+    replayed = DecisionValidityService(
+        tenant_store, institutional_event_intake_reader=trusted_reader
+    )
+    after = replayed.get_summary(str(packet_ref.artifact_id), force=True)
+    assert after["status"] == "requires_human_review"
+    assert len(after["lifecycle"]["events"]) == len(events) + 3
+    by_source = {event["source_ref"]: event for event in after["lifecycle"]["events"]}
+    assert by_source[str(original.artifact_id)]["payload"]["severity"] == "serious"
+    assert by_source[str(corrected.artifact_id)]["payload"]["severity"] == "critical"
+    removal = by_source[str(withdrawn.artifact_id)]
+    assert removal["reason"] == "institutional_harm_withdrawal_requires_owner_review"
+    assert removal["payload"]["withdrawn_event_ref"] == corrected.model_dump(mode="json")
+    assert removal["payload"]["issued_at"] == at(5).isoformat()
+    assert removal["payload"]["received_at"] == at(6).isoformat()
+    assert removal["payload"]["effective_at"] == at(7).isoformat()
+    assert "severity" not in removal["payload"]
+    assert (
+        replayed.get_summary(str(unrelated_packet_ref.artifact_id), force=True)["status"]
+        == "active"
+    )
+
+    other = InstitutionalIntakeFixture(tenant_store, first_scope)
+    other_source = other.add_source("intent-owner", permissions=("intent", "withdrawal"))
+    intent = other_source.record(InstitutionalIntent(intent_code="announce"), received_at=at(1))
+    other_source.record(
+        InstitutionalWithdrawal(target_event_ref=intent, reason="Ended intention"),
+        received_at=at(2),
+    )
+    other_source.seal(at(3))
+    other_ref, other_trust = other.publish(at(3))
+    trusted_results[str(other_ref.artifact_id)] = (other_ref, other_trust)
+    assert trusted_reader.read_verified_intake(other_ref).active_events[0].fact.kind == "withdrawal"
+    with pytest.raises(ValueError, match="decision_institutional_event_kind_not_supported"):
+        replayed.apply_institutional_event_intake(str(packet_ref.artifact_id), other_ref)
+    assert (
+        replayed.get_summary(str(packet_ref.artifact_id), force=True)["lifecycle"]["events"]
+        == after["lifecycle"]["events"]
+    )
 
 
 def test_decision_lineage_requires_the_exact_scope_and_selected_packet(tmp_path: Path) -> None:

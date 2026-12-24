@@ -29,6 +29,7 @@ from polisyos.runtime.quality.design_axes.executed_composition import (
 from polisyos.runtime.quality.policy_package import (
     PackageMandateProfile,
     PackageMandateSigner,
+    PolicyPackageChoiceRequest,
     PolicyPackageMandate,
     PolicyPackageMandatedRead,
     PolicyPackageMandateRequest,
@@ -45,6 +46,7 @@ from polisyos.runtime.quality.policy_package import (
     read_mandated_policy_package,
     read_policy_package,
     read_policy_package_party_view,
+    read_restricted_policy_package_choice,
 )
 from tests._helpers.policy_package import MAJORITY, ORDERS, build_policy_package_case
 
@@ -283,6 +285,141 @@ def test_fresh_package_review_binds_capacity_hidden_orders_and_executable_residu
             sort_keys=True,
         )
     )
+
+
+@pytest.mark.integration
+def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capacity_loss(
+    tmp_path: Path,
+) -> None:
+    """Select only from native legal residues and withdraw selection when capacity evidence is lost."""
+    from polisyos.runtime.quality.policy_package import (
+        _candidate_scope_reasons,
+        _validate_choice_review_scope,
+    )
+
+    store, requests, trust = _fixture(tmp_path)
+    first = next(iter(requests.values()))
+    _validate_choice_review_scope(first.search_ref, tuple(requests.values()))
+    changed_model_scope = first.model_copy(update={"model_id": "alternate", "removed_measures": ()})
+    assert _candidate_scope_reasons((first, changed_model_scope)) == (
+        "requested_restrictions_differ_across_selected_models",
+    )
+    assert (
+        _candidate_scope_reasons((first, first.model_copy(update={"model_id": "alternate"}))) == ()
+    )
+    for changed in (
+        first.model_copy(update={"capacity_ref": first.search_ref}),
+        first.model_copy(
+            update={"legal_scope": first.legal_scope.model_copy(update={"purpose": "different"})}
+        ),
+        first.model_copy(update={"as_of": first.as_of + timedelta(days=1)}),
+        first.model_copy(update={"known_at": first.known_at + timedelta(seconds=1)}),
+    ):
+        with pytest.raises(ValueError, match="package_choice_review_scope_mismatch"):
+            _validate_choice_review_scope(first.search_ref, (first, changed))
+
+    package_refs = tuple(
+        execute_policy_package(store, request, trust=trust)
+        for _, request in sorted(requests.items())
+    )
+    choice_request = PolicyPackageChoiceRequest(
+        search_ref=first.search_ref,
+        package_refs=package_refs,
+    )
+    choice = read_restricted_policy_package_choice(store, choice_request, trust=trust)
+
+    assert choice.search_ref == first.search_ref
+    assert choice.status in {"candidate_for_review", "baseline_retained", "pareto_frontier"}
+    assert choice.missing_candidate_model_pairs == ()
+    assert {row.candidate_id for row in choice.candidates} == {
+        request.candidate_id for request in requests.values()
+    }
+    assert choice.baseline_by_model.keys() == {"controlled"}
+    assert all(row.model_readings for row in choice.candidates)
+    assert all(
+        set(model.residual.objective_values) == {axis.metric_id for axis in choice.axes}
+        and model.residual.hard_bounds
+        and model.legal
+        for row in choice.candidates
+        for model in row.model_readings
+    )
+    assert set(choice.declared_objective_weights) == {axis.metric_id for axis in choice.axes}
+    options = {}
+    if choice.baseline_by_model and all(
+        row.status == "admissible" for row in choice.baseline_by_model.values()
+    ):
+        options["baseline"] = choice.baseline_by_model
+    options.update(
+        {
+            f"candidate:{row.candidate_id}": {
+                model.model_id: model.residual for model in row.model_readings
+            }
+            for row in choice.candidates
+            if row.status == "admissible"
+        }
+    )
+
+    def dominates(left: dict[str, PackageArmReading], right: dict[str, PackageArmReading]) -> bool:
+        strict = False
+        for model_id in choice.baseline_by_model:
+            for axis in choice.axes:
+                left_value = left[model_id].objective_values[axis.metric_id]
+                right_value = right[model_id].objective_values[axis.metric_id]
+                if axis.direction == "maximize":
+                    if left_value < right_value:
+                        return False
+                    strict = strict or left_value > right_value
+                else:
+                    if left_value > right_value:
+                        return False
+                    strict = strict or left_value < right_value
+        return strict
+
+    expected_frontier = tuple(
+        option_id
+        for option_id in sorted(options)
+        if not any(
+            other_id != option_id and dominates(options[other_id], options[option_id])
+            for other_id in options
+        )
+    )
+    assert choice.frontier_option_ids == expected_frontier
+    assert "wait_measurement_and_delay_cost_not_established" in choice.limitations
+    assert "reversibility_and_operational_authority_not_established" in choice.limitations
+
+    partial = read_restricted_policy_package_choice(
+        store,
+        choice_request.model_copy(update={"package_refs": package_refs[:-1]}),
+        trust=trust,
+    )
+    assert partial.status == "abstain_research"
+    assert partial.selected_candidate_id is None
+    assert len(partial.missing_candidate_model_pairs) == 1
+
+    package_request = next(iter(requests.values()))
+    capacity_path, _ = store._paths(package_request.capacity_ref.artifact_id)
+    held_capacity = tmp_path / "capacity-held-for-choice-falsifier"
+    assert capacity_path.exists() and not held_capacity.exists()
+    capacity_path.rename(held_capacity)
+    try:
+        without_capacity = read_restricted_policy_package_choice(store, choice_request, trust=trust)
+    finally:
+        held_capacity.rename(capacity_path)
+    assert without_capacity.status == "abstain_research"
+    assert without_capacity.selected_candidate_id is None
+    assert any(
+        reason == "candidate_residual_evidence_is_limited_or_contested"
+        for reason in without_capacity.reasons
+    )
+
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        PolicyPackageChoiceRequest.model_validate(
+            {
+                **choice_request.model_dump(mode="python"),
+                "selected_candidate_id": next(iter(choice.candidates)).candidate_id,
+                "objective_weights": {choice.axes[0].metric_id: 999},
+            }
+        )
 
 
 @pytest.mark.integration

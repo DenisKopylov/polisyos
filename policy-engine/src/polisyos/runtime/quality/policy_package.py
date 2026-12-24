@@ -8,7 +8,7 @@ from itertools import combinations
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
 import numpy as np
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactOwnershipError,
@@ -56,7 +56,11 @@ from polisyos.runtime.quality.policy_package_exchange import (
     PackageHolderCapacityReader,
     PackageHolderExchangeTrust,
 )
-from polisyos.scientist.policy_design import CurrentPolicyTrust, MeasuredBoundReading
+from polisyos.scientist.policy_design import (
+    CurrentPolicyTrust,
+    FiniteProgramAxis,
+    MeasuredBoundReading,
+)
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
@@ -298,6 +302,25 @@ class PolicyPackageRequest(_Record):
         return self
 
 
+class PolicyPackageChoiceRequest(_Record):
+    """Select exact package readbacks to compare against one complete portfolio."""
+
+    search_ref: ArtifactRef
+    package_refs: tuple[ArtifactRef, ...] = Field(default=(), max_length=4096)
+
+    @model_validator(mode="after")
+    def _exact_unique_packages(self) -> Self:
+        if self.search_ref.manifest_profile_sha256 is None or any(
+            ref.manifest_profile_sha256 is None for ref in self.package_refs
+        ):
+            raise ValueError("package_choice_requires_exact_selected_refs")
+        if len({artifact_ref_identity_key(ref) for ref in self.package_refs}) != len(
+            self.package_refs
+        ):
+            raise ValueError("package_choice_package_refs_must_be_unique")
+        return self
+
+
 class PackageLegalReading(_Record):
     """One obligation and its recomputed source, exact action, and accountable owner."""
 
@@ -317,6 +340,7 @@ class PackageArmReading(_Record):
     service_slots_used: _Count | None
     resource_state: Literal["within_limit", "exceeded", "unavailable"]
     hard_bounds: tuple[MeasuredBoundReading, ...]
+    objective_values: dict[str, FiniteFloat] = Field(default_factory=dict)
     unresolved_prerequisites: dict[str, _Selection]
     reasons: tuple[str, ...]
     composition_ref: ArtifactRef | None = None
@@ -360,6 +384,70 @@ class PolicyPackageRead(_Record):
     lost_service_slots: _Count | None
     gained_service_slots: _Count | None
     recalculation_required: bool
+
+
+class PolicyPackageChoiceModelReading(_Record):
+    """One exact selected model's baseline, legal residue and joint checks."""
+
+    model_id: str
+    package_ref: ArtifactRef
+    case_id: str
+    district: str
+    model_population_scope: str
+    model_valid_time_scope: str
+    model_transaction_time: str
+    policy_ref: ArtifactRef
+    capacity_limit: _Count | None
+    capacity_limitation: str | None
+    baseline: PackageArmReading
+    full: PackageArmReading
+    residual: PackageArmReading
+    legal: tuple[PackageLegalReading, ...]
+    held_measures: _Selection
+    pairwise_interactions: tuple[PackageInteraction, ...]
+    triple_interaction: PackageInteraction | None
+    lost_interactions: tuple[PackageInteraction, ...]
+
+
+class PolicyPackageChoiceCandidate(_Record):
+    """One portfolio candidate's recomputed residue over every selected world."""
+
+    candidate_id: str
+    status: _Status
+    requested_removed_measures: _Selection
+    residual_measures: _Selection
+    model_readings: tuple[PolicyPackageChoiceModelReading, ...]
+    reasons: tuple[str, ...]
+
+
+class PolicyPackageChoiceRead(_Record):
+    """Read-only restricted-step comparison with conservative abstention semantics."""
+
+    search_ref: ArtifactRef
+    status: Literal[
+        "candidate_for_review",
+        "baseline_retained",
+        "pareto_frontier",
+        "abstain_research",
+        "blocked",
+    ]
+    selected_candidate_id: str | None
+    frontier_option_ids: tuple[str, ...]
+    candidates: tuple[PolicyPackageChoiceCandidate, ...]
+    baseline_by_model: dict[str, PackageArmReading]
+    baseline_package_refs: dict[str, ArtifactRef]
+    axes: tuple[FiniteProgramAxis, ...]
+    declared_objective_weights: dict[str, str]
+    missing_candidate_model_pairs: tuple[str, ...]
+    reasons: tuple[str, ...]
+    limitations: tuple[str, ...] = (
+        "selected_native_models_and_single_step_horizon_only",
+        "declared_objective_weights_not_used_for_ranking",
+        "reversibility_and_operational_authority_not_established",
+        "wait_measurement_and_delay_cost_not_established",
+        "caller_supplied_refs_and_removals_are_selectors_not_authority",
+        "candidate_review_has_no_publication_authority",
+    )
 
 
 class PackageMandatePartyReading(_Record):
@@ -946,6 +1034,7 @@ def _arm_reading(
     obligations = tuple(row for row in basis.legal if row.measure_id in arm.measures)
     checks = ()
     completed = None
+    objective_values: dict[str, float] = {}
     nodes = ()
     limits = []
     if missing:
@@ -955,13 +1044,15 @@ def _arm_reading(
     else:
         composition, snapshot = actual
         nodes = tuple(row.node_id for row in composition.participants)
+        measured = {
+            item.metric_id: _measure(store, basis.world, snapshot, item) for item in basis.metrics
+        }
         checks = _checks(
             basis.prepared,
-            {
-                item.metric_id: _measure(store, basis.world, snapshot, item)
-                for item in basis.metrics
-            },
+            measured,
         )
+        objective_ids = {item.metric_id for item in basis.prepared.decision.objectives}
+        objective_values = {name: measured[name] for name in sorted(objective_ids)}
         size, reached = _completions(store, basis, snapshot)
         if size != baseline[0]:
             raise ValueError("package_completion_roster_changed")
@@ -981,6 +1072,7 @@ def _arm_reading(
         service_slots_used=demand,
         resource_state=resource,
         hard_bounds=checks,
+        objective_values=objective_values,
         unresolved_prerequisites=missing,
         composition_ref=arm.composition_ref,
         active_plan_nodes=nodes,
@@ -1134,6 +1226,311 @@ def read_policy_package(
         lost_service_slots=lost_slots,
         gained_service_slots=gained_slots,
         recalculation_required=residual.composition_ref is None,
+    )
+
+
+def _choice_status(statuses: tuple[_Status, ...]) -> _Status:
+    if not statuses:
+        return "limited"
+    if "contested" in statuses:
+        return "contested"
+    if "limited" in statuses:
+        return "limited"
+    if "blocked" in statuses:
+        return "blocked"
+    return "admissible"
+
+
+def _validate_choice_review_scope(
+    search_ref: ArtifactRef, requests: tuple[PolicyPackageRequest, ...]
+) -> None:
+    """Require every readback to share one legal, resource and time scope."""
+    if not requests:
+        return
+    first = requests[0]
+    for selected in requests:
+        if not _exact(selected.search_ref, search_ref):
+            raise ValueError("package_choice_search_ref_mismatch")
+        if (
+            not _exact(selected.capacity_ref, first.capacity_ref)
+            or selected.legal_scope != first.legal_scope
+            or selected.channel != first.channel
+            or selected.resource_metric_id != first.resource_metric_id
+            or selected.as_of != first.as_of
+            or selected.known_at != first.known_at
+        ):
+            raise ValueError("package_choice_review_scope_mismatch")
+
+
+def _candidate_scope_reasons(requests: tuple[PolicyPackageRequest, ...]) -> tuple[str, ...]:
+    """Keep one candidate's requested restriction stable across its selected models."""
+    if len({request.removed_measures for request in requests}) > 1:
+        return ("requested_restrictions_differ_across_selected_models",)
+    return ()
+
+
+def _choice_dominates(
+    left: dict[str, PackageArmReading],
+    right: dict[str, PackageArmReading],
+    axes: tuple[FiniteProgramAxis, ...],
+    model_ids: tuple[str, ...],
+) -> bool:
+    """Return whether left is strictly better on one declared axis and no worse everywhere."""
+    if left.keys() != set(model_ids) or right.keys() != set(model_ids):
+        return False
+    strict = False
+    for model_id in model_ids:
+        left_values = left[model_id].objective_values
+        right_values = right[model_id].objective_values
+        if left_values.keys() != {axis.metric_id for axis in axes} or right_values.keys() != {
+            axis.metric_id for axis in axes
+        }:
+            return False
+        for axis in axes:
+            left_value = left_values[axis.metric_id]
+            right_value = right_values[axis.metric_id]
+            if axis.direction == "maximize":
+                if left_value < right_value:
+                    return False
+                strict = strict or left_value > right_value
+            else:
+                if left_value > right_value:
+                    return False
+                strict = strict or left_value < right_value
+    return strict
+
+
+def read_restricted_policy_package_choice(
+    store: FileSystemCAS,
+    request: PolicyPackageChoiceRequest,
+    *,
+    trust: PolicyPackageTrust,
+) -> PolicyPackageChoiceRead:
+    """Reopen a complete portfolio and package reads before comparing safe residues.
+
+    The result is a candidate review projection for the selected native models and one-step
+    horizon. It does not attest that objective weights were approved, that an action is reversible,
+    or that an operational or public release is authorized.
+    """
+    request = PolicyPackageChoiceRequest.model_validate(request)
+    trust = PolicyPackageTrust.model_validate(trust)
+    search = read_design_search_portfolio(store, request.search_ref, trust=trust.search_trust)
+    prepared = _prepare(store, search.request, trust.search_trust)
+    declared_weights = {item.metric_id: str(item.weight) for item in prepared.decision.objectives}
+    if len(declared_weights) != len(prepared.decision.objectives) or set(declared_weights) != {
+        axis.metric_id for axis in search.axes
+    }:
+        raise ValueError("package_choice_objective_denominator_mismatch")
+    candidate_ids = tuple(row.candidate_id for row in search.trials)
+    if len(set(candidate_ids)) != len(candidate_ids):
+        raise ValueError("package_choice_portfolio_candidate_denominator_repeated")
+    candidate_id_set = set(candidate_ids)
+    if not set(search.native_result_refs) <= candidate_id_set:
+        raise ValueError("package_choice_native_result_candidate_denominator_mismatch")
+
+    expected_pairs = {
+        (candidate_id, model_id) for candidate_id in candidate_ids for model_id in search.model_ids
+    }
+    package_by_pair: dict[tuple[str, str], PolicyPackageRead] = {}
+    package_inputs: list[PolicyPackageRead] = []
+    for package_ref in sorted(
+        request.package_refs, key=lambda ref: str(artifact_ref_identity_key(ref))
+    ):
+        package = read_policy_package(store, package_ref, trust=trust)
+        if not _exact(package.request.search_ref, request.search_ref):
+            raise ValueError("package_choice_search_ref_mismatch")
+        pair = (package.request.candidate_id, package.request.model_id)
+        if pair not in expected_pairs:
+            raise ValueError("package_choice_unexpected_candidate_model_pair")
+        if pair in package_by_pair:
+            raise ValueError("package_choice_candidate_model_pair_repeated")
+        package_by_pair[pair] = package
+        package_inputs.append(package)
+
+    package_requests = tuple(package.request for package in package_inputs)
+    _validate_choice_review_scope(request.search_ref, package_requests)
+    first_request = package_requests[0] if package_requests else None
+
+    axis_ids = {axis.metric_id for axis in search.axes}
+    baseline_by_model: dict[str, PackageArmReading] = {}
+    baseline_package_refs: dict[str, ArtifactRef] = {}
+    for model_id in search.model_ids:
+        rows = [
+            package_by_pair[(candidate_id, model_id)]
+            for candidate_id in candidate_ids
+            if (candidate_id, model_id) in package_by_pair
+        ]
+        if not rows:
+            continue
+        baseline = rows[0].baseline
+        baseline_semantics = baseline.model_dump(mode="json", exclude={"composition_ref"})
+        if any(
+            row.baseline.model_dump(mode="json", exclude={"composition_ref"}) != baseline_semantics
+            for row in rows[1:]
+        ):
+            raise ValueError("package_choice_baseline_readback_mismatch")
+        baseline_by_model[model_id] = baseline
+        baseline_package_refs[model_id] = rows[0].result_ref
+
+    missing_pairs = []
+    for candidate_id, model_id in sorted(expected_pairs):
+        if (candidate_id, model_id) in package_by_pair:
+            continue
+        if model_id not in search.native_result_refs.get(candidate_id, {}):
+            missing_pairs.append(f"{candidate_id}@{model_id}:native_design_result_missing")
+        else:
+            missing_pairs.append(f"{candidate_id}@{model_id}:package_readback_missing")
+
+    candidates: list[PolicyPackageChoiceCandidate] = []
+    residual_vectors: dict[str, dict[str, PackageArmReading]] = {}
+    unknown_candidate = False
+    for candidate_id in sorted(candidate_id_set):
+        model_readings = []
+        reasons = []
+        statuses = []
+        candidate_requests = tuple(
+            package_by_pair[(candidate_id, model_id)].request
+            for model_id in search.model_ids
+            if (candidate_id, model_id) in package_by_pair
+        )
+        restriction_reasons = _candidate_scope_reasons(candidate_requests)
+        reasons.extend(restriction_reasons)
+        requested_removals = candidate_requests[0].removed_measures if candidate_requests else ()
+        residual_measures: _Selection | None = None
+        residuals: dict[str, PackageArmReading] = {}
+        residual_varies = False
+        for model_id in search.model_ids:
+            package = package_by_pair.get((candidate_id, model_id))
+            if package is None:
+                reasons.append(f"{model_id}:package_readback_missing")
+                continue
+            residual = package.residual
+            residuals[model_id] = residual
+            statuses.append(residual.status)
+            if residual_measures is None:
+                residual_measures = residual.measures
+            elif residual.measures != residual_measures:
+                reasons.append("restricted_residual_differs_across_selected_models")
+                residual_varies = True
+            if residual.objective_values.keys() != axis_ids:
+                reasons.append(f"{model_id}:residual_objective_vector_incomplete")
+            model_readings.append(
+                PolicyPackageChoiceModelReading(
+                    model_id=model_id,
+                    package_ref=package.result_ref,
+                    case_id=package.case_id,
+                    district=package.district,
+                    model_population_scope=package.model_population_scope,
+                    model_valid_time_scope=package.model_valid_time_scope,
+                    model_transaction_time=package.model_transaction_time,
+                    policy_ref=package.policy_ref,
+                    capacity_limit=package.capacity_limit,
+                    capacity_limitation=package.capacity_limitation,
+                    baseline=package.baseline,
+                    full=package.full,
+                    residual=residual,
+                    legal=package.legal,
+                    held_measures=package.held_measures,
+                    pairwise_interactions=package.pairwise_interactions,
+                    triple_interaction=package.triple_interaction,
+                    lost_interactions=package.lost_interactions,
+                )
+            )
+        status = _choice_status(tuple(statuses))
+        if restriction_reasons or residual_varies or (reasons and status == "admissible"):
+            status = "limited"
+        if status in {"limited", "contested"}:
+            unknown_candidate = True
+        if status == "admissible" and residual_measures is not None:
+            residual_vectors[candidate_id] = residuals
+        candidates.append(
+            PolicyPackageChoiceCandidate(
+                candidate_id=candidate_id,
+                status=status,
+                requested_removed_measures=requested_removals,
+                residual_measures=residual_measures or (),
+                model_readings=tuple(model_readings),
+                reasons=tuple(reasons),
+            )
+        )
+
+    baseline_status = _choice_status(tuple(row.status for row in baseline_by_model.values()))
+    baseline_complete = baseline_by_model.keys() == set(search.model_ids) and all(
+        row.objective_values.keys() == axis_ids for row in baseline_by_model.values()
+    )
+    if not baseline_complete and baseline_status == "admissible":
+        baseline_status = "limited"
+
+    completeness_reasons = []
+    if search.coverage != "complete_selected_finite_space":
+        completeness_reasons.append("portfolio_search_space_is_open")
+    if search.candidate_exclusions:
+        completeness_reasons.append("portfolio_candidate_exclusions_remain")
+    if missing_pairs:
+        completeness_reasons.append("candidate_model_package_denominator_incomplete")
+    if unknown_candidate:
+        completeness_reasons.append("candidate_residual_evidence_is_limited_or_contested")
+    if baseline_status in {"limited", "contested"}:
+        completeness_reasons.append("baseline_comparison_is_limited_or_contested")
+
+    options: dict[str, dict[str, PackageArmReading]] = {}
+    if baseline_status == "admissible" and baseline_complete:
+        options["baseline"] = baseline_by_model
+    for candidate_id, vector in residual_vectors.items():
+        if candidate_id in candidate_id_set:
+            options[f"candidate:{candidate_id}"] = vector
+    frontier = tuple(
+        option_id
+        for option_id in sorted(options)
+        if not any(
+            other_id != option_id
+            and _choice_dominates(
+                options[other_id], options[option_id], search.axes, search.model_ids
+            )
+            for other_id in options
+        )
+    )
+
+    reasons = list(completeness_reasons)
+    if completeness_reasons:
+        status: Literal[
+            "candidate_for_review",
+            "baseline_retained",
+            "pareto_frontier",
+            "abstain_research",
+            "blocked",
+        ] = "abstain_research"
+        selected_candidate_id = None
+    elif not frontier:
+        status = "blocked"
+        selected_candidate_id = None
+        reasons.append("no_admissible_baseline_or_restricted_residual")
+    elif len(frontier) > 1:
+        status = "pareto_frontier"
+        selected_candidate_id = None
+        reasons.append("declared_objectives_do_not_identify_one_dominant_option")
+    elif frontier[0] == "baseline":
+        status = "baseline_retained"
+        selected_candidate_id = None
+        reasons.append("selected_baseline_is_the_only_nondominated_admissible_option")
+    else:
+        status = "candidate_for_review"
+        selected_candidate_id = frontier[0].removeprefix("candidate:")
+        reasons.append("unique_residual_dominates_all_admissible_options_on_every_declared_axis")
+    if first_request is None:
+        reasons.append("package_inputs_not_supplied")
+    return PolicyPackageChoiceRead(
+        search_ref=request.search_ref,
+        status=status,
+        selected_candidate_id=selected_candidate_id,
+        frontier_option_ids=frontier,
+        candidates=tuple(candidates),
+        baseline_by_model=baseline_by_model,
+        baseline_package_refs=baseline_package_refs,
+        axes=search.axes,
+        declared_objective_weights=declared_weights,
+        missing_candidate_model_pairs=tuple(missing_pairs),
+        reasons=tuple(reasons),
     )
 
 

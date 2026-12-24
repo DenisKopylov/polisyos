@@ -3556,7 +3556,15 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
             for entry in catalog.entries
             if advisor_module._owner_declares_value_method(entry, registry=registry)
         }
+        # Keep catalog coverage independent from the receipt-derived disposition set.
+        # The original >=12 overlap assertion had no catalog-derived basis: this committed
+        # inventory has 60 value owners and 8 panel-eligible owners. The control below
+        # separately proves that removing the hard modality filter oversubscribes top-k.
+        minimum_value_owner_count = 60
+        minimum_panel_eligible_count = 8
+        advisor_top_k_limit = 8
         assert len(catalog.entries) - len(value) >= 20
+        assert len(value) >= minimum_value_owner_count
         result = select_value_method_for_problem(
             candidate=candidate,
             problem=problem,
@@ -3570,7 +3578,14 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
         dispositions = {row.method_fqn: row for row in receipt.member_dispositions}
         assert len(dispositions) == len(value)
         eligible = {fqn for fqn, row in dispositions.items() if row.disposition == "eligible"}
-        assert len(eligible) >= 12
+        expected_eligible = {
+            entry.fqn
+            for entry in catalog.entries
+            if entry.fqn in value and entry.runnable and "panel" in entry.data_modalities
+        }
+        assert len(expected_eligible) >= minimum_panel_eligible_count
+        assert eligible == expected_eligible
+        assert len(receipt.ranked_alternatives) == min(advisor_top_k_limit, len(eligible))
         assert receipt.selected_method_fqn in eligible
         assert dispositions[gp].disposition == "excluded"
         assert "required_data_modality_missing:panel" in dispositions[gp].reasons
@@ -3588,6 +3603,14 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
             )
 
         monkeypatch.setattr(advisor_module, "_hard_selection_rejection_reasons", omit_modality)
+        advisor_limits: list[int] = []
+        original_advise = advisor_module.advise_methods
+
+        def record_advisor_limit(catalog, query):
+            advisor_limits.append(query.limit)
+            return original_advise(catalog, query)
+
+        monkeypatch.setattr(advisor_module, "advise_methods", record_advisor_limit)
         removed = select_value_method_for_problem(
             candidate=candidate,
             problem=problem,
@@ -3597,7 +3620,13 @@ def test_bound_builtin_population_filters_before_limit_and_explains_every_exclus
         )
         assert removed["status"] == "selected", removed
         removed_rows = {row["method_fqn"]: row for row in removed["member_dispositions"]}
+        removed_eligible = {
+            fqn for fqn, row in removed_rows.items() if row["disposition"] == "eligible"
+        }
         assert removed_rows[gp]["disposition"] == "eligible"
+        assert len(removed_eligible) > advisor_top_k_limit
+        assert advisor_limits == [advisor_top_k_limit]
+        assert removed["selected_method_fqn"] == gp
         assert gp in {row["method_fqn"] for row in removed["ranked_alternatives"]}
 
 

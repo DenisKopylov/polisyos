@@ -110,3 +110,40 @@ def test_unit_treatment_is_id_stable_and_does_not_consume_world_randomness() -> 
     for unit_id in unit_ids:
         unit_rows = np.asarray(treated.latent_table["unit_id"]) == unit_id
         assert len(np.unique(np.asarray(treated.latent_table["treatment"])[unit_rows])) == 1
+
+
+def test_same_seed_replays_complete_survey_payload() -> None:
+    """A fresh materialization with identical inputs reproduces every emitted artifact."""
+    from dataclasses import fields
+
+    spec = SyntheticWorldDGP(
+        world_id="survey-treatment-exact-replay",
+        family=WorldFamily.SURVEY_REPEATED_CROSS_SECTION,
+        seed=41,
+        n_units=8,
+        n_waves=4,
+        intervention=InterventionSpec(treatment_share=0.5),
+    )
+    first = materialize_survey_repeated_cross_section_world(spec)
+    replay = materialize_survey_repeated_cross_section_world(spec.model_copy(deep=True))
+
+    def assert_same_value(left: object, right: object, path: str) -> None:
+        assert type(left) is type(right), path
+        if isinstance(left, np.ndarray):
+            np.testing.assert_array_equal(left, right, err_msg=path)
+        elif isinstance(left, dict):
+            assert left.keys() == right.keys(), path
+            for key in left:
+                assert_same_value(left[key], right[key], f"{path}.{key}")
+        elif isinstance(left, (list, tuple)):
+            assert len(left) == len(right), path
+            for index, (left_item, right_item) in enumerate(zip(left, right, strict=True)):
+                assert_same_value(left_item, right_item, f"{path}[{index}]")
+        elif isinstance(left, (set, frozenset)):
+            assert left == right, path
+        else:
+            assert left == right, path
+
+    for payload_field in fields(first):
+        name = payload_field.name
+        assert_same_value(getattr(first, name), getattr(replay, name), name)

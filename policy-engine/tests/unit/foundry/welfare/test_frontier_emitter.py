@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 # ruff: noqa: S101
 import pytest
 
+from polisyos.core.artifacts import input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.welfare.frontier_emitter import (
     AlternativeOutcome,
@@ -26,6 +27,8 @@ from polisyos.foundry.welfare.social_weight_provenance import (
     SocialWeightMandate,
     SocialWeightProvenance,
     ValueChoiceActor,
+    load_social_weight_provenance,
+    persist_social_weight_provenance,
 )
 
 if TYPE_CHECKING:
@@ -366,3 +369,103 @@ def test_persisted_emission_round_trips_claim_bound_audit_trail(tmp_path: Path) 
     assert loaded.frontier.frontier_id == emission.frontier.frontier_id
     assert loaded.audit_trail.claim_refs == ("claim:welfare:1",)
     assert loaded.social_weight_provenance.provenance_id == "swp-public-budget-2026"
+
+
+@pytest.mark.parametrize(
+    ("case", "chosen_at", "valid_from", "valid_until", "mandate_expires_at", "selected"),
+    [
+        (
+            "current",
+            datetime(2026, 6, 1, tzinfo=UTC),
+            datetime(2026, 6, 1, tzinfo=UTC),
+            datetime(2026, 7, 1, tzinfo=UTC),
+            datetime(2026, 7, 1, tzinfo=UTC),
+            True,
+        ),
+        (
+            "expired",
+            datetime(2026, 4, 1, tzinfo=UTC),
+            datetime(2026, 4, 1, tzinfo=UTC),
+            datetime(2026, 5, 1, tzinfo=UTC),
+            datetime(2026, 5, 1, tzinfo=UTC),
+            False,
+        ),
+        (
+            "future",
+            datetime(2026, 7, 1, tzinfo=UTC),
+            datetime(2026, 7, 1, tzinfo=UTC),
+            datetime(2026, 8, 1, tzinfo=UTC),
+            datetime(2026, 8, 1, tzinfo=UTC),
+            False,
+        ),
+    ],
+)
+def test_temporal_value_choice_windows_survive_cas_readback(
+    tmp_path: Path,
+    case: str,
+    chosen_at: datetime,
+    valid_from: datetime,
+    valid_until: datetime,
+    mandate_expires_at: datetime,
+    selected: bool,
+) -> None:
+    """Only a current mandate supports selection after CAS round-trip on June 10."""
+    evaluation_time = datetime(2026, 6, 10, tzinfo=UTC)
+    base = _provenance()
+    provenance = base.model_copy(
+        update={
+            "provenance_id": f"swp-public-budget-{case}",
+            "chosen_at": chosen_at,
+            "valid_from": valid_from,
+            "valid_until": valid_until,
+            "mandate": base.mandate.model_copy(update={"expires_at": mandate_expires_at}),
+        }
+    )
+    store = FileSystemCAS(tmp_path / case)
+    provenance_ref = persist_social_weight_provenance(store, provenance)
+    loaded_provenance = load_social_weight_provenance(store, provenance_ref)
+
+    assert store.verify(provenance_ref).ok
+    assert loaded_provenance == provenance
+    emission = emit_welfare_frontier(
+        claim_refs=("claim:welfare:1",),
+        objectives=_objectives(),
+        outcomes=_outcomes(),
+        social_weight_provenance=loaded_provenance,
+        selected_alternative_id="targeted_credit",
+        generated_at=evaluation_time,
+    )
+    provenance_input = input_ref_from_artifact_ref(
+        provenance_ref, role="social_weight_provenance"
+    )
+    emission_ref = persist_welfare_frontier_emission(
+        store,
+        emission,
+        inputs=[provenance_input],
+    )
+    assert store.verify(emission_ref).ok
+    assert store.get_manifest(emission_ref).inputs == [provenance_input]
+
+    if selected:
+        assert isinstance(emission, WelfareFrontierEmission)
+        loaded = load_welfare_frontier_emission(store, emission_ref)
+        assert loaded.model_dump(mode="json") == emission.model_dump(mode="json")
+        assert loaded.value_choice.decision_status == "approved"
+        assert loaded.value_choice.selected_alternative_id == "targeted_credit"
+        surface = build_welfare_frontier_surface(loaded, audience="public", as_of=evaluation_time)
+    else:
+        assert isinstance(emission, UnselectedWelfareFrontierEmission)
+        loaded = load_unselected_welfare_frontier(store, emission_ref)
+        assert loaded.model_dump(mode="json") == emission.model_dump(mode="json")
+        assert loaded.value_choice_candidate.selected_alternative_id is None
+        assert (
+            "social_weight_provenance_out_of_scope"
+            in loaded.value_choice_candidate.review_reason_codes
+        )
+        surface = build_welfare_frontier_surface(loaded, audience="public", as_of=evaluation_time)
+        assert isinstance(surface, UnselectedWelfareFrontierSurface)
+        assert surface.value_choice_candidate.selected_alternative_id is None
+        assert "value_choice_authority" in surface.may_not_use_for
+
+    assert surface.authority_role == "projection_only"
+    assert surface.authoritative_for == ()

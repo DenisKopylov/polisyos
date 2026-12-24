@@ -246,6 +246,77 @@ def test_graph_graded_partial_collapse_uses_quality_times_novelty_mass() -> None
         },
     ]
     assert graph["mass_report"]["graded_effective_support_mass"] == pytest.approx(1.07)
+    assert graph["mass_report"]["independence_status"] == "recomputed"
+
+
+def test_graph_unknown_dependence_does_not_receive_independent_support_mass() -> None:
+    missing_lineage = _line(
+        "line-b",
+        primary_source="journal-b",
+        study_id="study-b",
+        quality=0.6,
+        dataset="dataset-b",
+        snapshot="snapshot-b",
+        preprocessing="prep-b",
+        identification="synthetic-control",
+    )
+    missing_lineage.update(
+        {
+            "method_id": "",
+            "method_family": "",
+            "author_ids": [],
+            "institution_ids": [],
+            "sponsor_ids": [],
+            "concept_spine_refs": [],
+        }
+    )
+    graph = build_effective_independence_graph(
+        [
+            _line(
+                "line-a",
+                primary_source="journal-a",
+                study_id="study-a",
+                quality=0.8,
+            ),
+            missing_lineage,
+        ],
+        portfolio_designs=[_portfolio_design()],
+        graph_id="effective-independence-graph-unknown-lineage",
+        feature_flags={GRADED_INDEPENDENCE_FEATURE_FLAG: True},
+        graded_independence_config=_graded_config(),
+    )
+
+    pair = graph["graded_calculus"]["pairwise_dependencies"][0]
+    assert pair["independence_status"] == "not_established"
+    assert pair["independence_score"] is None
+    assert pair["unestablished_dimensions"] == [
+        "author_institution_sponsor",
+        "concept_spine",
+        "method_family",
+    ]
+    assert graph["mass_report"]["independence_status"] == "not_established"
+    assert graph["mass_report"]["graded_effective_support_mass"] == pytest.approx(0.8)
+
+
+def test_graph_readback_recomputes_cluster_from_bound_identity_lines() -> None:
+    graph = build_effective_independence_graph(
+        [
+            _line("pub-1", primary_source="journal-a", study_id="study-42"),
+            _line("pub-2", primary_source="working-paper", study_id="study-42"),
+        ],
+        portfolio_designs=[_portfolio_design()],
+        graph_id="effective-independence-graph-identity-check",
+    )
+    forged = deepcopy(graph)
+    forged["evidence_line_identities"][1]["identity_dimensions"]["underlying_study"] = [
+        "study-other"
+    ]
+
+    with pytest.raises(
+        EffectiveIndependenceGraphError,
+        match="policy_design_effective_independence_derived_clusters_mismatch",
+    ):
+        validate_effective_independence_graph_record(forged)
 
 
 def test_graph_classifies_structural_scarcity_without_support_inflation() -> None:
@@ -330,6 +401,14 @@ def test_graph_annotates_runtime_pdc_graph_claims_with_effective_independence_re
         annotated["claims"][0]["effective_independence_summary"]["graded_effective_support_mass"]
         == 1.0
     )
+    assert annotated["claims"][0]["effective_independence_summary"]["independence_status"] == (
+        "recomputed"
+    )
+    assert annotated["claims"][0]["effective_independence_summary"]["unestablished_pair_count"] == 0
+    assert (
+        annotated["claims"][0]["effective_independence_summary"]["authority_posture"]
+        == "strict_hard_collapse_only"
+    )
 
 
 def test_w4b_independence_map_exposes_feature_flagged_graded_graph() -> None:
@@ -360,6 +439,7 @@ def test_w4b_independence_map_exposes_feature_flagged_graded_graph() -> None:
     )
 
     graded = independence_map["graded_independence"]
+    assert independence_map["effective_mass_report"]["independence_status"] == "not_established"
     assert graded["enabled"] is True
     assert graded["effective_independence_graph_ref"] == (
         "effective-independence-graph:independence-map-rec-1"

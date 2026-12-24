@@ -5766,6 +5766,68 @@ def test_historical_v2_owner_context_is_refused_before_n9_ledger_open(
     assert ledger_opened is False
 
 
+@pytest.mark.parametrize(
+    ("line_ids", "expected_status", "limitation"),
+    [
+        ((), "refused", "no_support_evidence"),
+        (("journal",), "established", "effective_independence_established"),
+        (("journal", "working-paper"), "refused", "dependent_evidence_collapsed"),
+    ],
+)
+def test_independence_bridge_reopens_exact_support_before_ledger_admission(
+    tmp_path: Path, line_ids: tuple[str, ...], expected_status: str, limitation: str
+) -> None:
+    promotion_input = _promotion_input()
+    repository = promotion_sequence_module.N9PromotionEvidenceBridgeRepository
+    ref = repository(store=FileSystemCAS(tmp_path / "cas")).persist_effective_independence(
+        promotion_input=promotion_input,
+        evidence_lines=tuple(_independence_line(key, primary_source=key) for key in line_ids),
+        portfolio_designs=(_independence_portfolio_design(),),
+        graph_id="effective-independence:reopen",
+    )
+    resolution = repository(store=FileSystemCAS(tmp_path / "cas")).resolve(
+        bridge_ref=ref,
+        promotion_input=promotion_input,
+        evidence_kind="effective_independence",
+    )
+    assert resolution.status == expected_status
+    assert resolution.limitation_code == limitation
+    assert resolution.predicate_class == "independently_reconciled"
+
+
+def test_n9_independence_promotion_requires_recomputed_dependency_status() -> None:
+    disposition, limitation = promotion_sequence_module._effective_independence_disposition(
+        {
+            "raw_evidence_line_count": 2,
+            "hard_effective_line_count": 2,
+            "mass_report": {
+                "independence_status": "not_established",
+                "limiting_deficits": [],
+            },
+        }
+    )
+
+    assert disposition == "blocked"
+    assert limitation == "independence_not_established"
+
+
+def test_n9_independence_promotion_does_not_upgrade_advisory_calculus() -> None:
+    disposition, limitation = promotion_sequence_module._effective_independence_disposition(
+        {
+            "raw_evidence_line_count": 2,
+            "hard_effective_line_count": 2,
+            "mass_report": {
+                "independence_status": "recomputed",
+                "limiting_deficits": [],
+            },
+            "graded_calculus": {"authority_posture": "advisory_only"},
+        }
+    )
+
+    assert disposition == "blocked"
+    assert limitation == "independence_authority_not_established"
+
+
 def test_n9_consumer_surfaces_typed_prior_scope_refusal_without_receipts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

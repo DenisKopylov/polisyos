@@ -149,6 +149,7 @@ ALL_ISSUE_CODES = (
     "layer3_g8_demand_numeric_inertia_hidden_as_pass",
     "layer3_g8_semantic_loss_hidden_by_metric_rollup",
     "layer3_g8_effective_independence_inflated",
+    "layer3_g8_effective_independence_not_established",
     "layer3_g8_metric_trend_report_missing",
     "layer3_g8_warning_owner_missing",
     "layer3_g8_warning_aging_policy_missing",
@@ -995,8 +996,16 @@ def build_g8_cross_metric_diagnosis(
     effective_independent_evidence_count = int(
         effective_mass.get("effective_independent_evidence_count") or 0
     )
-    if effective_independence_status in {"inflated", "unknown", "missing"}:
-        issues.append("layer3_g8_effective_independence_inflated")
+    if not (
+        effective_independence_status == "singular" and effective_independent_evidence_count == 1
+    ):
+        issues.append("layer3_g8_effective_independence_not_established")
+        current_blockers.append(
+            "repo://architecture/policy_design_case/"
+            "layer3_g5_effective_evidence_independence.json"
+            "#independence_map_payload.effective_mass_report.independence_status"
+        )
+        diagnoses.append("effective_independence_not_established")
     if _is_search_ceiling(statuses["search-recall@known-seeds+index-staleness"]):
         diagnoses.append("search_ceiling")
         issues.append("layer3_g8_search_recall_miss_reported_as_domain_ceiling")
@@ -1024,6 +1033,7 @@ def build_g8_cross_metric_diagnosis(
         "layer3_g8_metric_alias_unresolved",
         "layer3_g8_metric_raw_ref_missing",
         "layer3_g8_metric_authority_boundary_missing",
+        "layer3_g8_effective_independence_not_established",
     }
     return Layer3G8CrossMetricDiagnosis(
         status="blocked" if blocking.intersection(issues) else "pass",
@@ -1134,6 +1144,25 @@ def build_g8_domain_vs_search_ceiling_gate(
             ),
             issue_codes=diagnosis.issue_codes,
         )
+    if not (
+        diagnosis.effective_independence_status == "singular"
+        and diagnosis.effective_independent_evidence_count == 1
+    ):
+        return Layer3G8DomainVsSearchCeilingGate(
+            status="not_claimed_current_grounding_blocker",
+            domain_ceiling_claim_allowed=False,
+            current_blocker_refs=(diagnosis.effective_independence_source_ref,),
+            search_health_classification=search_health,
+            domain_ceiling_precondition_statuses=(
+                search_health.domain_ceiling_precondition_statuses
+            ),
+            issue_codes=_dedupe(
+                (
+                    *diagnosis.issue_codes,
+                    "layer3_g8_effective_independence_not_established",
+                )
+            ),
+        )
     return Layer3G8DomainVsSearchCeilingGate(
         status="domain_ceiling_candidate",
         domain_ceiling_claim_allowed=True,
@@ -1162,6 +1191,11 @@ def domain_ceiling_claim_issue_codes(
         issues.append("layer3_g8_abstention_inertia_hidden_as_honesty")
     if "semantic_loss" in diagnosis.diagnoses:
         issues.append("layer3_g8_semantic_loss_hidden_by_metric_rollup")
+    if not (
+        diagnosis.effective_independence_status == "singular"
+        and diagnosis.effective_independent_evidence_count == 1
+    ):
+        issues.append("layer3_g8_effective_independence_not_established")
     if diagnosis.current_blocker_refs or diagnosis.envelope_expansion_status == "flat":
         issues.append("layer3_g8_flat_expansion_reported_as_domain_ceiling_without_search_health")
     return _dedupe(issues)

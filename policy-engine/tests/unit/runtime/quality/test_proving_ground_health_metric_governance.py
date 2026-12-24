@@ -314,6 +314,57 @@ def test_g8_unmeasured_g1_recall_blocks_healthy_search_answer() -> None:
     assert "layer3_g8_search_recall_miss_reported_as_domain_ceiling" in gate.issue_codes
 
 
+def test_g8_unverified_plural_evidence_blocks_domain_ceiling(tmp_path: Path) -> None:
+    repo_root = _write_task6_case_health_repo(tmp_path)
+    independence_path = (
+        repo_root / "architecture/policy_design_case/layer3_g5_effective_evidence_independence.json"
+    )
+    independence_payload = json.loads(independence_path.read_text(encoding="utf-8"))
+    mass_report = independence_payload["independence_map_payload"]["effective_mass_report"]
+    mass_report["independence_status"] = "not_established"
+    mass_report["effective_independent_evidence_count"] = 2
+    independence_path.write_text(json.dumps(independence_payload), encoding="utf-8")
+
+    signals = g8.Layer3G8NormalizedMetricSignals(
+        status="pass",
+        signals=(
+            _signal("envelope-expansion-rate", "G5", "g5_envelope_expansion_status", "pass"),
+            _signal("governance-throughput", "G5", "g5_governance_throughput_status", "pass"),
+            _signal("demand-pull-vs-abstention", "G6", "grounded_result_rate", 1.0),
+            _signal("adapter-semantic-loss", "G7", "semantic_loss_status", "pass"),
+            _signal(
+                "search-recall@known-seeds+index-staleness",
+                "G1",
+                "g1_search_recall_status",
+                "pass",
+            ),
+            _signal(
+                "search-recall@known-seeds+index-staleness",
+                "G1",
+                "g1_blocker_search_status",
+                {
+                    "status": "pass",
+                    "search_frontier_status": "pass",
+                    "freshness_status": "pass",
+                    "admission_status": "pass",
+                    "dereferenced_artifact_status": "pass",
+                },
+                diagnostic_scope="blocker_specific_recall",
+            ),
+        ),
+    )
+
+    diagnosis = g8.build_g8_cross_metric_diagnosis(signals=signals, repo_root=repo_root)
+    gate = g8.build_g8_domain_vs_search_ceiling_gate(diagnosis=diagnosis)
+
+    assert diagnosis.effective_independence_status == "not_established"
+    assert diagnosis.status == "blocked"
+    assert "effective_independence_not_established" in diagnosis.diagnoses
+    assert "layer3_g8_effective_independence_not_established" in diagnosis.issue_codes
+    assert gate.status == "blocked"
+    assert gate.domain_ceiling_claim_allowed is False
+
+
 def test_task6_g8_pinned_case_search_health_changes_with_case_diagnostic_data(
     tmp_path: Path,
 ) -> None:

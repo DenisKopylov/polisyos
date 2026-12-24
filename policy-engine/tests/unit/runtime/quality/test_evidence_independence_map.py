@@ -241,6 +241,7 @@ def test_independence_map_collapses_400_raw_lines_to_small_effective_count() -> 
     assert independence_map["effective_mass_report"]["raw_evidence_line_count"] == 400
     assert independence_map["effective_mass_report"]["effective_independent_evidence_count"] == 4
     assert independence_map["effective_mass_report"]["effective_support_mass"] == 4.0
+    assert independence_map["effective_mass_report"]["independence_status"] == "inflated_raw_count"
     assert independence_map["effective_mass_report"]["dominant_collapse_reasons"]
     assert all(
         cluster["collapse_reasons"]

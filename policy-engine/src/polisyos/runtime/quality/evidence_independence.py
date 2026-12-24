@@ -42,7 +42,14 @@ _VALID_BALANCE_STATUSES = frozenset(
     {"support_dominant", "mixed", "counter_dominant", "insufficient"}
 )
 _VALID_INDEPENDENCE_STATUSES = frozenset(
-    {"sufficient", "weak", "singular", "inflated_raw_count", "insufficient"}
+    {
+        "sufficient",
+        "weak",
+        "singular",
+        "inflated_raw_count",
+        "insufficient",
+        "not_established",
+    }
 )
 _COUNTEREVIDENCE_TOKENS = frozenset(
     {
@@ -1327,7 +1334,9 @@ def _independence_status(*, raw_count: int, effective_count: int) -> str:
         return "inflated_raw_count"
     if effective_count == 1:
         return "singular"
-    return "sufficient"
+    # A plural hard-collapse count says only that the configured exact collapse
+    # dimensions did not merge these lines. It does not establish independence.
+    return "not_established"
 
 
 def _dominant_reasons(reason_counts: Mapping[str, int]) -> list[dict[str, Any]]:

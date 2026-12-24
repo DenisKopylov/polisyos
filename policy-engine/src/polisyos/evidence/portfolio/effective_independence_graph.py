@@ -245,6 +245,22 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
         )
     normalized["raw_evidence_line_count"] = raw_count
     normalized["hard_effective_line_count"] = hard_count
+    identities = _validate_evidence_line_identities(
+        record.get("evidence_line_identities"),
+        raw_count=raw_count,
+    )
+    normalized["evidence_line_identities"] = identities
+    expected_claim_ids = _sorted_unique(
+        claim_id
+        for identity in identities
+        for claim_id in _as_tuple(identity["identity_dimensions"].get("claim_ids"))
+    )
+    if _text_values(record.get("claim_ids")) != tuple(expected_claim_ids):
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_claim_ids_mismatch",
+            "Graph claim ids must be recomputed from stored evidence-line identities.",
+            "claim_ids",
+        )
     clusters = _validate_hard_clusters(record.get("hard_collapse_clusters"))
     if len(clusters) != hard_count:
         raise EffectiveIndependenceGraphError(
@@ -252,11 +268,34 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
             "Hard effective line count must equal hard collapse cluster count.",
             "hard_collapse_clusters",
         )
+    hard_edges = _hard_collapse_edges(identities)
+    expected_clusters = _hard_collapse_clusters(identities, hard_edges)
+    if clusters != expected_clusters:
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_derived_clusters_mismatch",
+            "Hard collapse clusters must be recomputed from stored evidence-line identities.",
+            "hard_collapse_clusters",
+        )
     normalized["hard_collapse_clusters"] = clusters
     normalized["graded_calculus"] = _validate_graded_calculus(
         record.get("graded_calculus"),
         raw_count=raw_count,
     )
+    expected_graded = _graded_calculus(
+        identities,
+        hard_edges=hard_edges,
+        feature_flags={
+            GRADED_INDEPENDENCE_FEATURE_FLAG: bool(normalized["graded_calculus"].get("enabled"))
+        },
+        governed_config=normalized["graded_calculus"].get("governed_config"),
+    )
+    for key, expected_value in expected_graded.items():
+        if normalized["graded_calculus"].get(key) != expected_value:
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_derived_pairs_mismatch",
+                "Graded-calculus output must be recomputed from stored identities and config.",
+                f"graded_calculus.{key}",
+            )
     normalized["mass_report"] = _validate_mass_report(
         record.get("mass_report"),
         raw_count=raw_count,
@@ -266,6 +305,25 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
         record.get("scarcity_path"),
         effective_support_mass=float(normalized["mass_report"]["graded_effective_support_mass"]),
     )
+    expected_mass_report = _mass_report(
+        identities,
+        hard_clusters=clusters,
+        pairwise_dependencies=expected_graded["pairwise_dependencies"],
+        graded_enabled=bool(expected_graded["enabled"]),
+    )
+    scarcity_status = str(normalized["scarcity_path"]["status"])
+    if (
+        scarcity_status != "not_rare_domain"
+        and scarcity_status not in expected_mass_report["limiting_deficits"]
+    ):
+        expected_mass_report["limiting_deficits"].append(scarcity_status)
+    for key, expected_value in expected_mass_report.items():
+        if normalized["mass_report"].get(key) != expected_value:
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_derived_mass_mismatch",
+                "Mass report must be recomputed from stored identities and dependency scores.",
+                f"mass_report.{key}",
+            )
     policy = record.get("counterevidence_policy")
     if not isinstance(policy, Mapping) or policy.get("collapse_across_support") != "forbidden":
         raise EffectiveIndependenceGraphError(
@@ -304,6 +362,9 @@ def annotate_pdc_graph_with_effective_independence(
         "graded_effective_counterevidence_mass": graph["mass_report"][
             "graded_effective_counterevidence_mass"
         ],
+        "independence_status": graph["mass_report"]["independence_status"],
+        "unestablished_pair_count": len(graph["mass_report"]["unestablished_pair_ids"]),
+        "authority_posture": graph["graded_calculus"]["authority_posture"],
         "scarcity_status": graph["scarcity_path"]["status"],
         "raw_count_authority": graph["mass_report"]["raw_count_authority"],
     }
@@ -523,6 +584,107 @@ def _line_identity(line: Mapping[str, Any], *, ordinal: int) -> dict[str, Any]:
         "evidence_ref": _text(line.get("evidence_ref")),
         "runtime_event_ref": _text(line.get("runtime_event_ref")),
     }
+
+
+def _validate_evidence_line_identities(value: object, *, raw_count: int) -> list[dict[str, Any]]:
+    """Normalize stored evidence-line identities used to recompute the graph."""
+
+    rows = list(_mapping_sequence(value))
+    if value is None or len(rows) != raw_count:
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_identity_lines_missing",
+            "Stored identity-line count must match raw evidence-line count.",
+            "evidence_line_identities",
+        )
+    normalized: list[dict[str, Any]] = []
+    seen_line_ids: set[str] = set()
+    for index, source in enumerate(rows):
+        row = dict(source)
+        line_id = _required_text(
+            row.get("line_id"),
+            f"evidence_line_identities[{index}].line_id",
+            "policy_design_effective_independence_line_id_missing",
+        )
+        if line_id in seen_line_ids:
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_line_id_duplicate",
+                "Stored evidence-line identity ids must be unique.",
+                f"evidence_line_identities[{index}].line_id",
+            )
+        seen_line_ids.add(line_id)
+        ordinal = _required_nonnegative_int(
+            row.get("ordinal"),
+            f"evidence_line_identities[{index}].ordinal",
+            "policy_design_effective_independence_identity_ordinal_missing",
+        )
+        if ordinal != index:
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_identity_ordinal_mismatch",
+                "Stored identity-line ordinals must preserve their producer order.",
+                f"evidence_line_identities[{index}].ordinal",
+            )
+        claim_ids = list(_text_values(row.get("claim_ids")))
+        strand = _required_text(
+            row.get("strand"),
+            f"evidence_line_identities[{index}].strand",
+            "policy_design_effective_independence_strand_missing",
+        )
+        polarity = _required_text(
+            row.get("polarity"),
+            f"evidence_line_identities[{index}].polarity",
+            "policy_design_effective_independence_polarity_missing",
+        )
+        if polarity not in {"support", "counterevidence", "context"}:
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_polarity_invalid",
+                "Stored evidence-line polarity is not recognized.",
+                f"evidence_line_identities[{index}].polarity",
+            )
+        quality = _required_nonnegative_float(
+            row.get("quality"),
+            f"evidence_line_identities[{index}].quality",
+            "policy_design_effective_independence_quality_missing",
+        )
+        if quality > 1.0:
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_quality_invalid",
+                "Stored evidence-line quality must be between zero and one.",
+                f"evidence_line_identities[{index}].quality",
+            )
+        dimensions = row.get("identity_dimensions")
+        if not isinstance(dimensions, Mapping):
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_identity_dimensions_missing",
+                "Stored evidence-line identity dimensions are required for recomputation.",
+                f"evidence_line_identities[{index}].identity_dimensions",
+            )
+        normalized_dimensions = _jsonable_dimensions(
+            {str(key): item for key, item in dimensions.items()}
+        )
+        if (
+            _text_values(normalized_dimensions.get("claim_ids")) != tuple(claim_ids)
+            or _text(normalized_dimensions.get("strand")) != strand
+            or _text(normalized_dimensions.get("polarity")) != polarity
+        ):
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_identity_dimensions_mismatch",
+                "Identity dimensions must match the stored claim, strand, and polarity fields.",
+                f"evidence_line_identities[{index}].identity_dimensions",
+            )
+        normalized.append(
+            {
+                "line_id": line_id,
+                "ordinal": ordinal,
+                "claim_ids": claim_ids,
+                "strand": strand,
+                "polarity": polarity,
+                "quality": quality,
+                "identity_dimensions": normalized_dimensions,
+                "evidence_ref": _text(row.get("evidence_ref")),
+                "runtime_event_ref": _text(row.get("runtime_event_ref")),
+            }
+        )
+    return normalized
 
 
 def _normalize_evidence_line_records(
@@ -830,6 +992,7 @@ def _graded_calculus(
         "authority_posture": "advisory_only" if enabled else "strict_hard_collapse_only",
         "governed_config": config if config else {"status": "not_configured"},
         "pairwise_model": PAIRWISE_MODEL_FORMULA,
+        "unknown_input_policy": "unestablished_dependence_receives_no_support_novelty",
         "pairwise_dependencies": pairwise,
         "may_not_use_for": ["support_inflation", "claim_authority_without_closeout"],
     }
@@ -875,9 +1038,15 @@ def _pairwise_dependency(
     left_dims = _identity_dimensions(left)
     right_dims = _identity_dimensions(right)
     contributions: list[dict[str, Any]] = []
+    unestablished_dimensions: list[str] = []
     dependence = 0.0
     for dimension, weight in weights.items():
-        overlap = _overlap_score(left_dims.get(dimension), right_dims.get(dimension))
+        left_values = _as_tuple(left_dims.get(dimension))
+        right_values = _as_tuple(right_dims.get(dimension))
+        if not left_values or not right_values:
+            unestablished_dimensions.append(dimension)
+            continue
+        overlap = _overlap_score(left_values, right_values)
         if overlap <= 0.0:
             continue
         contribution = _round_float(weight * overlap)
@@ -891,12 +1060,26 @@ def _pairwise_dependency(
             }
         )
     dependence = _round_float(min(MAX_PARTIAL_DEPENDENCE, dependence))
+    if unestablished_dimensions:
+        return {
+            "line_ids": list(line_pair),
+            "collapse_eligible": True,
+            "hard_collapse": False,
+            "dependence_score": dependence,
+            "independence_score": None,
+            "independence_status": "not_established",
+            "unestablished_dimensions": sorted(unestablished_dimensions),
+            "support_novelty_lower_bound": 0.0,
+            "overlap_contributions": contributions,
+        }
     return {
         "line_ids": list(line_pair),
         "collapse_eligible": True,
         "hard_collapse": False,
         "dependence_score": dependence,
         "independence_score": _round_float(1.0 - dependence),
+        "independence_status": "recomputed",
+        "unestablished_dimensions": [],
         "overlap_contributions": contributions,
     }
 
@@ -915,7 +1098,30 @@ def _mass_report(
     pair_independence = {
         tuple(_text_values(pair.get("line_ids"))): float(pair.get("independence_score", 1.0))
         for pair in pairwise_dependencies
+        if isinstance(pair.get("independence_score"), int | float)
+        and not isinstance(pair.get("independence_score"), bool)
     }
+    unestablished_pair_ids = {
+        tuple(_text_values(pair.get("line_ids")))
+        for pair in pairwise_dependencies
+        if pair.get("independence_status") == "not_established"
+    }
+    if not graded_enabled:
+        hard_pairs = {
+            tuple(_text_values(edge.get("line_ids"))) for edge in _hard_collapse_edges(identities)
+        }
+        for left_index, left in enumerate(identities):
+            for right in identities[left_index + 1 :]:
+                pair = (str(left["line_id"]), str(right["line_id"]))
+                reverse_pair = (pair[1], pair[0])
+                if (
+                    _same_context(left, right, require_same_polarity=True)
+                    and pair not in hard_pairs
+                    and reverse_pair not in hard_pairs
+                ):
+                    unestablished_pair_ids.add(pair)
+    for pair in unestablished_pair_ids:
+        pair_independence[pair] = 0.0
     ordered = sorted(
         identities,
         key=lambda identity: (-float(identity["quality"]), int(identity["ordinal"])),
@@ -979,6 +1185,8 @@ def _mass_report(
         "graded_effective_support_mass": _round_float(mass_by_polarity["support"]),
         "graded_effective_counterevidence_mass": _round_float(mass_by_polarity["counterevidence"]),
         "graded_effective_context_mass": _round_float(mass_by_polarity["context"]),
+        "independence_status": "not_established" if unestablished_pair_ids else "recomputed",
+        "unestablished_pair_ids": [list(pair) for pair in sorted(unestablished_pair_ids)],
         "line_contributions": contributions,
         "support_line_ids": support_line_ids,
         "counterevidence_line_ids": counter_line_ids,

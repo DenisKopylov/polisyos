@@ -1901,13 +1901,36 @@ def _effective_independence_disposition(
         if isinstance(mass_report, Mapping)
         else ()
     )
+    independence_status = (
+        str(mass_report.get("independence_status") or "not_established")
+        if isinstance(mass_report, Mapping)
+        else "not_established"
+    )
+    graded_calculus = graph.get("graded_calculus")
+    authority_posture = (
+        str(graded_calculus.get("authority_posture") or "not_established")
+        if isinstance(graded_calculus, Mapping)
+        else "not_established"
+    )
     if raw_count <= 0 or effective_count <= 0:
         return "blocked", "no_support_evidence"
     if deficits:
         return "blocked", deficits[0]
+    if independence_status != "recomputed":
+        return "blocked", "independence_not_established"
     if raw_count != effective_count:
         return "blocked", "dependent_evidence_collapsed"
-    return "established", "effective_independence_established"
+    # The strict graph can establish non-duplication for one supporting line.
+    # This grants no second line of support and uses no advisory weight.
+    if (
+        authority_posture == "strict_hard_collapse_only"
+        and raw_count == 1
+        and isinstance(mass_report, Mapping)
+        and mass_report.get("hard_effective_support_count") == 1
+        and mass_report.get("raw_support_line_count") == 1
+    ):
+        return "established", "effective_independence_established"
+    return "blocked", "independence_authority_not_established"
 
 
 def _measurement_root_slug(value: str) -> str:

@@ -11,8 +11,13 @@ from polisyos.core.contracts.execution_plan import (
     ExecutionPlan,
     IterationState,
     MethodCatalogSnapshot,
+    MethodCompositionGroup,
+    MethodCompositionMember,
     MethodDagNode,
+    MethodPreconditionOutcome,
+    MethodPreconditionSpec,
     PlanDataNeed,
+    PreflightReport,
     ReproducibilityManifest,
 )
 
@@ -100,3 +105,187 @@ def test_execution_plan_input_ports_require_v12_and_exact_abi_keys() -> None:
 
     plan = ExecutionPlan(plan_id="mapped", schema_version="1.2", method_dag=[node])
     assert plan.model_dump(mode="json")["method_dag"][0]["input_ports"] == {"period_flow": source}
+
+
+def test_nested_method_composition_lowers_and_hashes_parallel_permutations_equally() -> None:
+    def build(
+        *, reverse_nodes: bool, reverse_branches: bool, reverse_groups: bool
+    ) -> ExecutionPlan:
+        nodes = [MethodDagNode(node_id=name, method_fqn=f"policy.{name}@1.0.0") for name in "abcd"]
+        if reverse_nodes:
+            nodes.reverse()
+        branches = MethodCompositionGroup(
+            group_id="parallel-branches",
+            parent_ref="pipeline",
+            mode="parallel",
+            participants=tuple(
+                MethodCompositionMember(member_kind="method_node", ref=name)
+                for name in ("ba" if reverse_branches else "ab")
+            ),
+        )
+        pipeline = MethodCompositionGroup(
+            group_id="pipeline",
+            parent_ref=None,
+            mode="sequence",
+            participants=(
+                MethodCompositionMember(member_kind="group", ref="parallel-branches"),
+                MethodCompositionMember(member_kind="method_node", ref="c"),
+                MethodCompositionMember(member_kind="method_node", ref="d"),
+            ),
+        )
+        groups = (pipeline, branches) if reverse_groups else (branches, pipeline)
+        return ExecutionPlan(
+            plan_id="nested-method-plan",
+            schema_version="1.3",
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            method_dag=nodes,
+            composition_groups=groups,
+        )
+
+    first = build(reverse_nodes=False, reverse_branches=False, reverse_groups=False)
+    second = build(reverse_nodes=True, reverse_branches=True, reverse_groups=True)
+
+    assert first.normalized_method_edges() == second.normalized_method_edges()
+    assert [(edge.src, edge.dst) for edge in first.normalized_method_edges()] == [
+        ("a", "c"),
+        ("b", "c"),
+        ("c", "d"),
+    ]
+    assert first.stable_hash() == second.stable_hash()
+    assert first.composition_groups[0].join_policy == "all"
+
+
+def test_empty_method_composition_is_refused_before_execution() -> None:
+    with pytest.raises(ValueError, match="at least 2"):
+        MethodCompositionGroup(
+            group_id="empty",
+            parent_ref=None,
+            mode="parallel",
+            participants=(),
+        )
+
+
+def test_unknown_method_composition_member_is_refused_before_execution() -> None:
+    group = MethodCompositionGroup(
+        group_id="unknown-member",
+        parent_ref=None,
+        mode="parallel",
+        participants=(
+            MethodCompositionMember(member_kind="method_node", ref="missing-a"),
+            MethodCompositionMember(member_kind="method_node", ref="missing-b"),
+        ),
+    )
+    with pytest.raises(ValueError, match="method_node_missing"):
+        ExecutionPlan(
+            plan_id="invalid-composition",
+            schema_version="1.3",
+            method_dag=[
+                MethodDagNode(node_id=name, method_fqn=f"policy.{name}@1.0.0") for name in "ab"
+            ],
+            composition_groups=[group],
+        )
+
+
+def test_composition_group_id_collision_is_refused() -> None:
+    group = MethodCompositionGroup(
+        group_id="method-a",
+        parent_ref=None,
+        mode="parallel",
+        participants=(
+            MethodCompositionMember(member_kind="method_node", ref="method-b"),
+            MethodCompositionMember(member_kind="method_node", ref="method-c"),
+        ),
+    )
+    with pytest.raises(ValueError, match="group_id_collision"):
+        ExecutionPlan(
+            plan_id="composition-collision",
+            schema_version="1.3",
+            method_dag=[
+                MethodDagNode(node_id="method-a", method_fqn="policy.a@1.0.0"),
+                MethodDagNode(node_id="method-b", method_fqn="policy.b@1.0.0"),
+                MethodDagNode(node_id="method-c", method_fqn="policy.c@1.0.0"),
+            ],
+            composition_groups=[group],
+        )
+
+
+def test_method_precondition_spec_is_typed_and_rejects_freeform_authority() -> None:
+    spec = MethodPreconditionSpec(
+        requirement_id="positivity",
+        version="1.0.0",
+        input_ports=("design",),
+        checker_fqn="causal.check_positivity@1.2.0",
+        evidence_kind="method.diagnostic",
+        unknown_disposition="blocked",
+        violated_disposition="limited",
+    )
+
+    assert spec.input_ports == ("design",)
+    with pytest.raises(ValueError, match="checker_fqn_must_be_versioned"):
+        MethodPreconditionSpec(
+            requirement_id="positivity",
+            version="1.0.0",
+            checker_fqn="causal.check_positivity",
+            evidence_kind="method.diagnostic",
+            unknown_disposition="blocked",
+            violated_disposition="blocked",
+        )
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        MethodPreconditionSpec.model_validate(
+            {
+                **spec.model_dump(mode="python"),
+                "llm_claimed_satisfied": True,
+            }
+        )
+
+
+def test_precondition_outcome_requires_independent_content_bound_verifier() -> None:
+    unknown = MethodPreconditionOutcome(
+        requirement_id="positivity",
+        requirement_version="1.0.0",
+        method_fqn="causal.estimate@1.0.0",
+        method_version="1.0.0",
+        method_signature_digest="a" * 64,
+        status="unknown",
+        reason_code="evidence_not_available",
+    )
+    assert unknown.status == "unknown"
+
+    selected_ref = {
+        "artifact_id": "sha256:" + "b" * 64,
+        "kind": "method.evidence",
+        "media_type": "application/json",
+        "manifest_profile_sha256": "sha256:" + "c" * 64,
+    }
+    resolved = {
+        "requirement_id": "positivity",
+        "requirement_version": "1.0.0",
+        "method_fqn": "causal.estimate@1.0.0",
+        "method_version": "1.0.0",
+        "method_signature_digest": "a" * 64,
+        "status": "satisfied",
+        "evidence_ref": selected_ref,
+        "evidence_content_hash": "d" * 64,
+        "evidence_kind": "method.diagnostic",
+        "evidence_producer_fqn": "causal.diagnostic@1.0.0",
+        "evidence_producer_version": "1.0.0",
+        "verifier_fqn": "causal.verify_diagnostic@1.0.0",
+        "verifier_version": "1.0.0",
+        "verifier_provenance_ref": {
+            **selected_ref,
+            "artifact_id": "sha256:" + "e" * 64,
+            "kind": "method.verifier_provenance",
+        },
+        "verifier_identity": "causal.verify_diagnostic@1.0.0",
+    }
+    assert MethodPreconditionOutcome.model_validate(resolved).status == "satisfied"
+    forged = {**resolved, "verifier_fqn": resolved["evidence_producer_fqn"]}
+    with pytest.raises(ValueError, match="evidence_verifier_not_independent"):
+        MethodPreconditionOutcome.model_validate(forged)
+    with pytest.raises(ValueError, match="preflight_resolved_precondition_requires_cas_verifier"):
+        PreflightReport(
+            schema_version="1.2",
+            method_precondition_outcomes=[
+                MethodPreconditionOutcome.model_validate({**resolved, "method_node_id": "estimate"})
+            ],
+        )

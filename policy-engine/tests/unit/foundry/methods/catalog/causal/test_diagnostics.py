@@ -125,6 +125,26 @@ def test_positivity_diagnostic_ess_fraction_in_range() -> None:
     assert set(out["propensity_percentiles"].keys()) >= {"p5", "p25", "p50", "p75", "p95"}
 
 
+@pytest.mark.parametrize(
+    ("raw_propensity", "expected_status"),
+    (
+        ([0.2, 0.5, 0.8], "supported"),
+        ([0.001, 0.5, 0.999], "weak_positive"),
+        ([0.0, 0.5, 1.0], "estimated_zero"),
+        ([0.2, float("nan"), 0.8], "unknown"),
+    ),
+)
+def test_raw_propensity_support_classification_is_not_based_on_clipped_values(
+    raw_propensity: list[float],
+    expected_status: str,
+) -> None:
+    from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
+        classify_propensity_support,
+    )
+
+    assert classify_propensity_support(raw_propensity, trim_threshold=0.01) == expected_status
+
+
 # ---------------------------------------------------------------------------
 # SupportMismatchDiagnostic tests
 # ---------------------------------------------------------------------------

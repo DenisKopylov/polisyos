@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -23,6 +23,53 @@ from polisyos.foundry.methods.catalog.causal.nuisance_backends import (
     make_propensity_backend,
     make_tau_backends,
 )
+
+PropensitySupportStatus = Literal["supported", "weak_positive", "estimated_zero", "unknown"]
+
+
+def classify_propensity_support(
+    raw_propensity: object,
+    *,
+    trim_threshold: float,
+) -> PropensitySupportStatus:
+    """Classify support from the un-clipped probabilities used for a diagnostic.
+
+    ``estimated_zero`` is an exact zero or one returned by the propensity model;
+    it is an estimate-level warning, not proof of a population structural zero.
+    """
+    if (
+        isinstance(trim_threshold, bool)
+        or not isinstance(trim_threshold, (int, float))
+        or not np.isfinite(trim_threshold)
+        or not 0.0 <= float(trim_threshold) < 0.5
+    ):
+        return "unknown"
+    try:
+        values = np.asarray(raw_propensity, dtype=float).reshape(-1)
+    except (TypeError, ValueError, OverflowError):
+        return "unknown"
+    if (
+        values.size == 0
+        or not np.all(np.isfinite(values))
+        or np.any(values < 0.0)
+        or np.any(values > 1.0)
+    ):
+        return "unknown"
+    if np.any((values == 0.0) | (values == 1.0)):
+        return "estimated_zero"
+    if np.any((values < trim_threshold) | (values > 1.0 - trim_threshold)):
+        return "weak_positive"
+    return "supported"
+
+
+def _weak_positive_propensity_count(raw_propensity: np.ndarray, *, threshold: float) -> int:
+    """Count positive raw scores outside the declared trimming threshold."""
+    return int(
+        np.sum(
+            ((raw_propensity > 0.0) & (raw_propensity < 1.0))
+            & ((raw_propensity < threshold) | (raw_propensity > 1.0 - threshold))
+        )
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -64,6 +111,7 @@ class CrossFitNuisanceOutputs:
     trim_mask: np.ndarray
     scaler: OutcomeScaler
     config: NuisanceConfig
+    raw_propensity: np.ndarray | None = None
     split_manifest: tuple[tuple[tuple[np.ndarray, np.ndarray], ...], ...] | None = None
     backend_info: dict[str, Any] | None = None
 
@@ -82,15 +130,61 @@ class CrossFitNuisanceOutputs:
 
     def diagnostics(self) -> dict[str, Any]:
         propensity = np.asarray(self.propensity, dtype=float).reshape(-1)
+        raw_propensity = (
+            None
+            if self.raw_propensity is None
+            else np.asarray(self.raw_propensity, dtype=float).reshape(-1)
+        )
+        raw_available = (
+            raw_propensity is not None
+            and raw_propensity.size == propensity.size
+            and np.all(np.isfinite(raw_propensity))
+            and not np.any((raw_propensity < 0.0) | (raw_propensity > 1.0))
+        )
         clip = float(self.config.propensity_clipping)
-        clipped = np.isclose(propensity, clip) | np.isclose(propensity, 1.0 - clip)
+        if raw_available:
+            support_status = classify_propensity_support(
+                raw_propensity,
+                trim_threshold=max(
+                    float(self.config.propensity_clipping),
+                    float(self.config.propensity_trimming),
+                    float(self.config.overlap_trim),
+                ),
+            )
+            clipped = (raw_propensity < clip) | (raw_propensity > 1.0 - clip)
+            summary_propensity = raw_propensity
+        else:
+            support_status = "unknown"
+            clipped = np.isclose(propensity, clip) | np.isclose(propensity, 1.0 - clip)
+            summary_propensity = propensity
         weights = 1.0 / np.clip(propensity * (1.0 - propensity), clip, None)
         ess = float((np.sum(weights) ** 2) / max(np.sum(weights**2), 1e-12))
         hist_counts, hist_edges = np.histogram(
-            propensity,
+            summary_propensity,
             bins=(0.0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 0.9, 0.95, 1.0),
         )
         return {
+            "support_status": support_status,
+            "support_status_basis": "raw_unclipped_propensity"
+            if raw_available
+            else "not_established",
+            "point_estimate_allowed": raw_available
+            and support_status not in {"estimated_zero", "unknown"},
+            "n_estimated_zero_propensities": (
+                int(np.sum((raw_propensity == 0.0) | (raw_propensity == 1.0)))
+                if raw_available
+                else None
+            ),
+            "n_weak_positive_propensities": _weak_positive_propensity_count(
+                raw_propensity,
+                threshold=max(
+                    clip,
+                    float(self.config.propensity_trimming),
+                    float(self.config.overlap_trim),
+                ),
+            )
+            if raw_available
+            else None,
             "clipping_fraction": float(np.mean(clipped)) if clipped.size else 0.0,
             "support_mismatch_fraction": float(np.mean(~self.trim_mask))
             if self.trim_mask.size
@@ -119,10 +213,19 @@ class CrossFitNuisanceOutputs:
             "calibration_mode": self.config.calibration_mode,
             "split_manifest": _summarize_split_manifest(self.split_manifest),
             "propensity_summary": {
-                "min": float(np.min(propensity)) if propensity.size else float("nan"),
-                "max": float(np.max(propensity)) if propensity.size else float("nan"),
-                "mean": float(np.mean(propensity)) if propensity.size else float("nan"),
-                "std": float(np.std(propensity)) if propensity.size else float("nan"),
+                "min": float(np.min(summary_propensity))
+                if summary_propensity.size
+                else float("nan"),
+                "max": float(np.max(summary_propensity))
+                if summary_propensity.size
+                else float("nan"),
+                "mean": float(np.mean(summary_propensity))
+                if summary_propensity.size
+                else float("nan"),
+                "std": float(np.std(summary_propensity))
+                if summary_propensity.size
+                else float("nan"),
+                "raw_available": raw_available,
             },
         }
 
@@ -193,13 +296,7 @@ def crossfit_nuisances(
         for fold_id, (train_idx, test_idx) in enumerate(folds):
             fold_seed = rep_seed + 37 * (fold_id + 1)
             train_treatment = treatment[train_idx]
-            train_mean_prop = float(
-                np.clip(
-                    np.mean(train_treatment),
-                    config.propensity_clipping,
-                    1.0 - config.propensity_clipping,
-                )
-            )
+            train_mean_prop = float(np.mean(train_treatment))
             try:
                 propensity_sum[test_idx] += _fit_predict_propensity(
                     X,
@@ -208,7 +305,6 @@ def crossfit_nuisances(
                     test_idx,
                     config.nuisance_model_family,
                     fold_seed,
-                    config.propensity_clipping,
                     config.calibration_mode,
                 )
             except Exception:
@@ -240,13 +336,14 @@ def crossfit_nuisances(
             )
 
     denom = float(config.n_repeats)
-    propensity = propensity_sum / denom
+    raw_propensity = propensity_sum / denom
+    propensity = np.clip(
+        raw_propensity, config.propensity_clipping, 1.0 - config.propensity_clipping
+    )
     mu1 = mu1_sum / denom
     mu0 = mu0_sum / denom
     trim = max(config.overlap_trim, config.propensity_trimming, config.propensity_clipping)
-    trim_mask = (propensity >= trim) & (propensity <= 1.0 - trim)
-    if not np.any(trim_mask):
-        trim_mask = np.ones(n_obs, dtype=bool)
+    trim_mask = (raw_propensity >= trim) & (raw_propensity <= 1.0 - trim)
 
     return CrossFitNuisanceOutputs(
         propensity=np.clip(
@@ -257,6 +354,7 @@ def crossfit_nuisances(
         trim_mask=trim_mask,
         scaler=scaler,
         config=config,
+        raw_propensity=raw_propensity,
         split_manifest=split_manifest,
         backend_info={
             "propensity_backend": propensity_backend.name,
@@ -442,7 +540,6 @@ def _fit_predict_propensity(
     test_idx: np.ndarray,
     family: str,
     seed: int,
-    clip: float,
     calibration_mode: str,
 ) -> np.ndarray:
     family = family.strip().lower()
@@ -456,12 +553,12 @@ def _fit_predict_propensity(
             base_model=selection.model,
             stabilizer_model=selection.stabilizer,
             calibration_mode=calibration_mode,
-            clip=clip,
+            clip=0.0,
             seed=seed,
         )
         return calibrated_pred
     except Exception:
-        mean_prop = float(np.clip(np.mean(treatment[train_idx]), clip, 1.0 - clip))
+        mean_prop = float(np.mean(treatment[train_idx]))
         return np.full(test_idx.size, mean_prop, dtype=float)
 
 
@@ -642,6 +739,7 @@ __all__ = [
     "TauFitResult",
     "bootstrap_mean_interval",
     "build_nuisance_config",
+    "classify_propensity_support",
     "crossfit_nuisances",
     "fit_dr_tau_model",
     "fit_outcome_scaler",

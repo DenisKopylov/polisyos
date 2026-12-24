@@ -8,6 +8,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from polisyos.core.contracts import MethodPreconditionSpec
 from polisyos.core.observability import DeterminismTier
 from polisyos.foundry.methods.base import (
     ComplexityClass,
@@ -15,11 +16,15 @@ from polisyos.foundry.methods.base import (
     FidelityLevel,
     MethodMetadata,
     MethodSignature,
+    ParameterEffectOnTarget,
     ParameterSpec,
     SlotSpec,
     SlotType,
     Unit,
     foundry_method,
+)
+from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
+    classify_propensity_support,
 )
 from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
 from polisyos.foundry.methods.catalog.causal.tmle_core import (
@@ -61,6 +66,27 @@ def _treatment_slots() -> frozenset[SlotSpec]:
 
 
 _AIPW_FIXED_CONFIDENCE_LEVEL = 0.95
+_TARGET_DEFINING_ATE_PARAMETERS = frozenset(
+    {"propensity_clipping", "propensity_trimming", "weak_overlap_mode"}
+)
+_POSITIVITY_PRECONDITION = MethodPreconditionSpec(
+    requirement_id="causal.positivity",
+    version="1.0.0",
+    input_ports=("X", "treatment"),
+    checker_fqn="causal.diagnostics.positivity_check@1.0.0",
+    evidence_kind="causal.positivity_diagnostic",
+    unknown_disposition="blocked",
+    violated_disposition="blocked",
+)
+
+
+def _parameter_effect_on_ate_target(name: str) -> ParameterEffectOnTarget:
+    """Return the declared target effect for an ATE nuisance parameter."""
+    return (
+        ParameterEffectOnTarget.TARGET_DEFINING
+        if name in _TARGET_DEFINING_ATE_PARAMETERS
+        else ParameterEffectOnTarget.EXECUTION_ONLY
+    )
 
 
 def _is_supported_aipw_confidence_level(value: object) -> bool:
@@ -93,8 +119,13 @@ def _logistic_propensity(X: np.ndarray, t: np.ndarray, max_iter: int = 50) -> np
         beta += delta
         if np.max(np.abs(delta)) < 1e-8:
             break
-    eta = np.clip(X_aug @ beta, -20, 20)
-    return np.clip(1.0 / (1.0 + np.exp(-eta)), 0.01, 0.99)
+    eta = X_aug @ beta
+    probabilities = np.empty_like(eta, dtype=float)
+    positive = eta >= 0.0
+    probabilities[positive] = 1.0 / (1.0 + np.exp(-eta[positive]))
+    exp_eta = np.exp(eta[~positive])
+    probabilities[~positive] = exp_eta / (1.0 + exp_eta)
+    return probabilities
 
 
 @foundry_method(
@@ -118,10 +149,31 @@ class AIPWEstimator:
         input_slots=_treatment_slots(),
         output_slots=_result_slot() | frozenset({_causal_report_slot()}),
         parameters=(
-            ParameterSpec(name="estimation_backend", default="custom"),
-            ParameterSpec(name="direct_model_type", default="linear"),
-            ParameterSpec(name="confidence_level", default=0.95),
+            ParameterSpec(
+                name="estimation_backend",
+                default="custom",
+                effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+            ),
+            ParameterSpec(
+                name="direct_model_type",
+                default="linear",
+                effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+            ),
+            ParameterSpec(
+                name="confidence_level",
+                default=0.95,
+                effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+            ),
+            *(
+                ParameterSpec(
+                    name=item.name,
+                    default=getattr(ATENuisanceContract.from_params({}), item.name),
+                    effect_on_target=_parameter_effect_on_ate_target(item.name),
+                )
+                for item in fields(ATENuisanceContract)
+            ),
         ),
+        preconditions=(_POSITIVITY_PRECONDITION,),
         fidelity=FidelityLevel.HIGH,
         complexity=ComplexityClass.O_N2,
         backend=ComputeBackend.NUMPY,
@@ -166,6 +218,15 @@ class AIPWEstimator:
         fit_result, nuisance = fit_aipw_ate(X, T, Y, params)
         payload = result_payload(fit_result, nuisance)
         inference_limitations = list(fit_result.inference_limitations)
+        nuisance_diagnostics = nuisance.diagnostics()
+        support_status = nuisance_diagnostics.get("support_status", "unknown")
+        point_estimate_allowed = bool(nuisance_diagnostics.get("point_estimate_allowed", False))
+        if support_status == "estimated_zero":
+            inference_limitations.append("estimated_zero_propensity_support")
+        elif support_status == "weak_positive":
+            inference_limitations.append("weak_positive_overlap")
+        elif support_status == "unknown":
+            inference_limitations.append("raw_propensity_support_not_established")
         if not _is_supported_aipw_confidence_level(
             params.get("confidence_level", _AIPW_FIXED_CONFIDENCE_LEVEL)
         ):
@@ -185,13 +246,28 @@ class AIPWEstimator:
             "n_obs": len(Y),
             "n_trimmed": int(np.sum(~nuisance.trim_mask)),
             **payload,
-            "status": "limited" if inference_limitations else "candidate",
+            "status": "blocked"
+            if support_status in {"estimated_zero", "unknown"}
+            else "limited"
+            if inference_limitations
+            else "candidate",
             "confidence_level": _AIPW_FIXED_CONFIDENCE_LEVEL,
             "inference_profile": nuisance.contract.inference_profile,
             "inference_limitations": inference_limitations,
+            "support_status": support_status,
             "gate_eligible": False,
             "assumption_basis": "consumer_asserted",
         }
+        if not point_estimate_allowed:
+            result.update(
+                {
+                    "ate": None,
+                    "standard_error": None,
+                    "t_statistic": None,
+                    "ci_lower": None,
+                    "ci_upper": None,
+                }
+            )
         report = AIPWEstimator.report_from_result(data=state, params=params, result=result)
         return {"result": result, "report": report}
 
@@ -345,9 +421,11 @@ class TMLEEstimator:
             ParameterSpec(
                 name=item.name,
                 default=getattr(ATENuisanceContract.from_params({}), item.name),
+                effect_on_target=_parameter_effect_on_ate_target(item.name),
             )
             for item in fields(ATENuisanceContract)
         ),
+        preconditions=(_POSITIVITY_PRECONDITION,),
         fidelity=FidelityLevel.HIGH,
         complexity=ComplexityClass.O_N2,
         backend=ComputeBackend.NUMPY,
@@ -559,6 +637,25 @@ class TMLEEstimator:
             X, T, Y, params, include_binary_risk_arms=include_binary_risk_arms
         )
         payload = result_payload(fit_result, nuisance)
+        nuisance_diagnostics = nuisance.diagnostics()
+        support_status = nuisance_diagnostics.get("support_status", "unknown")
+        point_estimate_allowed = bool(nuisance_diagnostics.get("point_estimate_allowed", False))
+        inference_limitations = list(payload.get("inference_limitations", ()))
+        if support_status == "estimated_zero":
+            inference_limitations.append("estimated_zero_propensity_support")
+        elif support_status == "weak_positive":
+            inference_limitations.append("weak_positive_overlap")
+        elif support_status == "unknown":
+            inference_limitations.append("raw_propensity_support_not_established")
+        inference_limitations = list(dict.fromkeys(inference_limitations))
+        payload["inference_limitations"] = inference_limitations
+        payload["status"] = (
+            "blocked"
+            if support_status in {"estimated_zero", "unknown"}
+            else "limited"
+            if inference_limitations
+            else "candidate"
+        )
         result = {
             "ate": fit_result.ate,
             "standard_error": fit_result.standard_error,
@@ -570,15 +667,29 @@ class TMLEEstimator:
             "targeting_summary": fit_result.targeting_summary,
             "n_obs": len(Y),
             "n_trimmed": int(np.sum(~nuisance.trim_mask)),
+            "support_status": support_status,
             **payload,
         }
+        if not point_estimate_allowed:
+            result.update(
+                {
+                    "ate": None,
+                    "standard_error": None,
+                    "ci_lower": None,
+                    "ci_upper": None,
+                }
+            )
         report = TMLEEstimator.report_from_result(data=state, params=params, result=result)
         output = {
             "result": result,
             "report": report,
             "envelope": report.to_uncertainty_envelope(),
         }
-        arms = fit_result.binary_risk_arms if fit_result.eif_values.size == len(Y) else None
+        arms = (
+            fit_result.binary_risk_arms
+            if point_estimate_allowed and fit_result.eif_values.size == len(Y)
+            else None
+        )
         return output, arms
 
 
@@ -599,7 +710,15 @@ class IPWEstimator:
         version="0.0.0",
         input_slots=_treatment_slots(),
         output_slots=_result_slot(),
-        parameters=(ParameterSpec(name="trimming", default=0.01, bounds=(0.0, 0.2)),),
+        parameters=(
+            ParameterSpec(
+                name="trimming",
+                default=0.01,
+                bounds=(0.0, 0.2),
+                effect_on_target=ParameterEffectOnTarget.TARGET_DEFINING,
+            ),
+        ),
+        preconditions=(_POSITIVITY_PRECONDITION,),
         fidelity=FidelityLevel.MEDIUM,
         complexity=ComplexityClass.O_N2,
         backend=ComputeBackend.NUMPY,
@@ -636,6 +755,8 @@ class IPWEstimator:
             raise ValueError("IPW requires both treated and control observations")
 
         propensity = _logistic_propensity(X, T)
+        support_status = classify_propensity_support(propensity, trim_threshold=trim)
+        point_estimate_allowed = support_status not in {"estimated_zero", "unknown"}
         e = np.clip(propensity, trim, 1.0 - trim)
 
         # Hajek (normalized) IPW
@@ -658,22 +779,53 @@ class IPWEstimator:
         se = float(np.std(psi, ddof=1) / np.sqrt(n)) if n > 1 else 0.0
         ess_treated = float(sum_w1**2 / max(np.sum(w1**2), 1e-12))
         ess_control = float(sum_w0**2 / max(np.sum(w0**2), 1e-12))
-        n_clipped = int(np.sum((propensity < trim) | (propensity > (1.0 - trim))))
+        excluded = (propensity < trim) | (propensity > (1.0 - trim))
+        n_clipped = int(np.sum(excluded))
 
         return {
             "result": {
-                "ate": ate_hajek,
-                "ate_horvitz_thompson": ate_ht,
-                "ate_hajek": ate_hajek,
-                "standard_error": se,
-                "ci_lower": ate_hajek - 1.96 * se,
-                "ci_upper": ate_hajek + 1.96 * se,
+                "ate": ate_hajek if point_estimate_allowed else None,
+                "ate_horvitz_thompson": ate_ht if point_estimate_allowed else None,
+                "ate_hajek": ate_hajek if point_estimate_allowed else None,
+                "standard_error": se if point_estimate_allowed else None,
+                "ci_lower": ate_hajek - 1.96 * se if point_estimate_allowed else None,
+                "ci_upper": ate_hajek + 1.96 * se if point_estimate_allowed else None,
                 "interval_method": "hajek_influence",
                 "effective_sample_size_treated": ess_treated,
                 "effective_sample_size_control": ess_control,
-                "min_propensity": float(np.min(e)),
-                "max_propensity": float(np.max(e)),
+                "min_propensity": float(np.min(propensity)),
+                "max_propensity": float(np.max(propensity)),
                 "n_clipped_propensities": n_clipped,
+                "support_status": support_status,
+                "support_status_basis": "not_established"
+                if support_status == "unknown"
+                else "raw_unclipped_propensity",
+                "point_estimate_allowed": point_estimate_allowed,
+                "n_estimated_zero_propensities": int(
+                    np.sum((propensity == 0.0) | (propensity == 1.0))
+                ),
+                "n_weak_positive_propensities": int(
+                    np.sum(
+                        ((propensity > 0.0) & (propensity < 1.0))
+                        & ((propensity < trim) | (propensity > 1.0 - trim))
+                    )
+                ),
+                "n_excluded_treated": int(np.sum(treated & excluded)),
+                "n_excluded_control": int(np.sum(control & excluded)),
+                "status": "blocked"
+                if support_status in {"estimated_zero", "unknown"}
+                else "limited"
+                if support_status == "weak_positive"
+                else "candidate",
+                "inference_limitations": (
+                    ["estimated_zero_propensity_support"]
+                    if support_status == "estimated_zero"
+                    else ["raw_propensity_support_not_established"]
+                    if support_status == "unknown"
+                    else ["weak_positive_overlap"]
+                    if support_status == "weak_positive"
+                    else []
+                ),
                 "n_obs": n,
             }
         }
@@ -697,9 +849,19 @@ class PropensityScoreMatchingEstimator:
         input_slots=_treatment_slots(),
         output_slots=_result_slot(),
         parameters=(
-            ParameterSpec(name="n_matches", default=1),
-            ParameterSpec(name="caliper", default=0.2, bounds=(0.01, 1.0)),
+            ParameterSpec(
+                name="n_matches",
+                default=1,
+                effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+            ),
+            ParameterSpec(
+                name="caliper",
+                default=0.2,
+                bounds=(0.01, 1.0),
+                effect_on_target=ParameterEffectOnTarget.TARGET_DEFINING,
+            ),
         ),
+        preconditions=(_POSITIVITY_PRECONDITION,),
         fidelity=FidelityLevel.MEDIUM,
         complexity=ComplexityClass.O_N2,
         backend=ComputeBackend.NUMPY,
@@ -735,6 +897,23 @@ class PropensityScoreMatchingEstimator:
         caliper = float(params.get("caliper", 0.2))
 
         e = _logistic_propensity(X, T)
+        support_status = classify_propensity_support(e, trim_threshold=0.01)
+        if support_status in {"estimated_zero", "unknown"}:
+            return {
+                "result": {
+                    "att": None,
+                    "n_matched": 0,
+                    "n_obs": n,
+                    "status": "blocked",
+                    "support_status": support_status,
+                    "point_estimate_allowed": False,
+                    "inference_limitations": [
+                        "estimated_zero_propensity_support"
+                        if support_status == "estimated_zero"
+                        else "raw_propensity_support_not_established"
+                    ],
+                }
+            }
         ps_std = max(float(np.std(e)), 1e-6)
         caliper_abs = caliper * ps_std
 
@@ -757,7 +936,16 @@ class PropensityScoreMatchingEstimator:
             n_matched += 1
 
         if n_matched == 0:
-            return {"result": {"att": 0.0, "n_matched": 0, "n_obs": n}}
+            return {
+                "result": {
+                    "att": None,
+                    "n_matched": 0,
+                    "n_obs": n,
+                    "status": "blocked",
+                    "point_estimate_allowed": False,
+                    "inference_limitations": ["no_matched_treated_units"],
+                }
+            }
 
         att = float(np.mean(matched_diffs))
         se = float(np.std(matched_diffs) / np.sqrt(n_matched))
@@ -771,6 +959,12 @@ class PropensityScoreMatchingEstimator:
                 "n_matched": n_matched,
                 "n_unmatched": len(treated_idx) - n_matched,
                 "n_obs": n,
+                "status": "limited" if support_status == "weak_positive" else "candidate",
+                "support_status": support_status,
+                "point_estimate_allowed": True,
+                "inference_limitations": (
+                    ["weak_positive_overlap"] if support_status == "weak_positive" else []
+                ),
             }
         }
 

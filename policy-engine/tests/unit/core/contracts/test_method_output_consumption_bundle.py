@@ -333,6 +333,13 @@ def test_v13_preserves_producer_only_dataflow_capture_with_metric_output() -> No
     ]
 
 
+def test_v14_preserves_dataflow_capture_without_runtime_schedule() -> None:
+    bundle = _bundle(schema_version="1.4", occurrences=_occurrences())
+
+    assert bundle.method_output_consumptions is None
+    assert bundle.occurrences[0].returned_slots[0].retention_status == "selected_dataflow_output"
+
+
 def test_legacy_bundle_rejects_new_dataflow_capture_labels() -> None:
     with pytest.raises(
         ValidationError,

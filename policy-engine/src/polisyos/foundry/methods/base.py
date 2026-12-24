@@ -29,6 +29,7 @@ from typing import Any, ClassVar, Literal, Protocol, TypeVar, runtime_checkable
 import numpy as np
 
 from polisyos.core.canon import content_hash
+from polisyos.core.contracts import MethodPreconditionSpec
 from polisyos.core.observability import DeterminismTier
 from polisyos.foundry.methods.exceptions import LawViolationError, MethodDefinitionError
 from polisyos.ir import IdentificationMode
@@ -275,6 +276,14 @@ class SideEffectProfile(str, Enum):
     PATCH_EMISSION = "patch_emission"
     ARTIFACT_EMISSION = "artifact_emission"
     TRAINING = "training"
+
+
+class ParameterEffectOnTarget(str, Enum):
+    """Whether changing a parameter changes the method's target population or estimand."""
+
+    EXECUTION_ONLY = "execution_only"
+    TARGET_DEFINING = "target_defining"
+    UNCLASSIFIED = "unclassified"
 
 
 # ---------------------------------------------------------------------------
@@ -558,12 +567,15 @@ class ParameterSpec:
     is_static: bool = False
     bounds: tuple[float | int | None, float | int | None] = (None, None)
     description: str = ""
+    effect_on_target: ParameterEffectOnTarget = ParameterEffectOnTarget.UNCLASSIFIED
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
             raise ValueError("ParameterSpec.name must be a non-empty string")
         if not isinstance(self.is_static, bool):
             raise TypeError("ParameterSpec.is_static must be a bool")
+        if not isinstance(self.effect_on_target, ParameterEffectOnTarget):
+            raise TypeError("ParameterSpec.effect_on_target must be a ParameterEffectOnTarget")
         _validate_bounds("ParameterSpec.bounds", self.bounds)
         _ensure_stable_value("ParameterSpec.default", self.default)
 
@@ -572,12 +584,15 @@ class ParameterSpec:
         return _stable_digest(self._stable_dict())
 
     def _stable_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "name": self.name,
             "default": _stable_value(self.default),
             "is_static": self.is_static,
             "bounds": _stable_value(self.bounds),
         }
+        if self.effect_on_target is not ParameterEffectOnTarget.UNCLASSIFIED:
+            payload["effect_on_target"] = self.effect_on_target.value
+        return payload
 
     def __hash__(self) -> int:
         """Process-local hash for in-memory caches."""
@@ -585,7 +600,7 @@ class ParameterSpec:
             default_hash = hash(self.default.tobytes())
         else:
             default_hash = hash(self.default)
-        return hash((self.name, default_hash, self.is_static))
+        return hash((self.name, default_hash, self.is_static, self.effect_on_target))
 
 
 @dataclass(frozen=True, slots=True)
@@ -707,6 +722,7 @@ class MethodSignature:
     commutes_with: frozenset[str] = frozenset()
     conflicts_with: frozenset[str] = frozenset()
     requires: frozenset[str] = frozenset()
+    preconditions: tuple[MethodPreconditionSpec, ...] = ()
 
     supports_jit: bool = True
     supports_vmap: bool = True
@@ -739,6 +755,11 @@ class MethodSignature:
             raise TypeError("conflicts_with must be a frozenset")
         if not isinstance(self.requires, frozenset):
             raise TypeError("requires must be a frozenset")
+        if not isinstance(self.preconditions, tuple) or any(
+            not isinstance(precondition, MethodPreconditionSpec)
+            for precondition in self.preconditions
+        ):
+            raise TypeError("preconditions_must_be_typed_tuple")
         if not isinstance(self.data_modalities, frozenset):
             object.__setattr__(self, "data_modalities", frozenset(self.data_modalities))
         if self.fidelity_tier is None:
@@ -787,6 +808,15 @@ class MethodSignature:
         _validate_method_refs("commutes_with", self.commutes_with)
         _validate_method_refs("conflicts_with", self.conflicts_with)
         _validate_method_refs("requires", self.requires)
+        _ensure_unique_names(
+            "preconditions", [precondition.requirement_id for precondition in self.preconditions]
+        )
+        input_names = {slot.name for slot in self.input_slots}
+        if any(
+            not set(precondition.input_ports).issubset(input_names)
+            for precondition in self.preconditions
+        ):
+            raise ValueError("method_precondition_input_port_missing")
         if self.backend is not ComputeBackend.JAX:
             if self.supports_jit or self.supports_vmap or self.supports_grad:
                 raise ValueError(
@@ -838,6 +868,28 @@ class MethodSignature:
                 return slot
         return None
 
+    def target_parameter_values(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        """Project configured values onto target-defining method parameters.
+
+        Only parameters explicitly classified as execution-only are omitted.
+        Target-defining and unclassified parameters remain in the projection,
+        and omitted configured names are retained conservatively because they
+        have no typed classification in this signature.
+        """
+        if not isinstance(values, Mapping):
+            raise TypeError("target_parameter_values_requires_mapping")
+        if any(not isinstance(name, str) or not name for name in values):
+            raise TypeError("target_parameter_names_must_be_non_empty_strings")
+
+        known_names = {parameter.name for parameter in self.parameters}
+        projected = {
+            parameter.name: values.get(parameter.name, parameter.default)
+            for parameter in self.parameters
+            if parameter.effect_on_target is not ParameterEffectOnTarget.EXECUTION_ONLY
+        }
+        projected.update((name, value) for name, value in values.items() if name not in known_names)
+        return projected
+
     def abi_digest(self) -> str:
         """Stable ABI digest for persistent cache keys (Law H)."""
         return _stable_digest(self._stable_dict())
@@ -886,6 +938,14 @@ class MethodSignature:
             payload["patch_targets"] = [
                 contract._stable_dict()
                 for contract in sorted(self.patch_targets, key=lambda item: item.target_parameter)
+            ]
+        if self.preconditions:
+            payload["preconditions"] = [
+                precondition.model_dump(mode="json")
+                for precondition in sorted(
+                    self.preconditions,
+                    key=lambda item: (item.requirement_id, item.version),
+                )
             ]
         return payload
 

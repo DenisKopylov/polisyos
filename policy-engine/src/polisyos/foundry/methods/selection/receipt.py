@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from polisyos.common import serialization
+from polisyos.core.contracts import MethodPreconditionOutcome, MethodPreconditionSpec
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -61,6 +62,7 @@ class MethodSelectionReceipt(BaseModel):
     schema_version: Literal[
         "policyos.foundry.method_selection_receipt.v2",
         "policyos.foundry.method_selection_receipt.v3",
+        "policyos.foundry.method_selection_receipt.v4",
     ] = "policyos.foundry.method_selection_receipt.v2"
     selection_authority: Literal[
         "foundry_registry_advisor",
@@ -73,6 +75,13 @@ class MethodSelectionReceipt(BaseModel):
     member_dispositions: tuple[MethodSelectionDisposition, ...] = ()
     selection_context_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    method_catalog_hash: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
+    selected_method_signature_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    selected_method_preconditions: tuple[MethodPreconditionSpec, ...] = ()
+    selected_precondition_outcomes: tuple[MethodPreconditionOutcome, ...] = ()
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
@@ -80,12 +89,24 @@ class MethodSelectionReceipt(BaseModel):
         if self.schema_version.endswith(".v2"):
             result.pop("discovery_scope", None)
             result.pop("member_dispositions", None)
+        if not self.schema_version.endswith(".v4"):
+            result.pop("method_catalog_hash", None)
+            result.pop("selected_method_signature_digest", None)
+            result.pop("selected_method_preconditions", None)
+            result.pop("selected_precondition_outcomes", None)
         return result
 
     @model_validator(mode="after")
     def _verify_selection_trace(self) -> MethodSelectionReceipt:
         if self.schema_version.endswith(".v2"):
-            if {"discovery_scope", "member_dispositions"} & self.model_fields_set or any(
+            if {
+                "discovery_scope",
+                "member_dispositions",
+                "method_catalog_hash",
+                "selected_method_signature_digest",
+                "selected_method_preconditions",
+                "selected_precondition_outcomes",
+            } & self.model_fields_set or any(
                 "truthfulness_depth" in row.model_fields_set for row in self.ranked_alternatives
             ):
                 raise ValueError("value_method_selection_v2_extra_fields")
@@ -125,7 +146,7 @@ class MethodSelectionReceipt(BaseModel):
             for row in self.ranked_alternatives
         ):
             raise ValueError("value_method_selection_trace_non_finite_score")
-        if self.schema_version.endswith(".v3"):
+        if self.schema_version.endswith(".v3") or self.schema_version.endswith(".v4"):
             if self.discovery_scope is None:
                 raise ValueError("value_method_selection_discovery_scope_missing")
             members = tuple(row.method_fqn for row in self.member_dispositions)
@@ -138,10 +159,57 @@ class MethodSelectionReceipt(BaseModel):
                 raise ValueError("value_method_selection_ranked_ineligible_member")
             if any(row.truthfulness_depth is None for row in self.ranked_alternatives):
                 raise ValueError("value_method_selection_trace_depth_missing")
+        if self.schema_version.endswith(".v3"):
+            if {
+                "method_catalog_hash",
+                "selected_method_signature_digest",
+                "selected_method_preconditions",
+                "selected_precondition_outcomes",
+            } & self.model_fields_set:
+                raise ValueError("value_method_selection_v3_extra_fields")
+        if self.schema_version.endswith(".v4"):
+            if self.method_catalog_hash is None or self.selected_method_signature_digest is None:
+                raise ValueError("value_method_selection_v4_binding_missing")
+            selected_version = self.selected_method_fqn.rsplit("@", 1)[-1]
+            specs = tuple(
+                sorted(
+                    self.selected_method_preconditions,
+                    key=lambda row: (row.requirement_id, row.version),
+                )
+            )
+            outcomes = tuple(
+                sorted(
+                    self.selected_precondition_outcomes,
+                    key=lambda row: (row.requirement_id, row.requirement_version),
+                )
+            )
+            if (
+                specs != self.selected_method_preconditions
+                or outcomes != self.selected_precondition_outcomes
+            ):
+                raise ValueError("value_method_selection_preconditions_not_canonical")
+            spec_keys = tuple((row.requirement_id, row.version) for row in specs)
+            outcome_keys = tuple((row.requirement_id, row.requirement_version) for row in outcomes)
+            if spec_keys != outcome_keys:
+                raise ValueError("value_method_selection_precondition_outcome_coverage_mismatch")
+            if any(
+                row.method_fqn != self.selected_method_fqn
+                or row.method_version != selected_version
+                or row.method_signature_digest != self.selected_method_signature_digest
+                for row in outcomes
+            ):
+                raise ValueError("value_method_selection_precondition_method_binding_mismatch")
+            if any(row.status != "unknown" for row in outcomes):
+                raise ValueError("value_method_selection_resolved_precondition_not_reconciled")
         payload = serialization.artifact_self_identity_projection(self)
         if self.content_hash != _method_selection_receipt_content_hash(payload):
             raise ValueError("value_method_selection_receipt_content_hash_mismatch")
         return self
+
+    @property
+    def method_preconditions_ready(self) -> bool:
+        """Return whether every declared method precondition has reconciled evidence."""
+        return all(row.status == "satisfied" for row in self.selected_precondition_outcomes)
 
     def verify_selection_context(
         self,

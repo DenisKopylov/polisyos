@@ -14,6 +14,7 @@ from typing import Any, Literal, get_args, get_type_hints
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.common.timestamps import utc_now
+from polisyos.core.contracts import MethodPreconditionOutcome, MethodPreconditionSpec
 from polisyos.core.contracts.execution_plan import (
     BudgetSpec,
     MethodCatalogEntry,
@@ -333,7 +334,7 @@ class CandidateScore:
 
 @dataclass(frozen=True, slots=True)
 class BudgetCertificate:
-    """Optimization-style certificate for cost-aware method advice."""
+    """Candidate cost summary; declarations stay limited without independent verification."""
 
     certificate_id: str
     selected_method_id: str | None
@@ -355,6 +356,7 @@ class BudgetCertificate:
     infeasible_method_ids: tuple[str, ...]
     constraint_violations: dict[str, float]
     proof_obligations: tuple[str, ...]
+    authority_status: Literal["limited", "unknown"] = "unknown"
     verifier_version: str = _COST_CERTIFIER_VERSION
     created_at: str = field(default_factory=lambda: utc_now().isoformat())
 
@@ -1448,7 +1450,9 @@ def _select_value_method_for_problem(
             discovery_scope="bound_discovery" if require_bound_discovery else "registry_snapshot",
         )
         return {
-            "status": "selected",
+            "status": "selected"
+            if selection_receipt.method_preconditions_ready
+            else "selected_candidate",
             "selected_method_fqn": requested,
             "selection_source": "requested_registry_method",
             "candidate_signal": _candidate_selection_signal(candidate),
@@ -1462,7 +1466,10 @@ def _select_value_method_for_problem(
                 row.model_dump(mode="python") for row in selection_receipt.ranked_alternatives
             ),
             "selection_receipt": selection_receipt.model_dump(mode="json"),
-            "blockers": (),
+            "preconditions_ready": selection_receipt.method_preconditions_ready,
+            "blockers": ()
+            if selection_receipt.method_preconditions_ready
+            else ("method_preconditions_unknown",),
         }
 
     if required_data_modalities and not eligible_value_entries:
@@ -1516,7 +1523,9 @@ def _select_value_method_for_problem(
         row.model_dump(mode="python") for row in selection_receipt.ranked_alternatives
     )
     return {
-        "status": "selected",
+        "status": "selected"
+        if selection_receipt.method_preconditions_ready
+        else "selected_candidate",
         "selected_method_fqn": selected.fqn,
         "selection_source": "foundry_registry_advisor",
         "candidate_signal": _candidate_selection_signal(candidate),
@@ -1526,6 +1535,7 @@ def _select_value_method_for_problem(
         "score_trace": tuple(item.fqn for item in value_score_trace),
         "ranked_alternatives": ranked_alternatives,
         "selection_receipt": selection_receipt.model_dump(mode="json"),
+        "preconditions_ready": selection_receipt.method_preconditions_ready,
         "data_characteristics": {
             "n_obs": query.data.n_obs,
             "n_units": query.data.n_units,
@@ -1534,7 +1544,9 @@ def _select_value_method_for_problem(
             "treatment_is_binary": query.data.treatment_is_binary,
             "outcome_is_continuous": query.data.outcome_is_continuous,
         },
-        "blockers": (),
+        "blockers": ()
+        if selection_receipt.method_preconditions_ready
+        else ("method_preconditions_unknown",),
     }
 
 
@@ -1593,7 +1605,11 @@ def verify_value_method_selection_receipt(
         if receipt.denominator != denominator:
             raise ValueError("value_method_selection_denominator_mismatch")
         if (
-            receipt.schema_version != "policyos.foundry.method_selection_receipt.v3"
+            receipt.schema_version
+            not in {
+                "policyos.foundry.method_selection_receipt.v3",
+                "policyos.foundry.method_selection_receipt.v4",
+            }
             or receipt.discovery_scope != "bound_discovery"
         ):
             raise ValueError("value_method_selection_unqualified_receipt")
@@ -1602,6 +1618,31 @@ def verify_value_method_selection_receipt(
             for entry in catalog.entries
             if _owner_declares_value_method(entry, registry=registry)
         )
+        if receipt.schema_version == "policyos.foundry.method_selection_receipt.v4":
+            selected_entry = next(
+                (entry for entry in value_entries if entry.fqn == receipt.selected_method_fqn),
+                None,
+            )
+            if selected_entry is None:
+                raise ValueError("value_method_selection_selected_signature_missing")
+            (
+                expected_catalog_hash,
+                expected_signature_digest,
+                expected_preconditions,
+                expected_outcomes,
+            ) = _selection_precondition_bindings(
+                catalog=catalog,
+                registry=registry,
+                entry=selected_entry,
+            )
+            if receipt.method_catalog_hash != expected_catalog_hash:
+                raise ValueError("value_method_selection_catalog_binding_mismatch")
+            if receipt.selected_method_signature_digest != expected_signature_digest:
+                raise ValueError("value_method_selection_signature_binding_mismatch")
+            if receipt.selected_method_preconditions != expected_preconditions:
+                raise ValueError("value_method_selection_precondition_spec_mismatch")
+            if receipt.selected_precondition_outcomes != expected_outcomes:
+                raise ValueError("value_method_selection_precondition_outcome_mismatch")
         query = _value_method_advisor_query(
             candidate=candidate,
             problem=problem,
@@ -1638,7 +1679,8 @@ def verify_value_method_selection_receipt(
             registry_report=registry_report,
             require_bound_discovery=True,
         )
-        if recomputed.get("status") != "selected":
+        expected_status = "selected" if receipt.method_preconditions_ready else "selected_candidate"
+        if recomputed.get("status") != expected_status:
             raise ValueError("value_method_selection_no_longer_admissible")
         if recomputed["selection_receipt"]["content_hash"] != receipt.content_hash:
             raise ValueError("value_method_selection_recomputed_receipt_mismatch")
@@ -1786,6 +1828,9 @@ def _build_value_method_selection_receipt(
     )
     if selected_trace is None:
         raise ValueError("value_method_selection_selected_trace_missing")
+    method_catalog_hash, signature_digest, preconditions, outcomes = (
+        _selection_precondition_bindings(catalog=catalog, registry=registry, entry=selected)
+    )
     alternatives = tuple(
         MethodSelectionAlternative(
             rank=rank,
@@ -1812,7 +1857,7 @@ def _build_value_method_selection_receipt(
         for rank, item in enumerate(value_score_trace, start=1)
     )
     payload = {
-        "schema_version": "policyos.foundry.method_selection_receipt.v3",
+        "schema_version": "policyos.foundry.method_selection_receipt.v4",
         "selection_authority": "foundry_registry_advisor",
         "selected_method_fqn": selected.fqn,
         "ranked_alternatives": tuple(row.model_dump(mode="json") for row in alternatives),
@@ -1832,6 +1877,12 @@ def _build_value_method_selection_receipt(
             )
         ),
         "selection_context_hash": selection_context_hash,
+        "method_catalog_hash": method_catalog_hash,
+        "selected_method_signature_digest": signature_digest,
+        "selected_method_preconditions": tuple(
+            row.model_dump(mode="json") for row in preconditions
+        ),
+        "selected_precondition_outcomes": tuple(row.model_dump(mode="json") for row in outcomes),
     }
     return MethodSelectionReceipt.model_validate(
         {
@@ -1870,8 +1921,11 @@ def _build_registry_requested_value_method_selection_receipt(
         selected=True,
         loss_reasons=("explicit_registry_request",),
     )
+    method_catalog_hash, signature_digest, preconditions, outcomes = (
+        _selection_precondition_bindings(catalog=catalog, registry=registry, entry=entry)
+    )
     payload = {
-        "schema_version": "policyos.foundry.method_selection_receipt.v3",
+        "schema_version": "policyos.foundry.method_selection_receipt.v4",
         "selection_authority": "requested_registry_method",
         "selected_method_fqn": entry.fqn,
         "ranked_alternatives": (alternative.model_dump(mode="json"),),
@@ -1879,12 +1933,76 @@ def _build_registry_requested_value_method_selection_receipt(
         "discovery_scope": discovery_scope,
         "member_dispositions": tuple(row.model_dump(mode="json") for row in member_dispositions),
         "selection_context_hash": selection_context_hash,
+        "method_catalog_hash": method_catalog_hash,
+        "selected_method_signature_digest": signature_digest,
+        "selected_method_preconditions": tuple(
+            row.model_dump(mode="json") for row in preconditions
+        ),
+        "selected_precondition_outcomes": tuple(row.model_dump(mode="json") for row in outcomes),
     }
     return MethodSelectionReceipt.model_validate(
         {
             **payload,
             "content_hash": _method_selection_receipt_content_hash(payload),
         }
+    )
+
+
+def _selection_precondition_bindings(
+    *,
+    catalog: MethodCatalogSnapshot,
+    registry: MethodRegistry,
+    entry: MethodCatalogEntry,
+) -> tuple[
+    str,
+    str,
+    tuple[MethodPreconditionSpec, ...],
+    tuple[MethodPreconditionOutcome, ...],
+]:
+    """Bind one selection receipt to the live signature and expose unresolved preconditions."""
+    try:
+        method_cls = registry.get(entry.fqn)
+    except Exception as exc:
+        raise ValueError("value_method_selection_signature_unresolved") from exc
+    signature = getattr(method_cls, "signature", None)
+    if not isinstance(signature, MethodSignature) or signature.fqn != entry.fqn:
+        raise ValueError("value_method_selection_signature_unresolved")
+    catalog_specs = tuple(
+        sorted(entry.method_preconditions, key=lambda row: (row.requirement_id, row.version))
+    )
+    signature_specs = tuple(
+        sorted(signature.preconditions, key=lambda row: (row.requirement_id, row.version))
+    )
+    if catalog_specs != signature_specs:
+        raise ValueError("value_method_catalog_precondition_projection_drift")
+    signature_digest = signature.abi_digest()
+    outcomes = tuple(
+        MethodPreconditionOutcome(
+            requirement_id=spec.requirement_id,
+            requirement_version=spec.version,
+            method_fqn=signature.fqn,
+            method_version=signature.version,
+            method_signature_digest=signature_digest,
+            status="unknown",
+            reason_code="preflight_evidence_not_resolved",
+        )
+        for spec in signature_specs
+    )
+    catalog_projection = {
+        "schema_version": "policyos.foundry.method_catalog_receipt_projection.v1",
+        "snapshot_id": catalog.snapshot_id,
+        "run_id": catalog.run_id,
+        "causal_capability_hash": catalog.causal_capability_hash,
+        "entries": tuple(
+            row.model_dump(mode="json")
+            for row in sorted(catalog.entries, key=lambda item: item.fqn)
+        ),
+    }
+    return (
+        _method_selection_receipt_content_hash(catalog_projection),
+        signature_digest,
+        signature_specs,
+        outcomes,
     )
 
 
@@ -2615,7 +2733,8 @@ def _candidate_score_from_entry(
 ) -> CandidateScore:
     cost = _estimate_method_cost(entry, query=query, method_cost_model=method_cost_model)
     bound_type = _normalize_bound_type(cost.bound_type)
-    cost_known = bound_type != "UNKNOWN" and math.isfinite(cost.upper_bound(delta=query.risk_delta))
+    qualified_upper = cost.qualified_upper_bound(delta=query.risk_delta)
+    cost_known = qualified_upper is not None and math.isfinite(qualified_upper)
     cost_out_of_scope = _cost_estimate_out_of_scope(cost)
     accuracy, accuracy_lower, accuracy_upper, accuracy_known = _advisor_accuracy_interval(
         entry,
@@ -2629,7 +2748,11 @@ def _candidate_score_from_entry(
     budget_slack = None
     violations: list[str] = []
     constraint_violations: dict[str, float] = {}
-    if not cost_known:
+    if not cost_known and (
+        budget.has_constraints
+        or query.cost_policy in {"filter", "pareto"}
+        or query.return_certificate
+    ):
         violations.append("cost_unknown")
         constraint_violations["cost_unknown"] = float("inf")
     if cost_out_of_scope:
@@ -3193,10 +3316,15 @@ def _build_budget_certificate(
         infeasible_method_ids=infeasible_ids,
         constraint_violations=constraint_violations,
         proof_obligations=_budget_proof_obligations(bound_type),
+        authority_status=(
+            "unknown" if representative is None or not representative.cost_known else "limited"
+        ),
     )
 
 
 def _certificate_confidence(candidate: CandidateScore, delta: float) -> float | None:
+    if not candidate.cost_known:
+        return None
     if candidate.bound_type == "CALIBRATED_PROBABILISTIC_BOUND":
         return candidate.cost.coverage_confidence or (1.0 - float(delta))
     if candidate.bound_type == "EXACT_BOUND":
@@ -3215,12 +3343,14 @@ def _budget_proof_obligations(bound_type: CostBoundType) -> tuple[str, ...]:
     if bound_type == "EXACT_BOUND":
         return (
             "CostEstimate.upper_bound(delta) must be a deterministic upper bound.",
+            "The declared bound has no independent verifier provenance in this advisor path.",
             "Budget and cost units must be comparable.",
         )
     if bound_type == "CALIBRATED_PROBABILISTIC_BOUND":
         return (
             "CostEstimate.upper_bound(delta) must be calibrated on the declared scope.",
-            "The problem must be inside the calibration scope.",
+            "This query has no exact request-side calibration-scope binding.",
+            "The declared bound has no independent verifier provenance in this advisor path.",
             "Multiple-candidate claims require joint calibration or union-bound delta allocation.",
         )
     return (

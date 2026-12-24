@@ -17,7 +17,9 @@ from polisyos.foundry.methods.backends.protocol import (
     ReproducibilityInfo,
 )
 from polisyos.foundry.methods.catalog.causal._common import bootstrap_ci
+from polisyos.foundry.methods.catalog.causal.nuisance_layer import OutcomeScaler
 from polisyos.foundry.methods.catalog.causal.tmle_core import (
+    ATEFitResult,
     ATENuisanceBundle,
     ATENuisanceContract,
     _interval_from_eif,
@@ -27,6 +29,7 @@ from polisyos.foundry.methods.catalog.causal.tmle_core import (
 from polisyos.foundry.methods.catalog.causal.treatment_effects import (
     AIPWEstimator,
     IPWEstimator,
+    PropensityScoreMatchingEstimator,
     TMLEEstimator,
 )
 from polisyos.foundry.methods.components.consensus import EstimandSpec
@@ -79,6 +82,37 @@ def _params() -> dict[str, object]:
     }
 
 
+def _estimated_zero_nuisance() -> tuple[ATENuisanceBundle, ATEFitResult]:
+    raw_propensity = np.array([0.0, 0.0, 1.0, 1.0, 0.4, 0.6], dtype=float)
+    contract = ATENuisanceContract(
+        propensity_clipping=0.01,
+        propensity_trimming=0.05,
+        weak_overlap_mode="trimmed_dr",
+    )
+    nuisance = ATENuisanceBundle(
+        propensity=np.clip(raw_propensity, 0.01, 0.99),
+        raw_propensity=raw_propensity,
+        mu1=np.array([1.0, 1.0, 2.0, 2.0, 1.0, 2.0]),
+        mu0=np.array([0.0, 0.0, 1.0, 1.0, 0.0, 1.0]),
+        trim_mask=(raw_propensity >= 0.05) & (raw_propensity <= 0.95),
+        scaler=OutcomeScaler(mean=0.0, scale=1.0, applied=False),
+        contract=contract,
+    )
+    fit_result = ATEFitResult(
+        ate=1.25,
+        standard_error=0.1,
+        ci_lower=1.05,
+        ci_upper=1.45,
+        interval_method="wald_eif_regular_iid",
+        eif_mean=0.0,
+        eif_standard_deviation=0.2,
+        eif_values=np.array([-0.2, 0.2]),
+        nuisance_bundle=nuisance,
+        targeting_summary={"converged": True},
+    )
+    return nuisance, fit_result
+
+
 def test_aipw_emits_bootstrap_eif_contract_and_diagnostics():
     state = _make_state()
     result = AIPWEstimator.pure_step(state, _params())
@@ -121,6 +155,77 @@ def test_aipw_pure_step_emits_native_causal_report_from_its_result() -> None:
     assert report.confidence_interval == (native["ci_lower"], native["ci_upper"])
     assert report.sample_size == native["n_obs"]
     assert report.metadata["gate_eligible"] is False
+
+
+def test_raw_zero_support_is_preserved_and_aipw_withholds_point_estimate(monkeypatch) -> None:
+    import polisyos.foundry.methods.catalog.causal.treatment_effects as treatment_effects
+
+    nuisance, fit_result = _estimated_zero_nuisance()
+    diagnostics = nuisance.diagnostics()
+    assert diagnostics["support_status"] == "estimated_zero"
+    assert diagnostics["support_status_basis"] == "raw_unclipped_propensity"
+    assert diagnostics["raw_propensity_min"] == 0.0
+    assert diagnostics["raw_propensity_max"] == 1.0
+    assert diagnostics["n_estimated_zero_propensities"] == 4
+    assert diagnostics["point_estimate_allowed"] is False
+
+    monkeypatch.setattr(
+        treatment_effects,
+        "fit_aipw_ate",
+        lambda *_args, **_kwargs: (fit_result, nuisance),
+    )
+    state = {
+        "X": np.arange(12, dtype=float).reshape(6, 2),
+        "treatment": np.array([0.0, 0.0, 1.0, 1.0, 0.0, 1.0]),
+        "outcome": np.array([0.0, 0.2, 1.2, 1.4, 0.1, 1.1]),
+    }
+
+    output = AIPWEstimator.pure_step(state, {"confidence_level": 0.95})
+
+    assert output["result"]["status"] == "blocked"
+    assert output["result"]["support_status"] == "estimated_zero"
+    assert output["result"]["ate"] is None
+    assert output["result"]["ci_lower"] is None
+    assert output["report"].point_estimate is None
+
+
+def test_raw_zero_support_is_preserved_and_tmle_withholds_point_estimate(monkeypatch) -> None:
+    import polisyos.foundry.methods.catalog.causal.treatment_effects as treatment_effects
+
+    nuisance, fit_result = _estimated_zero_nuisance()
+    monkeypatch.setattr(
+        treatment_effects,
+        "fit_tmle_ate",
+        lambda *_args, **_kwargs: (fit_result, nuisance),
+    )
+    state = {
+        "X": np.arange(12, dtype=float).reshape(6, 2),
+        "treatment": np.array([0.0, 0.0, 1.0, 1.0, 0.0, 1.0]),
+        "outcome": np.array([0.0, 0.2, 1.2, 1.4, 0.1, 1.1]),
+    }
+
+    output = TMLEEstimator.pure_step(state, {"inference_profile": "regular_iid"})
+
+    assert output["result"]["status"] == "blocked"
+    assert output["result"]["support_status"] == "estimated_zero"
+    assert output["result"]["ate"] is None
+    assert output["result"]["ci_lower"] is None
+    assert output["report"].point_estimate is None
+
+
+@pytest.mark.parametrize(
+    "method",
+    (AIPWEstimator, TMLEEstimator, IPWEstimator, PropensityScoreMatchingEstimator),
+)
+def test_propensity_estimators_declare_typed_positivity_precondition(method) -> None:
+    assert len(method.signature.preconditions) == 1
+    precondition = method.signature.preconditions[0]
+    assert precondition.requirement_id == "causal.positivity"
+    assert precondition.version == "1.0.0"
+    assert precondition.input_ports == ("X", "treatment")
+    assert precondition.evidence_kind == "causal.positivity_diagnostic"
+    assert precondition.unknown_disposition == "blocked"
+    assert precondition.violated_disposition == "blocked"
 
 
 @pytest.mark.parametrize("method", [AIPWEstimator, TMLEEstimator])

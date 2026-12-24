@@ -715,6 +715,57 @@ def test_value_advisor_builds_content_bound_selection_receipt_from_real_trace() 
     assert sum(row.selected for row in receipt.ranked_alternatives) == 1
 
 
+def test_selection_receipt_binds_unresolved_method_preconditions_and_fails_closed() -> None:
+    ensure_all_methods_registered()
+    registry = MethodRegistry.get_instance()
+    requested = "causal.treatment_effects.aipw@1.0.0"
+    method = registry.get(requested)
+    catalog = build_method_catalog_snapshot(registry=registry)
+    candidate = {"candidate_id": "causal-precondition-candidate"}
+    problem = {
+        "problem_statement": "Estimate a causal effect with observed covariates.",
+        "domain": "generic_policy",
+    }
+
+    selection = select_value_method_for_problem(
+        candidate=candidate,
+        problem=problem,
+        registry=registry,
+        requested_method_fqn=requested,
+    )
+    receipt = MethodSelectionReceipt.model_validate(selection["selection_receipt"])
+
+    assert selection["status"] == "selected_candidate"
+    assert selection["preconditions_ready"] is False
+    assert selection["blockers"] == ("method_preconditions_unknown",)
+    assert receipt.method_catalog_hash is not None
+    assert receipt.selected_method_signature_digest == method.signature.abi_digest()
+    assert receipt.selected_method_preconditions == method.signature.preconditions
+    assert len(receipt.selected_precondition_outcomes) == len(method.signature.preconditions) == 1
+    outcome = receipt.selected_precondition_outcomes[0]
+    assert outcome.status == "unknown"
+    assert outcome.reason_code == "preflight_evidence_not_resolved"
+    assert outcome.method_fqn == requested
+    assert outcome.method_signature_digest == method.signature.abi_digest()
+    assert receipt.method_preconditions_ready is False
+    selected_entry = next(entry for entry in catalog.entries if entry.fqn == requested)
+    expected_catalog_hash, _, _, _ = advisor_module._selection_precondition_bindings(
+        catalog=catalog,
+        registry=registry,
+        entry=selected_entry,
+    )
+    assert receipt.method_catalog_hash == expected_catalog_hash
+
+    forged = receipt.model_dump(mode="json")
+    forged["selected_precondition_outcomes"][0]["status"] = "satisfied"
+    forged.pop("content_hash")
+    forged["content_hash"] = advisor_module._method_selection_receipt_content_hash(forged)
+    with pytest.raises(
+        ValidationError, match="method_precondition_resolved_outcome_evidence_missing"
+    ):
+        MethodSelectionReceipt.model_validate(forged)
+
+
 def test_phase5_unprojected_nested_manifest_does_not_become_empty_hints() -> None:
     """Raw owner vocabulary requires its owner projection before selection."""
     result = select_value_method_for_problem(
@@ -1735,6 +1786,8 @@ def test_pareto_advisor_budget_certificate_records_exact_feasibility() -> None:
     assert certificate.bound_type == "EXACT_BOUND"
     assert certificate.confidence == pytest.approx(1.0)
     assert certificate.cost_model_version == "test-cost.v1"
+    assert certificate.authority_status == "limited"
+    assert any("independent verifier" in obligation for obligation in certificate.proof_obligations)
 
 
 def test_pareto_advisor_heuristic_cost_estimate_downgrades_certificate() -> None:
@@ -1762,7 +1815,49 @@ def test_pareto_advisor_heuristic_cost_estimate_downgrades_certificate() -> None
     assert certificate is not None
     assert certificate.bound_type == "HEURISTIC_POINT_ESTIMATE"
     assert certificate.confidence is None
+    assert certificate.authority_status == "unknown"
+    assert certificate.feasible is False
     assert any("heuristic" in obligation for obligation in certificate.proof_obligations)
+
+
+def test_probabilistic_cost_bound_without_request_scope_is_not_budget_authority() -> None:
+    snapshot = MethodCatalogSnapshot(
+        snapshot_id="probabilistic-scope",
+        entries=[
+            _entry(
+                "policy.cost.scoped@1.0.0",
+                family="policy.cost",
+                variant="scoped",
+                advisor_cost={
+                    "estimated_total_ms": 20.0,
+                    "upper_ms": 40.0,
+                    "bound_type": "CALIBRATED_PROBABILISTIC_BOUND",
+                    "coverage_confidence": 0.99,
+                    "delta": 0.01,
+                    "calibration_scope": "dataset-profile:training-only",
+                },
+            )
+        ],
+    )
+
+    optimization = pareto_advise_methods(
+        snapshot,
+        MethodAdvisorQuery(
+            criteria=MethodSelectionCriteria(preferred_family="policy.cost"),
+            cost_budget={"max_total_ms": 100.0},
+            risk_delta=0.05,
+        ),
+    )
+
+    assert optimization.success is False
+    assert optimization.status == "ALL_COSTS_UNKNOWN"
+    assert optimization.certificate is not None
+    assert optimization.certificate.authority_status == "unknown"
+    assert optimization.certificate.confidence is None
+    assert any(
+        "request-side calibration-scope" in item
+        for item in optimization.certificate.proof_obligations
+    )
 
 
 def test_cost_policy_ignore_preserves_legacy_advisor_ordering() -> None:
@@ -2995,6 +3090,24 @@ def test_opaque_selection_identifiers_do_not_create_a_hard_panel_requirement(
                 )
                 == receipt
             )
+            tampered = receipt.model_dump(mode="json")
+            tampered["method_catalog_hash"] = "sha256:" + "0" * 64
+            tampered["content_hash"] = advisor_module._method_selection_receipt_content_hash(
+                {key: value for key, value in tampered.items() if key != "content_hash"}
+            )
+            with pytest.raises(
+                ValueError,
+                match="value_method_selection_catalog_binding_mismatch",
+            ):
+                advisor_module.verify_value_method_selection_receipt(
+                    MethodSelectionReceipt.model_validate(tampered),
+                    candidate=candidate,
+                    problem=problem,
+                    registry=registry,
+                    registry_report=report,
+                    requested_method_fqn=requested,
+                    replay_ranking=False,
+                )
     assert len(contexts) == len(candidates)
 
 

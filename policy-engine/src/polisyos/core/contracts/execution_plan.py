@@ -150,6 +150,280 @@ class MethodDagEdge(BaseModel):
     relation: str = Field(default="depends_on", max_length=64)
 
 
+class MethodCompositionMember(BaseModel):
+    """Reference to one method node or nested composition group."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    member_kind: Literal["method_node", "group"]
+    ref: StrictStr = Field(min_length=1, max_length=128)
+
+    @field_validator("ref")
+    @classmethod
+    def _ref_is_trimmed(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("execution_plan_composition_member_ref_invalid")
+        return value
+
+
+class MethodCompositionGroup(BaseModel):
+    """Nested, typed composition whose lowering is retained in the plan artifact."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    group_id: StrictStr = Field(min_length=1, max_length=128)
+    parent_ref: StrictStr | None = Field(default=None, max_length=128)
+    mode: Literal["sequence", "parallel"]
+    participants: tuple[MethodCompositionMember, ...] = Field(min_length=2)
+    join_policy: Literal["all"] = "all"
+
+    @field_validator("group_id", "parent_ref")
+    @classmethod
+    def _group_refs_are_trimmed(cls, value: str | None) -> str | None:
+        if value is not None and value != value.strip():
+            raise ValueError("execution_plan_composition_group_ref_invalid")
+        return value
+
+    @field_validator("participants")
+    @classmethod
+    def _participants_are_unique(
+        cls, value: tuple[MethodCompositionMember, ...]
+    ) -> tuple[MethodCompositionMember, ...]:
+        refs = [(item.member_kind, item.ref) for item in value]
+        if len(refs) != len(set(refs)):
+            raise ValueError("execution_plan_composition_participants_not_unique")
+        return value
+
+
+class MethodPreconditionSpec(BaseModel):
+    """Typed method precondition definition projected into the planning snapshot."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    requirement_id: StrictStr = Field(min_length=1, max_length=128)
+    version: StrictStr = Field(
+        min_length=5,
+        max_length=64,
+        pattern=r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
+    )
+    input_ports: tuple[StrictStr, ...] = Field(default_factory=tuple)
+    checker_fqn: StrictStr = Field(min_length=1, max_length=256)
+    evidence_kind: StrictStr = Field(min_length=1, max_length=128)
+    unknown_disposition: Literal["blocked", "limited"]
+    violated_disposition: Literal["blocked", "limited"]
+
+    @field_validator("requirement_id", "checker_fqn", "evidence_kind")
+    @classmethod
+    def _precondition_names_are_trimmed(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("method_precondition_identifier_invalid")
+        return value
+
+    @field_validator("checker_fqn")
+    @classmethod
+    def _checker_fqn_is_versioned(cls, value: str) -> str:
+        if "@" not in value or not value.rsplit("@", 1)[1]:
+            raise ValueError("method_precondition_checker_fqn_must_be_versioned")
+        return value
+
+    @field_validator("input_ports")
+    @classmethod
+    def _input_ports_are_valid(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        normalized = tuple(validate_method_input_port_name(item) for item in value)
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("method_precondition_input_ports_not_unique")
+        return normalized
+
+
+class MethodPreconditionOutcome(BaseModel):
+    """Resolved precondition result bound to one exact method and independent verifier."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    requirement_id: StrictStr = Field(min_length=1, max_length=128)
+    requirement_version: StrictStr = Field(
+        min_length=5,
+        max_length=64,
+        pattern=r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
+    )
+    method_node_id: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    method_fqn: StrictStr = Field(min_length=1, max_length=256)
+    method_version: StrictStr = Field(
+        min_length=5,
+        max_length=64,
+        pattern=r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
+    )
+    method_signature_digest: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    status: Literal["satisfied", "unknown", "violated"]
+    evidence_ref: ArtifactRef | None = None
+    evidence_content_hash: StrictStr | None = Field(
+        default=None,
+        pattern=r"^(?:sha256:)?[0-9a-f]{64}$",
+    )
+    evidence_kind: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    evidence_producer_fqn: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    evidence_producer_version: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    verifier_fqn: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    verifier_version: StrictStr | None = Field(default=None, min_length=1, max_length=64)
+    verifier_provenance_ref: ArtifactRef | None = None
+    verifier_identity: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    reason_code: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _outcome_evidence_is_independent(self) -> MethodPreconditionOutcome:
+        if (
+            "@" not in self.method_fqn
+            or self.method_fqn.rsplit("@", 1)[1] != self.method_version
+            or (
+                self.method_node_id is not None
+                and self.method_node_id != self.method_node_id.strip()
+            )
+        ):
+            raise ValueError("method_precondition_method_identity_invalid")
+        evidence_fields = (
+            self.evidence_ref,
+            self.evidence_content_hash,
+            self.evidence_kind,
+            self.evidence_producer_fqn,
+            self.evidence_producer_version,
+            self.verifier_fqn,
+            self.verifier_version,
+            self.verifier_provenance_ref,
+            self.verifier_identity,
+        )
+        if self.status == "unknown":
+            if any(item is not None for item in evidence_fields) or self.reason_code is None:
+                raise ValueError("method_precondition_unknown_outcome_shape_invalid")
+            return self
+        if (
+            any(item is None for item in evidence_fields)
+            or self.reason_code is not None
+            or self.evidence_ref is None
+            or self.evidence_ref.manifest_profile_sha256 is None
+            or self.verifier_provenance_ref is None
+            or self.verifier_provenance_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("method_precondition_resolved_outcome_evidence_missing")
+        if self.evidence_producer_fqn == self.verifier_fqn:
+            raise ValueError("method_precondition_evidence_verifier_not_independent")
+        if (
+            self.evidence_producer_fqn is None
+            or self.evidence_producer_fqn.rsplit("@", 1)[-1] != self.evidence_producer_version
+            or self.verifier_fqn is None
+            or self.verifier_fqn.rsplit("@", 1)[-1] != self.verifier_version
+        ):
+            raise ValueError("method_precondition_verifier_identity_invalid")
+        return self
+
+
+class NormalizedMethodInputBinding(BaseModel):
+    """One plan input binding after it has been reconciled against method ABIs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    consumer_node_id: StrictStr
+    input_port: StrictStr
+    source: MethodInputPortSource
+
+
+class NormalizedMethodOutputBinding(BaseModel):
+    """Exact output-to-input binding verified during preflight."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    producer_node_id: StrictStr
+    producer_method_fqn: StrictStr
+    producer_method_version: StrictStr
+    producer_signature_digest: StrictStr
+    producer_output_slot_id: StrictStr
+    consumer_node_id: StrictStr
+    consumer_method_fqn: StrictStr
+    consumer_method_version: StrictStr
+    consumer_signature_digest: StrictStr
+    consumer_input_slot_id: StrictStr
+
+
+class NormalizedMethodDependencies(BaseModel):
+    """Content-bound result shared by preflight and the compiler."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    plan_hash: StrictStr = Field(min_length=32, max_length=256)
+    catalog_hash: StrictStr = Field(min_length=32, max_length=256)
+    edges: tuple[MethodDagEdge, ...] = Field(default_factory=tuple)
+    input_bindings: tuple[NormalizedMethodInputBinding, ...] = Field(default_factory=tuple)
+    output_bindings: tuple[NormalizedMethodOutputBinding, ...] = Field(default_factory=tuple)
+    execution_order: tuple[StrictStr, ...] = Field(default_factory=tuple)
+    resolution_hash: StrictStr = Field(min_length=32, max_length=256)
+
+    @classmethod
+    def from_rows(
+        cls,
+        *,
+        plan_hash: str,
+        catalog_hash: str,
+        edges: tuple[MethodDagEdge, ...],
+        input_bindings: tuple[NormalizedMethodInputBinding, ...],
+        output_bindings: tuple[NormalizedMethodOutputBinding, ...],
+        execution_order: tuple[str, ...],
+    ) -> NormalizedMethodDependencies:
+        """Build a stable receipt from one canonical method-dataflow result."""
+        canonical_edges = tuple(sorted(edges, key=lambda row: (row.src, row.dst, row.relation)))
+        canonical_inputs = tuple(
+            sorted(input_bindings, key=lambda row: (row.consumer_node_id, row.input_port))
+        )
+        canonical_outputs = tuple(
+            sorted(
+                output_bindings,
+                key=lambda row: (
+                    row.consumer_node_id,
+                    row.consumer_input_slot_id,
+                    row.producer_node_id,
+                    row.producer_output_slot_id,
+                ),
+            )
+        )
+        basis = {
+            "plan_hash": plan_hash,
+            "catalog_hash": catalog_hash,
+            "edges": [row.model_dump(mode="json") for row in canonical_edges],
+            "input_bindings": [row.model_dump(mode="json") for row in canonical_inputs],
+            "output_bindings": [row.model_dump(mode="json") for row in canonical_outputs],
+            "execution_order": list(execution_order),
+        }
+        return cls(
+            plan_hash=plan_hash,
+            catalog_hash=catalog_hash,
+            edges=canonical_edges,
+            input_bindings=canonical_inputs,
+            output_bindings=canonical_outputs,
+            execution_order=execution_order,
+            resolution_hash=fingerprint(basis, canon_spec=CanonSpec(forbid_floats=False)),
+        )
+
+    @model_validator(mode="after")
+    def _normalized_rows_are_unique(self) -> NormalizedMethodDependencies:
+        edge_keys = [(row.src, row.dst, row.relation) for row in self.edges]
+        input_keys = [(row.consumer_node_id, row.input_port) for row in self.input_bindings]
+        output_keys = [
+            (
+                row.consumer_node_id,
+                row.consumer_input_slot_id,
+                row.producer_node_id,
+                row.producer_output_slot_id,
+            )
+            for row in self.output_bindings
+        ]
+        if (
+            len(edge_keys) != len(set(edge_keys))
+            or len(input_keys) != len(set(input_keys))
+            or len(output_keys) != len(set(output_keys))
+            or len(self.execution_order) != len(set(self.execution_order))
+        ):
+            raise ValueError("normalized_method_dependencies_not_unique")
+        return self
+
+
 class BudgetSpec(BaseModel):
     """Budget ceilings that bound iterations, spend, wall time, and token consumption."""
 
@@ -201,7 +475,7 @@ class ExpectedOutputSpec(BaseModel):
 class ExecutionPlan(BaseModel):
     """First-class planning artifact for unified LLM execution loops."""
 
-    SUPPORTED_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2")
+    SUPPORTED_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2", "1.3")
 
     model_config = ConfigDict(extra="forbid")
 
@@ -212,6 +486,10 @@ class ExecutionPlan(BaseModel):
     data_needs: list[PlanDataNeed] = Field(default_factory=list)
     method_dag: list[MethodDagNode] = Field(default_factory=list)
     method_edges: list[MethodDagEdge] = Field(default_factory=list)
+    composition_groups: tuple[MethodCompositionGroup, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+    )
     params: dict[str, Any] = Field(default_factory=dict)
     budgets: BudgetSpec = Field(default_factory=BudgetSpec)
     stop_criteria: StopCriteria = Field(default_factory=StopCriteria)
@@ -227,17 +505,22 @@ class ExecutionPlan(BaseModel):
 
     @model_validator(mode="after")
     def _state_writes_version(self) -> ExecutionPlan:
+        node_ids = [node.node_id for node in self.method_dag]
+        if len(node_ids) != len(set(node_ids)):
+            raise ValueError("execution_plan_method_node_ids_not_unique")
         if any(
             node.state_writes is not None for node in self.method_dag
-        ) and self.schema_version not in {"1.1", "1.2"}:
+        ) and self.schema_version not in {"1.1", "1.2", "1.3"}:
             raise ValueError("execution_plan_state_writes_version_mismatch")
+        if self.composition_groups and self.schema_version != "1.3":
+            raise ValueError("execution_plan_composition_groups_version_mismatch")
         for node in self.method_dag:
             supplied = "input_ports" in node.model_fields_set
             if supplied and node.input_ports is None:
                 raise ValueError("execution_plan_input_ports_explicit_null")
             if node.input_ports is None:
                 continue
-            if self.schema_version != "1.2":
+            if self.schema_version not in {"1.2", "1.3"}:
                 raise ValueError("execution_plan_input_ports_version_mismatch")
             reads = tuple(node.reads_slots)
             if (
@@ -246,13 +529,160 @@ class ExecutionPlan(BaseModel):
                 or any(validate_method_input_port_name(key) != key for key in node.input_ports)
             ):
                 raise ValueError("execution_plan_input_ports_abi_coverage_mismatch")
+        self._validate_composition_groups(node_ids)
         return self
 
+    def normalized_method_edges(self) -> list[MethodDagEdge]:
+        """Return the canonical dependency edges, including nested sequence groups."""
+        node_ids = {node.node_id for node in self.method_dag}
+        edges: set[tuple[str, str, str]] = set()
+        for node in self.method_dag:
+            if len(node.depends_on) != len(set(node.depends_on)):
+                raise ValueError("execution_plan_method_dependencies_not_unique")
+            edges.update((dependency, node.node_id, "depends_on") for dependency in node.depends_on)
+        for edge in self.method_edges:
+            if edge.relation != "depends_on":
+                raise ValueError("execution_plan_method_edge_relation_unsupported")
+            edges.add((edge.src, edge.dst, edge.relation))
+        edges.update(self._composition_group_edges())
+        if any(source not in node_ids or target not in node_ids for source, target, _ in edges):
+            raise ValueError("execution_plan_method_dependency_endpoint_missing")
+        if any(source == target for source, target, _ in edges):
+            raise ValueError("execution_plan_method_dependency_self_edge")
+        return [
+            MethodDagEdge(src=source, dst=target, relation=relation)
+            for source, target, relation in sorted(edges)
+        ]
+
+    def with_normalized_method_edges(self) -> ExecutionPlan:
+        """Return a copy materializing every declared dependency in `method_edges`."""
+        return self.model_copy(update={"method_edges": self.normalized_method_edges()})
+
     def stable_hash(self) -> str:
+        payload = self.model_dump(mode="json")
+        payload["method_dag"] = [
+            {
+                **row,
+                "depends_on": sorted(row.get("depends_on", [])),
+                "reads_slots": sorted(row.get("reads_slots", [])),
+                "writes_slots": sorted(row.get("writes_slots", [])),
+            }
+            for row in sorted(payload.get("method_dag", []), key=lambda item: item["node_id"])
+        ]
+        payload["method_edges"] = [
+            row.model_dump(mode="json") for row in self.normalized_method_edges()
+        ]
+        if payload.get("composition_groups"):
+            canonical_groups = []
+            for group in sorted(self.composition_groups, key=lambda item: item.group_id):
+                row = group.model_dump(mode="json")
+                if group.mode == "parallel":
+                    row["participants"] = sorted(
+                        row["participants"], key=lambda item: (item["member_kind"], item["ref"])
+                    )
+                canonical_groups.append(row)
+            payload["composition_groups"] = canonical_groups
         return fingerprint(
-            self.model_dump(mode="json"),
+            payload,
             canon_spec=CanonSpec(forbid_floats=False),
         )
+
+    def _validate_composition_groups(self, node_ids: list[str]) -> None:
+        groups_by_id = {group.group_id: group for group in self.composition_groups}
+        group_ids = list(groups_by_id)
+        if len(group_ids) != len(self.composition_groups):
+            raise ValueError("execution_plan_composition_group_ids_not_unique")
+        if set(group_ids).intersection(node_ids):
+            raise ValueError("execution_plan_composition_group_id_collision")
+        seen_children: dict[str, str] = {}
+        for group in self.composition_groups:
+            for participant in group.participants:
+                if participant.member_kind == "method_node":
+                    if participant.ref not in node_ids:
+                        raise ValueError("execution_plan_composition_method_node_missing")
+                    previous = seen_children.setdefault(participant.ref, group.group_id)
+                    if previous != group.group_id:
+                        raise ValueError("execution_plan_composition_member_has_multiple_parents")
+                else:
+                    if participant.ref not in groups_by_id:
+                        raise ValueError("execution_plan_composition_child_group_missing")
+                    previous = seen_children.setdefault(participant.ref, group.group_id)
+                    if previous != group.group_id:
+                        raise ValueError("execution_plan_composition_member_has_multiple_parents")
+
+        for group in self.composition_groups:
+            if group.parent_ref is not None and group.parent_ref not in groups_by_id:
+                raise ValueError("execution_plan_composition_parent_group_missing")
+            expected_parent = seen_children.get(group.group_id)
+            if group.parent_ref != expected_parent:
+                raise ValueError("execution_plan_composition_parent_ref_mismatch")
+
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def visit(group_id: str) -> None:
+            if group_id in visiting:
+                raise ValueError("execution_plan_composition_group_cycle")
+            if group_id in visited:
+                return
+            visiting.add(group_id)
+            for member in groups_by_id[group_id].participants:
+                if member.member_kind == "group":
+                    visit(member.ref)
+            visiting.remove(group_id)
+            visited.add(group_id)
+
+        for group_id in groups_by_id:
+            visit(group_id)
+
+    def _composition_group_edges(self) -> set[tuple[str, str, str]]:
+        groups_by_id = {group.group_id: group for group in self.composition_groups}
+        nodes_by_id = {node.node_id for node in self.method_dag}
+        if not groups_by_id:
+            return set()
+
+        def boundaries(member: MethodCompositionMember) -> tuple[set[str], set[str]]:
+            if member.member_kind == "method_node":
+                return {member.ref}, {member.ref}
+            group = groups_by_id[member.ref]
+            child_boundaries = [boundaries(item) for item in group.participants]
+            if group.mode == "sequence":
+                return child_boundaries[0][0], child_boundaries[-1][1]
+            return (
+                set().union(*(entry for entry, _ in child_boundaries)),
+                set().union(*(exit_nodes for _, exit_nodes in child_boundaries)),
+            )
+
+        edges: set[tuple[str, str, str]] = set()
+        for group in self.composition_groups:
+            for member in group.participants:
+                if member.member_kind == "group":
+                    nested = groups_by_id[member.ref]
+                    if nested.mode == "sequence":
+                        for left, right in zip(
+                            nested.participants, nested.participants[1:], strict=False
+                        ):
+                            left_exits = boundaries(left)[1]
+                            right_entries = boundaries(right)[0]
+                            edges.update(
+                                (source, target, "depends_on")
+                                for source in left_exits
+                                for target in right_entries
+                            )
+            if group.mode == "sequence":
+                for left, right in zip(group.participants, group.participants[1:], strict=False):
+                    left_exits = boundaries(left)[1]
+                    right_entries = boundaries(right)[0]
+                    edges.update(
+                        (source, target, "depends_on")
+                        for source in left_exits
+                        for target in right_entries
+                    )
+        if any(
+            source not in nodes_by_id or target not in nodes_by_id for source, target, _ in edges
+        ):
+            raise ValueError("execution_plan_composition_lowering_endpoint_missing")
+        return edges
 
 
 class MethodCatalogEntry(BaseModel):
@@ -320,6 +750,17 @@ class MethodCatalogEntry(BaseModel):
     identifiable_target: dict[str, Any] = Field(default_factory=dict)
     coverage_contract: dict[str, Any] = Field(default_factory=dict)
     diagnostic_contract: dict[str, Any] = Field(default_factory=dict)
+    method_preconditions: list[MethodPreconditionSpec] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+    )
+
+    @model_validator(mode="after")
+    def _method_preconditions_are_unique(self) -> MethodCatalogEntry:
+        keys = [(item.requirement_id, item.version) for item in self.method_preconditions]
+        if len(keys) != len(set(keys)):
+            raise ValueError("method_catalog_preconditions_not_unique")
+        return self
 
     @model_validator(mode="after")
     def _synchronize_truthfulness_fields(self) -> MethodCatalogEntry:
@@ -409,9 +850,43 @@ class PreflightReport(BaseModel):
     schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
     plan_ref: ExecutionPlanRef | None = None
     catalog_snapshot_ref: MethodCatalogSnapshotRef | None = None
+    registry_bundle_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    normalized_method_dependencies: NormalizedMethodDependencies | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    method_precondition_outcomes: list[MethodPreconditionOutcome] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+    )
     ready_to_run: bool = False
     diagnostics: list[PreflightDiagnostic] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _preflight_schema_carries_its_typed_results(self) -> PreflightReport:
+        if self.normalized_method_dependencies is not None and self.schema_version not in {
+            "1.1",
+            "1.2",
+        }:
+            raise ValueError("preflight_normalized_dependencies_require_schema_1_1")
+        if self.method_precondition_outcomes:
+            if self.schema_version != "1.2":
+                raise ValueError("preflight_method_precondition_outcomes_require_schema_1_2")
+            if any(item.status != "unknown" for item in self.method_precondition_outcomes):
+                raise ValueError("preflight_resolved_precondition_requires_cas_verifier")
+            if any(item.method_node_id is None for item in self.method_precondition_outcomes):
+                raise ValueError("preflight_method_precondition_outcome_requires_node_id")
+            keys = [
+                (item.method_node_id, item.requirement_id, item.requirement_version)
+                for item in self.method_precondition_outcomes
+            ]
+            if len(keys) != len(set(keys)):
+                raise ValueError("preflight_method_precondition_outcomes_not_unique")
+        return self
 
 
 class EvaluatorScores(BaseModel):
@@ -509,8 +984,14 @@ __all__ = [
     "MethodCatalogEntry",
     "MethodCatalogSnapshot",
     "MethodCatalogSnapshotRef",
+    "MethodCompositionGroup",
+    "MethodCompositionMember",
     "MethodDagEdge",
     "MethodDagNode",
+    "MethodPreconditionSpec",
+    "NormalizedMethodDependencies",
+    "NormalizedMethodInputBinding",
+    "NormalizedMethodOutputBinding",
     "PlanDataNeed",
     "PreflightDiagnostic",
     "PreflightReport",

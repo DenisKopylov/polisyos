@@ -15,7 +15,10 @@ from polisyos.core.components import (
     DiscoveryDeclaredBuiltinLoaderIdentity,
 )
 from polisyos.core.components.discovery import _component_discovery_manifest_id
-from polisyos.core.contracts.execution_plan import MethodCatalogSnapshot
+from polisyos.core.contracts.execution_plan import (
+    MethodCatalogSnapshot,
+    MethodPreconditionSpec,
+)
 from polisyos.foundry.extensions.discovery import (
     BUILTIN_LOADER,
     ENTRY_POINT_GROUP,
@@ -23,7 +26,11 @@ from polisyos.foundry.extensions.discovery import (
     discover_foundry_method_components,
 )
 from polisyos.foundry.extensions.registry import bootstrap_foundry_method_registry
-from polisyos.foundry.methods.base import MethodMetadata
+from polisyos.foundry.methods.base import (
+    MethodMetadata,
+    ParameterEffectOnTarget,
+    ParameterSpec,
+)
 from polisyos.foundry.methods.catalog import ensure_all_methods_registered
 from polisyos.foundry.methods.catalog import snapshot as snapshot_module
 from polisyos.foundry.methods.catalog.bayesian.regression import (
@@ -826,6 +833,82 @@ def test_value_projection_and_joint_simulation_output_axes_compose() -> None:
     )
 
 
+def test_method_catalog_snapshot_preserves_parameter_target_semantics() -> None:
+    precondition = MethodPreconditionSpec(
+        requirement_id="survey.sample-frame-complete",
+        version="1.0.0",
+        input_ports=("features",),
+        checker_fqn="tests.catalog.check_sample_frame@1.0.0",
+        evidence_kind="sample_frame_receipt",
+        unknown_disposition="blocked",
+        violated_disposition="limited",
+    )
+    second_precondition = MethodPreconditionSpec(
+        requirement_id="survey.target-population-bound",
+        version="2.0.0",
+        input_ports=("target",),
+        checker_fqn="tests.catalog.check_target_population@1.0.0",
+        evidence_kind="target_population_receipt",
+        unknown_disposition="limited",
+        violated_disposition="blocked",
+    )
+
+    class _CatalogParameterEffectMethod:
+        signature = replace(
+            BayesianLinearRegressionEstimator.signature,
+            name="parameter_effects",
+            namespace="tests.catalog",
+            preconditions=(precondition, second_precondition),
+            parameters=(
+                ParameterSpec(
+                    name="target_from_dynamic_param",
+                    default=0,
+                    is_static=False,
+                    effect_on_target=ParameterEffectOnTarget.TARGET_DEFINING,
+                ),
+                ParameterSpec(
+                    name="execution_from_static_param",
+                    default=1,
+                    is_static=True,
+                    effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+                ),
+                ParameterSpec(name="unclassified_param", default=0, is_static=True),
+            ),
+        )
+        metadata = MethodMetadata(description="Preserve declared parameter target semantics.")
+
+        @staticmethod
+        def pure_step(state, params):
+            del params
+            return state
+
+    with registry_scope() as registry:
+        registry.register(_CatalogParameterEffectMethod)
+        snapshot = build_method_catalog_snapshot(registry=registry)
+        entry = next(
+            item
+            for item in snapshot.entries
+            if item.fqn == _CatalogParameterEffectMethod.signature.fqn
+        )
+
+    assert [parameter["effect_on_target"] for parameter in entry.parameters] == [
+        "target_defining",
+        "execution_only",
+        "unclassified",
+    ]
+    expected_preconditions = [
+        precondition.model_dump(mode="json"),
+        second_precondition.model_dump(mode="json"),
+    ]
+    assert entry.method_preconditions == [precondition, second_precondition]
+    assert entry.capability_matrix["method_preconditions"] == expected_preconditions
+    matrix_row = next(
+        row for row in build_method_capability_matrix(snapshot) if row["fqn"] == entry.fqn
+    )
+    assert matrix_row["parameters"] == entry.parameters
+    assert matrix_row["method_preconditions"] == expected_preconditions
+
+
 def test_method_catalog_snapshot_carries_causal_capability_posture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1040,6 +1123,14 @@ def test_method_catalog_snapshot_exposes_declared_truthfulness_scope_from_metada
     assert entry.truthfulness_scope == "posterior"
     assert entry.truthfulness_tier == "asymptotic"
     assert entry.truthfulness_status == "catalog_only"
+    assert entry.citations
+    assert entry.runtime_truthfulness_tier is None
+    assert entry.truthfulness_evidence_ref is None
+    assert entry.capability_matrix["truthfulness_evidence_ref"] is None
+    assert entry.citations
+    assert entry.runtime_truthfulness_tier is None
+    assert entry.truthfulness_evidence_ref is None
+    assert entry.capability_matrix["truthfulness_evidence_ref"] is None
 
 
 def test_method_catalog_snapshot_marks_hmc_and_nuts_as_catalog_only_asymptotic() -> None:

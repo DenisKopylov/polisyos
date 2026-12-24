@@ -230,6 +230,98 @@ def test_data_readiness_accepts_real_positivity_producer_failure() -> None:
     assert readiness.metrics["overlap_score"] == positivity["overlap_score"]
 
 
+def test_data_readiness_keeps_weak_positive_support_limited_and_runnable() -> None:
+    positivity = {
+        "passes_positivity": False,
+        "min_propensity_observed": 0.02,
+        "max_propensity_observed": 0.98,
+        "effective_sample_size": 70.0,
+        "ess_fraction": 0.70,
+        "overlap_score": 0.80,
+        "n_obs": 100,
+        "n_trimmed": 5,
+        "support_status": "weak_positive",
+        "support_status_basis": "raw_unclipped_propensity",
+        "point_estimate_allowed": True,
+        "n_estimated_zero_propensities": 0,
+        "n_weak_positive_propensities": 5,
+        "n_excluded_treated": 2,
+        "n_excluded_control": 3,
+        "recommendations": [],
+        "side_conditions_violated": [],
+    }
+
+    readiness = build_data_readiness_report(
+        positivity=positivity,
+        sample_size=100,
+        fallback_data_available=True,
+    )
+
+    assert readiness.positivity is not None
+    assert readiness.positivity.support_status == "weak_positive"
+    assert readiness.decision == "warn"
+    assert readiness.can_run_estimation is True
+    assert "weak_positive_overlap" in readiness.warnings
+    assert "positivity_failed" not in readiness.blocking_reasons
+
+
+def test_data_readiness_blocks_estimated_zero_even_if_threshold_flag_passes() -> None:
+    positivity = {
+        "passes_positivity": True,
+        "min_propensity_observed": 0.0,
+        "max_propensity_observed": 0.99,
+        "effective_sample_size": 70.0,
+        "ess_fraction": 0.70,
+        "overlap_score": 0.80,
+        "n_obs": 100,
+        "n_trimmed": 1,
+        "support_status": "estimated_zero",
+        "support_status_basis": "raw_unclipped_propensity",
+        "point_estimate_allowed": False,
+        "n_estimated_zero_propensities": 1,
+        "n_weak_positive_propensities": 0,
+        "n_excluded_treated": 1,
+        "n_excluded_control": 0,
+        "recommendations": [],
+        "side_conditions_violated": [],
+    }
+
+    readiness = build_data_readiness_report(
+        positivity=positivity,
+        sample_size=100,
+        fallback_data_available=True,
+    )
+
+    assert readiness.decision == "block"
+    assert readiness.can_run_estimation is False
+    assert "estimated_zero_propensity_support" in readiness.blocking_reasons
+
+
+def test_malformed_raw_support_status_cannot_open_readiness() -> None:
+    positivity = {
+        "passes_positivity": True,
+        "min_propensity_observed": 0.1,
+        "max_propensity_observed": 0.9,
+        "effective_sample_size": 80.0,
+        "ess_fraction": 0.8,
+        "overlap_score": 0.8,
+        "n_obs": 100,
+        "support_status": "unknown",
+        "support_status_basis": "not_established",
+        # Missing point_estimate_allowed is an incomplete producer contract.
+    }
+
+    readiness = build_data_readiness_report(
+        positivity=positivity,
+        fallback_data_available=True,
+    )
+
+    assert readiness.decision == "block"
+    assert readiness.can_run_estimation is False
+    assert "positivity_parse_failed" in readiness.warnings
+    assert "raw_propensity_support_not_established" in readiness.blocking_reasons
+
+
 def test_data_readiness_thresholds_block_warn_unknown() -> None:
     blocked = build_data_readiness_report(
         positivity={

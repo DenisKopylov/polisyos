@@ -9,6 +9,7 @@ import dataclasses
 import jax.numpy as jnp
 import pytest
 
+from polisyos.core.contracts import MethodPreconditionSpec
 from polisyos.foundry.methods import (
     ComplexityClass,
     ComputeBackend,
@@ -21,6 +22,7 @@ from polisyos.foundry.methods import (
     Unit,
     parse_fqn,
 )
+from polisyos.foundry.methods.base import ParameterEffectOnTarget
 from polisyos.foundry.methods.types.units import Units
 from polisyos.ir.analytics.uncertainty import (
     OutputContractCapability,
@@ -173,8 +175,121 @@ class TestParameterSpecValidation:
         with pytest.raises(ValueError):
             ParameterSpec(name="rate", default=0.1, bounds=(1.0, 0.0))
 
+    def test_target_effect_defaults_unknown_and_is_part_of_stable_parameter_digest(self):
+        unclassified = ParameterSpec(name="threshold", default=0.1)
+        execution_only = ParameterSpec(
+            name="threshold",
+            default=0.1,
+            effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+        )
+        target_defining = ParameterSpec(
+            name="threshold",
+            default=0.1,
+            effect_on_target=ParameterEffectOnTarget.TARGET_DEFINING,
+        )
+
+        assert unclassified.effect_on_target is ParameterEffectOnTarget.UNCLASSIFIED
+        assert "effect_on_target" not in unclassified._stable_dict()
+        assert execution_only._stable_dict()["effect_on_target"] == "execution_only"
+        assert target_defining._stable_dict()["effect_on_target"] == "target_defining"
+        assert execution_only.stable_digest() != target_defining.stable_digest()
+
+    def test_target_effect_rejects_untyped_strings(self):
+        with pytest.raises(TypeError, match="effect_on_target"):
+            ParameterSpec(name="threshold", default=0.1, effect_on_target="execution_only")  # type: ignore[arg-type]
+
 
 class TestMethodSignatureValidation:
+    def test_target_parameter_projection_keeps_unclassified_and_target_values(
+        self,
+        flat_tax_signature: MethodSignature,
+    ):
+        signature = dataclasses.replace(
+            flat_tax_signature,
+            parameters=(
+                ParameterSpec(
+                    name="threshold",
+                    default=0.2,
+                    effect_on_target=ParameterEffectOnTarget.TARGET_DEFINING,
+                ),
+                ParameterSpec(
+                    name="solver",
+                    default="stable",
+                    effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+                ),
+                ParameterSpec(name="unclassified", default=3),
+            ),
+        )
+
+        assert signature.target_parameter_values({"solver": "fast"}) == {
+            "threshold": 0.2,
+            "unclassified": 3,
+        }
+        assert signature.target_parameter_values(
+            {"threshold": 0.35, "solver": "fast", "custom_mode": "unknown"}
+        ) == {
+            "threshold": 0.35,
+            "unclassified": 3,
+            "custom_mode": "unknown",
+        }
+
+    def test_target_parameter_projection_rejects_ambiguous_parameter_names(
+        self,
+        flat_tax_signature: MethodSignature,
+    ):
+        with pytest.raises(TypeError, match="target_parameter_names"):
+            flat_tax_signature.target_parameter_values({"": 1})
+
+    def test_typed_precondition_binds_existing_input_and_changes_abi_digest(
+        self,
+        flat_tax_signature: MethodSignature,
+    ):
+        precondition = MethodPreconditionSpec(
+            requirement_id="tax.income_measurement",
+            version="1.0.0",
+            input_ports=("gross_income",),
+            checker_fqn="tests.tax.measurement_check@1.0.0",
+            evidence_kind="tax.income_measurement",
+            unknown_disposition="blocked",
+            violated_disposition="blocked",
+        )
+
+        signature = dataclasses.replace(flat_tax_signature, preconditions=(precondition,))
+
+        assert signature.preconditions == (precondition,)
+        assert signature.abi_digest() != flat_tax_signature.abi_digest()
+
+    def test_precondition_cannot_reference_missing_input(
+        self,
+        flat_tax_signature: MethodSignature,
+    ):
+        precondition = MethodPreconditionSpec(
+            requirement_id="tax.income_measurement",
+            version="1.0.0",
+            input_ports=("missing_income",),
+            checker_fqn="tests.tax.measurement_check@1.0.0",
+            evidence_kind="tax.income_measurement",
+            unknown_disposition="blocked",
+            violated_disposition="blocked",
+        )
+
+        with pytest.raises(ValueError, match="method_precondition_input_port_missing"):
+            dataclasses.replace(flat_tax_signature, preconditions=(precondition,))
+
+    def test_precondition_ids_must_be_unique(self, flat_tax_signature: MethodSignature):
+        precondition = MethodPreconditionSpec(
+            requirement_id="tax.income_measurement",
+            version="1.0.0",
+            input_ports=("gross_income",),
+            checker_fqn="tests.tax.measurement_check@1.0.0",
+            evidence_kind="tax.income_measurement",
+            unknown_disposition="blocked",
+            violated_disposition="blocked",
+        )
+
+        with pytest.raises(ValueError, match="Duplicate names in preconditions"):
+            dataclasses.replace(flat_tax_signature, preconditions=(precondition, precondition))
+
     def test_duplicate_param_names_rejected(self, income_slot: SlotSpec, tax_slot: SlotSpec):
         p1 = ParameterSpec(name="rate", default=0.1)
         p2 = ParameterSpec(name="rate", default=0.2)

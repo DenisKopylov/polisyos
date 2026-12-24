@@ -21,6 +21,9 @@ from polisyos.foundry.methods.base import (
     foundry_method,
 )
 from polisyos.foundry.methods.catalog._payloads import extract_model_payload
+from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
+    classify_propensity_support,
+)
 from polisyos.foundry.methods.catalog.causal.treatment_effects import _logistic_propensity
 from polisyos.ir.analytics.estimand import SideConditionKind
 
@@ -256,14 +259,22 @@ class PositivityDiagnostic:
         # Fit propensity model
         e = _logistic_propensity(X, T, max_iter=propensity_max_iter)
 
-        # Positivity check
-        passes_positivity = bool(np.all(e >= min_threshold) and np.all(e <= 1.0 - min_threshold))
+        # Diagnose the raw estimate first; clipping belongs only in the weight
+        # calculation below and cannot establish common support.
+        support_status = classify_propensity_support(e, trim_threshold=min_threshold)
+        in_support = (e >= min_threshold) & (e <= 1.0 - min_threshold)
+        passes_positivity = bool(np.all(in_support))
 
         min_e = float(np.min(e))
         max_e = float(np.max(e))
 
         # Trimmed count (outside [min_threshold, 1-min_threshold])
-        n_trimmed = int(np.sum((e < min_threshold) | (e > 1.0 - min_threshold)))
+        excluded = ~in_support
+        n_trimmed = int(np.sum(excluded))
+        n_excluded_treated = int(np.sum((T > 0.5) & excluded))
+        n_excluded_control = int(np.sum((T <= 0.5) & excluded))
+        n_estimated_zero = int(np.sum((e == 0.0) | (e == 1.0)))
+        n_weak_positive = int(np.sum(((e > 0.0) & (e < 1.0)) & excluded))
 
         # Kish ESS using IPW weights
         w1 = np.where(T > 0.5, 1.0 / np.clip(e, min_threshold, 1.0 - min_threshold), 0.0)
@@ -281,7 +292,27 @@ class PositivityDiagnostic:
         recommendations: list[str] = []
         side_conditions_violated: list[str] = []
 
-        if not passes_positivity:
+        if support_status == "estimated_zero":
+            recommendations.append(
+                "Estimated propensity contains exact zero or one values; do not publish a point estimate."
+            )
+            side_conditions_violated.append(SideConditionKind.POSITIVITY.value)
+        elif support_status == "weak_positive":
+            recommendations.append(
+                "Positive estimated support is weak; retain the result as limited and show the excluded groups."
+            )
+            side_conditions_violated.append(SideConditionKind.POSITIVITY.value)
+        elif support_status == "unknown":
+            recommendations.append(
+                "Raw propensity support could not be established; do not admit a point estimate."
+            )
+            side_conditions_violated.append(SideConditionKind.POSITIVITY.value)
+
+        if not passes_positivity and support_status not in {
+            "estimated_zero",
+            "weak_positive",
+            "unknown",
+        }:
             recommendations.append(
                 f"Positivity violated: {n_trimmed} obs have propensity outside "
                 f"[{min_threshold:.3f}, {1 - min_threshold:.3f}]. "
@@ -324,6 +355,13 @@ class PositivityDiagnostic:
                 "overlap_score": overlap_score,
                 "n_obs": n,
                 "n_trimmed": n_trimmed,
+                "support_status": support_status,
+                "support_status_basis": "raw_unclipped_propensity",
+                "point_estimate_allowed": support_status not in {"estimated_zero", "unknown"},
+                "n_estimated_zero_propensities": n_estimated_zero,
+                "n_weak_positive_propensities": n_weak_positive,
+                "n_excluded_treated": n_excluded_treated,
+                "n_excluded_control": n_excluded_control,
                 "recommendations": recommendations,
                 "side_conditions_violated": side_conditions_violated,
                 "propensity_percentiles": {

@@ -273,6 +273,10 @@ def _build_method_catalog_snapshot_from_admitted_registry(
             "backend_available": backend_available,
             "runnable": runnable,
         }
+        if sig.preconditions:
+            capability_matrix["method_preconditions"] = [
+                precondition.model_dump(mode="json") for precondition in sig.preconditions
+            ]
         if value_projection_contracts:
             capability_matrix["value_projection_contracts"] = [
                 item.model_dump(mode="json") for item in value_projection_contracts
@@ -350,9 +354,11 @@ def _build_method_catalog_snapshot_from_admitted_registry(
                         "default": _jsonable(param.default),
                         "is_static": bool(param.is_static),
                         "bounds": list(param.bounds),
+                        "effect_on_target": param.effect_on_target.value,
                     }
                     for param in sig.parameters
                 ],
+                method_preconditions=list(sig.preconditions),
                 requires=sorted(str(item) for item in sig.requires),
                 conflicts_with=sorted(str(item) for item in sig.conflicts_with),
                 incompatibilities=incompatibilities,
@@ -1024,6 +1030,7 @@ def build_method_capability_matrix(
                 "namespace": entry.namespace,
                 "family": entry.family,
                 "variant": entry.variant,
+                "parameters": [dict(parameter) for parameter in entry.parameters],
                 **dict(entry.capability_matrix),
                 "truthfulness_tier": entry.truthfulness_tier,
                 "implementation_depth_tier": entry.implementation_depth_tier,

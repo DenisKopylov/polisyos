@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
 from pydantic import ValidationError
 
@@ -14,11 +16,13 @@ from polisyos.core.contracts.foundry import (
     CompileRequest,
     ExecPlanRef,
     ExecuteResult,
+    FoundryExecConfig,
     MethodExecutionBundle,
     MethodExecutionBundleRef,
     MethodExecutionDispatchRecord,
     MethodExecutionOccurrence,
     MethodExecutionReturnedSlot,
+    MethodExecutionRuntimeSchedule,
     MethodMetricBinding,
     MethodMetricBindingRequest,
     MethodMetricBindingSet,
@@ -100,6 +104,8 @@ def _binding() -> MethodMetricBinding:
 def _dispatch(*, outcome: str = "not_run") -> MethodExecutionDispatchRecord:
     return MethodExecutionDispatchRecord(
         outcome=outcome,
+        started_at=datetime(2026, 1, 1, tzinfo=UTC) if outcome != "not_run" else None,
+        completed_at=datetime(2026, 1, 1, tzinfo=UTC) if outcome != "not_run" else None,
         input_state_status="not_started",
         parameter_resolution_status="captured",
         parameter_inventory_observed_count=0,
@@ -210,6 +216,10 @@ def test_capture_contract_preserves_repeated_method_occurrences() -> None:
         "graph-invocation.000001:0:method.one",
         "graph-invocation.000002:0:method.one",
     ]
+    assert bundle.runtime_schedules == ()
+    assert (
+        MethodExecutionBundle.model_validate(bundle.model_dump(mode="json")).runtime_schedules == ()
+    )
     with pytest.raises(ValidationError, match="duplicate_method_execution_occurrence_id"):
         MethodExecutionBundle(
             program_graph_ref=_program_graph_ref("1"),
@@ -217,6 +227,107 @@ def test_capture_contract_preserves_repeated_method_occurrences() -> None:
             method_metric_binding_set_ref=binding_set_ref,
             occurrences=[occurrences[0], occurrences[0]],
         )
+
+
+def test_runtime_schedule_records_strict_sequential_and_async_waves() -> None:
+    sequential = MethodExecutionRuntimeSchedule(
+        invocation_id="graph-invocation.000001",
+        mode="sequential",
+        waves=(("graph-invocation.000001:0:producer",), ("graph-invocation.000001:1:consumer",)),
+        completion="completed",
+    )
+    asynchronous = MethodExecutionRuntimeSchedule(
+        invocation_id="graph-invocation.000002",
+        mode="async",
+        waves=(
+            ("graph-invocation.000002:0:branch-a", "graph-invocation.000002:1:branch-b"),
+            ("graph-invocation.000002:2:consumer",),
+        ),
+        completion="partial",
+    )
+
+    assert sequential.waves[0][0].endswith(":producer")
+    assert asynchronous.completion == "partial"
+    with pytest.raises(ValidationError, match="sequential_wave_width_invalid"):
+        MethodExecutionRuntimeSchedule(
+            invocation_id="graph-invocation.000003",
+            mode="sequential",
+            waves=(("graph-invocation.000003:0:branch-a", "graph-invocation.000003:1:branch-b"),),
+            completion="completed",
+        )
+    with pytest.raises(ValidationError, match="node_ids_not_unique"):
+        MethodExecutionRuntimeSchedule(
+            invocation_id="graph-invocation.000004",
+            mode="async",
+            waves=(
+                ("graph-invocation.000004:0:same-node",),
+                ("graph-invocation.000004:0:same-node",),
+            ),
+            completion="partial",
+        )
+
+
+def test_method_execution_bundle_preserves_multiple_invocation_schedules() -> None:
+    binding_set_ref = MethodMetricBindingSetRef.model_validate(
+        _ref("foundry.method_metric_binding_set", "6").model_dump(mode="python")
+    )
+    first = _occurrence().model_copy(
+        update={"status": "succeeded", "dispatch": _dispatch(outcome="succeeded")}
+    )
+    second = _occurrence("graph-invocation.000002").model_copy(
+        update={"status": "succeeded", "dispatch": _dispatch(outcome="succeeded")}
+    )
+    schedules = (
+        MethodExecutionRuntimeSchedule(
+            invocation_id="graph-invocation.000001",
+            mode="sequential",
+            waves=((first.occurrence_id,),),
+            completion="completed",
+        ),
+        MethodExecutionRuntimeSchedule(
+            invocation_id="graph-invocation.000002",
+            mode="async",
+            waves=((second.occurrence_id,),),
+            completion="completed",
+        ),
+    )
+    bundle = MethodExecutionBundle(
+        schema_version="1.4",
+        program_graph_ref=_program_graph_ref("1"),
+        exec_plan_ref=_exec_plan_ref("7"),
+        method_metric_binding_set_ref=binding_set_ref,
+        occurrences=[first, second],
+        runtime_schedules=schedules,
+    )
+
+    replay = MethodExecutionBundle.model_validate(bundle.model_dump(mode="json"))
+
+    assert replay.runtime_schedules == schedules
+    assert {item.invocation_id for item in replay.runtime_schedules} == {
+        "graph-invocation.000001",
+        "graph-invocation.000002",
+    }
+    with pytest.raises(ValidationError, match="schedule_invocations_not_unique"):
+        MethodExecutionBundle(
+            schema_version="1.4",
+            program_graph_ref=_program_graph_ref("1"),
+            exec_plan_ref=_exec_plan_ref("7"),
+            method_metric_binding_set_ref=binding_set_ref,
+            occurrences=[first, second],
+            runtime_schedules=(schedules[0], schedules[0]),
+        )
+
+
+def test_foundry_exec_config_modes_are_versioned_and_strict() -> None:
+    legacy = FoundryExecConfig()
+    assert legacy.method_execution_mode == "sequential"
+    assert "method_execution_mode" not in legacy.model_dump(mode="json")
+    with pytest.raises(ValidationError, match="requires_config_schema_1_1"):
+        FoundryExecConfig(method_execution_mode="async")
+    configured = FoundryExecConfig(schema_version="1.1", method_execution_mode="async")
+    assert FoundryExecConfig.model_validate(configured.model_dump(mode="json")) == configured
+    with pytest.raises(ValidationError):
+        FoundryExecConfig(schema_version="1.1", method_execution_mode="automatic")
 
 
 def test_capture_contract_inventories_unselected_emitted_slots() -> None:

@@ -27,6 +27,7 @@ from polisyos.foundry.methods.catalog.causal.conformal_ci import (
 from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
     bootstrap_mean_interval,
     build_nuisance_config,
+    classify_propensity_support,
     fit_outcome_scaler,
     inverse_scale,
     scale_outcome,
@@ -190,6 +191,7 @@ class ATENuisanceBundle:
     trim_mask: np.ndarray
     scaler: Any
     contract: ATENuisanceContract
+    raw_propensity: np.ndarray | None = None
     split_manifest: list[dict[str, Any]] = field(default_factory=list)
     calibration_modes: list[str] = field(default_factory=list)
     propensity_backends: list[str] = field(default_factory=list)
@@ -202,16 +204,37 @@ class ATENuisanceBundle:
 
     def diagnostics(self) -> dict[str, Any]:
         propensity = np.asarray(self.propensity, dtype=float).reshape(-1)
+        raw_propensity = (
+            None
+            if self.raw_propensity is None
+            else np.asarray(self.raw_propensity, dtype=float).reshape(-1)
+        )
+        raw_available = (
+            raw_propensity is not None
+            and raw_propensity.size == propensity.size
+            and bool(np.all(np.isfinite(raw_propensity)))
+            and not bool(np.any((raw_propensity < 0.0) | (raw_propensity > 1.0)))
+        )
         clip = float(self.contract.propensity_clipping)
-        clipped = np.isclose(propensity, clip) | np.isclose(propensity, 1.0 - clip)
+        trim_threshold = max(clip, float(self.contract.propensity_trimming))
+        if raw_available:
+            support_status = classify_propensity_support(
+                raw_propensity, trim_threshold=trim_threshold
+            )
+            clipped = (raw_propensity < clip) | (raw_propensity > 1.0 - clip)
+            diagnostic_propensity = raw_propensity
+        else:
+            support_status = "unknown"
+            clipped = np.isclose(propensity, clip) | np.isclose(propensity, 1.0 - clip)
+            diagnostic_propensity = propensity
         weights = 1.0 / np.clip(propensity * (1.0 - propensity), clip, None)
         effective_sample_size = float((np.sum(weights) ** 2) / max(np.sum(weights**2), 1e-12))
         hist_counts, hist_edges = np.histogram(
-            propensity,
+            diagnostic_propensity,
             bins=(0.0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 0.9, 0.95, 1.0),
         )
         effect_scale = max(float(abs(np.mean(self.effect_signal()))), 0.25)
-        overlap_ntv = float(np.clip(np.mean(np.abs(propensity - 0.5) / 0.5), 0.0, 1.0))
+        overlap_ntv = float(np.clip(np.mean(np.abs(diagnostic_propensity - 0.5) / 0.5), 0.0, 1.0))
         clipping_fraction = float(np.mean(clipped)) if clipped.size else 0.0
         support_mismatch_fraction = float(np.mean(~self.trim_mask)) if self.trim_mask.size else 0.0
         coverage_guard_triggered = _coverage_guard_triggered(
@@ -224,6 +247,30 @@ class ATENuisanceBundle:
             contract=self.contract,
         )
         diagnostics = {
+            "support_status": support_status,
+            "support_status_basis": "raw_unclipped_propensity"
+            if raw_available
+            else "not_established",
+            "point_estimate_allowed": raw_available
+            and support_status not in {"estimated_zero", "unknown"},
+            "n_estimated_zero_propensities": (
+                int(np.sum((raw_propensity == 0.0) | (raw_propensity == 1.0)))
+                if raw_available
+                else None
+            ),
+            "n_weak_positive_propensities": (
+                int(
+                    np.sum(
+                        ((raw_propensity > 0.0) & (raw_propensity < 1.0))
+                        & (
+                            (raw_propensity < trim_threshold)
+                            | (raw_propensity > 1.0 - trim_threshold)
+                        )
+                    )
+                )
+                if raw_available
+                else None
+            ),
             "clipping_fraction": clipping_fraction,
             "support_mismatch_fraction": support_mismatch_fraction,
             "effective_sample_size": effective_sample_size,
@@ -235,6 +282,12 @@ class ATENuisanceBundle:
                 float(self.contract.propensity_clipping),
                 float(self.contract.propensity_trimming),
             ),
+            "raw_propensity_min": float(np.min(diagnostic_propensity))
+            if diagnostic_propensity.size and raw_available
+            else None,
+            "raw_propensity_max": float(np.max(diagnostic_propensity))
+            if diagnostic_propensity.size and raw_available
+            else None,
             "outcome_scaler": {
                 "mean": float(self.scaler.mean),
                 "scale": float(self.scaler.scale),
@@ -292,6 +345,7 @@ class _ATENuisanceFitCore:
     """Immutable cached fit artifacts, independent of diagnostic policy."""
 
     propensity: np.ndarray
+    raw_propensity: np.ndarray | None
     mu1: np.ndarray
     mu0: np.ndarray
     trim_mask: np.ndarray
@@ -308,6 +362,9 @@ class _ATENuisanceFitCore:
         """Freeze fit outputs before placing them in the shared cache."""
         return cls(
             propensity=_readonly_array(bundle.propensity),
+            raw_propensity=(
+                None if bundle.raw_propensity is None else _readonly_array(bundle.raw_propensity)
+            ),
             mu1=_readonly_array(bundle.mu1),
             mu0=_readonly_array(bundle.mu0),
             trim_mask=_readonly_array(bundle.trim_mask),
@@ -327,6 +384,9 @@ class _ATENuisanceFitCore:
             record["split_policy"] = contract.overlap_diagnostic_policy
         return ATENuisanceBundle(
             propensity=_readonly_array(self.propensity),
+            raw_propensity=(
+                None if self.raw_propensity is None else _readonly_array(self.raw_propensity)
+            ),
             mu1=_readonly_array(self.mu1),
             mu0=_readonly_array(self.mu0),
             trim_mask=_readonly_array(self.trim_mask),
@@ -481,7 +541,12 @@ def _base_probability(model: Any, X: np.ndarray, *, clip: float) -> np.ndarray:
             return np.clip(proba[:, 1], clip, 1.0 - clip)
     if hasattr(model, "decision_function"):
         score = np.asarray(model.decision_function(X), dtype=float).reshape(-1)
-        return np.clip(1.0 / (1.0 + np.exp(-score)), clip, 1.0 - clip)
+        probabilities = np.empty_like(score)
+        positive = score >= 0.0
+        probabilities[positive] = 1.0 / (1.0 + np.exp(-score[positive]))
+        exp_score = np.exp(score[~positive])
+        probabilities[~positive] = exp_score / (1.0 + exp_score)
+        return np.clip(probabilities, clip, 1.0 - clip)
     pred = np.asarray(model.predict(X), dtype=float).reshape(-1)
     return np.clip(pred, clip, 1.0 - clip)
 
@@ -544,13 +609,7 @@ def _fit_propensity_backend(
     if np.unique(T[train_idx]).size < 2:
         propensity = np.full(
             test_idx.size,
-            float(
-                np.clip(
-                    np.mean(T[train_idx]),
-                    contract.propensity_clipping,
-                    1.0 - contract.propensity_clipping,
-                )
-            ),
+            float(np.mean(T[train_idx])),
         )
         selection_record["selected_propensity_backend"] = "constant"
         selection_record["calibration_modes"] = ["none"]
@@ -569,9 +628,9 @@ def _fit_propensity_backend(
             continue
 
         raw_calib = _base_probability(
-            model, X[calib_idx if calib_idx.size else train_idx], clip=contract.propensity_clipping
+            model, X[calib_idx if calib_idx.size else train_idx], clip=0.0
         )
-        raw_test = _base_probability(model, X[test_idx], clip=contract.propensity_clipping)
+        raw_test = _base_probability(model, X[test_idx], clip=0.0)
         calibration_used = "none"
         if (
             calibration_mode not in {"none", "uncalibrated"}
@@ -599,29 +658,21 @@ def _fit_propensity_backend(
         score_idx = calib_idx if calib_idx.size else train_idx
         score_target = T[score_idx]
         score_pred = (
-            raw_calib
-            if calib_idx.size
-            else _base_probability(model, X[train_idx], clip=contract.propensity_clipping)
+            raw_calib if calib_idx.size else _base_probability(model, X[train_idx], clip=0.0)
         )
         score = _propensity_score_loss(score_target, score_pred, clip=contract.propensity_clipping)
         selection_record["calibration_modes"].append(calibration_used)
         if score < best_score:
             best_score = score
             best_payload = (
-                np.clip(raw_test, contract.propensity_clipping, 1.0 - contract.propensity_clipping),
+                raw_test,
                 backend_used,
                 calibration_used,
             )
     if best_payload is None:
         propensity = np.full(
             test_idx.size,
-            float(
-                np.clip(
-                    np.mean(T[train_idx]),
-                    contract.propensity_clipping,
-                    1.0 - contract.propensity_clipping,
-                )
-            ),
+            float(np.mean(T[train_idx])),
         )
         selection_record["selected_propensity_backend"] = "constant"
         selection_record["calibration_modes"] = ["none"]
@@ -1014,18 +1065,18 @@ def _fit_crossfit_nuisance_bundle_uncached(
         )
 
     denom = float(contract.n_repeats)
+    raw_propensity = propensity_sum / denom
     propensity = np.clip(
-        propensity_sum / denom, contract.propensity_clipping, 1.0 - contract.propensity_clipping
+        raw_propensity, contract.propensity_clipping, 1.0 - contract.propensity_clipping
     )
     mu1 = mu1_sum / denom
     mu0 = mu0_sum / denom
     trim_threshold = max(contract.propensity_clipping, contract.propensity_trimming)
-    trim_mask = (propensity >= trim_threshold) & (propensity <= 1.0 - trim_threshold)
-    if not np.any(trim_mask):
-        trim_mask = np.ones(n_obs, dtype=bool)
+    trim_mask = (raw_propensity >= trim_threshold) & (raw_propensity <= 1.0 - trim_threshold)
 
     return ATENuisanceBundle(
         propensity=propensity,
+        raw_propensity=raw_propensity,
         mu1=mu1,
         mu0=mu0,
         trim_mask=trim_mask,
@@ -1194,10 +1245,15 @@ def _point_estimation_mask(
     nuisance: ATENuisanceBundle,
     contract: ATENuisanceContract,
 ) -> np.ndarray:
+    if nuisance.diagnostics().get("support_status") in {"estimated_zero", "unknown"}:
+        # Keep a finite descriptive candidate for legacy result consumers. The
+        # projection must withhold the point estimate until raw support is known.
+        return np.ones_like(nuisance.trim_mask, dtype=bool)
     mode = _weak_overlap_mode(contract)
     if mode in {"diagnostic_only", "diagnostics_only", "none", "off"}:
         return np.ones_like(nuisance.trim_mask, dtype=bool)
-    return np.asarray(nuisance.trim_mask, dtype=bool)
+    mask = np.asarray(nuisance.trim_mask, dtype=bool)
+    return mask if np.any(mask) else np.ones_like(mask, dtype=bool)
 
 
 def _targeting_step_limit(

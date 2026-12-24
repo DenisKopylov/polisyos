@@ -27,7 +27,7 @@ from ..artifacts.environment import EnvironmentManifestRef as EnvironmentManifes
 from ..artifacts.manifest import ArtifactRef, InputRef, artifact_ref_identity_key
 from .distributional import DistributionalReportRef
 from .entity_axis import EntityAxisValueIdentity, SelectedEntityVectorSourceDescriptor
-from .execution_plan import ExecutionPlanRef
+from .execution_plan import ExecutionPlanRef, PreflightReportRef
 from .method_input import MethodInputPortSource, validate_method_input_port_name
 from .model_input_period_steps import ModelInputStepScope
 from .model_state_layout import ModelScalarStateLayoutRef
@@ -1238,21 +1238,50 @@ class MethodExecutionOccurrence(BaseModel):
         return self
 
 
+class MethodExecutionRuntimeSchedule(BaseModel):
+    """Observed sequential or async waves of occurrence IDs for one invocation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    invocation_id: StrictStr = Field(min_length=1, max_length=64)
+    mode: Literal["sequential", "async"]
+    waves: tuple[tuple[StrictStr, ...], ...] = Field(min_length=1)
+    completion: Literal["completed", "partial"]
+
+    @model_validator(mode="after")
+    def validate_schedule(self) -> MethodExecutionRuntimeSchedule:
+        if self.invocation_id != self.invocation_id.strip():
+            raise ValueError("method_execution_runtime_schedule_invocation_id_invalid")
+        if any(not wave for wave in self.waves):
+            raise ValueError("method_execution_runtime_schedule_wave_empty")
+        flattened = tuple(node_id for wave in self.waves for node_id in wave)
+        if any(not node_id or node_id != node_id.strip() for node_id in flattened):
+            raise ValueError("method_execution_runtime_schedule_node_id_invalid")
+        if len(flattened) != len(set(flattened)):
+            raise ValueError("method_execution_runtime_schedule_node_ids_not_unique")
+        if self.mode == "sequential" and any(len(wave) != 1 for wave in self.waves):
+            raise ValueError("method_execution_runtime_sequential_wave_width_invalid")
+        return self
+
+
 class MethodExecutionBundle(BaseModel):
     """Selected actual execution capture with complete occurrence inventory.
 
-    Schema 1.3 may add bounded, occurrence-joined method-output consumption
-    records. Those records describe observed candidate execution flow; they do
-    not authorize value reuse outside the separately validated consumer.
+    Schema 1.3 carries bounded, occurrence-joined method-output consumption
+    records. Schema 1.4 may additionally record observed runtime schedules.
+    Those records describe candidate execution flow; they do not authorize
+    value reuse outside the separately validated consumer.
     """
 
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.core.MethodExecutionBundle"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.2"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.1", "1.2", "1.3")
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.4"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.1", "1.2", "1.3", "1.4")
     ARTIFACT_PAYLOAD_SCHEMA_VERSION_BY_MANIFEST: ClassVar[dict[str, str]] = {
         "1.1": "1.1",
         "1.2": "1.2",
         "1.3": "1.3",
+        "1.4": "1.4",
     }
     ARTIFACT_KIND: ClassVar[Literal["foundry.method_execution_bundle"]] = (
         "foundry.method_execution_bundle"
@@ -1261,7 +1290,7 @@ class MethodExecutionBundle(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1.1", "1.2", "1.3"] = "1.1"
+    schema_version: Literal["1.1", "1.2", "1.3", "1.4"] = "1.1"
     captured_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     program_graph_ref: ProgramGraphRef
     exec_plan_ref: ExecPlanRef
@@ -1271,6 +1300,11 @@ class MethodExecutionBundle(BaseModel):
     limitations: tuple[StrictStr, ...] = Field(default_factory=tuple, max_length=32)
     method_output_consumptions: tuple[MethodOutputConsumptionRecord, ...] | None = Field(
         default=None, max_length=128, exclude_if=lambda value: not value
+    )
+    runtime_schedules: tuple[MethodExecutionRuntimeSchedule, ...] = Field(
+        default_factory=tuple,
+        max_length=128,
+        exclude_if=lambda value: not value,
     )
 
     @field_validator("limitations")
@@ -1299,28 +1333,68 @@ class MethodExecutionBundle(BaseModel):
             for item in self.occurrences
         ):
             raise ValueError("succeeded_exante_occurrence_requires_call_witness_or_refusal")
-        if self.schema_version != "1.3" and self.method_output_consumptions:
+        if self.schema_version not in {"1.3", "1.4"} and self.method_output_consumptions:
             raise ValueError("method_execution_bundle_output_consumption_version_mismatch")
+        if self.runtime_schedules:
+            if self.schema_version != "1.4":
+                raise ValueError("method_execution_bundle_runtime_schedule_version_mismatch")
+            occurrences_by_id = {item.occurrence_id: item for item in self.occurrences}
+            invocation_ids = [schedule.invocation_id for schedule in self.runtime_schedules]
+            if len(invocation_ids) != len(set(invocation_ids)):
+                raise ValueError("method_execution_runtime_schedule_invocations_not_unique")
+            for schedule in self.runtime_schedules:
+                scheduled_occurrence_ids = {
+                    occurrence_id for wave in schedule.waves for occurrence_id in wave
+                }
+                for occurrence_id in scheduled_occurrence_ids:
+                    occurrence = occurrences_by_id.get(occurrence_id)
+                    if (
+                        occurrence is None
+                        or occurrence.invocation_id != schedule.invocation_id
+                        or occurrence.node_kind != "method"
+                        or occurrence.status not in {"succeeded", "failed"}
+                        or (schedule.completion == "completed" and occurrence.status != "succeeded")
+                    ):
+                        raise ValueError("method_execution_runtime_schedule_occurrence_mismatch")
+                attempted_occurrences = {
+                    occurrence.occurrence_id
+                    for occurrence in self.occurrences
+                    if occurrence.invocation_id == schedule.invocation_id
+                    and occurrence.node_kind == "method"
+                    and occurrence.status in {"succeeded", "failed"}
+                }
+                if attempted_occurrences != scheduled_occurrence_ids:
+                    raise ValueError("method_execution_runtime_schedule_attempt_inventory_mismatch")
+                if schedule.completion == "completed" and any(
+                    occurrence.invocation_id == schedule.invocation_id
+                    and occurrence.node_kind == "method"
+                    and occurrence.status != "succeeded"
+                    for occurrence in self.occurrences
+                ):
+                    raise ValueError("method_execution_runtime_schedule_completed_with_unfinished")
         has_dataflow_capture = self._validate_dataflow_output_captures()
         if self.schema_version == "1.3":
             if self.method_output_consumptions:
                 self._validate_method_output_consumptions(has_dataflow_capture)
             elif not has_dataflow_capture:
                 raise ValueError("method_execution_bundle_v13_requires_dataflow_output_capture")
+        elif self.schema_version == "1.4" and self.method_output_consumptions:
+            self._validate_method_output_consumptions(has_dataflow_capture)
+        elif (
+            self.schema_version == "1.4" and not has_dataflow_capture and not self.runtime_schedules
+        ):
+            raise ValueError("method_execution_bundle_v14_requires_schedule_or_dataflow_capture")
         return self
 
     def _validate_dataflow_output_captures(self) -> set[tuple[str, str]]:
         """Validate selected typed scalar outputs and return their occurrence keys."""
         captures: set[tuple[str, str]] = set()
         for occurrence in self.occurrences:
-            if (
-                any(
-                    slot.retention_status == "selected_dataflow_output"
-                    or slot.codec_status == "typed_scalar_supported"
-                    for slot in occurrence.returned_slots
-                )
-                and self.schema_version != "1.3"
-            ):
+            if any(
+                slot.retention_status == "selected_dataflow_output"
+                or slot.codec_status == "typed_scalar_supported"
+                for slot in occurrence.returned_slots
+            ) and self.schema_version not in {"1.3", "1.4"}:
                 raise ValueError("legacy_method_execution_bundle_cannot_claim_dataflow_output")
 
             for returned_slot in occurrence.returned_slots:
@@ -1897,11 +1971,12 @@ class CompileRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.0"
 
     input_kind: Literal["auto", "trinity"] = "auto"
     policy_ref: ArtifactRef
     method_execution_plan_ref: ExecutionPlanRef | None = None
+    preflight_report_ref: PreflightReportRef | None = None
 
     registry_bundle_ref: ArtifactRef | None = None
     compile_config: FoundryCompileConfig = Field(
@@ -1915,11 +1990,13 @@ class CompileRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_method_metric_request_version(self) -> CompileRequest:
-        if self.method_metric_bindings and self.schema_version not in {"1.1", "1.2"}:
-            raise ValueError("method_metric_bindings_require_compile_request_schema_1_1_or_1_2")
+        if self.method_metric_bindings and self.schema_version not in {"1.1", "1.2", "1.3"}:
+            raise ValueError("method_metric_bindings_require_compile_request_schema_1_1_or_1_3")
         if self.method_execution_plan_ref is not None:
-            if self.schema_version != "1.2":
-                raise ValueError("method_execution_plan_ref_requires_compile_request_schema_1_2")
+            if self.schema_version not in {"1.2", "1.3"}:
+                raise ValueError(
+                    "method_execution_plan_ref_requires_compile_request_schema_1_2_or_1_3"
+                )
             if (
                 self.method_execution_plan_ref.kind != "scientist.execution_plan"
                 or self.method_execution_plan_ref.media_type != "application/json"
@@ -1931,8 +2008,19 @@ class CompileRequest(BaseModel):
                 or self.policy_ref.manifest_profile_sha256 is None
             ):
                 raise ValueError("method_execution_plan_ref_requires_exact_trinity_candidate_ref")
-        elif self.schema_version == "1.2":
+        elif self.schema_version in {"1.2", "1.3"}:
             raise ValueError("compile_request_schema_1_2_requires_method_execution_plan_ref")
+        if self.preflight_report_ref is not None:
+            if self.schema_version != "1.3" or self.method_execution_plan_ref is None:
+                raise ValueError("preflight_report_ref_requires_compile_request_schema_1_3")
+            if (
+                self.preflight_report_ref.kind != "scientist.preflight_report"
+                or self.preflight_report_ref.media_type != "application/json"
+                or self.preflight_report_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("preflight_report_ref_must_be_exact_selected_report")
+        elif self.schema_version == "1.3":
+            raise ValueError("compile_request_schema_1_3_requires_preflight_report_ref")
         return self
 
     notes: list[str] = Field(default_factory=list)
@@ -1967,12 +2055,22 @@ class FoundryExecConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     seed: int = 0
     mode: Literal["dev", "perf", "audit"] = "dev"
+    method_execution_mode: Literal["sequential", "async"] = Field(
+        default="sequential",
+        exclude_if=lambda value: value == "sequential",
+    )
     max_steps: int | None = None
     deterministic: bool = True
     capture_env: bool = False
+
+    @model_validator(mode="after")
+    def validate_method_execution_mode_version(self) -> FoundryExecConfig:
+        if self.method_execution_mode == "async" and self.schema_version != "1.1":
+            raise ValueError("async_method_execution_mode_requires_config_schema_1_1")
+        return self
 
 
 class FoundryInputBindingTransform(BaseModel):

@@ -888,6 +888,7 @@ def _resolve_source_identification_rows(
     )
     from polisyos.scientist.methods.discovery.aggregator import (
         EDGE_CONFIDENCE_MATRIX_SCHEMA_NAME,
+        EDGE_CONFIDENCE_MATRIX_SCHEMA_VERSION,
         EvidenceWeightedAggregator,
         load_edge_confidence_matrix,
     )
@@ -909,6 +910,7 @@ def _resolve_source_identification_rows(
     )
     from polisyos.scientist.methods.discovery.stability import (
         BOOTSTRAP_STABILITY_REPORT_SCHEMA_NAME,
+        BOOTSTRAP_STABILITY_REPORT_SCHEMA_VERSION,
         load_bootstrap_stability_report,
     )
     from polisyos.scientist.methods.discovery.utility_judge import (
@@ -954,14 +956,14 @@ def _resolve_source_identification_rows(
         edge_confidence_matrix_manifest,
         role="edge_confidence_matrix",
         name=EDGE_CONFIDENCE_MATRIX_SCHEMA_NAME,
-        version="1.0",
+        version=EDGE_CONFIDENCE_MATRIX_SCHEMA_VERSION,
     )
     _require_source_view(
         bootstrap_stability_report_ref,
         bootstrap_stability_report_manifest,
         role="bootstrap_stability_report",
         name=BOOTSTRAP_STABILITY_REPORT_SCHEMA_NAME,
-        version="1.0",
+        version=BOOTSTRAP_STABILITY_REPORT_SCHEMA_VERSION,
     )
     edge_confidence_matrix = load_edge_confidence_matrix(store, edge_confidence_matrix_ref)
     bootstrap_stability_report = load_bootstrap_stability_report(

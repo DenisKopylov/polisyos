@@ -400,6 +400,27 @@ class DownstreamUtilityJudge:
         else:
             reasons.append(f"stability:{stability_score:.3f}")
             warnings.extend(summary.warnings)
+            if (
+                not summary.has_complete_run_coverage
+                or (
+                    summary.adjustment_set_stability is not None
+                    and not summary.has_complete_adjustment_set_coverage
+                )
+                or (
+                    summary.analysis_requested_resamples is not None
+                    and not summary.has_complete_analysis_coverage
+                )
+            ):
+                reasons.append(
+                    "stability_coverage:"
+                    f"run_{summary.run_coverage_status};"
+                    f"analysis_{summary.analysis_coverage_status};"
+                    f"adjustment_set_{summary.adjustment_set_coverage_status}"
+                )
+                warnings.append(
+                    "Bootstrap stability is incomplete or its historical coverage is unknown. "
+                    "Conditional stability values were excluded from the ranking score."
+                )
 
         transport_score: float | None = None
         transport_status: str | None = None
@@ -756,13 +777,17 @@ def _score_identifiability(
 def _score_stability(summary: Any) -> float:
     if summary is None:
         return 0.0
-    if summary.adjustment_set_stability is not None and summary.mean_edge_stability is not None:
-        return float((0.7 * summary.adjustment_set_stability) + (0.3 * summary.mean_edge_stability))
-    if summary.adjustment_set_stability is not None:
-        return float(summary.adjustment_set_stability)
-    if summary.mean_edge_stability is not None:
-        return float(summary.mean_edge_stability)
-    return 0.0
+    adjustment_stability = (
+        summary.adjustment_set_stability if summary.has_complete_adjustment_set_coverage else None
+    )
+    edge_stability = summary.mean_edge_stability if summary.has_complete_run_coverage else None
+    if adjustment_stability is not None and edge_stability is not None:
+        return float((0.7 * adjustment_stability) + (0.3 * edge_stability))
+    if adjustment_stability is not None:
+        return float(adjustment_stability)
+    if edge_stability is not None:
+        return float(edge_stability)
+    return 0.5
 
 
 def _score_transportability(

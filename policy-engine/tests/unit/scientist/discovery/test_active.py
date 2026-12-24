@@ -78,6 +78,15 @@ def _stability(hypothesis_id: str = "h1", mean: float = 0.6) -> BootstrapStabili
                 mean_edge_stability=mean,
                 adjustment_set_stability=mean,
                 completed_resamples=5,
+                requested_resamples=5,
+                run_resamples=5,
+                unusable_resamples=0,
+                unusable_reasons={},
+                analysis_requested_resamples=5,
+                analysis_completed_resamples=5,
+                analysis_unusable_resamples=0,
+                analysis_unusable_reasons={},
+                adjustment_set_resamples=5,
             )
         ],
     )
@@ -329,3 +338,35 @@ def test_active_planner_clamps_non_finite_scores_to_safe_defaults() -> None:
 
     assert plan.status == "no_action_needed"
     assert plan.targets == []
+
+
+def test_active_planner_treats_incomplete_and_unknown_stability_as_neutral() -> None:
+    incomplete = BootstrapStabilityReport(
+        bootstrap_mode=BootstrapMode.ROW,
+        config=BootstrapStabilityConfig(n_resamples=5),
+        summaries=[
+            HypothesisStabilitySummary(
+                hypothesis_id="incomplete",
+                mean_edge_stability=1.0,
+                completed_resamples=1,
+                requested_resamples=5,
+                run_resamples=5,
+                unusable_resamples=4,
+                unusable_reasons={"run_error:RuntimeError": 4},
+            )
+        ],
+    )
+    historical_unknown = BootstrapStabilityReport(
+        bootstrap_mode=BootstrapMode.ROW,
+        config=BootstrapStabilityConfig(n_resamples=5),
+        summaries=[
+            HypothesisStabilitySummary(
+                hypothesis_id="historical",
+                mean_edge_stability=1.0,
+                completed_resamples=5,
+            )
+        ],
+    )
+
+    assert ActiveDisambiguationPlanner._stability_gap(incomplete, ["incomplete"]) == 0.5
+    assert ActiveDisambiguationPlanner._stability_gap(historical_unknown, ["historical"]) == 0.5

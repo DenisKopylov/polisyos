@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from enum import Enum
 from itertools import combinations
-from typing import Any
+from typing import Any, Literal
 from zlib import crc32
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts.manifest import InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -41,6 +42,7 @@ from polisyos.scientist.methods.search.artifact_minimality import (
 BOOTSTRAP_STABILITY_REPORT_SCHEMA_NAME = (
     "polisyos.scientist.methods.discovery.BootstrapStabilityReport"
 )
+BOOTSTRAP_STABILITY_REPORT_SCHEMA_VERSION = "1.1"
 
 
 class BootstrapMode(str, Enum):
@@ -73,7 +75,120 @@ class HypothesisStabilitySummary(BaseModel):
     identifiable_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     adjustment_set_stability: float | None = Field(default=None, ge=0.0, le=1.0)
     completed_resamples: int = Field(default=0, ge=0)
+    requested_resamples: int | None = Field(default=None, ge=0)
+    run_resamples: int | None = Field(default=None, ge=0)
+    unusable_resamples: int | None = Field(default=None, ge=0)
+    unusable_reasons: dict[str, int] | None = None
+    analysis_requested_resamples: int | None = Field(default=None, ge=0)
+    analysis_completed_resamples: int | None = Field(default=None, ge=0)
+    analysis_unusable_resamples: int | None = Field(default=None, ge=0)
+    analysis_unusable_reasons: dict[str, int] | None = None
+    adjustment_set_resamples: int | None = Field(default=None, ge=0)
     warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_resample_accounting(self) -> HypothesisStabilitySummary:
+        """Keep requested, run, completed, and unusable counts reconcilable."""
+        run_fields = (
+            self.run_resamples,
+            self.unusable_resamples,
+            self.unusable_reasons,
+        )
+        analysis_fields = (
+            self.analysis_completed_resamples,
+            self.analysis_unusable_resamples,
+            self.analysis_unusable_reasons,
+            self.adjustment_set_resamples,
+        )
+        if self.requested_resamples is None:
+            if any(
+                value is not None
+                for value in (*run_fields, self.analysis_requested_resamples, *analysis_fields)
+            ):
+                raise ValueError("bootstrap_resample_accounting_partial")
+            return self
+        if any(value is None for value in run_fields):
+            raise ValueError("bootstrap_resample_accounting_missing_run_count")
+        if (
+            self.completed_resamples > self.run_resamples
+            or self.run_resamples > self.requested_resamples
+        ):
+            raise ValueError("bootstrap_resample_counts_out_of_order")
+        if self.unusable_resamples != self.requested_resamples - self.completed_resamples:
+            raise ValueError("bootstrap_unusable_count_mismatch")
+        if any(count < 0 for count in self.unusable_reasons.values()):
+            raise ValueError("bootstrap_unusable_reason_count_negative")
+        if sum(self.unusable_reasons.values()) != self.unusable_resamples:
+            raise ValueError("bootstrap_unusable_reason_totals_mismatch")
+        if self.analysis_requested_resamples is None:
+            if any(value is not None for value in analysis_fields):
+                raise ValueError("bootstrap_analysis_accounting_partial")
+            return self
+        if any(value is None for value in analysis_fields):
+            raise ValueError("bootstrap_analysis_accounting_missing_count")
+        if (
+            self.analysis_requested_resamples > self.requested_resamples
+            or self.analysis_completed_resamples > self.completed_resamples
+            or self.analysis_completed_resamples > self.analysis_requested_resamples
+            or self.adjustment_set_resamples > self.analysis_completed_resamples
+        ):
+            raise ValueError("bootstrap_analysis_counts_out_of_order")
+        if self.analysis_unusable_resamples != (
+            self.analysis_requested_resamples - self.analysis_completed_resamples
+        ):
+            raise ValueError("bootstrap_analysis_unusable_count_mismatch")
+        if any(count < 0 for count in self.analysis_unusable_reasons.values()):
+            raise ValueError("bootstrap_analysis_unusable_reason_count_negative")
+        if sum(self.analysis_unusable_reasons.values()) != self.analysis_unusable_resamples:
+            raise ValueError("bootstrap_analysis_unusable_reason_totals_mismatch")
+        return self
+
+    @property
+    def run_coverage_status(self) -> Literal["complete", "incomplete", "not_established"]:
+        """Return whether all requested discovery resamples completed."""
+        if self.requested_resamples is None:
+            return "not_established"
+        if self.completed_resamples == self.requested_resamples and self.unusable_resamples == 0:
+            return "complete"
+        return "incomplete"
+
+    @property
+    def has_complete_run_coverage(self) -> bool:
+        """Return whether edge frequencies use every requested resample."""
+        return self.run_coverage_status == "complete"
+
+    @property
+    def analysis_coverage_status(self) -> Literal["complete", "incomplete", "not_established"]:
+        """Return whether every requested query analysis completed."""
+        if self.analysis_requested_resamples is None:
+            return "not_established"
+        if self.analysis_unusable_resamples == 0:
+            return "complete"
+        return "incomplete"
+
+    @property
+    def has_complete_analysis_coverage(self) -> bool:
+        """Return whether query diagnostics use every requested resample."""
+        return self.analysis_coverage_status == "complete"
+
+    @property
+    def adjustment_set_coverage_status(
+        self,
+    ) -> Literal["complete", "incomplete", "not_established"]:
+        """Return whether adjustment sets cover every requested query analysis."""
+        if self.analysis_requested_resamples is None or self.adjustment_set_resamples is None:
+            return "not_established"
+        if (
+            self.has_complete_analysis_coverage
+            and self.adjustment_set_resamples == self.analysis_requested_resamples
+        ):
+            return "complete"
+        return "incomplete"
+
+    @property
+    def has_complete_adjustment_set_coverage(self) -> bool:
+        """Return whether adjustment-set stability uses every requested query analysis."""
+        return self.adjustment_set_coverage_status == "complete"
 
 
 class BootstrapStabilityReport(ArtifactMinimalityMixin):
@@ -81,7 +196,10 @@ class BootstrapStabilityReport(ArtifactMinimalityMixin):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: str = Field(default="1.0", pattern=r"^\d+\.\d+$")
+    schema_version: str = Field(
+        default=BOOTSTRAP_STABILITY_REPORT_SCHEMA_VERSION,
+        pattern=r"^\d+\.\d+$",
+    )
     artifact_functions: set[ArtifactFunction] = Field(
         default_factory=lambda: artifact_functions_field(
             ArtifactFunction.PROMOTION_GATING,
@@ -157,28 +275,47 @@ class BootstrapStabilityAnalyzer:
         orientation_counts = {orientation_key_for_edge(edge): 0 for edge in base_edges}
         skeleton_counts = {skeleton_key_for_edge(edge): 0 for edge in base_edges}
         warnings: list[str] = []
+        run_unusable_reasons: Counter[str] = Counter()
+        analysis_unusable_reasons: Counter[str] = Counter()
+        run_count = 0
         completed = 0
         analysis_completed = 0
         identifiable_hits = 0
         adjustment_sets: list[frozenset[str]] = []
 
         for resample_idx in range(self._config.n_resamples):
-            resampled_state = _resample_state(
-                state,
-                mode=mode,
-                rng=rng,
-                block_length=self._config.block_length,
-            )
-            rerun_params = dict(candidate.method_params)
-            rerun_params["n_bootstrap"] = 0
-            rerun_params["__seed__"] = int(rerun_params.get("__seed__", 0) or 0) + resample_idx + 1
             try:
+                resampled_state = _resample_state(
+                    state,
+                    mode=mode,
+                    rng=rng,
+                    block_length=self._config.block_length,
+                )
+            except Exception as exc:  # pragma: no cover - defensive, validated in tests
+                reason_code = f"resample_error:{type(exc).__name__}"
+                run_unusable_reasons[reason_code] += 1
+                if causal_query is not None:
+                    analysis_unusable_reasons[reason_code] += 1
+                warnings.append(f"bootstrap_resample_{resample_idx}: {type(exc).__name__}: {exc}")
+                continue
+
+            try:
+                rerun_params = dict(candidate.method_params)
+                rerun_params["n_bootstrap"] = 0
+                rerun_params["__seed__"] = (
+                    int(rerun_params.get("__seed__", 0) or 0) + resample_idx + 1
+                )
+                run_count += 1
                 rerun_report = run_discovery_method(
                     resampled_state,
                     candidate.hypothesis.method,
                     rerun_params,
                 )
             except Exception as exc:  # pragma: no cover - defensive, validated in tests
+                reason_code = f"run_error:{type(exc).__name__}"
+                run_unusable_reasons[reason_code] += 1
+                if causal_query is not None:
+                    analysis_unusable_reasons[reason_code] += 1
                 warnings.append(f"bootstrap_run_{resample_idx}: {type(exc).__name__}: {exc}")
                 continue
 
@@ -199,15 +336,22 @@ class BootstrapStabilityAnalyzer:
             if causal_query is None:
                 continue
 
-            graph_for_analysis, graph_warnings = _graph_for_analysis(rerun_report)
-            warnings.extend(graph_warnings)
-            if graph_for_analysis is None:
+            try:
+                graph_for_analysis, graph_warnings = _graph_for_analysis(rerun_report)
+                warnings.extend(graph_warnings)
+                if graph_for_analysis is None:
+                    analysis_unusable_reasons["graph_projection_unavailable"] += 1
+                    continue
+                identifiability = _evaluate_identifiability(graph_for_analysis, causal_query)
+                adjustment = _evaluate_adjustment_set(graph_for_analysis, causal_query)
+            except Exception as exc:
+                reason_code = f"analysis_error:{type(exc).__name__}"
+                analysis_unusable_reasons[reason_code] += 1
+                warnings.append(f"bootstrap_analysis_{resample_idx}: {type(exc).__name__}: {exc}")
                 continue
             analysis_completed += 1
-            identifiability = _evaluate_identifiability(graph_for_analysis, causal_query)
             if identifiability:
                 identifiable_hits += 1
-            adjustment = _evaluate_adjustment_set(graph_for_analysis, causal_query)
             if adjustment is not None:
                 adjustment_sets.append(adjustment)
 
@@ -222,10 +366,15 @@ class BootstrapStabilityAnalyzer:
         )
         adjustment_stability = _pairwise_jaccard_mean(adjustment_sets)
 
-        if causal_query is not None and analysis_completed < completed:
+        if causal_query is not None and analysis_completed < self._config.n_resamples:
             warnings.append(
                 "bootstrap_graph_analysis_limited: admitted "
-                f"{analysis_completed}/{completed} resamples"
+                f"{analysis_completed}/{self._config.n_resamples} requested resamples"
+            )
+        if causal_query is not None and len(adjustment_sets) < self._config.n_resamples:
+            warnings.append(
+                "bootstrap_adjustment_set_limited: admitted "
+                f"{len(adjustment_sets)}/{self._config.n_resamples} requested resamples"
             )
         if completed < self._config.n_resamples:
             warnings.append(
@@ -241,6 +390,23 @@ class BootstrapStabilityAnalyzer:
             identifiable_rate=identifiable_rate,
             adjustment_set_stability=adjustment_stability,
             completed_resamples=completed,
+            requested_resamples=self._config.n_resamples,
+            run_resamples=run_count,
+            unusable_resamples=self._config.n_resamples - completed,
+            unusable_reasons=dict(sorted(run_unusable_reasons.items())),
+            analysis_requested_resamples=(
+                self._config.n_resamples if causal_query is not None else None
+            ),
+            analysis_completed_resamples=(analysis_completed if causal_query is not None else None),
+            analysis_unusable_resamples=(
+                self._config.n_resamples - analysis_completed if causal_query is not None else None
+            ),
+            analysis_unusable_reasons=(
+                dict(sorted(analysis_unusable_reasons.items()))
+                if causal_query is not None
+                else None
+            ),
+            adjustment_set_resamples=(len(adjustment_sets) if causal_query is not None else None),
             warnings=warnings,
         )
 
@@ -395,6 +561,7 @@ def _pairwise_jaccard_mean(sets: list[frozenset[str]]) -> float | None:
 
 __all__ = [
     "BOOTSTRAP_STABILITY_REPORT_SCHEMA_NAME",
+    "BOOTSTRAP_STABILITY_REPORT_SCHEMA_VERSION",
     "BootstrapMode",
     "BootstrapStabilityAnalyzer",
     "BootstrapStabilityConfig",

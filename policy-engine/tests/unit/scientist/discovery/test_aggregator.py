@@ -63,10 +63,24 @@ def _hypothesis(
 
 
 def _stability(*summaries: HypothesisStabilitySummary) -> BootstrapStabilityReport:
+    normalized = [
+        summary.model_copy(
+            update={
+                "completed_resamples": 5,
+                "requested_resamples": 5,
+                "run_resamples": 5,
+                "unusable_resamples": 0,
+                "unusable_reasons": {},
+            }
+        )
+        if summary.requested_resamples is None
+        else summary
+        for summary in summaries
+    ]
     return BootstrapStabilityReport(
         bootstrap_mode=BootstrapMode.ROW,
         config=BootstrapStabilityConfig(n_resamples=5),
-        summaries=list(summaries),
+        summaries=normalized,
     )
 
 
@@ -197,3 +211,81 @@ def test_aggregator_preserves_disputed_edge_when_directions_compete() -> None:
     assert entry.disputed is True
     assert "competing_direction_support" in entry.dispute_reasons
     assert matrix.metadata["equivalence_class_summary"]["unresolved_disputes"]
+
+
+def test_aggregator_excludes_conditional_stability_when_coverage_is_incomplete() -> None:
+    hypothesis = _hypothesis(
+        hypothesis_id="partial",
+        family=DiscoveryAlgorithmFamily.CONSTRAINT_BASED,
+        method=DiscoveryMethod.PC,
+        edges=[("X", "Y")],
+    )
+    summary = HypothesisStabilitySummary(
+        hypothesis_id="partial",
+        edge_selection_frequency={"X->Y": 1.0},
+        mean_edge_stability=1.0,
+        completed_resamples=1,
+        requested_resamples=5,
+        run_resamples=5,
+        unusable_resamples=4,
+        unusable_reasons={"run_error:RuntimeError": 4},
+    )
+    matrix = EvidenceWeightedAggregator().aggregate(
+        [hypothesis],
+        _stability(summary),
+        _utility(
+            HypothesisUtilityScore(
+                hypothesis_id="partial",
+                identification_status="identified",
+                identifiability_score=1.0,
+                stability_score=1.0,
+                composite_score=1.0,
+            )
+        ),
+    )
+
+    entry = matrix.entry_for_key("X->Y")
+    assert entry is not None
+    assert entry.presence_confidence == 0.5
+    assert entry.metadata["mean_edge_stability"] is None
+    assert entry.metadata["stability_incomplete_hypothesis_ids"] == ["partial"]
+    assert matrix.metadata["stability_run_coverage"]["partial"]["status"] == "incomplete"
+
+
+def test_aggregator_does_not_infer_coverage_from_historical_frequency_alone() -> None:
+    hypothesis = _hypothesis(
+        hypothesis_id="historical",
+        family=DiscoveryAlgorithmFamily.CONSTRAINT_BASED,
+        method=DiscoveryMethod.PC,
+        edges=[("X", "Y")],
+    )
+    summary = HypothesisStabilitySummary(
+        hypothesis_id="historical",
+        edge_selection_frequency={"X->Y": 1.0},
+        mean_edge_stability=1.0,
+        completed_resamples=5,
+    )
+    matrix = EvidenceWeightedAggregator().aggregate(
+        [hypothesis],
+        BootstrapStabilityReport(
+            bootstrap_mode=BootstrapMode.ROW,
+            config=BootstrapStabilityConfig(n_resamples=5),
+            summaries=[summary],
+        ),
+        _utility(
+            HypothesisUtilityScore(
+                hypothesis_id="historical",
+                identification_status="identified",
+                identifiability_score=1.0,
+                stability_score=1.0,
+                composite_score=1.0,
+            )
+        ),
+    )
+
+    entry = matrix.entry_for_key("X->Y")
+    assert entry is not None
+    assert entry.presence_confidence == 0.5
+    assert entry.metadata["mean_edge_stability"] is None
+    assert entry.metadata["stability_not_established_hypothesis_ids"] == ["historical"]
+    assert matrix.metadata["stability_run_coverage"]["historical"]["status"] == "not_established"

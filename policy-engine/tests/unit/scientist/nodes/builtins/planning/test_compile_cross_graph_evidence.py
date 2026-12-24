@@ -796,6 +796,15 @@ def test_actual_discovery_producer_source_chain_is_recomputed_by_fresh_consumer(
                 adjustment_set_stability=stability_value,
                 mean_edge_stability=stability_value,
                 completed_resamples=3,
+                requested_resamples=3,
+                run_resamples=3,
+                unusable_resamples=0,
+                unusable_reasons={},
+                analysis_requested_resamples=3,
+                analysis_completed_resamples=3,
+                analysis_unusable_resamples=0,
+                analysis_unusable_reasons={},
+                adjustment_set_resamples=3,
             ),
         )
 

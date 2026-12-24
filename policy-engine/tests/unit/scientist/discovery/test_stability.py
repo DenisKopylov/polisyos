@@ -30,6 +30,7 @@ from polisyos.scientist.methods.discovery.stability import (
     BootstrapMode,
     BootstrapStabilityAnalyzer,
     BootstrapStabilityConfig,
+    HypothesisStabilitySummary,
 )
 
 
@@ -210,6 +211,18 @@ def test_adjustment_set_stability_appears_for_query_when_resolved_graph_is_avail
 
     assert summary is not None
     assert summary.completed_resamples == 3
+    assert summary.requested_resamples == 3
+    assert summary.run_resamples == 3
+    assert summary.unusable_resamples == 0
+    assert summary.unusable_reasons == {}
+    assert summary.run_coverage_status == "complete"
+    assert summary.analysis_requested_resamples == 3
+    assert summary.analysis_completed_resamples == 3
+    assert summary.analysis_unusable_resamples == 0
+    assert summary.analysis_unusable_reasons == {}
+    assert summary.analysis_coverage_status == "complete"
+    assert summary.adjustment_set_resamples == 3
+    assert summary.adjustment_set_coverage_status == "complete"
     assert summary.adjustment_set_stability == 1.0
     assert summary.identifiable_rate == 1.0
     assert 0.0 <= summary.mean_edge_stability <= 1.0
@@ -236,6 +249,18 @@ def test_truncated_bootstrap_keeps_completed_resamples_and_unavailable_metrics_e
 
     assert summary is not None
     assert summary.completed_resamples == 0
+    assert summary.requested_resamples == 4
+    assert summary.run_resamples == 4
+    assert summary.unusable_resamples == 4
+    assert summary.unusable_reasons == {"run_error:RuntimeError": 4}
+    assert summary.run_coverage_status == "incomplete"
+    assert summary.analysis_requested_resamples == 4
+    assert summary.analysis_completed_resamples == 0
+    assert summary.analysis_unusable_resamples == 4
+    assert summary.analysis_unusable_reasons == {"run_error:RuntimeError": 4}
+    assert summary.analysis_coverage_status == "incomplete"
+    assert summary.adjustment_set_resamples == 0
+    assert summary.adjustment_set_coverage_status == "incomplete"
     assert summary.edge_selection_frequency == {}
     assert summary.orientation_frequency == {}
     assert summary.skeleton_frequency == {}
@@ -244,3 +269,36 @@ def test_truncated_bootstrap_keeps_completed_resamples_and_unavailable_metrics_e
     assert summary.adjustment_set_stability is None
     assert any("bootstrap_run_" in warning for warning in summary.warnings)
     assert any("bootstrap_truncated" in warning for warning in summary.warnings)
+
+
+def test_historical_stability_without_requested_count_remains_unknown() -> None:
+    summary = HypothesisStabilitySummary.model_validate(
+        {
+            "hypothesis_id": "historical",
+            "mean_edge_stability": 1.0,
+            "completed_resamples": 12,
+        }
+    )
+
+    assert summary.mean_edge_stability == 1.0
+    assert summary.run_coverage_status == "not_established"
+    assert summary.has_complete_run_coverage is False
+
+
+def test_resample_failures_have_separate_reason_counts(monkeypatch) -> None:
+    candidate = _candidate(graph=_dag_graph(), resolved_graph=None, method=DiscoveryMethod.DAGMA)
+
+    def fail_resample(state, *, mode, rng, block_length):
+        raise RuntimeError("simulated resample failure")
+
+    monkeypatch.setattr(stability_module, "_resample_state", fail_resample)
+
+    report = BootstrapStabilityAnalyzer(
+        config=BootstrapStabilityConfig(n_resamples=2, seed=5)
+    ).analyze([candidate], _tabular_state(), causal_query=_causal_query())
+    summary = report.summary_for(candidate.hypothesis.hypothesis_id)
+
+    assert summary is not None
+    assert summary.run_resamples == 0
+    assert summary.unusable_reasons == {"resample_error:RuntimeError": 2}
+    assert summary.analysis_unusable_reasons == {"resample_error:RuntimeError": 2}

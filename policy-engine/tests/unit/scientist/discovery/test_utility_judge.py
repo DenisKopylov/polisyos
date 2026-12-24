@@ -118,10 +118,107 @@ def _hypothesis(
 
 
 def _stability_report(*summaries: HypothesisStabilitySummary) -> BootstrapStabilityReport:
+    normalized = []
+    for summary in summaries:
+        if summary.requested_resamples is None:
+            update = {
+                "completed_resamples": 5,
+                "requested_resamples": 5,
+                "run_resamples": 5,
+                "unusable_resamples": 0,
+                "unusable_reasons": {},
+            }
+            if summary.adjustment_set_stability is not None:
+                update.update(
+                    {
+                        "analysis_requested_resamples": 5,
+                        "analysis_completed_resamples": 5,
+                        "analysis_unusable_resamples": 0,
+                        "analysis_unusable_reasons": {},
+                        "adjustment_set_resamples": 5,
+                    }
+                )
+            summary = summary.model_copy(update=update)
+        normalized.append(summary)
     return BootstrapStabilityReport(
         bootstrap_mode=BootstrapMode.ROW,
         config=BootstrapStabilityConfig(n_resamples=5),
-        summaries=list(summaries),
+        summaries=normalized,
+    )
+
+
+def test_incomplete_stability_is_neutral_and_keeps_coverage_diagnostics() -> None:
+    hypothesis = _hypothesis(
+        hypothesis_id="partial",
+        graph=_dag_graph(),
+        method=DiscoveryMethod.DAGMA,
+        algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
+    )
+    report = DownstreamUtilityJudge().evaluate(
+        UtilityJudgeInput(
+            hypotheses=[hypothesis],
+            stability_report=_stability_report(
+                HypothesisStabilitySummary(
+                    hypothesis_id="partial",
+                    mean_edge_stability=1.0,
+                    adjustment_set_stability=1.0,
+                    completed_resamples=1,
+                    requested_resamples=5,
+                    run_resamples=5,
+                    unusable_resamples=4,
+                    unusable_reasons={"run_error:RuntimeError": 4},
+                )
+            ),
+            causal_query=_query(),
+        )
+    )
+
+    score = report.scores[0]
+    assert score.stability_score == 0.5
+    assert (
+        "stability_coverage:run_incomplete;analysis_not_established;adjustment_set_not_established"
+        in score.reasons
+    )
+    assert any("coverage is unknown" in warning for warning in score.warnings)
+
+
+def test_partial_adjustment_set_coverage_does_not_raise_stability_score() -> None:
+    hypothesis = _hypothesis(
+        hypothesis_id="partial-adjustment",
+        graph=_dag_graph(),
+        method=DiscoveryMethod.DAGMA,
+        algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
+    )
+    summary = HypothesisStabilitySummary(
+        hypothesis_id="partial-adjustment",
+        edge_selection_frequency={"X->Y": 0.2},
+        mean_edge_stability=0.2,
+        adjustment_set_stability=1.0,
+        completed_resamples=5,
+        requested_resamples=5,
+        run_resamples=5,
+        unusable_resamples=0,
+        unusable_reasons={},
+        analysis_requested_resamples=5,
+        analysis_completed_resamples=5,
+        analysis_unusable_resamples=0,
+        analysis_unusable_reasons={},
+        adjustment_set_resamples=3,
+    )
+
+    report = DownstreamUtilityJudge().evaluate(
+        UtilityJudgeInput(
+            hypotheses=[hypothesis],
+            stability_report=_stability_report(summary),
+            causal_query=_query(),
+        )
+    )
+
+    score = report.scores[0]
+    assert score.stability_score == 0.2
+    assert (
+        "stability_coverage:run_complete;analysis_complete;adjustment_set_incomplete"
+        in score.reasons
     )
 
 

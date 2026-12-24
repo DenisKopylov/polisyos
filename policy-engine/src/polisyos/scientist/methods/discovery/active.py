@@ -583,7 +583,11 @@ class ActiveDisambiguationPlanner:
         gaps: list[float] = []
         for hypothesis_id in supporting_hypothesis_ids:
             summary = report.summary_for(hypothesis_id)
-            if summary is None or summary.mean_edge_stability is None:
+            if (
+                summary is None
+                or not summary.has_complete_run_coverage
+                or summary.mean_edge_stability is None
+            ):
                 gaps.append(0.5)
                 continue
             gaps.append(1.0 - _finite_unit_interval(summary.mean_edge_stability, default=0.5))

@@ -29,6 +29,7 @@ from polisyos.scientist.methods.search.artifact_minimality import (
 )
 
 EDGE_CONFIDENCE_MATRIX_SCHEMA_NAME = "polisyos.scientist.methods.discovery.EdgeConfidenceMatrix"
+EDGE_CONFIDENCE_MATRIX_SCHEMA_VERSION = "1.1"
 
 
 class EvidenceWeightedAggregatorConfig(BaseModel):
@@ -87,7 +88,10 @@ class EdgeConfidenceMatrix(ArtifactMinimalityMixin):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: str = Field(default="1.0", pattern=r"^\d+\.\d+$")
+    schema_version: str = Field(
+        default=EDGE_CONFIDENCE_MATRIX_SCHEMA_VERSION,
+        pattern=r"^\d+\.\d+$",
+    )
     artifact_functions: set[ArtifactFunction] = Field(
         default_factory=lambda: artifact_functions_field(
             ArtifactFunction.ROUTING,
@@ -118,6 +122,8 @@ class _AggregationBucket:
     supporting_families: set[str] = field(default_factory=set)
     provenance_refs: set[str] = field(default_factory=set)
     stability_values: list[float] = field(default_factory=list)
+    stability_not_established_hypothesis_ids: set[str] = field(default_factory=set)
+    stability_incomplete_hypothesis_ids: set[str] = field(default_factory=set)
     graph_types: set[str] = field(default_factory=set)
 
 
@@ -173,7 +179,11 @@ class EvidenceWeightedAggregator:
                 bucket.supporting_families.add(hypothesis.algorithm_family.value)
                 bucket.provenance_refs.update(edge.evidence_refs)
                 bucket.graph_types.add(getattr(hypothesis.graph.graph_type, "value", "unknown"))
-                if edge_key in edge_selection_frequency:
+                if summary is None or summary.run_coverage_status == "not_established":
+                    bucket.stability_not_established_hypothesis_ids.add(hypothesis.hypothesis_id)
+                elif not summary.has_complete_run_coverage:
+                    bucket.stability_incomplete_hypothesis_ids.add(hypothesis.hypothesis_id)
+                elif edge_key in edge_selection_frequency:
                     bucket.stability_values.append(edge_selection_frequency[edge_key])
 
         entries: list[EdgeConfidenceEntry] = []
@@ -195,6 +205,12 @@ class EvidenceWeightedAggregator:
                 mean_edge_stability=_mean_or_none(bucket.stability_values),
                 metadata={
                     "graph_types": sorted(bucket.graph_types),
+                    "stability_not_established_hypothesis_ids": sorted(
+                        bucket.stability_not_established_hypothesis_ids
+                    ),
+                    "stability_incomplete_hypothesis_ids": sorted(
+                        bucket.stability_incomplete_hypothesis_ids
+                    ),
                 },
             )
             entry = _entry_from_evidence(evidence, config=self._config)
@@ -223,6 +239,20 @@ class EvidenceWeightedAggregator:
             "n_weighted_hypotheses": len(
                 [value for value in hypothesis_weights.values() if value > 0.0]
             ),
+            "stability_run_coverage": {
+                hypothesis.hypothesis_id: {
+                    "status": (
+                        summary.run_coverage_status if summary is not None else "not_established"
+                    ),
+                    "requested": (summary.requested_resamples if summary is not None else None),
+                    "run": summary.run_resamples if summary is not None else None,
+                    "completed": (summary.completed_resamples if summary is not None else None),
+                    "unusable": (summary.unusable_resamples if summary is not None else None),
+                    "unusable_reasons": (summary.unusable_reasons if summary is not None else None),
+                }
+                for hypothesis in hypotheses
+                for summary in [stability_report.summary_for(hypothesis.hypothesis_id)]
+            },
         }
         return EdgeConfidenceMatrix(
             entries=entries,
@@ -317,8 +347,11 @@ def _edge_reliability(
     summary: Any,
     edge_key: str,
 ) -> float:
-    if summary is not None and edge_key in getattr(summary, "edge_selection_frequency", {}):
-        return float(summary.edge_selection_frequency[edge_key])
+    if summary is not None:
+        if not summary.has_complete_run_coverage:
+            return 0.5
+        if edge_key in getattr(summary, "edge_selection_frequency", {}):
+            return float(summary.edge_selection_frequency[edge_key])
     return float(hypothesis.edge_confidence.get(edge_key, 0.5))
 
 
@@ -438,6 +471,7 @@ def _mean_or_none(values: list[float]) -> float | None:
 
 __all__ = [
     "EDGE_CONFIDENCE_MATRIX_SCHEMA_NAME",
+    "EDGE_CONFIDENCE_MATRIX_SCHEMA_VERSION",
     "AggregatedEdgeEvidence",
     "EdgeConfidenceEntry",
     "EdgeConfidenceMatrix",

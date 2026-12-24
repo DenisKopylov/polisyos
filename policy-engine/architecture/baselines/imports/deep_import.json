@@ -19421,13 +19421,6 @@
       "target_root": "ir"
     },
     {
-      "source_module": "polisyos.scientist.policy_design.schema",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/policy_design/schema.py",
-      "target_module": "polisyos.ir.kernel.values",
-      "target_root": "ir"
-    },
-    {
       "source_module": "polisyos.scientist.policy_design.search",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/policy_design/search.py",

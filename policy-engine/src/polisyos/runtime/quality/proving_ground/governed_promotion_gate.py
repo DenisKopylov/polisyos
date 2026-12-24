@@ -3857,64 +3857,50 @@ def _write_isolated_g4_conformance_owner_inputs(
 ) -> None:
     """Write disposable, explicitly synthetic owner-shaped inputs for G4 probes."""
 
-    from polisyos.fabric.connectors.contracts import (
-        SourceContract,
-        SourceContractLineage,
-        SourceContractQuality,
-        SourceContractReplay,
-        SourceContractSchema,
-        SourceContractSecurity,
-        SourceContractSemantics,
-        SourceContractSLA,
-        SourceContractSource,
-        SourceContractTerms,
-        SourceContractTrust,
-        SourceFieldAccessPolicy,
-        SourceMetricDefinition,
-    )
+    from polisyos.fabric import SourceContract
     from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
         G1_SUBSTRATE_DATA_BINDING_ADAPTER_ID,
         LAYER3_G1_RULE_VERSION,
         LAYER3_G1_SCHEMA_VERSION,
     )
 
-    source_contract = SourceContract(
-        id="g4_conformance.isolated_source",
-        version="1.0.0",
-        owner="g4-conformance-isolated-input",
-        reviewer="g4-conformance-isolated-input",
-        source=SourceContractSource(
-            connector_id="g4.conformance",
-            dataset_pattern="g4-conformance-only",
-            profile_id="g4_conformance",
-            source_name="Ephemeral G4 negative-control input",
-        ),
-        schema=SourceContractSchema(schema_contract_ref="g4-conformance://schema"),
-        semantics=SourceContractSemantics(
-            domain="g4_conformance",
-            metric_definitions=(
-                SourceMetricDefinition(
-                    metric_id=construct_ref,
-                    unit="ratio",
-                    canonical_field="value",
+    source_contract = SourceContract.model_validate(
+        {
+            "id": "g4_conformance.isolated_source",
+            "version": "1.0.0",
+            "owner": "g4-conformance-isolated-input",
+            "reviewer": "g4-conformance-isolated-input",
+            "source": {
+                "connector_id": "g4.conformance",
+                "dataset_pattern": "g4-conformance-only",
+                "profile_id": "g4_conformance",
+                "source_name": "Ephemeral G4 negative-control input",
+            },
+            "schema": {"schema_contract_ref": "g4-conformance://schema"},
+            "semantics": {
+                "domain": "g4_conformance",
+                "metric_definitions": (
+                    {"metric_id": construct_ref, "unit": "ratio", "canonical_field": "value"},
                 ),
-            ),
-        ),
-        security=SourceContractSecurity(field_policies=(SourceFieldAccessPolicy(field_id="*"),)),
-        quality=SourceContractQuality(contract_ref="g4-conformance://quality"),
-        sla=SourceContractSLA(),
-        terms=SourceContractTerms(allowed_uses=("conformance_test_only",)),
-        replay=SourceContractReplay(
-            required=False,
-            non_replayable_reason="Ephemeral G4 negative-control input; not source evidence.",
-        ),
-        lineage=SourceContractLineage(seed_node_kind="g4_conformance_isolated_input"),
-        source_trust=SourceContractTrust(
-            tier="synthetic",
-            calibration_status="unknown",
-            rationale="Ephemeral conformance input; never production evidence.",
-        ),
-        created_at=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+            },
+            "security": {"field_policies": ({"field_id": "*"},)},
+            "quality": {"contract_ref": "g4-conformance://quality"},
+            "sla": {},
+            "terms": {"allowed_uses": ("conformance_test_only",)},
+            "replay": {
+                "required": False,
+                "non_replayable_reason": (
+                    "Ephemeral G4 negative-control input; not source evidence."
+                ),
+            },
+            "lineage": {"seed_node_kind": "g4_conformance_isolated_input"},
+            "source_trust": {
+                "tier": "synthetic",
+                "calibration_status": "unknown",
+                "rationale": "Ephemeral conformance input; never production evidence.",
+            },
+            "created_at": dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+        }
     )
     source_contract_ref = f"source-contract://{source_contract.id}"
     binding_id = f"g1-binding:{construct_ref.replace('_', '-')}"

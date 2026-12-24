@@ -647,6 +647,10 @@ def run_requirement_spec_producer_pipeline(
     blocked semantics. The bridge only translates those adapter reports into the
     bounded-liveness producer handshakes consumed by the eight-stage orchestrator
     and attaches W7.G requirement-gap acquisition routing.
+
+    ``voi_report`` keeps its ordinary ranking behavior. A measurement comparison
+    can affect one route only through a ``MeasurementVOIRankingBinding`` whose
+    selected report and input artifacts are reopened by the acquisition planner.
     """
 
     normalized_claims = [dict(row) for row in claims if isinstance(row, Mapping)]
@@ -2189,7 +2193,9 @@ def _requirement_gap_acquisition_report(
     participation_provenance_requirement_specs: Sequence[Any],
     voi_report: object | None,
 ) -> dict[str, Any]:
+    """Build acquisition routing, reopening measurement input only when explicitly bound."""
     from polisyos.runtime.quality.acquisition_planner import (
+        MeasurementVOIRankingBinding,
         plan_requirement_gap_acquisition,
         requirement_gaps_from_compiled_specs,
     )
@@ -2201,11 +2207,19 @@ def _requirement_gap_acquisition_report(
         scholar_support_requirement_specs=scholar_support_requirement_specs,
         participation_provenance_requirement_specs=participation_provenance_requirement_specs,
     )
-    return plan_requirement_gap_acquisition(
-        run_id=run_id,
-        requirement_gaps=gaps,
-        voi_report=voi_report,
-    ).model_dump(mode="json")
+    if isinstance(voi_report, MeasurementVOIRankingBinding):
+        report = plan_requirement_gap_acquisition(
+            run_id=run_id,
+            requirement_gaps=gaps,
+            measurement_voi_binding=voi_report,
+        )
+    else:
+        report = plan_requirement_gap_acquisition(
+            run_id=run_id,
+            requirement_gaps=gaps,
+            voi_report=voi_report,
+        )
+    return report.model_dump(mode="json")
 
 
 def _producer_from_adapter_report(

@@ -98,6 +98,11 @@ class MeasurementDecisionBasis(_Record):
     alternatives: Annotated[dict[Nonempty, MeasurementAlternative], Field(min_length=1)]
     objectives: Annotated[dict[Nonempty, MeasurementObjective], Field(min_length=1)]
     current_evidence: tuple[ArtifactRef, ...]
+    # Existing decision-only comparisons retain their original serialization.
+    # Only the owner of a routing decision can select a target before persistence.
+    acquisition_target_digest: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_comparison(self) -> MeasurementDecisionBasis:

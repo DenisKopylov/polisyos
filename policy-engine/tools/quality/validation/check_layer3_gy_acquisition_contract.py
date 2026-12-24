@@ -62,6 +62,7 @@ from polisyos.runtime.quality.substrate_registry import (
     build_substrate_registry,
     build_substrate_registry_entry,
 )
+from tools.lib.fs import measure_file_reads, measured_read_text
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 
 OUTPUT_PATH = "architecture/policy_design_case/layer3_gy_acquisition_contract.json"
@@ -302,13 +303,27 @@ def generation_cycle_substrate_fence(repo_root: Path) -> dict[str, Any]:
 
     source_path = repo_root / "src/polisyos/runtime/quality/generation_cycle.py"
     source_label = source_path.relative_to(repo_root).as_posix()
-    census = _generation_cycle_substrate_call_census(
-        source_path.read_text(encoding="utf-8"),
-        source_label=source_label,
-    )
+    with measure_file_reads(repo_root) as reads:
+        try:
+            census = _generation_cycle_substrate_call_census(
+                measured_read_text(source_path),
+                source_label=source_label,
+            )
+        except (OSError, UnicodeError, SyntaxError, ValueError) as exc:
+            return {
+                "status": "UNRUN",
+                "source_read": reads.snapshot(complete_verdict=False),
+                "selected_sources": [source_label],
+                "unresolved_by_construction": [
+                    f"selected_generation_cycle_source_unavailable:{type(exc).__name__}",
+                    "empty_catalog_owner_probe_not_run",
+                ],
+            }
+        source_read = reads.snapshot()
 
     problem = _contract_design_problem()
     owner_absence_reason: str | None = None
+    source_refusal_code: str | None = None
     fabricated_registry = False
     with tempfile.TemporaryDirectory(prefix="policyos-n7-owner-absence-") as raw_root:
         try:
@@ -319,13 +334,16 @@ def generation_cycle_substrate_fence(repo_root: Path) -> dict[str, Any]:
             )
         except GenerationCycleError as exc:
             owner_absence_reason = exc.code
+            source_refusal_code = exc.source_refusal_code
         else:
             fabricated_registry = True
     status = (
         "strangled"
         if not census["production_callers"]
         and not census["bootstrap_literals"]
-        and owner_absence_reason == "n7_substrate_registry_unresolved"
+        and census["owner_entry_recomputations"]
+        and owner_absence_reason == "n7_catalog_source_refused"
+        and source_refusal_code == "substrate_catalog_missing"
         and not fabricated_registry
         else "drift"
     )
@@ -335,6 +353,14 @@ def generation_cycle_substrate_fence(repo_root: Path) -> dict[str, Any]:
         "owner_entry_recomputations": census["owner_entry_recomputations"],
         "bootstrap_authority_literals": census["bootstrap_literals"],
         "owner_absence_reason": owner_absence_reason,
+        "source_refusal_code": source_refusal_code,
+        "source_read": source_read,
+        "selected_sources": [source_label],
+        "owner_probe": "imported _n7_substrate_registry with an empty temporary catalog root",
+        "unresolved_by_construction": [
+            "other_modules_and_dynamic_dispatch_outside_generation_cycle_ast",
+            "imported_owner_runtime_and_transitive_reads_not_attested_by_static_census",
+        ],
         "fabricated_registry": fabricated_registry,
     }
 
@@ -1185,6 +1211,8 @@ def main(argv: list[str] | None = None) -> int:
             f"wall_time_seconds={report.get('wall_time_seconds', 0)} "
             f"network_calls={report.get('network_calls', 0)}"
         )
+        if "generation_cycle_substrate_fence" in report:
+            print(json.dumps(report["generation_cycle_substrate_fence"], sort_keys=True))
     else:
         print(json.dumps(report, indent=2, sort_keys=True), file=sys.stderr)
     return 0 if report["status"] == "pass" else 1

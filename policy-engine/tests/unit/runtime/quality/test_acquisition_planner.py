@@ -561,8 +561,41 @@ def test_generation_cycle_bootstrap_authority_is_strangled() -> None:
     assert witness["production_bootstrap_callers"] == []
     assert witness["owner_entry_recomputations"]
     assert witness["bootstrap_authority_literals"] == []
-    assert witness["owner_absence_reason"] == "n7_substrate_registry_unresolved"
+    assert witness["owner_absence_reason"] == "n7_catalog_source_refused"
+    assert witness["source_refusal_code"] == "substrate_catalog_missing"
     assert witness["fabricated_registry"] is False
+    assert (
+        witness["source_read"]["inputs"][0]["text_sha256"]
+        == hashlib.sha256(
+            (REPO_ROOT / witness["selected_sources"][0]).read_text(encoding="utf-8").encode()
+        ).hexdigest()
+    )
+
+
+def test_generation_cycle_fence_distinguishes_unreadable_outside_and_changed_source(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "src/polisyos/runtime/quality/generation_cycle.py"
+    source.parent.mkdir(parents=True)
+    unavailable = contract.generation_cycle_substrate_fence(tmp_path)
+    assert unavailable["status"] == "UNRUN"
+    assert unavailable["source_read"]["inputs"][0]["status"] == "unreadable"
+    assert not unavailable["source_read"]["complete_verdict"]
+
+    source.write_text((REPO_ROOT / source.relative_to(tmp_path)).read_text(encoding="utf-8"))
+    outside = source.with_name("unselected.py")
+    outside.write_text("build_substrate_registry()")
+    selected = contract.generation_cycle_substrate_fence(tmp_path)
+    assert selected["status"] == "strangled"
+    assert len(selected["source_read"]["inputs"]) == 1
+    assert outside.name not in selected["source_read"]["inputs"][0]["path"]
+    assert any("other_modules" in item for item in selected["unresolved_by_construction"])
+
+    source.write_text(source.read_text() + "\nbuild_substrate_registry()\n")
+    changed = contract.generation_cycle_substrate_fence(tmp_path)
+    assert changed["status"] == "drift"
+    assert changed["production_bootstrap_callers"][0].endswith(":build_substrate_registry")
+    assert changed["source_read"]["inputs"] != selected["source_read"]["inputs"]
 
 
 def _decision(
@@ -1345,8 +1378,11 @@ def test_scorecard_surfaces_acquisition_blockers_as_runtime_closeout_failures() 
     )
     codes = {gate["code"] for gate in scorecard["quality_gates"]}
 
-    assert gates[0]["code"] == "acquisition_planner_closeout_block"
-    assert gates[0]["blocking"] is True
+    assert [gate["code"] for gate in gates] == [
+        "acquisition_planner_report_blocked",
+        "acquisition_planner_closeout_block",
+    ]
+    assert all(gate["blocking"] is True for gate in gates)
     assert "acquisition_planner_closeout_block" in codes
     assert "acquisition_planner_closeout_block" in {
         failure["code"] for failure in scorecard["blocking_quality_failures"]
@@ -1870,12 +1906,20 @@ def test_skg_source_capture_replays_exact_current_request_and_cannot_write_world
     from polisyos.runtime.quality.generation_cycle import GenerationCycleController
 
     controller = GenerationCycleController(repo_root=tmp_path)
-    specs = controller._n7_data_requirement_specs(
+    basis = controller._n7_data_requirement_basis_with_report(
         problem, acquisition_request={"requirement_gap": gap.model_dump(mode="json")}
     )
-    assert len(specs) == 1
-    assert specs[0].model_dump(mode="json") == gap.model_dump(mode="json")
-    world = AcquisitionWorldSnapshot(world_ref="world:request-current", known_slots=("avg_income",))
+    assert basis.specs == ()
+    assert basis.routing_limitation_code == "unbound_requirement_input_refused"
+    assert "acquisition_request.requirement_gap" in basis.unbound_input_fields
+    # The direct source-owner probe receives the typed gap explicitly. It has
+    # no authority to inject that gap into a production compiler denominator.
+    specs = (gap,)
+    world = AcquisitionWorldSnapshot(
+        world_ref="world:request-current",
+        known_slots=("avg_income",),
+        substrate_registry=_substrate_registry().model_dump(mode="json"),
+    )
     receipt = run_acquisition_closed_loop(
         run_id="n7-source-refusal",
         acquisition_request={"cycle_index": 1},

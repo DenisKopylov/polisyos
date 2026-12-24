@@ -38,6 +38,7 @@ from pydantic import (
 
 from polisyos.common import serialization
 from polisyos.core import artifacts, canon
+from polisyos.core import errors as core_errors
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
@@ -347,6 +348,60 @@ class AcquisitionStrategy(StrEnum):
     RERUN = "rerun"
     PUBLISH_WITH_LIMITATION = "publish_with_limitation"
     CLOSEOUT_BLOCK = "closeout_block"
+
+
+@dataclass(frozen=True, slots=True)
+class MeasurementVOIRankingBinding:
+    """Select one CAS-backed measurement comparison for one exact acquisition route.
+
+    This binding only chooses which already-persisted Scientist comparison may
+    be considered for one named gap. It does not grant source access or action
+    authority; the reopened report remains a conditional recommendation.
+    """
+
+    store: ArtifactStore
+    report_ref: artifacts.ArtifactRef
+    gap_id: str
+    strategy: AcquisitionStrategy
+    objective_id: str
+
+    @staticmethod
+    def target_digest(
+        *, run_id: str, gap: AcquisitionGap, strategy: AcquisitionStrategy, objective_id: str
+    ) -> str:
+        """Bind the owner's persisted comparison to the exact normalized routing input."""
+        return _stable_content_hash(
+            {
+                "schema_version": "policyos.runtime.measurement_ranking_target.v1",
+                "run_id": run_id,
+                "gap": gap.model_dump(mode="json"),
+                "strategy": strategy.value,
+                "objective_id": objective_id,
+            }
+        )
+
+    def __post_init__(self) -> None:
+        """Reject wildcard or ambiguous routing selections before reading CAS."""
+        if (
+            type(self.report_ref) is not artifacts.ArtifactRef
+            or self.report_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("measurement_voi_report_ref_not_selected")
+        if (
+            type(self.gap_id) is not str
+            or not self.gap_id
+            or self.gap_id != self.gap_id.strip()
+            or self.gap_id == "*"
+        ):
+            raise ValueError("measurement_voi_gap_binding_must_be_exact")
+        if type(self.strategy) is not AcquisitionStrategy:
+            raise ValueError("measurement_voi_strategy_binding_must_be_exact")
+        if (
+            type(self.objective_id) is not str
+            or not self.objective_id
+            or self.objective_id != self.objective_id.strip()
+        ):
+            raise ValueError("measurement_voi_objective_binding_must_be_exact")
 
 
 class PlannerAcquisitionCostScheduleRow(BaseModel):
@@ -1211,6 +1266,7 @@ class AcquisitionStrategyRecord(BaseModel):
     voi_rank: int | None = None
     voi_expected_value: float | None = None
     voi_expected_cost: float | None = None
+    voi_value_unit: str | None = Field(default=None, exclude_if=lambda value: value is None)
     next_action: str | None = None
 
 
@@ -3272,6 +3328,7 @@ class _RankedVOI(BaseModel):
     decision_ref: str
     expected_value: float
     expected_cost: float
+    value_unit: str | None = None
 
 
 def plan_evidence_acquisition(
@@ -3279,6 +3336,7 @@ def plan_evidence_acquisition(
     run_id: str,
     gaps: Sequence[AcquisitionGap | Mapping[str, Any]],
     voi_report: BaseModel | Mapping[str, Any] | None = None,
+    measurement_voi_binding: MeasurementVOIRankingBinding | None = None,
     generated_at: datetime | None = None,
     planning_context_hash: str | None = None,
     requirement_basis_binding: AcquisitionRequirementBasisBinding | None = None,
@@ -3290,6 +3348,8 @@ def plan_evidence_acquisition(
         gaps: Evidence gaps that need an ADR-0166 routing decision.
         voi_report: Optional VOI report. Ranking is applied only after the
             eligibility matrix is computed.
+        measurement_voi_binding: Optional owner-selected CAS report and exact
+            gap/strategy/objective join for one recomputed measurement comparison.
         generated_at: Optional report timestamp.
 
     Returns:
@@ -3302,12 +3362,25 @@ def plan_evidence_acquisition(
     ]
     ranking_ref = _voi_ranking_ref(voi_report)
     ranked_by_gap = _ranked_voi_by_gap(voi_report)
+    ranking_refs_by_gap: dict[str, str | None] = {}
+    if measurement_voi_binding is not None:
+        measurement_rank = _measurement_ranked_voi_from_cas(
+            measurement_voi_binding,
+            run_id=run_id,
+            gaps=normalized_gaps,
+            at=_utc(generated_at),
+        )
+        if measurement_rank is not None:
+            ranked_by_gap[measurement_voi_binding.gap_id] = (measurement_rank,)
+            ranking_refs_by_gap[measurement_voi_binding.gap_id] = str(
+                measurement_voi_binding.report_ref.artifact_id
+            )
     records = tuple(
         _plan_gap(
             run_id=run_id,
             gap=gap,
             ranked=ranked_by_gap.get(gap.gap_id, ()),
-            ranking_ref=ranking_ref,
+            ranking_ref=ranking_refs_by_gap.get(gap.gap_id, ranking_ref),
         )
         for gap in normalized_gaps
     )
@@ -3367,6 +3440,7 @@ def plan_requirement_gap_acquisition(
     run_id: str,
     requirement_gaps: Sequence[AcquisitionRequirementGap | Mapping[str, Any]],
     voi_report: BaseModel | Mapping[str, Any] | None = None,
+    measurement_voi_binding: MeasurementVOIRankingBinding | None = None,
     generated_at: datetime | None = None,
     planning_context_hash: str | None = None,
     requirement_basis_binding: AcquisitionRequirementBasisBinding | None = None,
@@ -3378,6 +3452,8 @@ def plan_requirement_gap_acquisition(
         requirement_gaps: Typed gaps emitted from compiled requirement specs.
         voi_report: Optional VOI report. It is filtered by the eligibility
             matrix after requirement gaps are normalized.
+        measurement_voi_binding: Optional owner-selected CAS report and exact
+            gap/strategy/objective join for one recomputed measurement comparison.
         generated_at: Optional report timestamp.
 
     Returns:
@@ -3394,6 +3470,7 @@ def plan_requirement_gap_acquisition(
         run_id=run_id,
         gaps=[gap.to_acquisition_gap() for gap in normalized],
         voi_report=voi_report,
+        measurement_voi_binding=measurement_voi_binding,
         generated_at=generated_at,
         planning_context_hash=planning_context_hash,
         requirement_basis_binding=requirement_basis_binding,
@@ -9487,6 +9564,7 @@ def _compiled_requirement_gap(
         calibration_feedback_ref=_optional_text(metadata.get("calibration_feedback_ref")),
         metadata={
             "compiled_requirement_schema_version": _optional_text(payload.get("schema_version")),
+            "compiled_requirement_content_hash": _stable_content_hash(payload),
             "requirement_family": family.value,
             "requirement_rule_version": _optional_text(
                 payload.get("rule_version_ref") or payload.get("rule_version")
@@ -10381,6 +10459,10 @@ def _ranked_voi_by_gap(
     ranked: list[_RankedVOI] = []
     for row in rows:
         metadata = row.get("metadata") if isinstance(row.get("metadata"), Mapping) else {}
+        if row.get("decision_type") == "measurement" or "measurement_voi" in metadata:
+            # This projection is only a cacheable display field. Measurement
+            # ranking is admitted below from the CAS-reopened reader result.
+            continue
         strategy = (
             _strategy_key(metadata.get("acquisition_strategy"))
             or _strategy_key(metadata.get("strategy"))
@@ -10400,6 +10482,7 @@ def _ranked_voi_by_gap(
                 decision_ref=_required_text(row.get("decision_id")),
                 expected_value=_float(row.get("expected_value")),
                 expected_cost=max(0.0, _float(row.get("expected_cost"))),
+                value_unit=_optional_text(metadata.get("voi_value_unit")),
             )
         )
     grouped: dict[str, list[_RankedVOI]] = {}
@@ -10415,6 +10498,172 @@ def _ranked_voi_by_gap(
     if wildcard:
         result["*"] = tuple(sorted(wildcard, key=_rank_sort_key))
     return result
+
+
+def _measurement_ranked_voi_from_cas(
+    binding: MeasurementVOIRankingBinding,
+    *,
+    run_id: str,
+    gaps: Sequence[AcquisitionGap],
+    at: datetime,
+) -> _RankedVOI | None:
+    """Reopen and recompute one exact measurement recommendation from CAS."""
+    matching_gaps = tuple(gap for gap in gaps if gap.gap_id == binding.gap_id)
+    if (
+        len(matching_gaps) != 1
+        or binding.strategy not in _eligible_strategies(matching_gaps[0])
+        or at.utcoffset() is None
+    ):
+        return None
+
+    try:
+        import polisyos.scientist.methods.search as search
+
+        report_ref = binding.report_ref
+        if (
+            report_ref.kind != search.VOI_RUN_REPORT_KIND
+            or report_ref.media_type != "application/json"
+            or report_ref.manifest_profile_sha256 is None
+            or not binding.store.verify(report_ref).ok
+        ):
+            return None
+        report = search.load_voi_run_report(binding.store, report_ref)
+        if report.run_id != run_id:
+            return None
+        measurement_records = tuple(
+            row
+            for row in report.decisions
+            if row.decision_type is search.VOIDecisionType.MEASUREMENT
+        )
+        if len(measurement_records) != 1:
+            return None
+        (measurement,) = measurement_records
+
+        role_by_kind = {
+            search.MeasurementDecisionBasis.ARTIFACT_KIND: search.MEASUREMENT_BASIS_REF,
+            search.MeasurementExperiment.ARTIFACT_KIND: search.MEASUREMENT_EXPERIMENT_REF,
+            search.MeasurementCostBasis.ARTIFACT_KIND: search.MEASUREMENT_COST_REF,
+        }
+        selected_inputs: dict[str, artifacts.ArtifactRef] = {}
+        for ref in measurement.input_refs:
+            role = role_by_kind.get(ref.kind)
+            if (
+                role is None
+                or role in selected_inputs
+                or ref.media_type != "application/json"
+                or ref.manifest_profile_sha256 is None
+                or not binding.store.verify(ref).ok
+            ):
+                return None
+            selected_inputs[role] = ref
+        if set(selected_inputs) != set(role_by_kind.values()):
+            return None
+
+        projection = search.read_measurement_decision(
+            binding.store,
+            report,
+            report_ref=report_ref,
+            run_id=report.run_id,
+            selected_inputs=selected_inputs,
+        )
+        if (
+            projection is None
+            or projection.status != "available"
+            or projection.limitation is not None
+            or projection.reasons
+            or projection.authority != "recommendation_only"
+        ):
+            return None
+        objectives = tuple(
+            row for row in projection.objectives if row.objective == binding.objective_id
+        )
+        if len(objectives) != 1:
+            return None
+        (objective,) = objectives
+        request = objective.request
+        cost_basis = projection.cost_basis
+        if (
+            request is None
+            or objective.next_action != "request_measurement"
+            or objective.limitation is not None
+            or not request.changes
+            or cost_basis is None
+            or request.cost_unit != objective.loss_unit
+            or cost_basis.unit != objective.loss_unit
+            or request.cost_ceiling != cost_basis.cost_ceiling
+            or not math.isfinite(cost_basis.total)
+            or cost_basis.total < 0
+            or cost_basis.total > cost_basis.cost_ceiling
+            or objective.net_value is None
+            or not math.isfinite(objective.net_value)
+            or objective.net_value <= 0
+            or projection.on_time_probability is None
+            or not math.isfinite(projection.on_time_probability)
+            or not 0 <= projection.on_time_probability <= 1
+            or not request.deadline > at
+        ):
+            return None
+        basis = artifacts.validate_core_model_json_artifact(
+            search.MeasurementDecisionBasis,
+            binding.store,
+            selected_inputs[search.MEASUREMENT_BASIS_REF],
+        )
+        if basis.decision_id != projection.decision_id or basis.as_of > at:
+            return None
+        if basis.acquisition_target_digest != binding.target_digest(
+            run_id=run_id,
+            gap=matching_gaps[0],
+            strategy=binding.strategy,
+            objective_id=binding.objective_id,
+        ):
+            return None
+        if basis.scope is None or request.scope != basis.scope or projection.scope != basis.scope:
+            return None
+        if _measurement_request_source_key(request.model_dump(mode="json")) is None:
+            return None
+        return _RankedVOI(
+            gap_id=binding.gap_id,
+            strategy=binding.strategy.value,
+            decision_ref=f"{measurement.decision_id}:{binding.objective_id}",
+            expected_value=objective.net_value,
+            expected_cost=cost_basis.total,
+            value_unit=objective.loss_unit,
+        )
+    except (KeyError, TypeError, ValueError, OSError, core_errors.PolicyOSError):
+        return None
+
+
+def _measurement_request_source_key(request: Mapping[str, Any]) -> tuple[str, ...] | None:
+    source = _measurement_artifact_identity(request.get("source"))
+    if source is None:
+        return None
+    components = request.get("component_sources")
+    if not components:
+        return (source,)
+    if not isinstance(components, Mapping) or len(components) < 2:
+        return None
+    identities = tuple(
+        identity
+        for identity in (_measurement_artifact_identity(ref) for ref in components.values())
+        if identity is not None
+    )
+    if len(identities) != len(components) or len(set(identities)) != len(identities):
+        return None
+    if source in identities:
+        return None
+    return tuple(sorted(identities))
+
+
+def _measurement_artifact_identity(value: object) -> str | None:
+    if not isinstance(value, Mapping):
+        return None
+    artifact_id = _optional_text(value.get("artifact_id"))
+    kind = _optional_text(value.get("kind"))
+    media_type = _optional_text(value.get("media_type"))
+    profile = _optional_text(value.get("manifest_profile_sha256"))
+    if not artifact_id or not kind or not media_type or not profile:
+        return None
+    return "|".join((artifact_id, kind, media_type, profile))
 
 
 def _ranked_strategy_records(
@@ -10444,6 +10693,7 @@ def _ranked_strategy_records(
                 voi_rank=index,
                 voi_expected_value=item.expected_value,
                 voi_expected_cost=item.expected_cost,
+                voi_value_unit=item.value_unit,
                 next_action=_action_for_strategy_key(item.strategy) if eligible else None,
             )
         )

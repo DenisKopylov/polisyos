@@ -24,7 +24,18 @@ PROFILE_QUALITY_PACK_VERSION = "policyos.provider_profile_quality_pack.v1"
 PROFILE_QUALITY_RUBRIC_VERSION = "policyos.provider_profile_quality_rubric.v1"
 PROFILE_QUALITY_TRIAL_VERSION = "policyos.provider_profile_quality_trial.v1"
 PROFILE_QUALITY_REPORT_VERSION = "policyos.provider_profile_quality_report.v1"
+PROFILE_SELECTION_RULE_VERSION = "policyos.provider_profile_selection_rule.v1"
+PROFILE_SELECTION_DECISION_VERSION = "policyos.provider_profile_selection_decision.v1"
 _CHECK = Literal["pass", "fail", "not_established"]
+_PRODUCER_COST_ORIGIN = Literal["reported", "estimated", "reuse", "unknown"]
+_SELECTION_CAPABILITY = Literal["chat", "json", "json_schema", "tool_calling", "response_healing"]
+_PREDICATE_PROVENANCE = Literal[
+    "recomputed",
+    "independently_reconciled",
+    "consumer_asserted",
+    "institutionally_supplied",
+    "not_established",
+]
 
 SCHEMA_VERSION = "policyos.provider_model_quality_ledger.v1"
 CONTROLLED_GROUNDING_TASK_SCHEMA_VERSION = "policyos.provider_controlled_grounding_task.v1"
@@ -417,9 +428,12 @@ class ProviderQualityProbeTrial(BaseModel):
         PROFILE_QUALITY_TRIAL_VERSION
     )
     trial_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
     blind_profile_code: str = Field(pattern=r"^blind-[a-f0-9]{20}$")
     pack_id: str = Field(min_length=1)
+    pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     rubric_id: str = Field(min_length=1)
+    rubric_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     case_id: Literal["positive", "neutral", "negative"]
     profile_id: str = Field(min_length=1)
     provider: str = Field(min_length=1)
@@ -431,13 +445,14 @@ class ProviderQualityProbeTrial(BaseModel):
     input_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     operation_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     input_refs: tuple[str, ...] = Field(min_length=1)
-    pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     result_schema_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     consumer_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     permission_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     producer_event_id: str | None = None
     producer_event_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     producer_response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    producer_cost_origin: _PRODUCER_COST_ORIGIN | None = None
+    producer_cost_usd: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     physical_attempt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     physical_payload_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
@@ -465,6 +480,10 @@ class ProviderQualityProbeTrial(BaseModel):
             raise ValueError("provider_quality_transport_without_producer_event")
         if (self.physical_attempt_id is None) != (self.physical_payload_sha256 is None):
             raise ValueError("provider_quality_partial_physical_identity")
+        if self.producer_cost_origin is None and self.producer_cost_usd is not None:
+            raise ValueError("provider_quality_cost_without_origin")
+        if self.producer_cost_origin == "unknown" and self.producer_cost_usd is not None:
+            raise ValueError("provider_quality_unknown_cost_has_amount")
         if any(re.fullmatch(r"sha256:[0-9a-f]{64}", ref) is None for ref in self.input_refs):
             raise ValueError("provider_quality_input_refs_invalid")
         if self.operation_binding == "pass" and self.transport != "pass":
@@ -520,6 +539,7 @@ class ProviderQualityComparisonRow(BaseModel):
     pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     blind_profile_code: str
     case_id: Literal["positive", "neutral", "negative"]
+    run_id: str | None = None
     trial_id: str | None = None
     operation_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     input_refs: tuple[str, ...] = ()
@@ -530,6 +550,8 @@ class ProviderQualityComparisonRow(BaseModel):
     producer_event_id: str | None = None
     producer_event_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     producer_response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    producer_cost_origin: _PRODUCER_COST_ORIGIN | None = None
+    producer_cost_usd: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     physical_attempt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     physical_payload_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -557,9 +579,167 @@ class ProviderQualityComparisonReport(BaseModel):
     pack_id: str
     pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     rubric_id: str
+    rubric_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     status: Literal["complete", "not_established"]
     rows: tuple[ProviderQualityComparisonRow, ...]
     authority_effect: Literal["none"] = "none"
+
+
+class ProviderProfileSelectionRule(BaseModel):
+    """Frozen, bounded values for a non-authoritative profile recommendation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.provider_profile_selection_rule.v1"] = (
+        PROFILE_SELECTION_RULE_VERSION
+    )
+    rule_version: str = Field(min_length=1)
+    purpose: str = Field(min_length=1)
+    required_capabilities: tuple[_SELECTION_CAPABILITY, ...] = ()
+    scenario_pack_id: str = Field(min_length=1)
+    scenario_pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    rubric_id: str = Field(min_length=1)
+    rubric_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    minimum_sample_count: int = Field(ge=1, strict=True)
+    minimum_quality_score: Decimal = Field(gt=0, le=1, allow_inf_nan=False)
+    max_cost_usd: Decimal = Field(gt=0, allow_inf_nan=False)
+    value_priority: Literal["quality_first", "cost_first"] | None = None
+    value_choice_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    value_choice_provenance: _PREDICATE_PROVENANCE | None = None
+
+    @model_validator(mode="after")
+    def _value_choice_is_bound(self) -> ProviderProfileSelectionRule:
+        if (self.value_priority is None) != (self.value_choice_ref is None):
+            raise ValueError("provider_profile_value_choice_requires_reference")
+        if self.value_priority is None and self.value_choice_provenance is not None:
+            raise ValueError("provider_profile_value_provenance_without_choice")
+        if self.value_priority is not None and self.value_choice_provenance not in {
+            "recomputed",
+            "independently_reconciled",
+        }:
+            raise ValueError("provider_profile_value_choice_not_reconciled")
+        if len(set(self.required_capabilities)) != len(self.required_capabilities):
+            raise ValueError("provider_profile_required_capabilities_duplicate")
+        return self
+
+
+class ProviderProfileSelectionGateEvidence(BaseModel):
+    """Resolved upstream admission facts pinned to one exact profile endpoint."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    profile_id: str = Field(min_length=1)
+    provider: str = Field(min_length=1)
+    model_id: str = Field(min_length=1)
+    profile_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    endpoint_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    purpose: str = Field(min_length=1)
+    verified_capabilities: tuple[_SELECTION_CAPABILITY, ...] = ()
+    capability_status: _CHECK = "not_established"
+    capability_provenance: _PREDICATE_PROVENANCE = "not_established"
+    capability_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    grant_status: _CHECK = "not_established"
+    grant_provenance: _PREDICATE_PROVENANCE = "not_established"
+    grant_purpose: str | None = None
+    grant_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    budget_status: _CHECK = "not_established"
+    budget_provenance: _PREDICATE_PROVENANCE = "not_established"
+    available_budget_usd: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    budget_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _successful_gate_has_evidence(self) -> ProviderProfileSelectionGateEvidence:
+        if self.capability_status == "pass" and self.capability_evidence_ref is None:
+            raise ValueError("provider_profile_capability_without_evidence")
+        if self.grant_status == "pass" and (
+            self.grant_evidence_ref is None or not self.grant_purpose
+        ):
+            raise ValueError("provider_profile_grant_without_evidence")
+        if self.budget_status == "pass" and (
+            self.budget_evidence_ref is None or self.available_budget_usd is None
+        ):
+            raise ValueError("provider_profile_budget_without_evidence")
+        if len(set(self.verified_capabilities)) != len(self.verified_capabilities):
+            raise ValueError("provider_profile_capability_duplicate")
+        return self
+
+
+class ProviderProfileSelectionRow(BaseModel):
+    """One pinned profile's gates and comparable evidence, including unknowns."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    profile_id: str
+    provider: str
+    model_id: str
+    profile_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    endpoint_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    purpose: str
+    capability_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    grant_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    budget_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    input_sha256s: tuple[str, ...] = ()
+    input_refs: tuple[str, ...] = ()
+    purpose_status: _CHECK
+    capability_status: _CHECK
+    capability_provenance: _PREDICATE_PROVENANCE
+    grant_status: _CHECK
+    grant_provenance: _PREDICATE_PROVENANCE
+    budget_status: _CHECK
+    budget_provenance: _PREDICATE_PROVENANCE
+    gate_status: _CHECK
+    quality_status: _CHECK
+    price_status: _CHECK
+    complete_sample_count: int = Field(ge=0, strict=True)
+    incomplete_run_count: int = Field(ge=0, strict=True)
+    quality_score: Decimal | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    latency_ms_avg: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    receipt_verified_cost_usd_per_run: Decimal | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
+    receipt_verified_max_cost_usd_per_run: Decimal | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
+    reported_cost_usd_per_run: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    estimated_cost_usd_per_run: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    reuse_sample_count: int = Field(default=0, ge=0, strict=True)
+    unknown_cost_sample_count: int = Field(default=0, ge=0, strict=True)
+    price_evidence_refs: tuple[str, ...] = ()
+    reasons: tuple[str, ...] = ()
+
+
+class ProviderProfileSelectionDecision(BaseModel):
+    """Advisory candidate output that cannot authorize routing or spending."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.provider_profile_selection_decision.v1"] = (
+        PROFILE_SELECTION_DECISION_VERSION
+    )
+    rule_version: str
+    purpose: str
+    scenario_pack_id: str
+    scenario_pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    rubric_id: str
+    rubric_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    status: Literal["candidate", "limited", "not_established"]
+    composition_status: Literal["complete", "partial", "contested"]
+    value_choice_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    value_choice_provenance: _PREDICATE_PROVENANCE | None = None
+    recommended_candidate_profile_id: str | None = None
+    rows: tuple[ProviderProfileSelectionRow, ...]
+    next_action: str
+    authority_effect: Literal["none"] = "none"
+
+    @model_validator(mode="after")
+    def _candidate_is_not_authority(self) -> ProviderProfileSelectionDecision:
+        if (self.status == "candidate") != (self.recommended_candidate_profile_id is not None):
+            raise ValueError("provider_profile_candidate_status_mismatch")
+        if self.composition_status == "partial" and self.status == "candidate":
+            raise ValueError("provider_profile_partial_result_cannot_recommend")
+        if self.composition_status == "contested" and self.status != "limited":
+            raise ValueError("provider_profile_contested_result_must_be_limited")
+        return self
 
 
 def plan_blinded_provider_quality_trials(
@@ -628,6 +808,7 @@ def evaluate_provider_quality_probe(
     *,
     pack: ProviderQualityProbePack,
     rubric: ProviderQualityRubric,
+    run_id: str,
     case_id: Literal["positive", "neutral", "negative"],
     blind_profile_code: str,
     binding: LLMProducerOperationBinding,
@@ -664,6 +845,7 @@ def evaluate_provider_quality_probe(
     if (
         not expected_operation_id.strip()
         or binding.operation_id != expected_operation_id
+        or expected_operation_id != f"{run_id}:quality:{blind_profile_code}:{case_id}"
         or (binding.profile_id, binding.profile_fingerprint) != expected_profile
     ):
         raise ValueError("provider_quality_selected_operation_mismatch")
@@ -791,6 +973,7 @@ def evaluate_provider_quality_probe(
 
     trial_seed = "|".join(
         (
+            run_id,
             pack.pack_id,
             rubric.rubric_id,
             blind_profile_code,
@@ -801,9 +984,12 @@ def evaluate_provider_quality_probe(
     )
     return ProviderQualityProbeTrial(
         trial_id="provider-quality:" + hashlib.sha256(trial_seed.encode()).hexdigest(),
+        run_id=run_id,
         blind_profile_code=blind_profile_code,
         pack_id=pack.pack_id,
+        pack_sha256=_provider_quality_pack_sha256(pack),
         rubric_id=rubric.rubric_id,
+        rubric_sha256=_provider_quality_rubric_sha256(rubric),
         case_id=case_id,
         profile_id=binding.profile_id,
         provider=producer_event.provider if producer_event is not None else "not_established",
@@ -815,13 +1001,14 @@ def evaluate_provider_quality_probe(
         input_sha256=binding.input_sha256,
         operation_ref=str(binding.operation_ref.artifact_id),
         input_refs=tuple(str(ref.artifact_id) for ref in binding.input_refs),
-        pack_sha256=_provider_quality_pack_sha256(pack),
         result_schema_ref=str(binding.result_schema_ref.artifact_id),
         consumer_ref=str(binding.consumer_ref.artifact_id),
         permission_ref=str(binding.permission_ref.artifact_id),
         producer_event_id=event_id,
         producer_event_sha256=event_payload_digest,
         producer_response_sha256=producer_response_digest,
+        producer_cost_origin=(producer_event.cost_origin if producer_event is not None else None),
+        producer_cost_usd=(producer_event.amount if producer_event is not None else None),
         response_sha256=scored_response_digest,
         physical_attempt_id=attempt_id,
         physical_payload_sha256=physical_payload,
@@ -851,6 +1038,7 @@ def build_blinded_provider_quality_report(
     schedule = tuple(assignments)
     parsed_trials = tuple(trials)
     pack_sha256 = _provider_quality_pack_sha256(pack)
+    rubric_sha256 = _provider_quality_rubric_sha256(rubric)
     profile_pins = dict(selected_profile_pins)
     if not profile_pins or any(
         re.fullmatch(r"blind-[a-f0-9]{20}", code) is None
@@ -914,6 +1102,8 @@ def build_blinded_provider_quality_report(
             trial.pack_id != pack.pack_id
             or trial.pack_sha256 != pack_sha256
             or trial.rubric_id != rubric.rubric_id
+            or trial.rubric_sha256 != rubric_sha256
+            or trial.run_id != run_id
             or trial.operation_id != slot.operation_id
             or (trial.profile_id, trial.profile_fingerprint)
             != profile_pins[slot.blind_profile_code]
@@ -934,6 +1124,7 @@ def build_blinded_provider_quality_report(
                     input_refs=case.source_refs,
                     blind_profile_code=slot.blind_profile_code,
                     case_id=slot.case_id,
+                    run_id=run_id,
                 )
             )
             continue
@@ -950,11 +1141,14 @@ def build_blinded_provider_quality_report(
                 permission_ref=trial.permission_ref,
                 blind_profile_code=slot.blind_profile_code,
                 case_id=slot.case_id,
+                run_id=trial.run_id,
                 trial_id=trial.trial_id,
                 operation_binding_sha256=trial.operation_binding_sha256,
                 producer_event_id=trial.producer_event_id,
                 producer_event_sha256=trial.producer_event_sha256,
                 producer_response_sha256=trial.producer_response_sha256,
+                producer_cost_origin=trial.producer_cost_origin,
+                producer_cost_usd=trial.producer_cost_usd,
                 physical_attempt_id=trial.physical_attempt_id,
                 physical_payload_sha256=trial.physical_payload_sha256,
                 response_sha256=trial.response_sha256,
@@ -978,6 +1172,7 @@ def build_blinded_provider_quality_report(
         pack_id=pack.pack_id,
         pack_sha256=pack_sha256,
         rubric_id=rubric.rubric_id,
+        rubric_sha256=rubric_sha256,
         status=status,
         rows=tuple(rows),
     )
@@ -986,6 +1181,495 @@ def build_blinded_provider_quality_report(
 def _provider_quality_pack_sha256(pack: ProviderQualityProbePack) -> str:
     canonical_pack = json.dumps(pack.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     return f"sha256:{hashlib.sha256(canonical_pack.encode()).hexdigest()}"
+
+
+def _provider_quality_rubric_sha256(rubric: ProviderQualityRubric) -> str:
+    canonical_rubric = json.dumps(
+        rubric.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    )
+    return f"sha256:{hashlib.sha256(canonical_rubric.encode()).hexdigest()}"
+
+
+def select_provider_profile_candidate(
+    *,
+    rule: ProviderProfileSelectionRule,
+    pack: ProviderQualityProbePack,
+    rubric: ProviderQualityRubric,
+    profiles: Iterable[ProviderProfileSelectionGateEvidence],
+    trials: Iterable[ProviderQualityProbeTrial],
+) -> ProviderProfileSelectionDecision:
+    """Produce a deterministic advisory candidate from exact profile evidence.
+
+    This function does not resolve grants, reserve budget, select a route, or
+    confer authority. Callers must create ``profiles`` only after independently
+    reconciling the exact registry, capability, grant-purpose, and budget
+    evidence. A returned candidate still requires the normal operation owner to
+    recheck admission immediately before dispatch.
+    """
+    pack_sha256 = _provider_quality_pack_sha256(pack)
+    rubric_sha256 = _provider_quality_rubric_sha256(rubric)
+    if (
+        rule.scenario_pack_id != pack.pack_id
+        or rule.scenario_pack_sha256 != pack_sha256
+        or rule.rubric_id != rubric.rubric_id
+        or rule.rubric_sha256 != rubric_sha256
+    ):
+        raise ValueError("provider_profile_selection_rule_evidence_version_mismatch")
+
+    parsed_profiles = tuple(profiles)
+    parsed_trials = tuple(trials)
+    profile_index = {item.profile_id: item for item in parsed_profiles}
+    if len(profile_index) != len(parsed_profiles):
+        raise ValueError("provider_profile_selection_duplicate_profile")
+    if not profile_index:
+        return ProviderProfileSelectionDecision(
+            rule_version=rule.rule_version,
+            purpose=rule.purpose,
+            scenario_pack_id=pack.pack_id,
+            scenario_pack_sha256=pack_sha256,
+            rubric_id=rubric.rubric_id,
+            rubric_sha256=rubric_sha256,
+            status="not_established",
+            composition_status="partial",
+            value_choice_ref=rule.value_choice_ref,
+            value_choice_provenance=rule.value_choice_provenance,
+            rows=(),
+            next_action="Select and independently reconcile at least one exact profile.",
+        )
+
+    trial_ids: set[str] = set()
+    operation_ids: set[str] = set()
+    for trial in parsed_trials:
+        if trial.profile_id not in profile_index:
+            raise ValueError("provider_profile_selection_trial_outside_roster")
+        if trial.trial_id in trial_ids or trial.operation_id in operation_ids:
+            raise ValueError("provider_profile_selection_duplicate_trial")
+        trial_ids.add(trial.trial_id)
+        operation_ids.add(trial.operation_id)
+
+    rows = tuple(
+        _provider_profile_selection_row(
+            profile=profile,
+            rule=rule,
+            pack=pack,
+            pack_sha256=pack_sha256,
+            rubric=rubric,
+            rubric_sha256=rubric_sha256,
+            trials=parsed_trials,
+        )
+        for profile in sorted(parsed_profiles, key=lambda item: item.profile_id)
+    )
+    candidates = [
+        row
+        for row in rows
+        if row.gate_status == "pass"
+        and row.quality_status == "pass"
+        and row.price_status == "pass"
+        and row.quality_score is not None
+        and row.receipt_verified_max_cost_usd_per_run is not None
+    ]
+    unresolved = any(
+        row.gate_status == "not_established"
+        or (
+            row.gate_status == "pass"
+            and (row.quality_status == "not_established" or row.price_status == "not_established")
+        )
+        for row in rows
+    )
+    status: Literal["candidate", "limited", "not_established"]
+    composition_status: Literal["complete", "partial", "contested"]
+    recommendation: str | None = None
+    next_action: str
+    if not candidates:
+        status = "limited" if unresolved else "not_established"
+        composition_status = "partial" if unresolved else "complete"
+        next_action = (
+            "Resolve missing profile, quality, receipt, grant-purpose, or budget evidence and replay."
+            if unresolved
+            else "No profile passed the exact admission, quality, and receipt-backed cost criteria."
+        )
+    elif unresolved:
+        status = "limited"
+        composition_status = "partial"
+        next_action = "Complete the missing candidate evidence before comparing or carrying a profile forward."
+    else:
+        recommendation = _provider_profile_unique_candidate(candidates, rule.value_priority)
+        if recommendation is None:
+            status = "limited"
+            composition_status = "contested"
+            next_action = "Resolve the quality-versus-cost tradeoff or exact tie through an authorized value choice."
+        else:
+            status = "candidate"
+            composition_status = "complete"
+            next_action = (
+                "Treat this only as a candidate; the operation owner must revalidate purpose, grant, "
+                "profile, endpoint, and budget before an explicit caller selects a route."
+            )
+
+    return ProviderProfileSelectionDecision(
+        rule_version=rule.rule_version,
+        purpose=rule.purpose,
+        scenario_pack_id=pack.pack_id,
+        scenario_pack_sha256=pack_sha256,
+        rubric_id=rubric.rubric_id,
+        rubric_sha256=rubric_sha256,
+        status=status,
+        composition_status=composition_status,
+        value_choice_ref=rule.value_choice_ref,
+        value_choice_provenance=rule.value_choice_provenance,
+        recommended_candidate_profile_id=recommendation,
+        rows=rows,
+        next_action=next_action,
+    )
+
+
+def _provider_profile_selection_row(
+    *,
+    profile: ProviderProfileSelectionGateEvidence,
+    rule: ProviderProfileSelectionRule,
+    pack: ProviderQualityProbePack,
+    pack_sha256: str,
+    rubric: ProviderQualityRubric,
+    rubric_sha256: str,
+    trials: tuple[ProviderQualityProbeTrial, ...],
+) -> ProviderProfileSelectionRow:
+    reasons: list[str] = []
+    purpose_status: _CHECK = "pass" if profile.purpose == rule.purpose else "fail"
+    if purpose_status == "fail":
+        reasons.append("operation_purpose_mismatch")
+
+    capability_status = _provider_quality_deciding_status(
+        profile.capability_status, profile.capability_provenance
+    )
+    if capability_status == "pass" and not set(rule.required_capabilities).issubset(
+        profile.verified_capabilities
+    ):
+        capability_status = "fail"
+        reasons.append("required_capability_not_verified")
+    elif capability_status == "not_established":
+        reasons.append(
+            "capability_predicate_not_reconciled"
+            if profile.capability_status != "not_established"
+            else "capability_verification_missing"
+        )
+    elif capability_status == "fail":
+        reasons.append("capability_verification_failed")
+
+    grant_status = _provider_quality_deciding_status(profile.grant_status, profile.grant_provenance)
+    if grant_status == "pass" and profile.grant_purpose != rule.purpose:
+        grant_status = "fail"
+        reasons.append("grant_purpose_mismatch")
+    elif grant_status == "not_established":
+        reasons.append(
+            "grant_predicate_not_reconciled"
+            if profile.grant_status != "not_established"
+            else "grant_evidence_missing"
+        )
+    elif grant_status == "fail":
+        reasons.append("grant_denied")
+
+    budget_status = _provider_quality_deciding_status(
+        profile.budget_status, profile.budget_provenance
+    )
+    if budget_status == "not_established":
+        reasons.append(
+            "budget_predicate_not_reconciled"
+            if profile.budget_status != "not_established"
+            else "budget_evidence_missing"
+        )
+    elif budget_status == "fail":
+        reasons.append("budget_admission_failed")
+    gate_status: _CHECK = (
+        "fail"
+        if "fail" in {purpose_status, capability_status, grant_status, budget_status}
+        else (
+            "pass"
+            if all(
+                item == "pass"
+                for item in (purpose_status, capability_status, grant_status, budget_status)
+            )
+            else "not_established"
+        )
+    )
+
+    candidate_trials = tuple(item for item in trials if item.profile_id == profile.profile_id)
+    identity_mismatch = any(
+        item.provider != profile.provider
+        or item.model_id != profile.model_id
+        or item.profile_fingerprint != profile.profile_fingerprint
+        or item.endpoint_fingerprint != profile.endpoint_fingerprint
+        for item in candidate_trials
+    )
+    version_mismatch = any(
+        item.pack_id != pack.pack_id
+        or item.pack_sha256 != pack_sha256
+        or item.rubric_id != rubric.rubric_id
+        or item.rubric_sha256 != rubric_sha256
+        for item in candidate_trials
+    )
+    if identity_mismatch:
+        reasons.append("quality_profile_or_endpoint_fingerprint_mismatch")
+    if version_mismatch:
+        reasons.append("quality_pack_or_rubric_mismatch")
+
+    expected_cases = {item.case_id for item in pack.cases}
+    valid_trials = tuple(
+        item
+        for item in candidate_trials
+        if item.provider == profile.provider
+        and item.model_id == profile.model_id
+        and item.profile_fingerprint == profile.profile_fingerprint
+        and item.endpoint_fingerprint == profile.endpoint_fingerprint
+        and item.pack_id == pack.pack_id
+        and item.pack_sha256 == pack_sha256
+        and item.rubric_id == rubric.rubric_id
+        and item.rubric_sha256 == rubric_sha256
+        and item.input_sha256
+        == next(case.input_sha256 for case in pack.cases if case.case_id == item.case_id)
+        and item.operation_id == f"{item.run_id}:quality:{item.blind_profile_code}:{item.case_id}"
+    )
+    grouped: dict[str, dict[str, ProviderQualityProbeTrial]] = defaultdict(dict)
+    for trial in valid_trials:
+        if trial.case_id in grouped[trial.run_id]:
+            raise ValueError("provider_profile_selection_duplicate_sample_case")
+        grouped[trial.run_id][trial.case_id] = trial
+
+    complete_runs: list[tuple[ProviderQualityProbeTrial, ...]] = []
+    incomplete_run_count = len({item.run_id for item in candidate_trials}) - len(grouped)
+    for run_id, cases_by_id in grouped.items():
+        if set(cases_by_id) != expected_cases:
+            incomplete_run_count += 1
+            continue
+        sample_rows = tuple(cases_by_id[case.case_id] for case in pack.cases)
+        if any(
+            not any(
+                status == "fail"
+                for status in (
+                    item.transport,
+                    item.response_binding,
+                    item.structure,
+                    item.operation_binding,
+                    item.source_binding,
+                    item.semantic,
+                )
+            )
+            and not all(
+                status == "pass"
+                for status in (
+                    item.transport,
+                    item.response_binding,
+                    item.structure,
+                    item.operation_binding,
+                    item.source_binding,
+                    item.semantic,
+                )
+            )
+            for item in sample_rows
+        ):
+            incomplete_run_count += 1
+            continue
+        complete_runs.append(sample_rows)
+
+    complete_samples = tuple(item for group in complete_runs for item in group)
+    complete_sample_count = len(complete_samples)
+    if identity_mismatch or version_mismatch or incomplete_run_count or not complete_samples:
+        quality_status: _CHECK = "not_established"
+    elif complete_sample_count < rule.minimum_sample_count:
+        quality_status = "not_established"
+        reasons.append("quality_sample_count_below_minimum")
+    else:
+        quality_status = "pass"
+    if not candidate_trials:
+        reasons.append("quality_evidence_missing")
+    elif incomplete_run_count:
+        reasons.append("quality_run_incomplete")
+    elif complete_sample_count < rule.minimum_sample_count:
+        reasons.append("quality_sample_count_below_minimum")
+
+    successful_sample_count = sum(
+        item.transport == "pass"
+        and item.response_binding == "pass"
+        and item.structure == "pass"
+        and item.operation_binding == "pass"
+        and item.source_binding == "pass"
+        and item.semantic == "pass"
+        for item in complete_samples
+    )
+    quality_score = (
+        Decimal(successful_sample_count) / Decimal(complete_sample_count)
+        if complete_sample_count
+        else None
+    )
+    if (
+        quality_status == "pass"
+        and quality_score is not None
+        and quality_score < rule.minimum_quality_score
+    ):
+        quality_status = "fail"
+        reasons.append("quality_below_approved_minimum")
+    latencies = [item.latency_ms for item in complete_samples if item.latency_ms is not None]
+    latency_average = Decimal(sum(latencies)) / Decimal(len(latencies)) if latencies else None
+
+    receipt_costs_by_run: list[Decimal] = []
+    price_evidence_refs = sorted(
+        {
+            item.price_evidence_ref
+            for item in complete_samples
+            if item.price_evidence_ref is not None
+        }
+    )
+    if complete_runs and any(item.price == "fail" for item in complete_samples):
+        price_status: _CHECK = "fail"
+        reasons.append("receipt_or_price_check_failed")
+    elif complete_runs and all(
+        item.price == "pass" and item.cost_usd is not None and item.price_evidence_ref is not None
+        for item in complete_samples
+    ):
+        receipt_costs_by_run = [
+            sum((item.cost_usd for item in run if item.cost_usd is not None), Decimal(0))
+            for run in complete_runs
+        ]
+        allowed_cost = min(
+            rule.max_cost_usd,
+            profile.available_budget_usd
+            if budget_status == "pass" and profile.available_budget_usd is not None
+            else rule.max_cost_usd,
+        )
+        price_status = (
+            "pass" if max(receipt_costs_by_run, default=Decimal(0)) <= allowed_cost else "fail"
+        )
+        if price_status == "fail":
+            reasons.append("receipt_backed_cost_exceeds_cap")
+    else:
+        price_status = "not_established"
+        reasons.append("receipt_backed_price_missing")
+
+    run_count = len(complete_runs)
+    reported_values = [
+        item.producer_cost_usd
+        for item in complete_samples
+        if item.producer_cost_origin == "reported" and item.producer_cost_usd is not None
+    ]
+    estimated_values = [
+        item.producer_cost_usd
+        for item in complete_samples
+        if item.producer_cost_origin == "estimated" and item.producer_cost_usd is not None
+    ]
+    reported_cost_per_run = (
+        sum(reported_values, Decimal(0)) / Decimal(run_count)
+        if run_count and reported_values
+        else None
+    )
+    estimated_cost_per_run = (
+        sum(estimated_values, Decimal(0)) / Decimal(run_count)
+        if run_count and estimated_values
+        else None
+    )
+    reuse_count = sum(item.producer_cost_origin == "reuse" for item in complete_samples)
+    unknown_cost_count = sum(
+        item.producer_cost_origin in {None, "unknown"} for item in complete_samples
+    )
+    receipt_cost_average = (
+        sum(receipt_costs_by_run, Decimal(0)) / Decimal(len(receipt_costs_by_run))
+        if receipt_costs_by_run
+        else None
+    )
+    return ProviderProfileSelectionRow(
+        profile_id=profile.profile_id,
+        provider=profile.provider,
+        model_id=profile.model_id,
+        profile_fingerprint=profile.profile_fingerprint,
+        endpoint_fingerprint=profile.endpoint_fingerprint,
+        purpose=profile.purpose,
+        capability_evidence_ref=profile.capability_evidence_ref,
+        grant_evidence_ref=profile.grant_evidence_ref,
+        budget_evidence_ref=profile.budget_evidence_ref,
+        input_sha256s=tuple(sorted({item.input_sha256 for item in candidate_trials})),
+        input_refs=tuple(sorted({ref for item in candidate_trials for ref in item.input_refs})),
+        purpose_status=purpose_status,
+        capability_status=capability_status,
+        capability_provenance=profile.capability_provenance,
+        grant_status=grant_status,
+        grant_provenance=profile.grant_provenance,
+        budget_status=budget_status,
+        budget_provenance=profile.budget_provenance,
+        gate_status=gate_status,
+        quality_status=quality_status,
+        price_status=price_status,
+        complete_sample_count=complete_sample_count,
+        incomplete_run_count=incomplete_run_count,
+        quality_score=quality_score,
+        latency_ms_avg=latency_average,
+        receipt_verified_cost_usd_per_run=receipt_cost_average,
+        receipt_verified_max_cost_usd_per_run=(
+            max(receipt_costs_by_run) if receipt_costs_by_run else None
+        ),
+        reported_cost_usd_per_run=reported_cost_per_run,
+        estimated_cost_usd_per_run=estimated_cost_per_run,
+        reuse_sample_count=reuse_count,
+        unknown_cost_sample_count=unknown_cost_count,
+        price_evidence_refs=tuple(price_evidence_refs),
+        reasons=tuple(dict.fromkeys(reasons)),
+    )
+
+
+def _provider_quality_deciding_status(
+    status: _CHECK,
+    provenance: _PREDICATE_PROVENANCE,
+) -> _CHECK:
+    if provenance not in {"recomputed", "independently_reconciled"}:
+        return "not_established"
+    return status
+
+
+def _provider_profile_unique_candidate(
+    candidates: list[ProviderProfileSelectionRow],
+    value_priority: Literal["quality_first", "cost_first"] | None,
+) -> str | None:
+    if value_priority == "quality_first":
+        best_quality = max(
+            item.quality_score for item in candidates if item.quality_score is not None
+        )
+        quality_rows = [item for item in candidates if item.quality_score == best_quality]
+        best_cost = min(
+            item.receipt_verified_max_cost_usd_per_run
+            for item in quality_rows
+            if item.receipt_verified_max_cost_usd_per_run is not None
+        )
+        winners = [
+            item for item in quality_rows if item.receipt_verified_max_cost_usd_per_run == best_cost
+        ]
+    elif value_priority == "cost_first":
+        best_cost = min(
+            item.receipt_verified_max_cost_usd_per_run
+            for item in candidates
+            if item.receipt_verified_max_cost_usd_per_run is not None
+        )
+        cost_rows = [
+            item for item in candidates if item.receipt_verified_max_cost_usd_per_run == best_cost
+        ]
+        best_quality = max(
+            item.quality_score for item in cost_rows if item.quality_score is not None
+        )
+        winners = [item for item in cost_rows if item.quality_score == best_quality]
+    else:
+        winners = [
+            candidate
+            for candidate in candidates
+            if not any(
+                other.profile_id != candidate.profile_id
+                and other.quality_score >= candidate.quality_score
+                and other.receipt_verified_max_cost_usd_per_run
+                <= candidate.receipt_verified_max_cost_usd_per_run
+                and (
+                    other.quality_score > candidate.quality_score
+                    or other.receipt_verified_max_cost_usd_per_run
+                    < candidate.receipt_verified_max_cost_usd_per_run
+                )
+                for other in candidates
+            )
+        ]
+    return winners[0].profile_id if len(winners) == 1 else None
 
 
 def provider_model_evidence_key(

@@ -16,6 +16,8 @@ from polisyos.scientist.orchestration.llm.provider_quality import (
     DefaultProductionModelChoice,
     ProviderModelQualityObservation,
     ProviderModelQualityThresholds,
+    ProviderProfileSelectionGateEvidence,
+    ProviderProfileSelectionRule,
     ProviderQualityProbeCase,
     ProviderQualityProbePack,
     ProviderQualityProbeTrial,
@@ -29,6 +31,7 @@ from polisyos.scientist.orchestration.llm.provider_quality import (
     evaluate_provider_quality_probe,
     plan_blinded_provider_quality_trials,
     provider_model_evidence_key,
+    select_provider_profile_candidate,
 )
 
 NOW = datetime(2026, 5, 13, 12, 0, tzinfo=UTC)
@@ -614,6 +617,7 @@ def _quality_probe_inputs():
         code: str,
         *,
         response_body: bytes = b"local response",
+        run_id: str = "run-01",
     ):
         case = next(case for case in pack.cases if case.case_id == case_id)
 
@@ -636,7 +640,7 @@ def _quality_probe_inputs():
             profile_id=profile_id,
             profile_fingerprint=profile_digest,
             endpoint_fingerprint=f"sha256:{'e' * 64}",
-            operation_id=f"run-01:quality:{code}:{case_id}",
+            operation_id=f"{run_id}:quality:{code}:{case_id}",
             spend_identity="quality-test",
         )
         event = LLMProducerEvent(
@@ -654,6 +658,113 @@ def _quality_probe_inputs():
         return case, binding, event
 
     return pack, rubric, refs, bound
+
+
+def _profile_selection_scenario(
+    *,
+    semantic_failures: set[tuple[str, str]] | None = None,
+    receipt_costs: dict[str, Decimal] | None = None,
+    missing_cases: set[tuple[str, str]] | None = None,
+):
+    pack, rubric, _refs, bound = _quality_probe_inputs()
+    profiles = {
+        "profile-alpha": "sha256:" + "a" * 64,
+        "profile-beta": "sha256:" + "b" * 64,
+    }
+    schedule, unblind = plan_blinded_provider_quality_trials(
+        pack=pack,
+        profiles=list(profiles.items()),
+        run_id="selection-run",
+        blinding_salt="provider-selection-synthetic-salt-0123456789",
+    )
+    failures = semantic_failures or set()
+    missing = missing_cases or set()
+    costs = receipt_costs or {}
+    trials = []
+    for slot in schedule:
+        profile_id, profile_fingerprint = unblind[slot.blind_profile_code]
+        if (profile_id, slot.case_id) in missing:
+            continue
+        case = next(case for case in pack.cases if case.case_id == slot.case_id)
+        assessment = rubric.expected_assessments[slot.case_id]
+        if (profile_id, slot.case_id) in failures:
+            assessment = "limited" if assessment != "limited" else "supported"
+        body = json.dumps(
+            {"assessment": assessment, "source_refs": list(case.source_refs)}
+        ).encode()
+        case, binding, event = bound(
+            slot.case_id,
+            profile_id,
+            profile_fingerprint,
+            slot.blind_profile_code,
+            response_body=body,
+            run_id="selection-run",
+        )
+        trial = evaluate_provider_quality_probe(
+            pack=pack,
+            rubric=rubric,
+            run_id="selection-run",
+            case_id=slot.case_id,
+            blind_profile_code=slot.blind_profile_code,
+            binding=binding,
+            producer_event=event,
+            expected_profile=(profile_id, profile_fingerprint),
+            expected_endpoint_fingerprint=binding.endpoint_fingerprint,
+            expected_operation_id=slot.operation_id,
+            http_status=200,
+            response_body=body,
+            resolved_source_artifacts={
+                case.source_refs[0]: f"synthetic-source-{slot.case_id}".encode()
+            },
+            latency_ms=15,
+        )
+        if profile_id in costs:
+            trial = ProviderQualityProbeTrial.model_validate(
+                trial.model_dump()
+                | {
+                    "price": "pass",
+                    "price_evidence_ref": "sha256:"
+                    + sha256(f"receipt:{profile_id}:{slot.case_id}".encode()).hexdigest(),
+                    "cost_usd": costs[profile_id],
+                }
+            )
+        trials.append(trial)
+    gate_evidence = tuple(
+        ProviderProfileSelectionGateEvidence(
+            profile_id=profile_id,
+            provider="loopback",
+            model_id="same-visible-model",
+            profile_fingerprint=profile_fingerprint,
+            endpoint_fingerprint="sha256:" + "e" * 64,
+            purpose="policy_quality_probe",
+            verified_capabilities=("json_schema",),
+            capability_status="pass",
+            capability_provenance="independently_reconciled",
+            capability_evidence_ref="sha256:" + "1" * 64,
+            grant_status="pass",
+            grant_provenance="independently_reconciled",
+            grant_purpose="policy_quality_probe",
+            grant_evidence_ref="sha256:" + "2" * 64,
+            budget_status="pass",
+            budget_provenance="independently_reconciled",
+            available_budget_usd=Decimal("0.05"),
+            budget_evidence_ref="sha256:" + "3" * 64,
+        )
+        for profile_id, profile_fingerprint in profiles.items()
+    )
+    rule = ProviderProfileSelectionRule(
+        rule_version="quality-selection-test-v1",
+        purpose="policy_quality_probe",
+        required_capabilities=("json_schema",),
+        scenario_pack_id=pack.pack_id,
+        scenario_pack_sha256=schedule[0].pack_sha256,
+        rubric_id=rubric.rubric_id,
+        rubric_sha256=trials[0].rubric_sha256,
+        minimum_sample_count=3,
+        minimum_quality_score=Decimal("0.60"),
+        max_cost_usd=Decimal("0.05"),
+    )
+    return rule, pack, rubric, gate_evidence, tuple(trials)
 
 
 def test_profile_quality_rubric_separates_structure_source_semantics_and_price() -> None:
@@ -703,6 +814,7 @@ def test_profile_quality_rubric_separates_structure_source_semantics_and_price()
             evaluate_provider_quality_probe(
                 pack=pack,
                 rubric=rubric,
+                run_id="run-01",
                 case_id=slot.case_id,
                 blind_profile_code=slot.blind_profile_code,
                 binding=binding,
@@ -752,6 +864,8 @@ def test_profile_quality_rubric_separates_structure_source_semantics_and_price()
     assert priced_row.price == "pass"
     assert priced_row.price_evidence_ref == "sha256:" + "c" * 64
     assert priced_row.cost_usd == Decimal("0.002")
+    assert priced_row.producer_cost_origin == "reported"
+    assert priced_row.producer_cost_usd == Decimal("0.001")
     assert priced_trial.profile_id not in report.model_dump_json()
     substituted = next(
         trial
@@ -869,6 +983,226 @@ def test_profile_quality_report_requires_unique_sequence_and_operation_ids() -> 
         )
 
 
+def test_profile_selection_exposes_quality_cost_tradeoff_without_weights() -> None:
+    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+        semantic_failures={("profile-beta", "negative")},
+        receipt_costs={
+            "profile-alpha": Decimal("0.01"),
+            "profile-beta": Decimal("0.002"),
+        },
+    )
+    decision = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        trials=trials,
+    )
+    assert decision.status == "limited"
+    assert decision.composition_status == "contested"
+    assert decision.recommended_candidate_profile_id is None
+    assert decision.authority_effect == "none"
+    alpha = next(row for row in decision.rows if row.profile_id == "profile-alpha")
+    beta = next(row for row in decision.rows if row.profile_id == "profile-beta")
+    assert alpha.gate_status == beta.gate_status == "pass"
+    assert alpha.quality_status == beta.quality_status == "pass"
+    assert alpha.price_status == beta.price_status == "pass"
+    assert alpha.quality_score == Decimal(1)
+    assert beta.quality_score == Decimal(2) / Decimal(3)
+    assert alpha.receipt_verified_cost_usd_per_run == Decimal("0.03")
+    assert beta.receipt_verified_cost_usd_per_run == Decimal("0.006")
+    assert alpha.reported_cost_usd_per_run == Decimal("0.003")
+    assert alpha.receipt_verified_max_cost_usd_per_run == Decimal("0.03")
+
+    quality_first = ProviderProfileSelectionRule.model_validate(
+        rule.model_dump()
+        | {
+            "value_priority": "quality_first",
+            "value_choice_ref": "sha256:" + "4" * 64,
+            "value_choice_provenance": "independently_reconciled",
+        }
+    )
+    quality_decision = select_provider_profile_candidate(
+        rule=quality_first,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        trials=trials,
+    )
+    assert quality_decision.status == "candidate"
+    assert quality_decision.composition_status == "complete"
+    assert quality_decision.recommended_candidate_profile_id == "profile-alpha"
+    assert quality_decision.value_choice_ref == "sha256:" + "4" * 64
+
+    cost_first = ProviderProfileSelectionRule.model_validate(
+        rule.model_dump()
+        | {
+            "value_priority": "cost_first",
+            "value_choice_ref": "sha256:" + "5" * 64,
+            "value_choice_provenance": "independently_reconciled",
+        }
+    )
+    cost_decision = select_provider_profile_candidate(
+        rule=cost_first,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        trials=trials,
+    )
+    assert cost_decision.status == "candidate"
+    assert cost_decision.composition_status == "complete"
+    assert cost_decision.recommended_candidate_profile_id == "profile-beta"
+
+
+def test_profile_selection_preserves_missing_receipt_and_partial_run_as_limited() -> None:
+    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+        receipt_costs={"profile-alpha": Decimal("0.01")},
+        missing_cases={("profile-beta", "negative")},
+    )
+    decision = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        trials=trials,
+    )
+    assert decision.status == "limited"
+    assert decision.composition_status == "partial"
+    assert decision.recommended_candidate_profile_id is None
+    beta = next(row for row in decision.rows if row.profile_id == "profile-beta")
+    assert beta.quality_status == "not_established"
+    assert beta.price_status == "not_established"
+    assert beta.complete_sample_count == 0
+    assert beta.incomplete_run_count == 1
+
+    missing_receipt_rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+        receipt_costs={"profile-alpha": Decimal("0.01")}
+    )
+    missing_receipt_decision = select_provider_profile_candidate(
+        rule=missing_receipt_rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        trials=trials,
+    )
+    assert missing_receipt_decision.status == "limited"
+    assert missing_receipt_decision.composition_status == "partial"
+    assert missing_receipt_decision.recommended_candidate_profile_id is None
+    beta = next(row for row in missing_receipt_decision.rows if row.profile_id == "profile-beta")
+    assert beta.quality_status == "pass"
+    assert beta.price_status == "not_established"
+    assert beta.reported_cost_usd_per_run == Decimal("0.003")
+    assert beta.receipt_verified_cost_usd_per_run is None
+
+
+def test_profile_selection_excludes_a_known_grant_failure_before_comparison() -> None:
+    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+        receipt_costs={
+            "profile-alpha": Decimal("0.01"),
+            "profile-beta": Decimal("0.002"),
+        }
+    )
+    denied_profiles = tuple(
+        ProviderProfileSelectionGateEvidence.model_validate(
+            profile.model_dump() | {"grant_status": "fail"}
+        )
+        if profile.profile_id == "profile-beta"
+        else profile
+        for profile in profiles
+    )
+    decision = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=denied_profiles,
+        trials=trials,
+    )
+    assert decision.status == "candidate"
+    assert decision.composition_status == "complete"
+    assert decision.recommended_candidate_profile_id == "profile-alpha"
+    beta = next(row for row in decision.rows if row.profile_id == "profile-beta")
+    assert beta.grant_status == "fail"
+    assert beta.gate_status == "fail"
+
+
+def test_profile_selection_does_not_trust_unreconciled_grant_or_changed_endpoint() -> None:
+    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+        receipt_costs={
+            "profile-alpha": Decimal("0.01"),
+            "profile-beta": Decimal("0.002"),
+        }
+    )
+    unreconciled_profiles = tuple(
+        ProviderProfileSelectionGateEvidence.model_validate(
+            profile.model_dump() | {"grant_provenance": "institutionally_supplied"}
+        )
+        if profile.profile_id == "profile-beta"
+        else profile
+        for profile in profiles
+    )
+    unreconciled = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=unreconciled_profiles,
+        trials=trials,
+    )
+    assert unreconciled.status == "limited"
+    assert unreconciled.composition_status == "partial"
+    assert unreconciled.recommended_candidate_profile_id is None
+    beta = next(row for row in unreconciled.rows if row.profile_id == "profile-beta")
+    assert beta.grant_status == "not_established"
+    assert beta.grant_provenance == "institutionally_supplied"
+
+    changed_endpoint_profiles = tuple(
+        ProviderProfileSelectionGateEvidence.model_validate(
+            profile.model_dump() | {"endpoint_fingerprint": "sha256:" + "f" * 64}
+        )
+        if profile.profile_id == "profile-beta"
+        else profile
+        for profile in profiles
+    )
+    changed_endpoint = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=changed_endpoint_profiles,
+        trials=trials,
+    )
+    assert changed_endpoint.status == "limited"
+    assert changed_endpoint.composition_status == "partial"
+    assert changed_endpoint.recommended_candidate_profile_id is None
+    beta = next(row for row in changed_endpoint.rows if row.profile_id == "profile-beta")
+    assert beta.quality_status == "not_established"
+    assert "quality_profile_or_endpoint_fingerprint_mismatch" in beta.reasons
+
+
+def test_profile_selection_marks_a_wholly_missing_profile_sample_not_established() -> None:
+    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+        receipt_costs={"profile-alpha": Decimal("0.01")},
+        missing_cases={
+            ("profile-beta", "positive"),
+            ("profile-beta", "neutral"),
+            ("profile-beta", "negative"),
+        },
+    )
+    decision = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        trials=trials,
+    )
+    assert decision.status == "limited"
+    assert decision.composition_status == "partial"
+    assert decision.recommended_candidate_profile_id is None
+    beta = next(row for row in decision.rows if row.profile_id == "profile-beta")
+    assert beta.quality_status == "not_established"
+    assert beta.price_status == "not_established"
+    assert beta.complete_sample_count == 0
+    assert beta.reasons.count("quality_evidence_missing") == 1
+
+
 def test_profile_quality_trial_rejects_version_and_assignment_spoofing() -> None:
     pack, rubric, _refs, bound = _quality_probe_inputs()
     response_body = json.dumps(
@@ -887,6 +1221,7 @@ def test_profile_quality_trial_rejects_version_and_assignment_spoofing() -> None
     trial = evaluate_provider_quality_probe(
         pack=pack,
         rubric=rubric,
+        run_id="run-01",
         case_id="positive",
         blind_profile_code="blind-" + "1" * 20,
         binding=binding,
@@ -914,7 +1249,11 @@ def test_profile_quality_rejects_a_substituted_scored_response() -> None:
         {"assessment": "supported", "source_refs": [pack.cases[0].source_refs[0]]}
     ).encode()
     case, binding, event = bound(
-        "positive", "profile-alpha", "sha256:" + "a" * 64, "blind-" + "1" * 20
+        "positive",
+        "profile-alpha",
+        "sha256:" + "a" * 64,
+        "blind-" + "1" * 20,
+        run_id="run-substituted",
     )
     substituted_event = replace(
         event, response_digest=sha256(b"different producer response").hexdigest()
@@ -922,6 +1261,7 @@ def test_profile_quality_rejects_a_substituted_scored_response() -> None:
     trial = evaluate_provider_quality_probe(
         pack=pack,
         rubric=rubric,
+        run_id="run-substituted",
         case_id="positive",
         blind_profile_code="blind-" + "1" * 20,
         binding=binding,
@@ -1142,6 +1482,7 @@ async def test_blind_probe_runs_three_cases_through_loopback_gateway() -> None:
                 evaluate_provider_quality_probe(
                     pack=pack,
                     rubric=rubric,
+                    run_id="loopback-run",
                     case_id=slot.case_id,
                     blind_profile_code=slot.blind_profile_code,
                     binding=binding,

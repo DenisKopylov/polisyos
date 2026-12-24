@@ -9,6 +9,7 @@ import pytest
 from polisyos.core import artifacts
 from polisyos.runtime.quality.acquisition_measurement_handoff import (
     MeasurementAcquisitionHandoff,
+    _require_exact_target_binding,
     _validate_measurement_supplier_scope,
     project_measurement_acquisition_request,
 )
@@ -202,6 +203,38 @@ def test_projection_carries_exact_measurement_basis_effect_and_unknowns() -> Non
     assert "privacy_storage_profile" in projection.unestablished_requirements
     assert "sample_plan" in projection.unestablished_requirements
     assert "request_origin_span" in projection.unestablished_requirements
+    assert projection.acquisition_target_digest is None
+
+
+def test_live_order_requires_matching_target_and_historical_replay_keeps_legacy_reads() -> None:
+    digest = "sha256:" + "a" * 64
+    _require_exact_target_binding(
+        handoff_digest=digest,
+        basis_digest=digest,
+        request_digest=digest,
+        historical_replay=False,
+    )
+    _require_exact_target_binding(
+        handoff_digest=None,
+        basis_digest=None,
+        request_digest=None,
+        historical_replay=True,
+    )
+
+    with pytest.raises(ValueError, match="measurement_acquisition_target_unbound"):
+        _require_exact_target_binding(
+            handoff_digest=None,
+            basis_digest=digest,
+            request_digest=digest,
+            historical_replay=False,
+        )
+    with pytest.raises(ValueError, match="measurement_acquisition_target_binding_mismatch"):
+        _require_exact_target_binding(
+            handoff_digest="sha256:" + "b" * 64,
+            basis_digest=digest,
+            request_digest=digest,
+            historical_replay=True,
+        )
 
 
 def test_projection_refuses_measurement_without_positive_net_choice_change() -> None:

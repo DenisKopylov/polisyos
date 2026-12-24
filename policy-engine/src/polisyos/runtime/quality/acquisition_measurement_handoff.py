@@ -52,6 +52,11 @@ class MeasurementAcquisitionHandoff(BaseModel):
 
     report_ref: artifacts.ArtifactRef
     objective_id: str = Field(min_length=1, strict=True)
+    acquisition_target_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     maximum_connector_cost_usd: Decimal = Field(gt=0, allow_inf_nan=False)
     observation_rule: MeasurementObservationRule | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -68,6 +73,11 @@ class MeasurementAcquisitionRequestProjection(BaseModel):
     report_ref: artifacts.ArtifactRef
     supplier_ref: artifacts.ArtifactRef
     objective_id: str
+    acquisition_target_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     canonical_variable_id: str
     canonical_unit: str
     population: str
@@ -149,6 +159,7 @@ def reopen_measurement_acquisition_handoff(
     supplier: catalog.AcquisitionSupplierDeclaration,
     cost_basis: AcquisitionCostBasisRecord,
     at: datetime,
+    historical_replay: bool = False,
 ) -> MeasurementObjectiveResult:
     """Recompute one live recommendation and bind its exact offer and monetary basis.
 
@@ -160,6 +171,8 @@ def reopen_measurement_acquisition_handoff(
         supplier: The declaration of the supplier's exact measure and source scope.
         cost_basis: Current recomputed dollar-denominated cost basis.
         at: Applicability time for a new request or a retained historic decision.
+        historical_replay: Whether this read only reconstructs a prior result and cannot
+            authorize a new order. Legacy unbound history remains readable in this mode.
 
     Returns:
         The selected advisory comparison for this exact request.
@@ -215,6 +228,12 @@ def reopen_measurement_acquisition_handoff(
         raise ValueError("measurement_acquisition_request_unavailable")
     basis = artifacts.validate_core_model_json_artifact(
         search.MeasurementDecisionBasis, store, inputs[search.MEASUREMENT_BASIS_REF]
+    )
+    _require_exact_target_binding(
+        handoff_digest=handoff.acquisition_target_digest,
+        basis_digest=basis.acquisition_target_digest,
+        request_digest=request.acquisition_target_digest,
+        historical_replay=historical_replay,
     )
     if not basis.as_of <= at < request.deadline:
         raise ValueError("measurement_acquisition_request_not_current")
@@ -321,6 +340,7 @@ def project_measurement_acquisition_request(
         report_ref=handoff.report_ref,
         supplier_ref=offer.supplier_ref,
         objective_id=comparison.objective,
+        acquisition_target_digest=request.acquisition_target_digest,
         canonical_variable_id=offer.scope.canonical_variable_id,
         canonical_unit=offer.scope.canonical_unit,
         population=request.scope.population,
@@ -355,6 +375,24 @@ def project_measurement_acquisition_request(
             "request_origin_span",
         ),
     )
+
+
+def _require_exact_target_binding(
+    *,
+    handoff_digest: str | None,
+    basis_digest: str | None,
+    request_digest: str | None,
+    historical_replay: bool,
+) -> None:
+    """Require a live handoff to match its owner-selected exact acquisition target."""
+    if request_digest != basis_digest or (
+        handoff_digest is not None and handoff_digest != basis_digest
+    ):
+        raise ValueError("measurement_acquisition_target_binding_mismatch")
+    if historical_replay:
+        return
+    if basis_digest is None or handoff_digest is None:
+        raise ValueError("measurement_acquisition_target_unbound")
 
 
 def resolve_measurement_observation_signal(

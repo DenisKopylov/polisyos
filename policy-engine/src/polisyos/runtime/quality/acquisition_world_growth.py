@@ -7396,6 +7396,7 @@ class AcquisitionWorldGrowthBridge:
                 supplier=declaration,
                 cost_basis=closure.cost_basis_record,
                 at=reentry_manifest.created_at,
+                historical_replay=True,
             )
             request = project_measurement_acquisition_request(
                 offer=offer, comparison=comparison, cost_basis=closure.cost_basis_record

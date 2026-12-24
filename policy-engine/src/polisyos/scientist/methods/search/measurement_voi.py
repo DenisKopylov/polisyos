@@ -223,6 +223,14 @@ class MeasurementRequest(_Record):
     """Advisory handoff for the separately authorized acquisition stage."""
 
     lane: Literal["L05.04"] = "L05.04"
+    acquisition_target_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
+    reason_code: Literal["positive_net_value_decision_changing_signal"] = (
+        "positive_net_value_decision_changing_signal"
+    )
     scope: MeasurementScope
     required_precision: float
     deadline: datetime
@@ -501,7 +509,7 @@ def _compare(
     for name, objective in sorted(basis.objectives.items()):
         result = _objective_result(basis, name, objective, admissible, usable_experiment)
         if usable_experiment is not None:
-            result = _rank_request(result, usable_experiment, matched_cost, on_time)
+            result = _rank_request(basis, result, usable_experiment, matched_cost, on_time)
         results.append(result)
 
     projection = baseline.model_copy(
@@ -726,6 +734,7 @@ def _signal_options(
 
 
 def _rank_request(
+    basis: MeasurementDecisionBasis,
     result: MeasurementObjectiveResult,
     experiment: MeasurementExperiment,
     cost: MeasurementCostBasis | None,
@@ -745,19 +754,35 @@ def _rank_request(
         return result.model_copy(
             update={"net_value": net, "limitation": "measurement_over_ceiling"}
         )
+    horizon = basis.as_of + timedelta(days=experiment.scope.horizon_days)
+    if not basis.as_of < experiment.deliver_by < horizon:
+        return result.model_copy(
+            update={
+                "net_value": net,
+                "limitation": "measurement_deadline_outside_decision_horizon",
+            }
+        )
     changes = tuple(
-        row
-        for row in result.signal_decisions
-        if not set(row.options).intersection(result.current_options)
+        row for row in result.signal_decisions if set(row.options) != set(result.current_options)
     )
-    if net <= _TOLERANCE or not changes:
-        return result.model_copy(update={"net_value": net})
+    if not changes:
+        return result.model_copy(
+            update={
+                "net_value": net,
+                "limitation": "measurement_signal_does_not_change_current_options",
+            }
+        )
+    if net <= _TOLERANCE:
+        return result.model_copy(
+            update={"net_value": net, "limitation": "measurement_net_value_not_positive"}
+        )
     return result.model_copy(
         update={
             "net_value": net,
             "next_action": "request_measurement",
             "next_addressee": experiment.source_addressee,
             "request": MeasurementRequest(
+                acquisition_target_digest=basis.acquisition_target_digest,
                 scope=experiment.scope,
                 required_precision=experiment.required_precision,
                 deadline=experiment.deliver_by,

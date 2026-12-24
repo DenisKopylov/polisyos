@@ -16,6 +16,13 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
+from polisyos.runtime.quality.acquisition_planner import (
+    AcquisitionGap,
+    AcquisitionGapType,
+    AcquisitionStrategy,
+    AuthorityLevel,
+    MeasurementVOIRankingBinding,
+)
 from polisyos.scientist.methods.autotune.models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
@@ -68,6 +75,21 @@ from tests.unit.scientist.nodes.builtins.decide.test_policy_blueprint_runtime_re
 )
 
 _RUN_ID = "R_measurement_choice"
+
+
+def _acquisition_target_digest() -> str:
+    target_gap = AcquisitionGap(
+        gap_id="gap:measurement-choice",
+        gap_type=AcquisitionGapType.ACADEMIC_SCHOLAR_SUPPORT,
+        claim_ref="claim:measurement-choice",
+        authority_level=AuthorityLevel.RESEARCH,
+    )
+    return MeasurementVOIRankingBinding.target_digest(
+        run_id=_RUN_ID,
+        gap=target_gap,
+        strategy=AcquisitionStrategy.ACADEMIC_RETRIEVAL,
+        objective_id="equal_weight",
+    )
 
 
 @pytest.fixture
@@ -136,6 +158,7 @@ def basis(store: FileSystemCAS) -> MeasurementDecisionBasis:
             )
         },
         current_evidence=(_source(store, "current-cohort"),),
+        acquisition_target_digest=_acquisition_target_digest(),
     )
 
 
@@ -347,6 +370,8 @@ def test_fresh_decision_packet_reproduces_net_value_and_consumes_request(
     assert row["next_addressee"] == "Panel measurement owner"
     request = row["request"]
     assert request["lane"] == "L05.04"
+    assert request["acquisition_target_digest"] == basis.acquisition_target_digest
+    assert request["reason_code"] == "positive_net_value_decision_changing_signal"
     assert basis.scope is not None
     assert request["scope"] == basis.scope.model_dump(mode="json")
     assert request["required_precision"] == 2.5
@@ -355,6 +380,27 @@ def test_fresh_decision_packet_reproduces_net_value_and_consumes_request(
     assert request["source"] == experiment.source.model_dump(mode="json")
     assert request["addressee"] == "Panel measurement owner"
     assert request["changes"] == [{"signal": "+", "probability": 0.5, "options": ["A"], "risk": 38}]
+
+
+def test_packet_readback_preserves_unbound_advisory_without_promoting_it(
+    store: FileSystemCAS,
+    run: RunContext,
+    basis: MeasurementDecisionBasis,
+    experiment: MeasurementExperiment,
+) -> None:
+    unbound_basis = basis.model_copy(update={"acquisition_target_digest": None})
+    inputs = _version_inputs(store, unbound_basis, experiment)
+
+    view = _reopen(store, run, inputs, _produce(store, inputs))
+
+    assert view["status"] == "available"
+    (row,) = view["objectives"]
+    assert row["gross_evsi"] == pytest.approx(17)
+    assert row["net_value"] == pytest.approx(1)
+    assert row["request"] is not None
+    assert "acquisition_target_digest" not in row["request"]
+    assert row["next_action"] == "request_measurement"
+    assert row["limitation"] is None
 
 
 @pytest.mark.parametrize(

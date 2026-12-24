@@ -26,6 +26,8 @@ from polisyos.runtime.quality.acquisition_measurement_handoff import (
     resolve_measurement_observation_signal,
 )
 from polisyos.runtime.quality.acquisition_planner import (
+    AcquisitionStrategy,
+    MeasurementVOIRankingBinding,
     OrdinaryAcquisitionOffer,
     OrdinaryAcquisitionOfferScope,
     verify_ordinary_acquisition_offers,
@@ -68,6 +70,7 @@ def _prospective_measurement_report(
     *,
     population: str = "central_government",
     case_revision: str | None = None,
+    acquisition_target_digest: str | None = None,
 ) -> artifacts.ArtifactRef:
     """Build and seal a genuinely useful measurement for the selected N7 case."""
     measure = MeasurementScope(
@@ -106,6 +109,7 @@ def _prospective_measurement_report(
             "loss": MeasurementObjective(loss_unit=loss_unit, group_weights={population: 1})
         },
         current_evidence=(scope.compiled_ref,),
+        acquisition_target_digest=acquisition_target_digest,
     )
     experiment_ref = persist_measurement_input(
         store,
@@ -340,11 +344,22 @@ async def test_costed_n7_offers_require_distinct_catalog_fetches_and_current_sco
                     original,
                     alternative.model_copy(update={"cost_basis_hash": "sha256:" + "0" * 64}),
                 )
+            target_digest = MeasurementVOIRankingBinding.target_digest(
+                run_id=f"{scope.run_id}.measurement",
+                gap=gap.to_acquisition_gap(),
+                strategy=AcquisitionStrategy.PUBLIC_REGISTRY,
+                objective_id="loss",
+            )
             recommendation = MeasurementAcquisitionHandoff(
                 report_ref=_prospective_measurement_report(
-                    store, scope, original.supplier_ref, now
+                    store,
+                    scope,
+                    original.supplier_ref,
+                    now,
+                    acquisition_target_digest=target_digest,
                 ),
                 objective_id="loss",
+                acquisition_target_digest=target_digest,
                 maximum_connector_cost_usd=Decimal(str(route.cost_basis_record.total_amount)),
                 observation_rule=MeasurementObservationRule(
                     threshold=Decimal("1.15"), at_or_above="+", below="-"
@@ -371,6 +386,8 @@ async def test_costed_n7_offers_require_distinct_catalog_fetches_and_current_sco
                 cost_basis=route.cost_basis_record,
                 at=now,
             )
+            assert measurement.request is not None
+            assert measurement.request.acquisition_target_digest == target_digest
             row = catalog.CanonicalAcquisitionObservation(
                 observation_id="fiscal-ukr-2024",
                 dataset_id=supplier.entry.landing_dataset_id,
@@ -424,7 +441,10 @@ async def test_costed_n7_offers_require_distinct_catalog_fetches_and_current_sco
                     )
                 )
             for values, explanation in (
-                ({"population": "all_residents"}, "measurement_acquisition_scope_mismatch"),
+                (
+                    {"population": "all_residents"},
+                    "measurement_acquisition_target_binding_mismatch",
+                ),
                 (
                     {"case_revision": "sha256:" + "2" * 64},
                     "measurement_acquisition_case_revision_mismatch",

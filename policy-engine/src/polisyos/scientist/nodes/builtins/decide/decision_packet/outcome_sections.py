@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 
 from polisyos.core.artifacts import (
     ArtifactRef,
-    InputRef,
     artifact_ref_identity_key,
-    input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
+from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.core.contracts import (
-    DecisionMonitoringContractRef,
     DistributionalReportRef,
     SimulationResult,
 )
@@ -34,10 +33,7 @@ from polisyos.ir import (
     normalize_artifact_ref,
 )
 from polisyos.ir.analytics import reconcile_modeled_cohort_denominator
-from polisyos.scientist.feedback.core import (
-    DecisionFeedbackService,
-    build_monitoring_contract_from_packet,
-)
+from polisyos.scientist.feedback.core import build_monitoring_contract_from_packet
 from polisyos.scientist.methods.backtesting import load_backtest_report_for_consumption
 from polisyos.scientist.nodes.builtins.decide.decision_packet.basis_sections import (
     _load_normative_arbitration,
@@ -256,6 +252,168 @@ def _build_targeting_section(
     return payload
 
 
+def _forecast_uncertainty_projection(
+    ctx: ExecutionContext,
+    report: object,
+    backtest_ref: ArtifactRef,
+) -> dict[str, object]:
+    """Project selected forecast uncertainty without granting action authority."""
+    metadata = getattr(report, "metadata", {})
+    raw_bundle_ref = metadata.get("uncertainty_bundle_ref") if isinstance(metadata, dict) else None
+    if raw_bundle_ref is None:
+        return {"status": "not_provided", "action_suitability": "not_established"}
+
+    try:
+        from polisyos.ir.analytics.forecasting_uncertainty import (
+            load_forecasting_uncertainty_bundle,
+        )
+        from polisyos.ir.registry.refs import ForecastingUncertaintyBundleRef
+
+        bundle_ref = ForecastingUncertaintyBundleRef.model_validate(raw_bundle_ref)
+        if bundle_ref.manifest_profile_sha256 is None:
+            raise ValueError("forecast_uncertainty_selected_profile_missing")
+        report_profile = backtest_ref.manifest_profile_sha256
+        if report_profile is None:
+            raise ValueError("backtest_report_selected_profile_missing")
+        manifest = ctx.store.get_manifest_by_profile(backtest_ref.artifact_id, report_profile)
+        uncertainty_edges = [edge for edge in manifest.inputs if edge.role == "uncertainty_bundle"]
+        if (
+            len(uncertainty_edges) != 1
+            or str(uncertainty_edges[0].artifact_id) != str(bundle_ref.artifact_id)
+            or uncertainty_edges[0].manifest_profile_sha256 != bundle_ref.manifest_profile_sha256
+        ):
+            raise ValueError("forecast_uncertainty_report_edge_mismatch")
+
+        bundle = load_forecasting_uncertainty_bundle(
+            _ensure_ir_artifact_store(ctx.store), bundle_ref
+        )
+
+        def finite_scalar(value: object) -> int | float | None:
+            if type(value) not in {int, float} or not math.isfinite(value):
+                return None
+            return value
+
+        intervals: list[dict[str, object]] = []
+        for interval in bundle.prediction_interval:
+            diagnostics = interval.diagnostics
+            row: dict[str, object] = {
+                "horizon": interval.horizon,
+                "constructor": interval.constructor.value,
+                "coverage_target": interval.coverage_target,
+                "calibration_count": diagnostics.get("calibration_count"),
+                "holdout_count": diagnostics.get("holdout_count"),
+                "required_rank": diagnostics.get("calibration_required_rank"),
+                "used_rank": diagnostics.get("calibration_used_rank"),
+                "finite_sample_coverage_bound": diagnostics.get("finite_sample_coverage_bound"),
+                "rank_attainable": diagnostics.get("calibration_rank_attainable"),
+                "holdout_used_for_selection": diagnostics.get("holdout_used_for_selection"),
+            }
+            scalar_values = {
+                name: finite_scalar(getattr(interval, name)) for name in ("point", "lower", "upper")
+            }
+            if all(value is not None for value in scalar_values.values()):
+                row.update(scalar_values)
+            else:
+                row["scalar_values_projected"] = False
+            intervals.append(row)
+
+        temporal_by_horizon: dict[str, object] = {}
+        raw_temporal = bundle.metadata.get("temporal_holdout_by_horizon")
+        if isinstance(raw_temporal, dict):
+            for horizon, split in sorted(raw_temporal.items(), key=lambda item: str(item[0])):
+                if not isinstance(split, dict):
+                    continue
+                calibration_origins = split.get("calibration_origin_ends")
+                holdout_origins = split.get("holdout_origin_ends")
+                calibration_seq = (
+                    calibration_origins if isinstance(calibration_origins, (list, tuple)) else ()
+                )
+                holdout_seq = holdout_origins if isinstance(holdout_origins, (list, tuple)) else ()
+                temporal_by_horizon[str(horizon)] = {
+                    "calibration_count": split.get("calibration_count"),
+                    "holdout_count": split.get("holdout_count"),
+                    "calibration_origin_start": calibration_seq[0] if calibration_seq else None,
+                    "calibration_origin_end": calibration_seq[-1] if calibration_seq else None,
+                    "holdout_origin_start": holdout_seq[0] if holdout_seq else None,
+                    "holdout_origin_end": holdout_seq[-1] if holdout_seq else None,
+                    "holdout_used_for_selection": split.get("holdout_used_for_selection"),
+                }
+
+        coverage = bundle.coverage_diagnostic
+        gate_eligible = (
+            bool(bundle.prediction_interval)
+            and bundle.horizon_policy.gate_eligible
+            and all(
+                any(
+                    rule.gate_eligible
+                    and rule.horizon_start <= interval.horizon <= rule.horizon_end
+                    for rule in bundle.horizon_policy.rules
+                )
+                for interval in bundle.prediction_interval
+            )
+        )
+        status = (
+            "candidate"
+            if gate_eligible and bundle.interval_semantics.value != "heuristic_range"
+            else "limited"
+        )
+        return {
+            "status": status,
+            "bundle_ref": {
+                "artifact_id": str(bundle_ref.artifact_id),
+                "kind": bundle_ref.kind,
+                "media_type": bundle_ref.media_type,
+                "manifest_profile_sha256": bundle_ref.manifest_profile_sha256,
+            },
+            "method_fqn": bundle.method_fqn,
+            "target_id": bundle.target_id,
+            "interval_semantics": bundle.interval_semantics.value,
+            "calibration_method": bundle.calibration_method.value,
+            "nominal_coverage": bundle.nominal_coverage,
+            "intervals": intervals,
+            "empirical_coverage_by_horizon": {
+                str(horizon): value
+                for horizon, value in coverage.empirical_coverage_by_horizon.items()
+            },
+            "coverage_gap_by_horizon": {
+                str(horizon): value for horizon, value in coverage.coverage_gap_by_horizon.items()
+            },
+            "coverage_sample_count_by_horizon": {
+                str(horizon): count for horizon, count in coverage.sample_count_by_horizon.items()
+            },
+            "temporal_validation_scope": bundle.metadata.get("temporal_validation_scope"),
+            "temporal_holdout_by_horizon": temporal_by_horizon,
+            "independent_history_count": bundle.metadata.get("independent_history_count"),
+            "horizons_within_history_independent": bundle.metadata.get(
+                "horizons_within_history_independent"
+            ),
+            "external_future_outcome_evidence": bundle.metadata.get(
+                "external_future_outcome_evidence"
+            ),
+            "holdout_used_for_selection": bundle.metadata.get("holdout_used_for_selection"),
+            "regime_flags": list(coverage.regime_flags),
+            "horizon_policy_gate_eligible": gate_eligible,
+            "gate_limitation": bundle.metadata.get("gate_limitation"),
+            "horizon_policy_rules": [
+                {
+                    "horizon_start": rule.horizon_start,
+                    "horizon_end": rule.horizon_end,
+                    "diagnostic_state": rule.diagnostic_state.value,
+                    "gate_eligible": rule.gate_eligible,
+                    "note": rule.note,
+                }
+                for rule in bundle.horizon_policy.rules
+            ],
+            "action_suitability": "not_established",
+        }
+    except _DECISION_PACKET_LOAD_ERRORS:
+        return {
+            "status": "unsupported",
+            "reason": "forecast_uncertainty_binding_or_load_failed",
+            "action_suitability": "not_established",
+        }
+
+
 def _build_backtest_section(
     ctx: ExecutionContext,
     artifacts_index: dict[str, ArtifactRef],
@@ -347,6 +505,15 @@ def _build_backtest_section(
         ]
         if model_intervals:
             payload["model_conditional_prediction_intervals"] = model_intervals
+        forecast_uncertainty = _forecast_uncertainty_projection(ctx, report, backtest_ref)
+        payload["forecast_uncertainty"] = forecast_uncertainty
+        payload["forecast_uncertainty_status"] = forecast_uncertainty["status"]
+        if forecast_uncertainty["status"] == "unsupported":
+            reason = "forecast_uncertainty_binding_or_load_failed"
+            if reason not in degraded_reasons:
+                degraded_reasons.append(reason)
+            payload["degraded"] = True
+            payload["degraded_reasons"] = degraded_reasons
     except _DECISION_PACKET_LOAD_ERRORS as exc:
         payload["backtest_report_status"] = "unavailable"
         payload["metric_diagnostics_status"] = "unavailable"
@@ -522,8 +689,6 @@ def _build_feedback_loop(
 ) -> tuple[dict[str, object], str | None]:
     generated_at = packet_payload.get("generated_at")
     anchor_at = str(state.params.get("deployment_at") or generated_at or "")
-    monitoring_contract_ref: str | None = None
-    feedback_service = DecisionFeedbackService(ctx.store)
     contract = build_monitoring_contract_from_packet(
         run_id=state.run_id,
         decision_lineage_key=decision_lineage_key,
@@ -535,39 +700,35 @@ def _build_feedback_loop(
             else None
         ),
     )
+    draft_suggestion = None
     if contract is not None:
-        input_refs: list[InputRef] = []
-        for ref in (
-            state.inputs.get(INPUT_DATA_SNAPSHOT_REF),
-            state.artifacts_index.get(ARTIFACT_BACKTEST_REPORT_REF),
-            state.artifacts_index.get(ARTIFACT_METRICS_REF),
-        ):
-            if ref is not None:
-                input_refs.append(input_ref_from_artifact_ref(ref, role="feedback_source"))
-        monitoring_contract_ref = feedback_service.persist_monitoring_contract(
-            contract,
-            inputs=input_refs or None,
-        )
+        contract_payload = contract.model_dump(mode="json")
+        draft_suggestion = {
+            "status": "draft_only",
+            "reason": "human_consent_and_verified_cost_assessment_required",
+            "monitoring_contract_digest": content_hash(
+                to_canonical_bytes(contract_payload, CanonSpec(forbid_floats=False)),
+                prefix=True,
+            ),
+            "contract": contract_payload,
+        }
 
     backtest_section = (
         packet_payload.get("backtest") if isinstance(packet_payload.get("backtest"), dict) else {}
     )
-    contract_ref_payload = (
-        DecisionMonitoringContractRef(artifact_id=monitoring_contract_ref).model_dump(mode="json")
-        if monitoring_contract_ref is not None
-        else None
-    )
     return (
         {
             "anchor_at": anchor_at,
-            "monitoring_contract_ref": contract_ref_payload,
+            "monitoring_contract_ref": None,
+            "monitoring_order_status": "not_ordered",
+            "draft_suggestion": draft_suggestion,
             "latest_monitoring_report_ref": None,
             "latest_compare_report_ref": None,
             "latest_reissue_plan_ref": None,
             "backtest_mode_effective": backtest_section.get("prediction_mode_effective"),
             "backtest_trust_eligible": backtest_section.get("trust_eligible"),
         },
-        monitoring_contract_ref,
+        None,
     )
 
 

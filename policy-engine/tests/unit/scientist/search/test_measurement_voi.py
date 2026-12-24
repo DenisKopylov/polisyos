@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +8,13 @@ import pytest
 
 from polisyos.core.artifacts import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.runtime.quality.acquisition_planner import (
+    AcquisitionGap,
+    AcquisitionGapType,
+    AcquisitionStrategy,
+    AuthorityLevel,
+    MeasurementVOIRankingBinding,
+)
 from polisyos.scientist.methods.search.measurement_voi import (
     MEASUREMENT_BASIS_REF,
     MEASUREMENT_COST_REF,
@@ -45,7 +52,21 @@ def _scope() -> MeasurementScope:
     )
 
 
-def _basis() -> MeasurementDecisionBasis:
+def _basis(*, bind_target: bool = True) -> MeasurementDecisionBasis:
+    target_digest: str | None = None
+    if bind_target:
+        target_gap = AcquisitionGap(
+            gap_id="gap:coverage-choice-v1",
+            gap_type=AcquisitionGapType.ACADEMIC_SCHOLAR_SUPPORT,
+            claim_ref="claim:coverage-choice-v1",
+            authority_level=AuthorityLevel.RESEARCH,
+        )
+        target_digest = MeasurementVOIRankingBinding.target_digest(
+            run_id="run:coverage-choice-v1",
+            gap=target_gap,
+            strategy=AcquisitionStrategy.ACADEMIC_RETRIEVAL,
+            objective_id="decision_loss",
+        )
     return MeasurementDecisionBasis(
         decision_id="coverage-choice-v1",
         decision_owner="coverage policy owner",
@@ -85,6 +106,7 @@ def _basis() -> MeasurementDecisionBasis:
             "decision_loss": MeasurementObjective(loss_unit="loss points", group_weights={"all": 1})
         },
         current_evidence=(),
+        acquisition_target_digest=target_digest,
     )
 
 
@@ -286,11 +308,64 @@ def test_joint_portfolio_changes_choice_after_full_cost_and_reaches_reader(
     assert outcome["next_action"] == "request_measurement"
     request = outcome["request"]
     assert request["source"] == pair.source.model_dump(mode="json")
+    assert request["acquisition_target_digest"] == basis.acquisition_target_digest
+    assert request["reason_code"] == "positive_net_value_decision_changing_signal"
     assert request["component_sources"] == {
         key: ref.model_dump(mode="json") for key, ref in components.items()
     }
     assert request["changes"]
     assert all(signal["component_signals"] for signal in request["changes"])
+
+
+def test_positive_measurement_without_target_remains_unbound_advisory(store: FileSystemCAS) -> None:
+    basis = _basis(bind_target=False)
+    pair = _component_experiment(
+        store, basis, {"first": _source(store, "first"), "second": _source(store, "second")}
+    )
+
+    projection = _projection(store, basis, pair, total_cost=1.25)
+    result = projection["objectives"][0]
+
+    assert result["gross_evsi"] == pytest.approx(1.5)
+    assert result["net_value"] == pytest.approx(0.25)
+    assert projection["status"] == "available"
+    assert result["next_action"] == "request_measurement"
+    assert result["limitation"] is None
+    assert result["request"] is not None
+    assert "acquisition_target_digest" not in result["request"]
+    assert result["request"]["reason_code"] == "positive_net_value_decision_changing_signal"
+
+
+def test_request_is_invariant_to_alternative_input_order(store: FileSystemCAS) -> None:
+    basis = _basis()
+    pair = _component_experiment(
+        store, basis, {"first": _source(store, "first"), "second": _source(store, "second")}
+    )
+    reordered = basis.model_copy(
+        update={"alternatives": dict(reversed(tuple(basis.alternatives.items())))}
+    )
+
+    original = _projection(store, basis, pair, total_cost=1.25)["objectives"][0]
+    permuted = _projection(store, reordered, pair, total_cost=1.25)["objectives"][0]
+
+    assert original["next_action"] == permuted["next_action"] == "request_measurement"
+    assert original["net_value"] == permuted["net_value"] == pytest.approx(0.25)
+    assert original["request"] == permuted["request"]
+
+
+def test_measurement_due_at_horizon_is_refused_with_reason(store: FileSystemCAS) -> None:
+    basis = _basis()
+    pair = _component_experiment(
+        store, basis, {"first": _source(store, "first"), "second": _source(store, "second")}
+    ).model_copy(update={"deliver_by": basis.as_of + timedelta(days=30)})
+
+    projection = _projection(store, basis, pair, total_cost=0.25)
+    result = projection["objectives"][0]
+
+    assert result["request"] is None
+    assert result["next_action"] == "continue_current"
+    assert result["limitation"] == "measurement_deadline_outside_decision_horizon"
+    assert "measurement_deadline_outside_decision_horizon" in projection["reasons"]
 
 
 def test_correlated_pair_without_new_signal_is_not_recommended(store: FileSystemCAS) -> None:
@@ -306,6 +381,7 @@ def test_correlated_pair_without_new_signal_is_not_recommended(store: FileSystem
     assert outcome["net_value"] == pytest.approx(-1.25)
     assert outcome["next_action"] == "continue_current"
     assert outcome["request"] is None
+    assert outcome["limitation"] == "measurement_signal_does_not_change_current_options"
 
 
 def test_shared_raw_ancestry_and_unknown_joint_law_remain_limited(store: FileSystemCAS) -> None:
@@ -374,3 +450,4 @@ def test_break_even_full_cost_removes_pair_recommendation(store: FileSystemCAS) 
     assert outcome["net_value"] == 0
     assert outcome["next_action"] == "continue_current"
     assert outcome["request"] is None
+    assert outcome["limitation"] == "measurement_net_value_not_positive"

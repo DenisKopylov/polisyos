@@ -21,7 +21,12 @@ from polisyos.core.artifacts.manifest import (
     InputRef as CoreInputRef,
 )
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
-from polisyos.core.canon import CanonSpec, from_canonical_bytes
+from polisyos.core.canon import (
+    CanonSpec,
+    content_hash,
+    from_canonical_bytes,
+    to_canonical_bytes,
+)
 from polisyos.core.compiler.report import CompileReport, put_compile_report, put_link_report
 from polisyos.core.contracts.backtest import BacktestReportRef
 from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef
@@ -532,6 +537,9 @@ def test_build_decision_packet_node_emits_v3_payload_and_manifest_inputs(
         params={
             "random_seed": 123,
             "scientist.best_in_class.wave2.phase2_1.claim_ledger_v2": True,
+            "monitoring_contract_override": {
+                "metrics": {"applied_nodes": {"weight": 2.0}},
+            },
         },
     )
 
@@ -584,7 +592,15 @@ def test_build_decision_packet_node_emits_v3_payload_and_manifest_inputs(
     assert payload["continuous_governance"]["has_withdrawal_record"] is True
     assert ARTIFACT_CLAIMS_REF not in workflow_result.state.artifacts_index
     assert payload["feedback_loop"]["anchor_at"] is not None
-    assert payload["feedback_loop"]["monitoring_contract_ref"] is not None
+    assert payload["feedback_loop"]["monitoring_contract_ref"] is None
+    assert payload["feedback_loop"]["monitoring_order_status"] == "not_ordered"
+    draft = payload["feedback_loop"]["draft_suggestion"]
+    assert isinstance(draft, dict)
+    assert draft["status"] == "draft_only"
+    assert draft["monitoring_contract_digest"] == content_hash(
+        to_canonical_bytes(draft["contract"], CanonSpec(forbid_floats=False)),
+        prefix=True,
+    )
     assert payload["feedback_loop"]["latest_monitoring_report_ref"] is None
     assert payload["inputs"]["trinity_bundle_ref"] == str(trinity_ref.artifact_id)
     assert payload["artifacts"]["metrics_ref"] == str(metrics_ref.artifact_id)
@@ -1263,7 +1279,6 @@ def test_build_decision_packet_rejects_incomplete_serious_contract(tmp_path) -> 
         ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF,
         ARTIFACT_TRANSPORTABILITY_RESULT_REF,
         ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF,
-        "monitoring_contract_ref",
     ]
 
 
@@ -1475,7 +1490,8 @@ def test_build_decision_packet_accepts_complete_serious_contract(tmp_path) -> No
         cross_graph_ref.artifact_id
     )
     assert payload["artifacts"]["transportability_result_ref"] == str(transport_ref.artifact_id)
-    assert payload["feedback_loop"]["monitoring_contract_ref"] is not None
+    assert payload["feedback_loop"]["monitoring_contract_ref"] is None
+    assert payload["feedback_loop"]["monitoring_order_status"] == "not_ordered"
 
 
 def test_build_decision_packet_node_accepts_float_uncertainty_bounds(tmp_path, monkeypatch) -> None:
@@ -5384,3 +5400,101 @@ def test_trinity_candidate_identity_is_independent_of_run_id_and_refuses_invalid
                 assert exc.code == "phase3_selected_trinity_candidate_unreadable"
             else:
                 raise AssertionError("Phase 3 must preserve invalid selected candidate refusal")
+
+
+def test_decision_packet_projects_bound_forecast_uncertainty_and_rejects_changed_ref(
+    tmp_path,
+) -> None:
+    import numpy as np
+
+    from polisyos.foundry.methods.catalog.forecasting.uncertainty import (
+        build_residual_conformal_bundle,
+    )
+    from polisyos.ir.analytics.forecasting_uncertainty import (
+        persist_forecasting_uncertainty_bundle,
+    )
+
+    store = FileSystemCAS(tmp_path)
+    registry_bundle = build_default_registry_bundle(store).bundle_ref
+    run = RunContext.start(
+        store=store,
+        registry_bundle=registry_bundle,
+        run_id="R_packet_bound_forecast_uncertainty",
+    )
+    ctx = ExecutionContext(
+        store=store,
+        run=run,
+        logger=logging.getLogger("test.packet.forecast_uncertainty"),
+    )
+    trinity_ref = _persist_trinity_bundle(store)
+    data_snapshot_ref = _persist_data_snapshot(store)
+    bundle = build_residual_conformal_bundle(
+        method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
+        target_id="forecast_target",
+        history=np.zeros(40, dtype=float),
+        point_forecast=np.zeros(1, dtype=float),
+        forecast_fn=lambda _train, horizon: np.zeros(horizon, dtype=float),
+        nominal_coverage=0.90,
+        artifact_store=store,
+    )
+    bundle_ref = persist_forecasting_uncertainty_bundle(
+        _ensure_ir_artifact_store(store),
+        bundle,
+        return_selected_profile=True,
+    )
+    assert bundle_ref.manifest_profile_sha256 is not None
+
+    def persist_report(report_id: str, selected_bundle_ref: ArtifactRef) -> BacktestReportRef:
+        return persist_backtest_report(
+            _ensure_ir_artifact_store(store),
+            BacktestReport(
+                report_id=report_id,
+                metadata={"uncertainty_bundle_ref": selected_bundle_ref.model_dump(mode="json")},
+            ),
+            inputs=[
+                CoreInputRef(
+                    artifact_id=bundle_ref.artifact_id,
+                    role="uncertainty_bundle",
+                    manifest_profile_sha256=bundle_ref.manifest_profile_sha256,
+                )
+            ],
+        )
+
+    def build_packet(report_ref: BacktestReportRef) -> dict[str, object]:
+        state = ExperimentState(
+            run_id="R_packet_bound_forecast_uncertainty",
+            inputs={
+                INPUT_TRINITY_BUNDLE_REF: trinity_ref,
+                INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
+                INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
+            },
+            artifacts_index={ARTIFACT_BACKTEST_REPORT_REF: report_ref},
+        )
+        packet_ref = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+        return from_canonical_bytes(store.get_bytes(packet_ref.artifact_id))
+
+    report_ref = persist_report("BT_bound_forecast_uncertainty", bundle_ref)
+    packet = build_packet(report_ref)
+    projected = packet["backtest"]["forecast_uncertainty"]
+    assert packet["backtest"]["forecast_uncertainty_status"] == "limited"
+    assert projected["interval_semantics"] == "conformalized_prediction_interval"
+    assert projected["horizon_policy_gate_eligible"] is False
+    assert projected["action_suitability"] == "not_established"
+    assert projected["independent_history_count"] == 1
+    assert projected["horizons_within_history_independent"] is False
+    assert projected["holdout_used_for_selection"] is False
+    assert projected["temporal_holdout_by_horizon"]["1"]["holdout_count"] > 0
+    assert projected["intervals"][0]["rank_attainable"] is True
+
+    mismatched_bundle_ref = bundle_ref.model_copy(
+        update={"manifest_profile_sha256": "sha256:" + "f" * 64}
+    )
+    mismatched_report_ref = persist_report(
+        "BT_changed_forecast_uncertainty_ref", mismatched_bundle_ref
+    )
+    refused_packet = build_packet(mismatched_report_ref)
+    refused = refused_packet["backtest"]["forecast_uncertainty"]
+    assert refused_packet["backtest"]["forecast_uncertainty_status"] == "unsupported"
+    assert refused["reason"] == "forecast_uncertainty_binding_or_load_failed"
+    assert refused["action_suitability"] == "not_established"
+    assert refused_packet["backtest"]["degraded"] is True

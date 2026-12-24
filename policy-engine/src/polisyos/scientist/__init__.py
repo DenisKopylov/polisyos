@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from polisyos.scientist.evidence.claims.head_index import PacketBoundClaimLedgerSnapshot
-    from polisyos.scientist.feedback.core import compare_observed_metric
+    from polisyos.scientist.feedback.core import DecisionFeedbackService, compare_observed_metric
     from polisyos.scientist.feedback.exploratory import (
         ExploratoryFamilyReading,
         evaluate_exploratory_family,
@@ -57,7 +57,10 @@ if TYPE_CHECKING:
     from polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs import (
         resolve_transport_attempt_selection,
     )
-    from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
+    from polisyos.scientist.orchestration.llm.gateway_client import (
+        GatewayLLMResponse,
+        GatewayToolCall,
+    )
     from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
     from polisyos.scientist.orchestration.memory import (
         BalancedMemoryAuthorityBoundary,
@@ -135,7 +138,9 @@ __all__ = [
     "create_traced_gateway_client",
     "GatewayDispatch",
     "GatewayLLMConfig",
+    "DecisionFeedbackService",
     "GatewayLLMResponse",
+    "GatewayToolCall",
     "GatewayRouteBudget",
     "GatewayRouteTariff",
     "freeze_wire_object",
@@ -366,6 +371,8 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "GatewayDispatch",
     ),
     "GatewayLLMConfig": ("polisyos.scientist.orchestration.llm.factory", "GatewayLLMConfig"),
+    "DecisionFeedbackService": ("polisyos.scientist.feedback.core", "DecisionFeedbackService"),
+    "GatewayToolCall": ("polisyos.scientist.orchestration.llm.gateway_client", "GatewayToolCall"),
     "GatewayLLMResponse": (
         "polisyos.scientist.orchestration.llm.gateway_client",
         "GatewayLLMResponse",

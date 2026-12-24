@@ -22,7 +22,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "MigrationSuccess",
     ),
     ".backtest": ("BacktestReportRef",),
-    ".feedback": ("MonitoringVerdict",),
+    ".feedback": ("DecisionMonitoringContract", "MonitoringVerdict"),
     ".bounded_liveness": (
         "BOUNDED_LIVENESS_CONFIG_SCHEMA_VERSION",
         "BoundedLivenessConfig",
@@ -1511,7 +1511,7 @@ if TYPE_CHECKING:
         data_snapshot_reference_fields,
         data_snapshot_reference_input_roles,
     )
-    from .feedback import MonitoringVerdict
+    from .feedback import DecisionMonitoringContract, MonitoringVerdict
     from .forecast_profile_member import (
         FORECAST_PROFILE_MEMBER_CONTRACT_VERSION,
         FORECAST_PROFILE_MEMBER_KIND,
@@ -2587,6 +2587,7 @@ __all__ = [
     "MobilityReportResponse",
     "ModelOutputs",
     "ModelSpecRef",
+    "DecisionMonitoringContract",
     "MonitoringVerdict",
     "NaturalLanguageRunRequest",
     "RunBudgetScope",

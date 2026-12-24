@@ -13,12 +13,11 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
     from polisyos.core.contracts import SelectedArtifactRef
     from polisyos.core.security import AccessScope
-    from polisyos.fabric.ingestion.source_rights import SourceRightsJournal, SourceUseRequest
+    from polisyos.fabric import SourceUseRequest
+    from polisyos.fabric.ingestion import SourceRightsJournal
     from polisyos.runtime.quality.framing_case import FramingCaseContext
+    from polisyos.scientist import GatewayDispatch, GatewayLLMConfig, GatewayRouteTariff
     from polisyos.scientist.orchestration.engine import FileBudgetLedger
-    from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteTariff
-    from polisyos.scientist.orchestration.llm.factory import GatewayLLMConfig
-    from polisyos.scientist.orchestration.llm.fallback_router import GatewayDispatch
 
 from polisyos.runtime.quality.design_problem import DesignProblem, DesignProblemAuthorityError
 
@@ -168,10 +167,10 @@ class FramingLiveProfile:
         """Refuse profiles that could silently substitute a route or budget."""
         from polisyos.core.artifacts import FileSystemCAS
         from polisyos.core.security import AccessScope
-        from polisyos.fabric.ingestion.source_rights import SourceRightsJournal, SourceUseRequest
+        from polisyos.fabric import SourceUseRequest
+        from polisyos.fabric.ingestion import SourceRightsJournal
+        from polisyos.scientist import GatewayLLMConfig, GatewayRouteTariff
         from polisyos.scientist.orchestration.engine import FileBudgetLedger
-        from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteTariff
-        from polisyos.scientist.orchestration.llm.factory import GatewayLLMConfig
 
         if (
             type(self.cas) is not FileSystemCAS
@@ -218,7 +217,7 @@ class FramingLiveProfile:
     def _permission(self, question: str) -> dict[str, object]:
         import hashlib
 
-        from polisyos.fabric.ingestion.source_rights import SourceUseRequest
+        from polisyos.fabric import SourceUseRequest
 
         head = self.rights.current_head(self.source.grant_id)
         grant = head.grant
@@ -323,8 +322,7 @@ class FramingLiveProfile:
             producer_structured_response_digest,
             verify_producer_operation_binding,
         )
-        from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteBudget
-        from polisyos.scientist.orchestration.llm.factory import create_traced_gateway_client
+        from polisyos.scientist import GatewayRouteBudget, create_traced_gateway_client
 
         from .model_context import _put_binding_artifact
 
@@ -509,8 +507,7 @@ class FramingLiveProfile:
             verify_producer_operation_binding,
         )
         from polisyos.runtime.quality.framing_case import framing_compiler_output_sha256
-        from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteBudget
-        from polisyos.scientist.orchestration.llm.gateway_client import GatewayToolCall
+        from polisyos.scientist import GatewayRouteBudget, GatewayToolCall
 
         from .model_context import _read_binding_artifact
 

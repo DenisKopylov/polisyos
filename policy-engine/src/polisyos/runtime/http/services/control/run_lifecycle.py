@@ -7962,7 +7962,7 @@ class HumanDecisionAuthoritySink:
                 reservation_version=reservation_version,
             ) as fence:
                 matches: list[tuple[ArtifactRef, ArtifactManifest, Mapping[str, Any]]] = []
-                for selected_ref, manifest in self._human_decision_record_manifest_views():
+                for selected_ref, manifest in self.human_decision_record_views():
                     try:
                         payload = read_core_json_artifact(self._artifact_store, selected_ref).value
                     except CanonicalProfileRefusalError:
@@ -8093,7 +8093,7 @@ class HumanDecisionAuthoritySink:
             or reservation.durable_event_id is not None
         ):
             raise ValueError("DS9-RESERVATION-RECOVERY-REQUIRED")
-        for selected_ref, _manifest in self._human_decision_record_manifest_views():
+        for selected_ref, _manifest in self.human_decision_record_views():
             try:
                 payload = read_core_json_artifact(self._artifact_store, selected_ref).value
             except CanonicalProfileRefusalError:
@@ -19639,11 +19639,11 @@ class ControlPlaneService(
                 raise ValueError("decision_monitoring_dispatch_blocker_readback_mismatch")
             raise ValueError("decision_monitoring_source_dispatch_not_configured")
 
-        from polisyos.core.contracts.feedback import DecisionMonitoringContract
+        from polisyos.core.contracts import DecisionMonitoringContract
         from polisyos.runtime.http.services.control.decision_monitoring_source import (
             DecisionMonitoringSourceDispatchRequest,
         )
-        from polisyos.scientist.feedback.core import DecisionFeedbackService
+        from polisyos.scientist import DecisionFeedbackService
 
         raw_contract = read_core_json_artifact(
             self._artifact_store,

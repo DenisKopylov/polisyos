@@ -19106,13 +19106,6 @@
       "target_root": "common"
     },
     {
-      "source_module": "polisyos.scientist.orchestration.llm.provider_verification",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/orchestration/llm/provider_verification.py",
-      "target_module": "polisyos.scholar.search.service",
-      "target_root": "scholar"
-    },
-    {
       "source_module": "polisyos.scientist.orchestration.llm.streaming",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/orchestration/llm/streaming.py",

@@ -99,7 +99,7 @@ def test_human_decision_recovery_rejects_profileless_owned_record_view(
     assert all(entry.manifest.canon is None for entry in matching)
 
     with pytest.raises(CanonicalProfileRefusalError, match="canon_profile_absent"):
-        fixture.service.authority_sink._human_decision_record_manifest_views()
+        fixture.service.authority_sink.human_decision_record_views()
 
 
 def _prepare_crashed_signed_orphan(

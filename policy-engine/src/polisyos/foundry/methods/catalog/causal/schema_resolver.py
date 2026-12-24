@@ -656,7 +656,7 @@ def _resolve_declared_unit_conversion(
             f"'{binding.unit_id}', observed '{observed_unit_id}', with no matching explicit "
             "conversion source",
         )
-    from polisyos.fabric.connectors.types.fixed_units import (
+    from polisyos.fabric.connectors import (
         FixedUnitFactorError,
         resolve_fixed_unit_factor,
     )

@@ -18,13 +18,9 @@ from polisyos.foundry.agent_sim.actor_critic import ActorCritic
 from polisyos.foundry.agent_sim.executor import PureExecutor
 from polisyos.foundry.agent_sim.rewards import compute_agent_reward
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
-from polisyos.ir.analytics.uncertainty import (
-    PosteriorSamplesCarrier,
-    UncertaintyCompatibilityError,
-    UncertaintyJoinHandoff,
-    load_uncertainty_envelope,
-)
-from polisyos.ir.artifacts.contracts import ArtifactStore
+from polisyos.ir import PosteriorSamplesCarrier, load_uncertainty_envelope
+from polisyos.ir.analytics import UncertaintyCompatibilityError, UncertaintyJoinHandoff
+from polisyos.ir.artifacts import ArtifactStore
 
 
 @dataclass(frozen=True)

@@ -191,6 +191,10 @@ ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.ir.analytics.uncertainty",
         "MethodOutputBindingIdentity",
     ),
+    "UncertaintyCompatibilityError": (
+        "polisyos.ir.analytics.uncertainty",
+        "UncertaintyCompatibilityError",
+    ),
     "UncertaintyJoinHandoff": ("polisyos.ir.analytics.uncertainty", "UncertaintyJoinHandoff"),
     "load_data_readiness_report": ("polisyos.ir.analytics.causal", "load_data_readiness_report"),
     "BoundMethod": ("polisyos.ir.analytics.partial_identification", "BoundMethod"),

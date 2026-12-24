@@ -1,0 +1,29 @@
+id = "2026-12-24-scoped-consumer-facades"
+title = "Expose the existing planning error and control contracts through supported imports"
+type = "added"
+component = "platform"
+owner = "team-architecture"
+summary = "Planning and control services now import the original uncertainty error, tool call, feedback service and monitoring contract through package facades."
+evidence = [
+  "tests/unit/ir/test_supported_facade_route_identities.py",
+  "tests/unit/foundry/agent_sim/test_jit_compatibility.py",
+  "tests/integration/runtime/http/test_framing_live_served.py",
+  "tests/unit/runtime/http/test_human_decision_monitoring_consent.py",
+  "docs/reference/public-surface.md",
+]
+compatibility = "Original owner objects and serialized records are unchanged."
+migration = "Prefer the package-level names listed in the inventory."
+limitations = "Import availability cannot authorize a provider call or approve monitoring."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "planning-and-control-contracts"
+change_class = "python-public-api"
+impact = "additive"
+surface = "polisyos.ir.analytics, polisyos.core.contracts and polisyos.scientist"
+owner = "team-architecture"
+version_owner = "team-architecture"
+deprecation_window = "not_applicable"
+release_note = "Use supported imports for UncertaintyCompatibilityError, DecisionMonitoringContract, DecisionFeedbackService and GatewayToolCall."
+generated_client_compatibility = "not_applicable"

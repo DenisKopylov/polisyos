@@ -96,6 +96,9 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.uncertainty import (
         MethodOutputBindingIdentity as MethodOutputBindingIdentity,
     )
+    from polisyos.ir.analytics.uncertainty import (
+        UncertaintyCompatibilityError as UncertaintyCompatibilityError,
+    )
     from polisyos.ir.analytics.uncertainty import UncertaintyJoinHandoff as UncertaintyJoinHandoff
 
 __all__ = sorted(ANALYTICS_FACADE_EXPORTS)

@@ -39,6 +39,20 @@ def test_causal_consumer_facade_exports_preserve_canonical_owner_identity() -> N
     assert ir.project_graph_to_dag is project_graph_to_dag
 
 
+def test_planning_and_control_routes_preserve_original_contract_types() -> None:
+    from polisyos import scientist
+    from polisyos.core import contracts
+    from polisyos.core.contracts.feedback import DecisionMonitoringContract
+    from polisyos.ir.analytics.uncertainty import UncertaintyCompatibilityError
+    from polisyos.scientist.feedback.core import DecisionFeedbackService
+    from polisyos.scientist.orchestration.llm.gateway_client import GatewayToolCall
+
+    assert analytics.UncertaintyCompatibilityError is UncertaintyCompatibilityError
+    assert scientist.GatewayToolCall is GatewayToolCall
+    assert scientist.DecisionFeedbackService is DecisionFeedbackService
+    assert contracts.DecisionMonitoringContract is DecisionMonitoringContract
+
+
 def test_loading_facade_exports_owner_objects() -> None:
     from polisyos.ir.loading.citations import CitationRef
     from polisyos.ir.loading.fact_log import Fact, FactSegmentManifest

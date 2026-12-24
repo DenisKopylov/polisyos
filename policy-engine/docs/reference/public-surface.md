@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 72 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 78 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 80 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 980 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -395,7 +395,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1036 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1037 |
 | `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 24 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
@@ -849,7 +849,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1036)</summary>
+<details><summary>Entrypoint exports (1037)</summary>
 
 ```text
 MIGRATION_RECEIPT_KIND
@@ -1495,6 +1495,7 @@ MobilityEstimateResponse
 MobilityReportResponse
 ModelOutputs
 ModelSpecRef
+DecisionMonitoringContract
 MonitoringVerdict
 NaturalLanguageRunRequest
 RunBudgetScope
@@ -2629,7 +2630,7 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 550 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 347 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 348 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.analytics.intervention_query` | `src/polisyos/ir/analytics/intervention_query.py` | `eager_exports` | 3 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
@@ -3213,7 +3214,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (347)</summary>
+<details><summary>Entrypoint exports (348)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3512,6 +3513,7 @@ TruthfulnessReceipt
 TruthfulnessScope
 TruthfulnessStatus
 TruthfulnessTier
+UncertaintyCompatibilityError
 UncertaintyEnvelope
 UncertaintyJoinHandoff
 UncertaintySource
@@ -7304,7 +7306,7 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 78 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 80 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 94 |
@@ -7318,7 +7320,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 152 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 153 |
 | `polisyos.scientist.publishing` | `src/polisyos/scientist/publishing/__init__.py` | `lazy_facade` | 16 |
 
 #### `polisyos.scientist`
@@ -7327,7 +7329,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (78)</summary>
+<details><summary>Entrypoint exports (80)</summary>
 
 ```text
 ModelProfile
@@ -7384,7 +7386,9 @@ ExploratoryFamilyReading
 create_traced_gateway_client
 GatewayDispatch
 GatewayLLMConfig
+DecisionFeedbackService
 GatewayLLMResponse
+GatewayToolCall
 GatewayRouteBudget
 GatewayRouteTariff
 freeze_wire_object
@@ -8537,7 +8541,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (152)</summary>
+<details><summary>Entrypoint exports (153)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -8546,6 +8550,7 @@ AdversaryExecutionResult
 BaselineComparisonCompiler
 BaselineComparisonInput
 BudgetAllocationEntry
+BudgetPeriodCapacity
 ChampionPolicyDossier
 ClaimDecompositionCompiler
 ClaimDecompositionFacet
@@ -8725,7 +8730,7 @@ publish_decision
 
 </details>
 
-<details><summary>Supported exports (78)</summary>
+<details><summary>Supported exports (80)</summary>
 
 ```text
 ModelProfile
@@ -8782,7 +8787,9 @@ ExploratoryFamilyReading
 create_traced_gateway_client
 GatewayDispatch
 GatewayLLMConfig
+DecisionFeedbackService
 GatewayLLMResponse
+GatewayToolCall
 GatewayRouteBudget
 GatewayRouteTariff
 freeze_wire_object

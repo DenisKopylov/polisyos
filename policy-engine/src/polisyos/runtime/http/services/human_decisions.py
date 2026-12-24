@@ -6246,10 +6246,7 @@ def _position_option_summary(
     """
 
     relevant = tuple(
-        row
-        for row in positions
-        if row.unknown_id == unknown_id
-        and row.option_id == option_id
+        row for row in positions if row.unknown_id == unknown_id and row.option_id == option_id
     )
     latest_record_refs = _latest_position_record_refs(relevant)
     relevant = tuple(row for row in relevant if row.record_ref in latest_record_refs)
@@ -6290,9 +6287,7 @@ def _latest_position_record_refs(
             continue
         latest_time = max(records.values())
         candidates = [
-            record_ref
-            for record_ref, recorded_at in records.items()
-            if recorded_at == latest_time
+            record_ref for record_ref, recorded_at in records.items() if recorded_at == latest_time
         ]
         # Concurrent writes with the same custody timestamp have no proven
         # precedence. Exclude that actor from the current summary until the

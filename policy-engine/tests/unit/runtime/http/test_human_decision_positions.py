@@ -195,10 +195,14 @@ def test_position_summary_applies_edits_per_actor_and_option_target() -> None:
     ).model_copy(update={"recorded_at": NOW})
     later_other_target = _position_projection(
         actor_ref="agency:health", position="objection", option_id="no_spending"
-    ).model_copy(update={"record_ref": "sha256:" + "d" * 64, "recorded_at": NOW + timedelta(seconds=1)})
+    ).model_copy(
+        update={"record_ref": "sha256:" + "d" * 64, "recorded_at": NOW + timedelta(seconds=1)}
+    )
     latest_recusal = _position_projection(
         actor_ref="agency:health", position="recusal", option_id="spending"
-    ).model_copy(update={"record_ref": "sha256:" + "1" * 64, "recorded_at": NOW + timedelta(seconds=2)})
+    ).model_copy(
+        update={"record_ref": "sha256:" + "1" * 64, "recorded_at": NOW + timedelta(seconds=2)}
+    )
     other_support = _position_projection(
         actor_ref="agency:transport", position="support", option_id="spending"
     ).model_copy(update={"recorded_at": NOW + timedelta(seconds=1)})
@@ -207,7 +211,9 @@ def test_position_summary_applies_edits_per_actor_and_option_target() -> None:
         position="objection",
         option_id="spending",
         currentness="expired",
-    ).model_copy(update={"record_ref": "sha256:" + "e" * 64, "recorded_at": NOW + timedelta(seconds=2)})
+    ).model_copy(
+        update={"record_ref": "sha256:" + "e" * 64, "recorded_at": NOW + timedelta(seconds=2)}
+    )
     prior_budget_support = _position_projection(
         actor_ref="office:budget", position="support", option_id="spending"
     ).model_copy(update={"recorded_at": NOW})

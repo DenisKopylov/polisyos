@@ -881,7 +881,8 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
 
 
 def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_change(
-    editions, monkeypatch  # noqa: F811 - Imported pytest fixture.
+    editions,
+    monkeypatch,  # noqa: F811 - Imported pytest fixture.
 ) -> None:
     client, writer, cell_id, credentials, change_recipient, _cases = editions
     packet_ref = _issue_publication_authorized_test_packet(writer, cell_id)
@@ -929,7 +930,9 @@ def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_chang
     read_query = urlencode({"manifest_profile_sha256": draft_profile}).encode("ascii")
     html_params = {"manifest_profile_sha256": draft_profile, "format": "html"}
     docx_params = {"manifest_profile_sha256": draft_profile, "format": "docx"}
-    read_action = _exact_bureaucratic_draft_action(packet_ref, query=read_query, draft_ref=draft_ref)
+    read_action = _exact_bureaucratic_draft_action(
+        packet_ref, query=read_query, draft_ref=draft_ref
+    )
     html_action = _exact_bureaucratic_draft_action(
         packet_ref,
         query=urlencode(html_params).encode("ascii"),
@@ -955,8 +958,7 @@ def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_chang
     assert read.json()["currentness"] == "current"
 
     export_path = (
-        f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts/"
-        f"{draft_ref['artifact_id']}/export"
+        f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts/{draft_ref['artifact_id']}/export"
     )
     html = client.get(export_path, params=html_params, headers=credentials("reviewer"))
     assert html.status_code == 200, html.text
@@ -997,9 +999,7 @@ def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_chang
             assert resume.wait(10)
         return original_egress(marker, stack)
 
-    monkeypatch.setattr(
-        SourceDeliveryMarker, "admit_egress", wait_for_source_recipient_change
-    )
+    monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", wait_for_source_recipient_change)
     with ThreadPoolExecutor(max_workers=1) as worker:
         pending = worker.submit(
             client.get,

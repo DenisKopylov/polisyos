@@ -815,9 +815,9 @@ def test_three_atom_ncm_oracle_distinguishes_zero_from_unsupported_coupling() ->
     ] == pytest.approx(13.0)
     assert with_triple.higher_order_residuals["firm_survival"][0] == pytest.approx(13.0)
     assert without_triple.higher_order_residuals["firm_survival"][0] == pytest.approx(0.0)
-    assert without_triple.feedback_classification.higher_order_residuals[
-        "firm_survival"
-    ][0] == pytest.approx(0.0)
+    assert without_triple.feedback_classification.higher_order_residuals["firm_survival"][
+        0
+    ] == pytest.approx(0.0)
 
     # The same finite candidate under a shared-resource coupling is not evidence
     # of a zero interaction: the available engine refuses to calculate it.

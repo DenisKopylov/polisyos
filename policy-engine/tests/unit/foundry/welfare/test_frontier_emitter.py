@@ -435,9 +435,7 @@ def test_temporal_value_choice_windows_survive_cas_readback(
         selected_alternative_id="targeted_credit",
         generated_at=evaluation_time,
     )
-    provenance_input = input_ref_from_artifact_ref(
-        provenance_ref, role="social_weight_provenance"
-    )
+    provenance_input = input_ref_from_artifact_ref(provenance_ref, role="social_weight_provenance")
     emission_ref = persist_welfare_frontier_emission(
         store,
         emission,

@@ -130,11 +130,7 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
     # the candidate action. The ordinary compiler and Foundry executor must
     # return a different world outcome for this semantic removal control.
     no_action_bundle = authored_bundle.model_copy(
-        update={
-            "policy_spec": authored_bundle.policy_spec.model_copy(
-                update={"interventions": []}
-            )
-        }
+        update={"policy_spec": authored_bundle.policy_spec.model_copy(update={"interventions": []})}
     )
     no_action_candidate = PolicyCandidateSchema.from_trinity_bundle(
         no_action_bundle,
@@ -164,9 +160,7 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
         store,
         CompileRequest(
             input_kind="trinity",
-            policy_ref=ArtifactRef.model_validate(
-                no_action_trinity_ref.model_dump(mode="python")
-            ),
+            policy_ref=ArtifactRef.model_validate(no_action_trinity_ref.model_dump(mode="python")),
             registry_bundle_ref=registry.bundle_ref,
             compile_config=FoundryCompileConfig(
                 jit=False,
@@ -186,9 +180,9 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
             return_selected_profile=True,
         ),
     )
-    assert (
-        no_action_executed.ok and no_action_executed.simulation_result_ref is not None
-    ), no_action_executed.notes
+    assert no_action_executed.ok and no_action_executed.simulation_result_ref is not None, (
+        no_action_executed.notes
+    )
     no_action_simulation = validate_core_model_json_artifact(
         SimulationResult,
         store,

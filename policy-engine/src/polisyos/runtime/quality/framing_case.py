@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal, Self
@@ -24,21 +25,28 @@ class _Frozen(BaseModel):
 
 
 class FramingAnswer(_Frozen):
-    """Select an offered interpretation or decline to choose one."""
+    """Select an offered interpretation, decline it, or refuse one evidence need."""
 
     case_id: _Case
     previous_revision_ref: ArtifactRef
     frame_id: _ID
     frame_scope_ref: _Hash
     unknown_id: _ID
-    action: Literal["select", "decline"]
+    action: Literal["select", "decline", "refuse_source"]
     option_id: _ID | None = None
+    evidence_need_id: _ID | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _bind_choice(self) -> Self:
         if not self.previous_revision_ref.manifest_profile_sha256:
             raise ValueError("framing_selected_revision_required")
-        if (self.action == "select") != (self.option_id is not None):
+        if self.action == "select":
+            if self.option_id is None or self.evidence_need_id is not None:
+                raise ValueError("framing_exact_option_required")
+        elif self.action == "refuse_source":
+            if self.option_id is not None or self.evidence_need_id is None:
+                raise ValueError("framing_source_refusal_need_required")
+        elif self.option_id is not None or self.evidence_need_id is not None:
             raise ValueError("framing_exact_option_required")
         return self
 
@@ -86,7 +94,9 @@ def candidate_targets(question: str) -> tuple[FramingTarget, ...]:
 class FramingCaseContext(_Frozen):
     """Server-owned local compiler result retained for replay without a second call."""
 
-    schema_version: Literal["polisyos.problem_framing.case.v1"] = "polisyos.problem_framing.case.v1"
+    schema_version: Literal[
+        "polisyos.problem_framing.case.v1", "polisyos.problem_framing.case.v2"
+    ] = "polisyos.problem_framing.case.v1"
     case_id: _Case
     question_sha256: _Hash
     compiler_input_sha256: _Hash
@@ -97,6 +107,14 @@ class FramingCaseContext(_Frozen):
     compiled_problem: DesignProblem
     targets: tuple[FramingTarget, ...] = Field(max_length=2)
     answers: tuple[FramingAnswerRecord, ...] = Field(default=(), max_length=32)
+    compiler_actor_subject: str | None = Field(default=None, min_length=1, max_length=256)
+    compiler_language: str | None = Field(
+        default=None, pattern=r"^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$"
+    )
+    compiler_parent_revision_ref: ArtifactRef | None = None
+    compiler_completed_at: AwareDatetime | None = None
+    compiler_output_sha256: _Hash | None = None
+    compiler_turn_sha256: _Hash | None = None
 
     @model_validator(mode="after")
     def _bind_compiler_question(self) -> Self:
@@ -107,4 +125,87 @@ class FramingCaseContext(_Frozen):
             raise ValueError("framing_target_recalculation_mismatch")
         if any(entry.answer.case_id != self.case_id for entry in self.answers):
             raise ValueError("framing_answer_wrong_case")
+        turn_fields = (
+            self.compiler_actor_subject,
+            self.compiler_language,
+            self.compiler_completed_at,
+            self.compiler_output_sha256,
+            self.compiler_turn_sha256,
+        )
+        if self.schema_version == "polisyos.problem_framing.case.v1":
+            if any(value is not None for value in turn_fields) or (
+                self.compiler_parent_revision_ref is not None
+            ):
+                raise ValueError("framing_legacy_compiler_turn_extension_forbidden")
+            return self
+        if any(value is None for value in turn_fields):
+            raise ValueError("framing_compiler_turn_basis_incomplete")
+        output_sha256 = framing_compiler_output_sha256(self.compiled_problem)
+        if self.compiler_output_sha256 != output_sha256:
+            raise ValueError("framing_compiler_output_digest_mismatch")
+        turn_sha256 = framing_compiler_turn_sha256(
+            case_id=self.case_id,
+            question_sha256=self.question_sha256,
+            actor_subject=self.compiler_actor_subject,
+            language=self.compiler_language,
+            parent_revision_ref=self.compiler_parent_revision_ref,
+            completed_at=self.compiler_completed_at,
+            model=self.compiler_model,
+            input_sha256=self.compiler_input_sha256,
+            output_sha256=output_sha256,
+            producer_kind=self.producer_kind,
+            billing_status=self.billing_status,
+        )
+        if self.compiler_turn_sha256 != turn_sha256:
+            raise ValueError("framing_compiler_turn_digest_mismatch")
         return self
+
+
+def framing_compiler_output_sha256(problem: DesignProblem) -> str:
+    """Hash the exact validated typed candidate stored by one local compiler turn."""
+    payload = json.dumps(
+        problem.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return "sha256:" + sha256(payload).hexdigest()
+
+
+def framing_compiler_turn_sha256(
+    *,
+    case_id: str,
+    question_sha256: str,
+    actor_subject: str,
+    language: str,
+    parent_revision_ref: ArtifactRef | None,
+    completed_at: AwareDatetime,
+    model: str,
+    input_sha256: str,
+    output_sha256: str,
+    producer_kind: Literal["local_simulation"],
+    billing_status: Literal["unrun"],
+) -> str:
+    """Bind one local candidate result to its author, exact request and predecessor."""
+    payload = {
+        "schema_version": "polisyos.problem_framing.compiler_turn.v1",
+        "case_id": case_id,
+        "question_sha256": question_sha256,
+        "actor_subject": actor_subject,
+        "language": language,
+        "parent_revision_ref": (
+            parent_revision_ref.model_dump(mode="json") if parent_revision_ref is not None else None
+        ),
+        "completed_at": completed_at.isoformat(),
+        "model": model,
+        "input_sha256": input_sha256,
+        "output_sha256": output_sha256,
+        "producer_kind": producer_kind,
+        "status": "candidate_unverified",
+        "billing_status": billing_status,
+    }
+    raw = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+    return "sha256:" + sha256(raw).hexdigest()

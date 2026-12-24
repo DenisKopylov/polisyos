@@ -12,6 +12,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.data_requirement import DataRequirementTimeRole
 from polisyos.ir import SLOT_ID_PATTERN
 from polisyos.ir.kernel.time_semantics import TimeSemantics
@@ -452,6 +453,18 @@ class DesignObjective(_StrictModel):
     direction: Literal["maximize", "minimize", "maintain_range"] = "maximize"
 
 
+class UserSourceRefusalBinding(_StrictModel):
+    """Bind a restrictive candidate constraint to one persisted case answer."""
+
+    answer_revision_ref: ArtifactRef
+    case_id: str = Field(..., pattern=r"^[a-zA-Z0-9_-]{1,100}$")
+    frame_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,127}$")
+    frame_scope_ref: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+    unknown_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,127}$")
+    evidence_need_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,127}$")
+    actor_subject: str = Field(..., min_length=1, max_length=256)
+
+
 class DesignConstraint(_StrictModel):
     """Represent a constraint with explicit admissibility provenance."""
 
@@ -461,6 +474,23 @@ class DesignConstraint(_StrictModel):
     admissibility_basis: str = Field(..., min_length=1)
     source_text: str | None = None
     evidence_ref: str | None = None
+    source_refusal_binding: UserSourceRefusalBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _bind_source_refusal_basis(self) -> DesignConstraint:
+        """Require the typed source record exactly when this basis is claimed."""
+        if self.admissibility_basis == "authenticated_user_refusal":
+            if (
+                self.source_refusal_binding is None
+                or self.source_text is not None
+                or self.evidence_ref is not None
+            ):
+                raise ValueError("design_constraint_source_refusal_binding_required")
+        elif self.source_refusal_binding is not None:
+            raise ValueError("design_constraint_unexpected_source_refusal_binding")
+        return self
 
 
 class DesignStakeholder(_StrictModel):
@@ -846,6 +876,54 @@ class DesignProblem(_StrictModel):
             raise ValueError("design_problem_stakeholders_empty")
         return value
 
+    def _source_refusal_is_bound(self, binding: UserSourceRefusalBinding) -> bool:
+        """Match refusal metadata to the selected CAS revision and open need."""
+        if self.nl_provenance.source_surface != "runtime.control.nl_problem_framing":
+            return False
+        framing = self.nl_provenance.source_context.get("policy_problem_framing")
+        if not isinstance(framing, dict):
+            return False
+        if (
+            framing.get("revision_ref") != binding.answer_revision_ref.model_dump(mode="json")
+            or framing.get("revision_actor_subject") != binding.actor_subject
+            or framing.get("frame_scope_ref") != binding.frame_scope_ref
+            or self.design_problem_id != binding.frame_id
+        ):
+            return False
+        case_context = framing.get("case_context")
+        if (
+            not isinstance(case_context, dict)
+            or case_context.get("case_id") != binding.case_id
+            or not isinstance(case_context.get("answers"), list)
+        ):
+            return False
+        answer_bound = any(
+            isinstance(record, dict)
+            and record.get("actor_subject") == binding.actor_subject
+            and isinstance(record.get("answer"), dict)
+            and record["answer"].get("action") == "refuse_source"
+            and record["answer"].get("case_id") == binding.case_id
+            and record["answer"].get("frame_id") == binding.frame_id
+            and record["answer"].get("frame_scope_ref") == binding.frame_scope_ref
+            and record["answer"].get("unknown_id") == binding.unknown_id
+            and record["answer"].get("evidence_need_id") == binding.evidence_need_id
+            for record in case_context["answers"]
+        )
+        unknown_bound = any(
+            isinstance(unknown, dict)
+            and unknown.get("unknown_id") == binding.unknown_id
+            and unknown.get("resolution_kind") == "external_fact"
+            and unknown.get("evidence_need_id") == binding.evidence_need_id
+            for unknown in framing.get("unknowns", ())
+        )
+        need_bound = any(
+            need.need_id == binding.evidence_need_id
+            and need.status == "required"
+            and need.artifact_ref is None
+            for need in self.evidence_acquisition_needs.needs
+        )
+        return answer_bound and unknown_bound and need_bound
+
     @model_validator(mode="after")
     def validate_admissibility(self) -> DesignProblem:
         """Validate structural admissibility fields without granting authority."""
@@ -885,10 +963,19 @@ class DesignProblem(_StrictModel):
                 "request_text",
                 "authority_profile",
                 "producer_evidence",
+                "authenticated_user_refusal",
             }:
                 raise ValueError(
                     f"invented_admissibility:{constraint.constraint_id}:unsupported_basis"
                 )
+            if constraint.admissibility_basis == "authenticated_user_refusal":
+                if constraint.source_refusal_binding is None or not self._source_refusal_is_bound(
+                    constraint.source_refusal_binding
+                ):
+                    raise ValueError(
+                        f"invented_admissibility:{constraint.constraint_id}:unbound_user_refusal"
+                    )
+                continue
             if constraint.admissibility_basis == "producer_evidence":
                 if not constraint.evidence_ref:
                     raise ValueError(

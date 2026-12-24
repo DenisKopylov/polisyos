@@ -19,6 +19,8 @@ from polisyos.runtime.quality.framing_case import (
     FramingAnswerRecord,
     FramingCaseContext,
     candidate_targets,
+    framing_compiler_output_sha256,
+    framing_compiler_turn_sha256,
 )
 from polisyos.runtime.quality.problem_framing import (
     FRAMING_CONTEXT_KEY,
@@ -142,7 +144,9 @@ def _drafts(case: FramingCaseContext) -> tuple[ProblemFramingDraft, ...]:
     return tuple(frames)
 
 
-async def _compile_proposal(body: FramingProposalRequest) -> ProblemFramingSubmission:
+async def _compile_proposal(
+    body: FramingProposalRequest, *, actor_subject: str
+) -> ProblemFramingSubmission:
     if not is_llm_simulation_mode_enabled():
         raise DesignProblemAuthorityError("framing_live_admission_not_established")
     # Pin the transport itself so environment changes cannot redirect a local proposal.
@@ -166,14 +170,40 @@ async def _compile_proposal(body: FramingProposalRequest) -> ProblemFramingSubmi
     )
     if len(simulator.calls) != 1 or simulator.calls[0]["tool_name"] != "emit_design_problem":
         raise DesignProblemAuthorityError("framing_compiler_call_not_established")
-    case = FramingCaseContext(
+    input_sha256 = simulator.calls[0]["input_sha256"]
+    if not isinstance(input_sha256, str) or len(input_sha256) != 71:
+        raise DesignProblemAuthorityError("framing_compiler_input_digest_not_established")
+    completed_at = datetime.now(UTC)
+    question_sha256 = "sha256:" + sha256(body.question.encode()).hexdigest()
+    output_sha256 = framing_compiler_output_sha256(problem)
+    turn_sha256 = framing_compiler_turn_sha256(
         case_id=body.case_id,
-        question_sha256="sha256:" + sha256(body.question.encode()).hexdigest(),
-        compiler_input_sha256=str(simulator.calls[0]["input_sha256"]),
+        question_sha256=question_sha256,
+        actor_subject=actor_subject,
+        language=body.language,
+        parent_revision_ref=body.previous_revision_ref,
+        completed_at=completed_at,
+        model=model,
+        input_sha256=input_sha256,
+        output_sha256=output_sha256,
+        producer_kind="local_simulation",
+        billing_status="unrun",
+    )
+    case = FramingCaseContext(
+        schema_version="polisyos.problem_framing.case.v2",
+        case_id=body.case_id,
+        question_sha256=question_sha256,
+        compiler_input_sha256=input_sha256,
         compiler_model=model,
         producer_kind="local_simulation",
         compiled_problem=problem,
         targets=candidate_targets(body.question),
+        compiler_actor_subject=actor_subject,
+        compiler_language=body.language,
+        compiler_parent_revision_ref=body.previous_revision_ref,
+        compiler_completed_at=completed_at,
+        compiler_output_sha256=output_sha256,
+        compiler_turn_sha256=turn_sha256,
     )
     return ProblemFramingSubmission(
         question=body.question,
@@ -199,9 +229,22 @@ def _answered_submission(
         raise DesignProblemAuthorityError("framing_answer_scope_mismatch")
     frame = next(f for f in submission.frames if f.frame_id == answer.frame_id)
     question = next((q for q in frame.unknowns if q.unknown_id == answer.unknown_id), None)
-    if (
-        question is None
-        or question.resolution_kind != "user_choice"
+    if question is None:
+        raise DesignProblemAuthorityError("framing_option_not_offered")
+    if answer.action == "refuse_source":
+        need = next(
+            (need for need in frame.evidence_needs if need.need_id == answer.evidence_need_id), None
+        )
+        if (
+            question.resolution_kind != "external_fact"
+            or question.evidence_need_id != answer.evidence_need_id
+            or need is None
+            or need.status != "required"
+            or need.artifact_ref is not None
+        ):
+            raise DesignProblemAuthorityError("framing_source_refusal_need_not_open")
+    elif (
+        question.resolution_kind != "user_choice"
         or (answer.action == "decline" and not question.allow_refusal)
         or (
             answer.action == "select"
@@ -335,7 +378,7 @@ class FramingProposals:
             raise DesignProblemAuthorityError("framing_case_stale_or_in_progress")
         try:
             if isinstance(body, FramingProposalRequest):
-                update = await _compile_proposal(body)
+                update = await _compile_proposal(body, actor_subject=self.actor_subject)
             result = self.repository.submit(
                 update,
                 tenant_id=self.tenant_id,

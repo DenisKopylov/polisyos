@@ -5,12 +5,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import FileSystemCAS
 from polisyos.runtime.http.services.control import framing_proposals as proposals
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
-from polisyos.runtime.quality.framing_case import FramingAnswer
+from polisyos.runtime.quality.framing_case import (
+    FramingAnswer,
+    FramingCaseContext,
+    framing_compiler_output_sha256,
+    framing_compiler_turn_sha256,
+)
 from polisyos.runtime.quality.problem_framing import (
     ProblemFramingRepository,
     ProblemFramingSelectionRequest,
@@ -37,6 +43,26 @@ async def test_local_proposal_and_answer_replay_once_with_no_implicit_choice(
     case = source.revision.submission.case_context
     assert case is not None and case.status == "candidate_unverified"
     assert case.billing_status == "unrun" and not case.answers
+    assert case.schema_version == "polisyos.problem_framing.case.v2"
+    assert case.compiler_actor_subject == "analyst"
+    assert case.compiler_language == "en"
+    assert case.compiler_parent_revision_ref is None
+    assert case.compiler_completed_at is not None
+    assert case.compiler_output_sha256 == framing_compiler_output_sha256(case.compiled_problem)
+    assert case.compiler_turn_sha256 == framing_compiler_turn_sha256(
+        case_id=case.case_id,
+        question_sha256=case.question_sha256,
+        actor_subject="analyst",
+        language="en",
+        parent_revision_ref=None,
+        completed_at=case.compiler_completed_at,
+        model=case.compiler_model,
+        input_sha256=case.compiler_input_sha256,
+        output_sha256=case.compiler_output_sha256,
+        producer_kind=case.producer_kind,
+        billing_status=case.billing_status,
+    )
+    assert case.producer_kind == "local_simulation"
     assert [target.target_percent for target in case.targets] == [44, 50]
     assert case.compiled_problem.constraints[0].source_text == "Do not reduce access."
     assert case.compiled_problem.jurisdiction_time.region == "unspecified"
@@ -87,6 +113,30 @@ async def test_local_proposal_and_answer_replay_once_with_no_implicit_choice(
     assert problem.constraints == case.compiled_problem.constraints
     assert problem.authority_profile.requested_authority_level == "research"
 
+    tampered_case = confirmed.revision.submission.case_context.model_dump(mode="json")
+    tampered_case["compiled_problem"]["problem_statement"] = "Changed after the compiler turn."
+    with pytest.raises(ValidationError, match="framing_compiler_output_digest_mismatch"):
+        FramingCaseContext.model_validate(tampered_case)
+
+    tampered_revision = confirmed.revision.model_dump(mode="json")
+    tampered_case = tampered_revision["submission"]["case_context"]
+    tampered_case["compiler_actor_subject"] = "another-analyst"
+    tampered_case["compiler_turn_sha256"] = framing_compiler_turn_sha256(
+        case_id=tampered_case["case_id"],
+        question_sha256=tampered_case["question_sha256"],
+        actor_subject=tampered_case["compiler_actor_subject"],
+        language=tampered_case["compiler_language"],
+        parent_revision_ref=None,
+        completed_at=case.compiler_completed_at,
+        model=tampered_case["compiler_model"],
+        input_sha256=tampered_case["compiler_input_sha256"],
+        output_sha256=tampered_case["compiler_output_sha256"],
+        producer_kind=tampered_case["producer_kind"],
+        billing_status=tampered_case["billing_status"],
+    )
+    with pytest.raises(ValidationError, match="pdc_framing_compiler_turn_owner_mismatch"):
+        type(confirmed.revision).model_validate(tampered_revision)
+
     points = "percentage_point_change"
     change = answer.model_copy(
         update={
@@ -109,6 +159,13 @@ async def test_local_proposal_and_answer_replay_once_with_no_implicit_choice(
     assert "50%" in repository.resolve_for_n4(latest, **scope).problem_statement
     assert "44%" in repository.resolve_for_n4(selected, **scope).problem_statement
 
+    edit = body.model_copy(update={"previous_revision_ref": corrected.revision_ref})
+    regenerated = await service.submit(edit, key="regenerated")
+    regenerated_case = regenerated.revision.submission.case_context
+    assert regenerated_case is not None
+    assert regenerated_case.compiler_parent_revision_ref == corrected.revision_ref
+    assert regenerated_case.compiler_turn_sha256 != case.compiler_turn_sha256
+
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
     assert await service.submit(body, key="initial") == source
     assert await service.submit(answer, key="choose") == confirmed
@@ -117,6 +174,64 @@ async def test_local_proposal_and_answer_replay_once_with_no_implicit_choice(
     with pytest.raises(DesignProblemAuthorityError, match="stale_or_in_progress"):
         await service.submit(body.model_copy(update={"language": "uk"}), key="initial")
     assert not source.revision.submission.case_context.answers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["malformed_tool", "gateway_502"])
+async def test_failed_compiler_turn_is_indeterminate_and_never_fabricates_a_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Malformed output and provider errors leave the exact proposal lease blocked."""
+    from polisyos.scientist.orchestration.llm.gateway_client import _HTTPError
+
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    base = proposals.SimulatedGatewayLLMClient
+    clients: list[object] = []
+
+    class FaultedLocalSimulator(base):
+        async def generate(self, **kwargs: object) -> object:
+            if failure == "gateway_502":
+                raise _HTTPError("controlled gateway failure", 502)
+            response = await super().generate(**kwargs)
+            assert response.tool_calls is not None and len(response.tool_calls) == 1
+            response.tool_calls[0].arguments["objectives"] = []
+            return response
+
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            clients.append(self)
+
+    monkeypatch.setattr(proposals, "SimulatedGatewayLLMClient", FaultedLocalSimulator)
+    repository = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite")
+    service = proposals.FramingProposals(repository, store, "tenant", "cell", "analyst")
+    body = proposals.FramingProposalRequest(
+        question="How can the district improve access?",
+        case_id=f"failed-{failure}",
+        language="en",
+    )
+
+    expected = DesignProblemAuthorityError if failure == "malformed_tool" else _HTTPError
+    with pytest.raises(expected) as caught:
+        await service.submit(body, key="one-local-turn")
+    if failure == "malformed_tool":
+        assert "validation_failed" in str(caught.value)
+    else:
+        assert caught.value.status == 502
+    assert len(clients) == 1
+    assert (
+        store.get_framing_proposal_head(
+            tenant_id="tenant",
+            cell_id="cell",
+            actor_subject="analyst",
+            case_id=body.case_id,
+        )
+        is None
+    )
+
+    with pytest.raises(DesignProblemAuthorityError, match="stale_or_in_progress"):
+        await service.submit(body, key="one-local-turn")
+    assert len(clients) == 1
 
 
 @pytest.mark.asyncio

@@ -25,8 +25,13 @@ from polisyos.runtime.quality.design_problem import (
     JurisdictionTimeSemantics,
     NLProvenance,
     OutcomeOfInterest,
+    UserSourceRefusalBinding,
 )
-from polisyos.runtime.quality.framing_case import FramingAnswer, FramingCaseContext
+from polisyos.runtime.quality.framing_case import (
+    FramingAnswer,
+    FramingAnswerRecord,
+    FramingCaseContext,
+)
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
@@ -620,11 +625,19 @@ class ProblemFramingRevision(_Model):
                     ):
                         raise ValueError("pdc_framing_legacy_unknown_extension_forbidden")
         if self.submission.case_context is not None:
-            if self.submission.case_context.compiled_problem.nl_provenance.raw_request != (
-                self.submission.question
-            ):
+            case = self.submission.case_context
+            if case.compiled_problem.nl_provenance.raw_request != self.submission.question:
                 raise ValueError("pdc_framing_case_question_mismatch")
-            answers = self.submission.case_context.answers
+            answers = case.answers
+            if case.schema_version == "polisyos.problem_framing.case.v2" and (
+                case.compiler_actor_subject != self.actor_subject
+                or case.compiler_language != self.submission.language
+                or (
+                    not answers
+                    and case.compiler_parent_revision_ref != self.submission.previous_revision_ref
+                )
+            ):
+                raise ValueError("pdc_framing_compiler_turn_owner_mismatch")
             if any(answer.actor_subject != self.actor_subject for answer in answers):
                 raise ValueError("pdc_framing_case_answer_actor_mismatch")
             if answers and self.submission.previous_revision_ref is None:
@@ -644,6 +657,34 @@ class ProblemFramingReadback(_Model):
     revision_ref: ArtifactRef
     revision: ProblemFramingRevision
     frame_scope_refs: dict[_ID, _HASH]
+
+
+def _source_refusal_constraint(
+    answer: FramingAnswer, record: FramingAnswerRecord, revision_ref: ArtifactRef
+) -> DesignConstraint:
+    """Project a case-scoped refusal as a restrictive planning input, never permission."""
+    if answer.evidence_need_id is None:
+        raise DesignProblemAuthorityError("pdc_framing_source_refusal_need_unbound")
+    return DesignConstraint(
+        constraint_id=f"source_refusal_{answer.evidence_need_id}",
+        description=(
+            f"Do not order, collect, monitor, or request evidence need "
+            f"'{answer.evidence_need_id}' under this "
+            "case without separate authorization. This refusal supplies no observation; the "
+            "need remains unresolved."
+        ),
+        hard=True,
+        admissibility_basis="authenticated_user_refusal",
+        source_refusal_binding=UserSourceRefusalBinding(
+            answer_revision_ref=revision_ref,
+            case_id=answer.case_id,
+            frame_id=answer.frame_id,
+            frame_scope_ref=answer.frame_scope_ref,
+            unknown_id=answer.unknown_id,
+            evidence_need_id=answer.evidence_need_id,
+            actor_subject=record.actor_subject,
+        ),
+    )
 
 
 class FramingAssumption(_Model):
@@ -907,6 +948,37 @@ class ProblemFramingRepository:
             raise DesignProblemAuthorityError("pdc_framing_selection_run_scope_mismatch")
         revision, frame = self._resolve_draft(receipt)
         selection = receipt.selection
+        constraints = list(frame.constraints)
+        case_context = revision.submission.case_context
+        source_refusal_records = (
+            tuple(
+                record
+                for record in case_context.answers
+                if record.answer.action == "refuse_source"
+                and record.answer.frame_id == frame.frame_id
+                and record.answer.frame_scope_ref == selection.frame_scope_ref
+            )
+            if case_context is not None
+            else ()
+        )
+        if source_refusal_records:
+            present_constraint_ids = {constraint.constraint_id for constraint in constraints}
+            for record in source_refusal_records:
+                answer = record.answer
+                need = next(
+                    (
+                        item
+                        for item in frame.evidence_needs
+                        if item.need_id == answer.evidence_need_id
+                    ),
+                    None,
+                )
+                if need is None or need.status != "required" or need.artifact_ref is not None:
+                    raise DesignProblemAuthorityError("pdc_framing_source_refusal_need_not_open")
+                constraint = _source_refusal_constraint(answer, record, selection.revision_ref)
+                if constraint.constraint_id not in present_constraint_ids:
+                    constraints.append(constraint)
+                    present_constraint_ids.add(constraint.constraint_id)
         return DesignProblem(
             schema_version=DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
             design_problem_id=frame.frame_id,
@@ -926,6 +998,11 @@ class ProblemFramingRepository:
                         "selection_ref": selection_ref.model_dump(mode="json"),
                         "revision_ref": selection.revision_ref.model_dump(mode="json"),
                         "revision_number": revision.revision_number,
+                        **(
+                            {"revision_actor_subject": revision.actor_subject}
+                            if source_refusal_records
+                            else {}
+                        ),
                         "frame_scope_ref": selection.frame_scope_ref,
                         "original_question": revision.original_question,
                         "original_language": revision.original_language,
@@ -962,7 +1039,7 @@ class ProblemFramingRepository:
             ),
             jurisdiction_time=frame.jurisdiction_time,
             objectives=list(frame.objectives),
-            constraints=list(frame.constraints),
+            constraints=constraints,
             stakeholders=[
                 DesignStakeholder(stakeholder_id=p.population_id, name=p.name)
                 for p in frame.target_population
@@ -1075,19 +1152,37 @@ class ProblemFramingRepository:
             if previous_frame is None:
                 raise DesignProblemAuthorityError("pdc_framing_case_answer_frame_unbound")
 
-            if answer.unknown_id == "percent_interpretation":
+            previous_unknown = next(
+                (
+                    unknown
+                    for unknown in previous_frame.unknowns
+                    if unknown.unknown_id == answer.unknown_id
+                ),
+                None,
+            )
+            if answer.action == "refuse_source":
+                previous_need = next(
+                    (
+                        need
+                        for need in previous_frame.evidence_needs
+                        if need.need_id == answer.evidence_need_id
+                    ),
+                    None,
+                )
+                if (
+                    previous_unknown is None
+                    or previous_unknown.resolution_kind != "external_fact"
+                    or previous_unknown.evidence_need_id != answer.evidence_need_id
+                    or previous_need is None
+                    or previous_need.status != "required"
+                    or previous_need.artifact_ref is not None
+                ):
+                    raise DesignProblemAuthorityError("pdc_framing_case_answer_source_need_unbound")
+            elif answer.unknown_id == "percent_interpretation":
                 target_ids = {target.option_id for target in case_context.targets}
                 if answer.action == "select" and answer.option_id not in target_ids:
                     raise DesignProblemAuthorityError("pdc_framing_case_target_option_unbound")
             else:
-                previous_unknown = next(
-                    (
-                        unknown
-                        for unknown in previous_frame.unknowns
-                        if unknown.unknown_id == answer.unknown_id
-                    ),
-                    None,
-                )
                 if previous_unknown is None or previous_unknown.resolution_kind != "user_choice":
                     raise DesignProblemAuthorityError("pdc_framing_case_answer_unknown_unbound")
                 if answer.action == "select" and answer.option_id not in {

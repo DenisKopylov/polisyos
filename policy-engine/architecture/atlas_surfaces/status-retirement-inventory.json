@@ -28,9 +28,9 @@
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:d08431dc07646bb56f2adbb0361a81dfe9ebf14725480a798ca9774baf720242",
+      "canonical_sha256": "sha256:6517aa27281a01a79ae61c0f1bff6f415150a6f009f4b26a1b62a2cade895a71",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:49b99343ebd5f2633e1afed6e643096ac07ed76286f62283ce6ce3a9a5089415"
+      "types_sha256": "sha256:da71d16115ab66875b9a8ee94ebddf9b3e636a430ebc5f3c217fb7c7da5aaf81"
     }
   },
   "denominators": {
@@ -1424,27 +1424,27 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 1794,
+          "line": 1968,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 1799,
+          "line": 1973,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2441,
+          "line": 2615,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2446,
+          "line": 2620,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2466,
+          "line": 2640,
           "kind": "prop"
         },
         {
@@ -1469,22 +1469,22 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
-          "line": 213,
+          "line": 278,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
-          "line": 253,
+          "line": 318,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
-          "line": 405,
+          "line": 468,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
-          "line": 558,
+          "line": 619,
           "kind": "prop"
         },
         {
@@ -1534,12 +1534,12 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
-          "line": 866,
+          "line": 886,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
-          "line": 890,
+          "line": 910,
           "kind": "prop"
         },
         {
@@ -3798,8 +3798,8 @@
       "definition_kind": "inline",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 215,
-        "end_line": 215,
+        "start_line": 217,
+        "end_line": 217,
         "field_name": "tone"
       },
       "literal_members": [
@@ -6095,8 +6095,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 97,
-        "end_line": 97,
+        "start_line": 99,
+        "end_line": 99,
         "field_name": "status"
       },
       "literal_members": [
@@ -6122,8 +6122,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 103,
-        "end_line": 103,
+        "start_line": 105,
+        "end_line": 105,
         "field_name": "status"
       },
       "literal_members": [
@@ -6149,8 +6149,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 1111,
-        "end_line": 1111,
+        "start_line": 1285,
+        "end_line": 1285,
         "field_name": "status"
       },
       "literal_members": [
@@ -7510,8 +7510,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
-        "start_line": 46,
-        "end_line": 53,
+        "start_line": 52,
+        "end_line": 59,
         "field_name": "status"
       },
       "literal_members": [

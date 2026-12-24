@@ -159,6 +159,10 @@ def make_confirmatory_case(
     changed_population: bool = False,
     delivery: Literal["complete", "short", "conflicting"] = "complete",
     outcome_value: Decimal = Decimal(0),
+    outcome_denominator: int | None = None,
+    outcome_definition_version: str | None = None,
+    omit_outcome_definition_version: bool = False,
+    execution_operation_code: str | None = None,
     prior: ConfirmatoryCase | None = None,
 ) -> ConfirmatoryCase:
     """Vary a signed predicate while retaining the same declared metric and delta."""
@@ -251,7 +255,11 @@ def make_confirmatory_case(
         )
         execution_ref = operations.record(
             InstitutionalExecution(
-                operation_code=registration.strategy_id,
+                operation_code=(
+                    execution_operation_code
+                    if execution_operation_code is not None
+                    else registration.strategy_id
+                ),
                 units=len(treatment_ids) - (delivery != "complete"),
                 act_ref=act_ref,
             ),
@@ -260,9 +268,20 @@ def make_confirmatory_case(
         outcome_event_ref = measurement.record(
             InstitutionalOutcome(
                 metric_id=registration.metric.metric_id,
+                definition_version=(
+                    None
+                    if omit_outcome_definition_version
+                    else (
+                        outcome_definition_version
+                        if outcome_definition_version is not None
+                        else registration.metric.definition_version
+                    )
+                ),
                 value=outcome_value,
                 unit=registration.metric.unit,
-                denominator=len(opening.units),
+                denominator=(
+                    outcome_denominator if outcome_denominator is not None else len(opening.units)
+                ),
                 measured_at=measured_at,
                 execution_ref=execution_ref,
             ),

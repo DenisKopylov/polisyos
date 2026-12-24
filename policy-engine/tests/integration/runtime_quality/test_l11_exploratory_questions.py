@@ -305,6 +305,8 @@ def _look_request(
     plan_ref: ArtifactRef,
     number: int,
     keys: dict[str, KeyPair],
+    *,
+    omitted_pair: tuple[str, int] | None = None,
 ) -> ExploratoryMonitoringRequest:
     refs = {}
     for side in ("reference", "current"):
@@ -325,6 +327,7 @@ def _look_request(
                 )
                 for hypothesis in plan.hypotheses
                 for pair_index in range(plan.pairs_per_hypothesis)
+                if (hypothesis.hypothesis_id, pair_index) != omitted_pair
             ),
         )
         refs[side] = _sign(
@@ -343,6 +346,42 @@ def _look_request(
             }
         }
     )
+
+
+def test_o2_cas_consumer_refuses_a_missing_preregistered_pair_denominator(
+    tmp_path: Path,
+) -> None:
+    """A matched pair cannot disappear from both signed sides and retain a valid look."""
+    store = FileSystemCAS(tmp_path / "cas")
+    plan, plan_ref, trust, keys = _new_case(store)
+    registration = execute_exploratory_monitoring(
+        store,
+        ExploratoryMonitoringRequest.model_validate(
+            {"operation": {"kind": "register", "plan_ref": plan_ref}}
+        ),
+        trust=trust,
+    )
+    request = _look_request(
+        store,
+        plan,
+        plan_ref,
+        1,
+        keys,
+        omitted_pair=("coverage-mechanism", 0),
+    )
+
+    with pytest.raises(
+        ExploratoryMonitoringError, match="monitoring_incomplete_preregistered_denominator"
+    ):
+        execute_exploratory_monitoring(store, request, trust=trust)
+
+    retained = read_exploratory_monitoring(store, registration, trust=trust)
+    assert retained.look == 0
+    assert retained.planned_test_denominator == 8
+    assert retained.observed_test_denominator == 0
+    assert retained.remaining_looks == 2
+    assert retained.hypothesis_ledger_ref is None
+    assert retained.cumulative_candidates == 0
 
 
 def test_native_cli_emits_voi_bound_deduplicated_o2_questions(tmp_path: Path) -> None:

@@ -14,6 +14,7 @@ from polisyos.core.artifacts import (
     ensure_ir_artifact_store,
     load_core_json_artifact,
 )
+from polisyos.core.contracts.runtime import RunCandidateSimulationN5ResultBody
 from polisyos.fabric import SimulationDB
 from polisyos.fabric.world.store import (
     create_world_branch,
@@ -25,6 +26,9 @@ from polisyos.fabric.world.store import (
 from polisyos.fabric.world.store.snapshots import WorldBranchHeadConflictError
 from polisyos.ir.analytics.ncm import NCMSpec, load_ncm_spec_default_view, persist_ncm_spec
 from polisyos.ir.registry.refs import NCMSpecRef
+from polisyos.runtime.http.services.acquisition_n5_projection import (
+    build_candidate_simulation_result_payload,
+)
 from polisyos.runtime.quality.calibration_ledger import (
     build_calibration_ledger,
     calibration_influence_for_scope,
@@ -259,6 +263,25 @@ def test_calibration_and_structure_remain_separate_on_fresh_read(tmp_path: Path)
         assert record.uncertainty_kind == "K_sim"
         authority_blockers = record.promotion_ready_value_packet["authority_blockers"]
         assert "simulation_only_k_sim_not_world_evidence" in authority_blockers
+
+    for result_ref, record in ((baseline_ref, base), (hypothesis_ref, candidate)):
+        candidate_body = RunCandidateSimulationN5ResultBody.model_validate(
+            build_candidate_simulation_result_payload(
+                ref=result_ref,
+                manifest=fresh.get_manifest(result_ref),
+                result=record,
+                authority_purpose="candidate_scenario_n5_only",
+                include_candidate_evidence_boundary=True,
+            )
+        )
+        evidence_boundary = candidate_body.evidence_boundary
+        assert evidence_boundary is not None
+        assert evidence_boundary.simulation_receipt_payload_hash == record.receipt.payload_hash
+        assert evidence_boundary.simulation_receipt_trajectory_count == len(record.trajectories)
+        assert evidence_boundary.world_uncertainty_relation == "unchanged"
+        assert "simulation_only_k_sim_not_world_evidence" in evidence_boundary.authority_blockers
+        assert candidate_body.authority_purpose == "candidate_scenario_n5_only"
+        assert candidate_body.publication_authority is False
 
     with pytest.raises(GenerationCycleError, match="receipt_payload_hash_binding_mismatch"):
         load_joint_simulation_result(

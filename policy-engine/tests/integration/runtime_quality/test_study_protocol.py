@@ -35,6 +35,7 @@ from polisyos.runtime.quality.study_protocol import (
     StudyInstrumentBasis,
     StudyInstrumentUnit,
     StudyOutcome,
+    StudyOutcomeUnit,
     StudyProtocolRead,
     StudyProtocolRequest,
     execute_study_protocol,
@@ -288,6 +289,27 @@ def test_supported_shape_cannot_hide_wrong_program_clock_or_zero(
     assert w1.zero_count == w1.observed_denominator == 13 and w1.mean_difference == 0
     assert "study_intended_outcome_roster_not_returned" in w1.issues
     assert w2.status == "confirmatory_eligible"
+
+    partial_units = (
+        *first.units[:-1],
+        StudyOutcomeUnit(unit_id=first.units[-1].unit_id, status="missing"),
+    )
+    partial = _return(case, first.model_copy(update={"units": partial_units}))
+    incomplete = _produce(
+        case, root, "partial-denominator", outcome_refs=(partial, case.request.outcome_refs[1])
+    )
+    w1, w2 = incomplete.windows
+    assert (w1.intended_denominator, w1.observed_denominator) == (14, 13)
+    assert w1.status == "descriptive_only"
+    assert "study_outcome_denominator_incomplete" in w1.issues
+    assert w2.status == "confirmatory_eligible"
+
+    one_window = _produce(
+        case, root, "one-window-only", outcome_refs=(case.request.outcome_refs[0],)
+    )
+    assert one_window.windows[0].status == "confirmatory_eligible"
+    assert one_window.windows[1].status == "unreturned"
+    assert one_window.windows[1].mean_difference is None
 
     empty = _produce(case, root, "unreturned", outcome_refs=())
     assert all(row.status == "unreturned" and row.mean_difference is None for row in empty.windows)

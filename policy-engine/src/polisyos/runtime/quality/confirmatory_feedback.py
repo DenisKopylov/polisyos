@@ -400,9 +400,14 @@ def _candidate(
         not isinstance(fact, InstitutionalOutcome)
         or (
             fact.metric_id,
+            fact.definition_version,
             fact.unit,
         )
-        != (study.metric.metric_id, study.metric.unit)
+        != (
+            study.metric.metric_id,
+            study.metric.definition_version,
+            study.metric.unit,
+        )
         or not (window.start_at <= fact.measured_at < window.end_at)
     ):
         fact = None
@@ -433,6 +438,7 @@ def _candidate(
         )
         if (
             execution_record.event.effective_at <= window.start_at
+            and operation.operation_code == study.registration.strategy_id
             and operation.units == exposure_count
         ):
             delivered = exposure_count

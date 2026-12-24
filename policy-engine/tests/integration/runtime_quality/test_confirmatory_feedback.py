@@ -185,6 +185,63 @@ def test_factual_alternatives_and_unresolved_basis_remain_visible(
     )
 
 
+def test_confirmatory_consumer_requires_exact_window_denominator_and_execution(
+    basis: _Basis,
+) -> None:
+    """Replayed CAS evidence cannot promote an incomplete or differently defined outcome."""
+    original = make_confirmatory_case(basis.study, basis.assessment_ref, basis.trust)
+    missing_window = original.request.model_copy(update={"window_id": "unregistered-window"})
+    with pytest.raises(ValueError, match="confirmatory_registered_window_required"):
+        execute_confirmatory_feedback(original.store, missing_window, trust=original.trust)
+
+    changed_definition = _produce(
+        make_confirmatory_case(
+            basis.study,
+            basis.assessment_ref,
+            basis.trust,
+            outcome_definition_version="definition-two",
+        )
+    )
+    assert changed_definition.observed_count == 0
+    assert changed_definition.causal_basis.identified_comparison == "not_established"
+    assert changed_definition.activation_packet.measured_outcome_ref is None
+    assert "o1_qualified_institutional_outcome_unavailable" in changed_definition.limitations
+
+    legacy_definition = _produce(
+        make_confirmatory_case(
+            basis.study,
+            basis.assessment_ref,
+            basis.trust,
+            omit_outcome_definition_version=True,
+        )
+    )
+    assert legacy_definition.observed_count == 0
+    assert legacy_definition.causal_basis.identified_comparison == "not_established"
+    assert "o1_qualified_institutional_outcome_unavailable" in legacy_definition.limitations
+
+    changed_denominator = _produce(
+        make_confirmatory_case(
+            basis.study, basis.assessment_ref, basis.trust, outcome_denominator=13
+        )
+    )
+    assert changed_denominator.observed_count == 13
+    assert changed_denominator.causal_basis.measurement == "not_established"
+    assert changed_denominator.causal_basis.identified_comparison == "not_established"
+    assert changed_denominator.activation_packet.measured_outcome_ref is None
+
+    changed_operation = _produce(
+        make_confirmatory_case(
+            basis.study,
+            basis.assessment_ref,
+            basis.trust,
+            execution_operation_code="different-operation",
+        )
+    )
+    assert changed_operation.causal_basis.execution == "not_established"
+    assert changed_operation.causal_basis.identified_comparison == "not_established"
+    assert changed_operation.activation_packet.execution_ref is None
+
+
 def test_valid_form_cannot_replace_the_selected_producer_or_context(
     tmp_path: Path, basis: _Basis
 ) -> None:

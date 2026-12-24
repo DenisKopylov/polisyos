@@ -265,9 +265,24 @@ def test_rollout_cost_power_and_revision_follow_selected_sources(tmp_path: Path)
     assert _cli(tmp_path, store, trust, first.result_ref, "fresh-opening") == first
     assert _cli(tmp_path, store, trust, second.result_ref, "fresh-spillover") == second
 
-    shifted_window = request.model_copy(
+    unresolved_counterfactual = request.model_copy(
         update={
             "as_of": _AS_OF + timedelta(hours=2),
+            "previous_ref": second.result_ref,
+            "profile": request.profile.model_copy(update={"exchangeability": "not_established"}),
+        }
+    )
+    unresolved = _cli(
+        tmp_path, store, trust, unresolved_counterfactual, "unresolved-counterfactual"
+    )
+    assert unresolved.selected_strategy_id == "observe_no_change"
+    assert unresolved.study.identifiability_status == "unavailable"
+    assert "exchangeability_not_established" in unresolved.study.reasons
+    assert "empirical_causal_effect" in unresolved.authority_boundary.may_not_use_for
+
+    shifted_window = request.model_copy(
+        update={
+            "as_of": _AS_OF + timedelta(hours=3),
             "previous_ref": first.result_ref,
             "profile": request.profile.model_copy(update={"observation_on": date(2026, 2, 1)}),
         }

@@ -53,6 +53,7 @@ from .settlement import (
     LLMSettlementIntegrityError,
     LLMSettlementOwnershipError,
     producer_operation_binding_digest,
+    producer_structured_response_digest,
     verify_producer_operation_binding,
 )
 
@@ -115,6 +116,23 @@ def _record_operation_binding_matches(
     return recorded_binding == binding.model_dump(
         mode="json"
     ) and recorded_digest == producer_operation_binding_digest(binding)
+
+
+def _structured_response_digest_from_response(response: Any, content: str) -> str | None:
+    """Digest parsed tool calls and the exact finish reason from one response."""
+    raw = getattr(response, "raw", None)
+    choices = raw.get("choices") if isinstance(raw, dict) else None
+    first = choices[0] if type(choices) is list and len(choices) == 1 else None
+    finish_reason = (
+        first.get("finish_reason")
+        if isinstance(first, dict) and type(first.get("finish_reason")) is str
+        else None
+    )
+    return producer_structured_response_digest(
+        content,
+        getattr(response, "tool_calls", None),
+        finish_reason,
+    )
 
 
 class LLMAccountingError(RuntimeError):
@@ -980,6 +998,9 @@ class TracedLLMClient:
             event_id=event_id,
             request_digest=request_digest,
             response_digest=hashlib.sha256(parsed.content.encode("utf-8")).hexdigest(),
+            structured_response_digest=_structured_response_digest_from_response(
+                response, parsed.content
+            ),
             model=model,
             provider=provider,
             amount=amount,
@@ -1105,6 +1126,11 @@ class TracedLLMClient:
         )
         response_digest = hashlib.sha256(parsed.content.encode("utf-8")).hexdigest()
         if settlement.event.response_digest != response_digest:
+            raise LLMSettlementIntegrityError("producer_response_digest_mismatch")
+        structured_response_digest = _structured_response_digest_from_response(
+            response, parsed.content
+        )
+        if settlement.event.structured_response_digest != structured_response_digest:
             raise LLMSettlementIntegrityError("producer_response_digest_mismatch")
         if self._producer_operation_binding is not None:
             verify_producer_operation_binding(settlement.event, self._producer_operation_binding)
@@ -1595,7 +1621,13 @@ class TracedLLMClient:
         if parsed.cache_hit and parsed.reuse_request_digest:
             resolved_request_digest = parsed.reuse_request_digest
         response_digest = hashlib.sha256(parsed.content.encode("utf-8")).hexdigest()
-        if prior is not None and prior.event.response_digest != response_digest:
+        structured_response_digest = _structured_response_digest_from_response(
+            response, parsed.content
+        )
+        if prior is not None and (
+            prior.event.response_digest != response_digest
+            or prior.event.structured_response_digest != structured_response_digest
+        ):
             raise LLMSettlementIntegrityError("producer_response_digest_mismatch")
         producer_event = (
             prior.event
@@ -1604,6 +1636,7 @@ class TracedLLMClient:
                 event_id=event_id,
                 request_digest=resolved_request_digest,
                 response_digest=response_digest,
+                structured_response_digest=structured_response_digest,
                 model=self._model_name,
                 provider=provider,
                 amount=amount,

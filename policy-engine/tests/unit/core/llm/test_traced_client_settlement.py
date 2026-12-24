@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from contextlib import contextmanager
@@ -15,7 +16,11 @@ import pytest
 
 from polisyos.core.artifacts import ArtifactID
 from polisyos.core.contracts import SelectedArtifactRef
-from polisyos.core.llm import LLMProducerOperationBinding, producer_operation_binding_digest
+from polisyos.core.llm import (
+    LLMProducerOperationBinding,
+    producer_operation_binding_digest,
+    producer_structured_response_digest,
+)
 from polisyos.core.llm.settlement import (
     LLMProducerEvent,
     LLMSettledResponse,
@@ -33,7 +38,11 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
     FileBudgetLedger,
 )
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
-from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse, GatewayUsage
+from polisyos.scientist.orchestration.llm.gateway_client import (
+    GatewayLLMResponse,
+    GatewayToolCall,
+    GatewayUsage,
+)
 from polisyos.scientist.orchestration.llm.prepared_request import prepare_immutable_call
 from polisyos.scientist.orchestration.llm.prompt_cache import (
     CachingLLMClient,
@@ -223,6 +232,145 @@ def test_operation_binding_digest_and_producer_event_bind_physical_attempt() -> 
             event,
             binding.model_copy(update={"operation_id": "different-operation"}),
         )
+
+
+def test_structured_response_digest_commits_to_exact_parsed_tool_facts() -> None:
+    call = GatewayToolCall(id="call-1", name="record_probe", arguments={"value": 7})
+    digest = producer_structured_response_digest("same answer", [call], "tool_calls")
+
+    assert digest is not None
+    assert digest != producer_structured_response_digest(
+        "same answer", [GatewayToolCall("call-2", "record_probe", {"value": 7})], "tool_calls"
+    )
+    assert digest != producer_structured_response_digest(
+        "same answer", [GatewayToolCall("call-1", "other_tool", {"value": 7})], "tool_calls"
+    )
+    assert digest != producer_structured_response_digest(
+        "same answer", [GatewayToolCall("call-1", "record_probe", {"value": 8})], "tool_calls"
+    )
+    assert digest != producer_structured_response_digest(
+        "same answer", [call], "stop"
+    )
+    assert producer_structured_response_digest("same answer", None, None) is None
+    assert (
+        producer_structured_response_digest(
+            "same answer",
+            [GatewayToolCall("call-1", "record_probe", {}, error_envelope={"error": "parse"})],
+            "tool_calls",
+        )
+        is None
+    )
+
+
+def test_content_only_event_retains_historic_payload_digest() -> None:
+    content_digest = hashlib.sha256(b"legacy answer").hexdigest()
+    event = LLMProducerEvent(
+        event_id="legacy-event",
+        request_digest="legacy-request",
+        response_digest=content_digest,
+        model="fixture-model",
+        provider="fixture",
+        amount=Decimal("0.25"),
+        cost_origin="reported",
+    )
+    legacy_payload = {
+        "amount": "0.25",
+        "cost_origin": "reported",
+        "event_id": "legacy-event",
+        "kind": "provider",
+        "model": "fixture-model",
+        "origin_event_id": None,
+        "provider": "fixture",
+        "request_digest": "legacy-request",
+        "response_digest": content_digest,
+    }
+
+    assert event.structured_response_digest is None
+    assert event.payload_digest == hashlib.sha256(
+        json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_traced_producer_event_binds_parsed_tool_response(tmp_path: Path) -> None:
+    class _ToolProvider(_Provider):
+        async def generate(self, *_args: object, **_kwargs: object) -> GatewayLLMResponse:
+            response = await super().generate(*_args, **_kwargs)
+            response.content = "same answer"
+            response.raw = {"choices": [{"finish_reason": "tool_calls"}]}
+            response.tool_calls = [
+                GatewayToolCall(id="call-1", name="record_probe", arguments={"value": 7})
+            ]
+            return response
+
+    provider = _ToolProvider(cost=0.02)
+    ledger_path = tmp_path / "structured-response.json"
+    client = TracedLLMClient(
+        provider,
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        producer_settlement_store=_middleware(ledger_path),
+    )
+
+    response = await client.generate(user="structured response")
+    event = response.settlement.event
+    expected_digest = producer_structured_response_digest(
+        response.content, response.tool_calls, "tool_calls"
+    )
+    record = FileBudgetLedger(ledger_path).snapshot().producer_settlements[event.event_id]
+
+    assert event.response_digest == hashlib.sha256(b"same answer").hexdigest()
+    assert event.structured_response_digest == expected_digest
+    assert event.structured_response_digest is not None
+    assert record.payload_digest == event.payload_digest
+
+
+@pytest.mark.asyncio
+async def test_cache_reuse_preserves_verified_structured_tool_response(
+    tmp_path: Path,
+) -> None:
+    class _ToolProvider(_Provider):
+        async def generate(self, *_args: object, **_kwargs: object) -> GatewayLLMResponse:
+            response = await super().generate(*_args, **_kwargs)
+            response.content = "same answer"
+            response.raw = {"choices": [{"finish_reason": "tool_calls"}]}
+            response.tool_calls = [
+                GatewayToolCall(id="call-1", name="record_probe", arguments={"value": 7})
+            ]
+            return response
+
+    provider = _ToolProvider(cost=0.02)
+    ledger_path = tmp_path / "structured-cache-reuse.json"
+    cached = CachingLLMClient(
+        provider,
+        cache=InMemoryPromptCache(maxsize=4, default_ttl_s=30),
+        model="fixture-model",
+        ttl_s=30,
+        inflight_timeout_s=2,
+    )
+    client = TracedLLMClient(
+        cached,
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        producer_settlement_store=_middleware(ledger_path),
+    )
+
+    first = await client.generate(user="same structured cache request", temperature=0)
+    reused = await client.generate(user="same structured cache request", temperature=0)
+    snapshot = FileBudgetLedger(ledger_path).snapshot()
+
+    assert provider.calls == 1
+    assert first.settlement.event.structured_response_digest is not None
+    assert reused.settlement.event.cost_origin == "reuse"
+    assert (
+        reused.settlement.event.structured_response_digest
+        == first.settlement.event.structured_response_digest
+    )
+    assert reused.settlement.ack.status == "committed"
+    assert (
+        snapshot.producer_settlements[reused.settlement.event.event_id].payload_digest
+        == reused.settlement.event.payload_digest
+    )
 
 
 @pytest.mark.asyncio
@@ -1073,6 +1221,51 @@ async def test_nested_settlement_refuses_response_bytes_outside_event_digest(
 
     with pytest.raises(LLMSettlementIntegrityError, match="producer_response_digest_mismatch"):
         await outer.generate(user="content binding")
+
+
+@pytest.mark.asyncio
+async def test_nested_settlement_refuses_changed_tool_call_with_same_content(
+    tmp_path: Path,
+) -> None:
+    class _ToolProvider(_Provider):
+        async def generate(self, *_args: object, **_kwargs: object) -> GatewayLLMResponse:
+            response = await super().generate(*_args, **_kwargs)
+            response.content = "same answer"
+            response.raw = {"choices": [{"finish_reason": "tool_calls"}]}
+            response.tool_calls = [
+                GatewayToolCall(id="call-original", name="record_probe", arguments={"value": 7})
+            ]
+            return response
+
+    class _MutatingTracedClient(TracedLLMClient):
+        async def generate(self, **kwargs: object) -> object:
+            envelope = await super().generate(**kwargs)
+            original = envelope.response
+            changed = GatewayLLMResponse(
+                content=original.content,
+                usage=original.usage,
+                model=original.model,
+                provider=original.provider,
+                raw={"choices": [{"finish_reason": "tool_calls"}]},
+                tool_calls=[
+                    GatewayToolCall(
+                        id="call-changed", name="record_probe", arguments={"value": 7}
+                    )
+                ],
+            )
+            return LLMSettledResponse(changed, envelope.settlement)
+
+    middleware = _middleware(tmp_path / "structured-response-binding.json")
+    inner = _MutatingTracedClient(
+        _ToolProvider(cost=0.02),
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        producer_settlement_store=middleware,
+    )
+    outer = TracedLLMClient(inner, model_name="fixture-model", tracer=_Tracer())
+
+    with pytest.raises(LLMSettlementIntegrityError, match="producer_response_digest_mismatch"):
+        await outer.generate(user="same content changed tool call")
 
 
 @pytest.mark.asyncio

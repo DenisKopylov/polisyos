@@ -28,6 +28,7 @@ from polisyos.core.llm import (
     LLMSettledResponse,
     LLMSettlementOwnershipError,
     producer_operation_binding_digest,
+    producer_structured_response_digest,
     verify_producer_operation_binding,
 )
 from polisyos.scientist.orchestration.engine.budget_ledger import (
@@ -318,10 +319,21 @@ class GatewayRouteBudget:
         tokens = observed.prompt_tokens + observed.completion_tokens
         event = observed.event
         rows = verification.successful_probe_observations
+        expected_structured_digest = producer_structured_response_digest(
+            observed.synthetic_answer,
+            observed.tool_calls,
+            observed.finish_reason,
+        )
         tool_calls_match = (
             _normalize_probe_tool_calls(observed.tool_calls, observed.finish_reason) is not None
+            and expected_structured_digest is not None
+            and event.structured_response_digest == expected_structured_digest
             if tools
-            else not observed.tool_calls and observed.finish_reason is None
+            else (
+                not observed.tool_calls
+                and observed.finish_reason is None
+                and event.structured_response_digest is None
+            )
         )
         if (
             verification.verified_capabilities != expected
@@ -384,7 +396,11 @@ class GatewayRouteBudget:
         from .factory import _normalize_probe_tool_calls, _probe_finish_reason
 
         is_tool_probe = binding.operation_ref.kind == "scientist.gateway.tool_probe"
-        finish_reason = _probe_finish_reason(reply) if is_tool_probe else None
+        finish_reason = _probe_finish_reason(reply)
+        if not is_tool_probe:
+            if finish_reason not in (None, "stop"):
+                raise ValueError("gateway_capability_reply_invalid")
+            finish_reason = None
         normalized_tool_calls = (
             _normalize_probe_tool_calls(reply.tool_calls, finish_reason) if is_tool_probe else []
         )
@@ -410,7 +426,13 @@ class GatewayRouteBudget:
             completion_tokens=reply.usage.completion_tokens,
             finish_reason=finish_reason,
             tool_calls=[
-                _ObservedToolCall.model_validate(item) for item in normalized_tool_calls or []
+                _ObservedToolCall(
+                    id=call.id,
+                    name=call.name,
+                    arguments=call.arguments,
+                )
+                for call in (reply.tool_calls or [])
+                if is_tool_probe
             ],
             verification=verification.model_dump(mode="json"),
         )

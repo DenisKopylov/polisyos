@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.common.producer_request import parse_producer_request_context as _parse_context
-from polisyos.core.llm import LLMProducerEvent
+from polisyos.core.llm import LLMProducerEvent, LLMProducerOperationBinding, LLMSettledResponse
 from polisyos.core.llm import (
     capture_llm_usage_observation as _capture_usage_observation,
 )
@@ -56,6 +57,32 @@ class _SettlementObservation(BaseModel):
     payload_digest: str
     amount: str | None
     ack_status: Literal["committed", "unknown", "unmanaged"] | None
+    operation_binding: LLMProducerOperationBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    physical_attempt_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None, pattern=r"^[a-f0-9]{32}$"
+    )
+    physical_payload_sha256: str | None = Field(
+        default=None, exclude_if=lambda value: value is None, pattern=r"^[a-f0-9]{64}$"
+    )
+    structured_response_digest: str | None = Field(
+        default=None, exclude_if=lambda value: value is None, pattern=r"^[a-f0-9]{64}$"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _binding_parses_json_tuple_refs(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        binding = value.get("operation_binding")
+        if not isinstance(binding, dict):
+            return value
+        try:
+            parsed_binding = LLMProducerOperationBinding.model_validate_json(json.dumps(binding))
+        except (TypeError, ValueError) as error:
+            raise ValueError("captured_usage_operation_binding_invalid") from error
+        return {**value, "operation_binding": parsed_binding}
 
     @model_validator(mode="after")
     def _event_bytes_bind(self) -> Self:
@@ -73,6 +100,10 @@ class _SettlementObservation(BaseModel):
             cost_origin=self.cost_origin,
             origin_event_id=self.origin_event_id,
             amount=amount,
+            operation_binding=self.operation_binding,
+            physical_attempt_id=self.physical_attempt_id,
+            physical_payload_sha256=self.physical_payload_sha256,
+            structured_response_digest=self.structured_response_digest,
         )
         if event.payload_digest != self.payload_digest:
             raise ValueError("captured_usage_event_content_mismatch")
@@ -187,6 +218,15 @@ def _observe_call(
     observation = _capture_usage_observation(
         response, cache_settlement_session=cache_settlement_session
     )
+    if type(response) is LLMSettledResponse and isinstance(observation.get("settlement"), dict):
+        event = response.settlement.event
+        observation["settlement"] = {
+            **observation["settlement"],
+            "operation_binding": event.operation_binding,
+            "physical_attempt_id": event.physical_attempt_id,
+            "physical_payload_sha256": event.physical_payload_sha256,
+            "structured_response_digest": event.structured_response_digest,
+        }
     try:
         evidence = CallUsageEvidenceV2(
             call_index=payload["call_index"],

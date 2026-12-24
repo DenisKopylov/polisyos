@@ -11,7 +11,13 @@ from itertools import product
 
 import pytest
 
-from polisyos.core.llm import parse_llm_usage_quantity, replay_llm_usage_payload
+from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.llm import (
+    LLMProducerOperationBinding,
+    parse_llm_usage_quantity,
+    replay_llm_usage_payload,
+)
 from polisyos.core.llm.response import _recorded_usage_payload, extract_llm_response_data
 from polisyos.core.llm.traced_client import TracedLLMClient
 from polisyos.pdc import gy_content_hash
@@ -100,10 +106,16 @@ def _capture(usage, tmp_path):
     return _capture_payload(payload, tmp_path)
 
 
-def _capture_payload(payload, tmp_path):
+def _capture_payload(payload, tmp_path, *, operation_binding=None):
     class Provider:
         async def generate(self, **kwargs):
-            return _gateway_payload(payload)
+            response = _gateway_payload(payload)
+            if operation_binding is not None:
+                response.physical_attempt_id = "1" * 32
+                response.physical_payload_sha256 = (
+                    operation_binding.input_sha256.removeprefix("sha256:")
+                )
+            return response
 
     model = "moonshotai/Kimi-K2.6"
     middleware = BudgetMiddleware(
@@ -117,6 +129,7 @@ def _capture_payload(payload, tmp_path):
         tracer=_Tracer(),
         metrics=_Metrics(),
         producer_settlement_store=middleware,
+        producer_operation_binding=operation_binding,
     )
     recorder = RecordingLLMClient(traced, model_id=model)
     with capture_call_usage() as captured:
@@ -130,6 +143,32 @@ def _capture_payload(payload, tmp_path):
         },
         calls=captured.calls,
         evidence=captured.evidence,
+    )
+
+
+def _operation_binding(tmp_path):
+    store = FileSystemCAS(tmp_path / "operation-binding-cas")
+
+    def selected_ref(kind, value):
+        ref = store.put_bytes(
+            value.encode(),
+            PutOptions(kind=kind, media_type="text/plain"),
+            return_selected_profile=True,
+        )
+        return SelectedArtifactRef.model_validate(ref.model_dump(mode="python"), strict=True)
+
+    return LLMProducerOperationBinding(
+        operation_ref=selected_ref("test.n4_usage.operation", "operation"),
+        input_refs=(selected_ref("test.n4_usage.input", "input"),),
+        input_sha256=f"sha256:{'e' * 64}",
+        result_schema_ref=selected_ref("test.n4_usage.schema", "schema"),
+        consumer_ref=selected_ref("test.n4_usage.consumer", "consumer"),
+        permission_ref=selected_ref("test.n4_usage.permission", "permission"),
+        profile_id="test-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="test-operation",
+        spend_identity="test-spend",
     )
 
 
@@ -180,6 +219,114 @@ def test_one_quantity_interpretation_across_live_gateway_and_versioned_replay(
     assert extract_llm_response_data(replayed).usage_status == status
     # The product call DTO stays unchanged; availability is an exact sidecar fact.
     assert "usage_status" not in calls[0].model_dump(mode="json")
+
+
+def test_bound_settlement_capture_roundtrip_keeps_exact_producer_event_fields(tmp_path):
+    binding = _operation_binding(tmp_path)
+    payload = {
+        "model": "moonshotai/Kimi-K2.6",
+        "choices": [
+            {
+                "message": {
+                    "content": "{}",
+                    "tool_calls": [
+                        {
+                            "id": "call-1",
+                            "type": "function",
+                            "function": {
+                                "name": "record_probe",
+                                "arguments": '{"value":7}',
+                            },
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 2,
+            "completion_tokens": 1,
+            "total_tokens": 3,
+            "cost_usd": 0.01,
+        },
+    }
+
+    calls, capture = _capture_payload(payload, tmp_path, operation_binding=binding)
+    observation = capture.call_usage[0].observation
+    settlement = observation.settlement
+    assert settlement is not None
+    assert calls[0].model_id == "moonshotai/Kimi-K2.6"
+    assert settlement.operation_binding == binding
+    assert settlement.physical_attempt_id == "1" * 32
+    assert settlement.physical_payload_sha256 == binding.input_sha256.removeprefix("sha256:")
+    assert settlement.structured_response_digest is not None
+
+    reopened = type(capture).model_validate_json(capture.model_dump_json())
+    reopened_settlement = reopened.call_usage[0].observation.settlement
+    assert reopened_settlement == settlement
+    assert reopened.call_usage[0].observation.settlement.payload_digest == settlement.payload_digest
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    [
+        ("operation_binding", "captured_usage_event_content_mismatch"),
+        ("physical_attempt_id", "captured_usage_event_content_mismatch"),
+        ("physical_payload_sha256", "physical producer payload differs from the bound input"),
+        ("structured_response_digest", "captured_usage_event_content_mismatch"),
+        ("payload_digest", "captured_usage_event_content_mismatch"),
+    ],
+)
+def test_bound_settlement_capture_rejects_altered_binding_or_event_digest(
+    mutation, reason, tmp_path
+):
+    binding = _operation_binding(tmp_path)
+    payload = {
+        "model": "moonshotai/Kimi-K2.6",
+        "choices": [
+            {
+                "message": {"content": "{}"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.01},
+    }
+    _calls, capture = _capture_payload(payload, tmp_path, operation_binding=binding)
+    changed = copy.deepcopy(capture.model_dump(mode="json"))
+    settlement = changed["call_usage"][0]["observation"]["settlement"]
+    if mutation == "operation_binding":
+        settlement["operation_binding"]["operation_id"] = "substituted-operation"
+    elif mutation == "physical_attempt_id":
+        settlement["physical_attempt_id"] = "2" * 32
+    elif mutation == "physical_payload_sha256":
+        settlement["physical_payload_sha256"] = "f" * 64
+    elif mutation == "structured_response_digest":
+        settlement["structured_response_digest"] = "f" * 64
+    else:
+        settlement["payload_digest"] = "f" * 64
+
+    with pytest.raises(ValueError, match=reason):
+        type(capture).model_validate(changed)
+
+
+def test_unbound_settlement_capture_omits_new_optional_fields_from_legacy_shape(tmp_path):
+    _calls, capture = _capture({"prompt_tokens": 2, "completion_tokens": 1}, tmp_path)
+    settlement = capture.call_usage[0].observation.settlement
+    assert settlement is not None
+    serialized = settlement.model_dump(mode="json")
+    assert set(serialized) == {
+        "ack_status",
+        "amount",
+        "cost_origin",
+        "event_id",
+        "kind",
+        "model",
+        "origin_event_id",
+        "payload_digest",
+        "provider",
+        "request_digest",
+        "response_utf8_sha256",
+    }
 
 
 @pytest.mark.parametrize("usage", _LEGACY)

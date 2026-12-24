@@ -87,6 +87,9 @@ from polisyos.core.llm.settlement import (
     producer_operation_binding_digest as producer_operation_binding_digest,
 )
 from polisyos.core.llm.settlement import (
+    producer_structured_response_digest as producer_structured_response_digest,
+)
+from polisyos.core.llm.settlement import (
     verify_producer_operation_binding as verify_producer_operation_binding,
 )
 from polisyos.core.llm.traced_client import (
@@ -108,6 +111,7 @@ __all__.extend(
         "has_managed_prepared_producer_request",
         "normalize_llm_cost_evidence",
         "producer_operation_binding_digest",
+        "producer_structured_response_digest",
         "verify_producer_operation_binding",
     ]
 )

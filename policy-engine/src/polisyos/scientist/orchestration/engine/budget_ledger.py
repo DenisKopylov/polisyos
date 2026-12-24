@@ -188,6 +188,11 @@ class BudgetLedgerCacheReuseAdmission(BaseModel):
     verifier: Literal["core.cache_settlement.response.v1"] = "core.cache_settlement.response.v1"
     cache_key: str = Field(min_length=1)
     response_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+    structured_response_digest: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     scope_key: tuple[str, ...] = Field(min_length=10)
 
     @property
@@ -234,6 +239,7 @@ class BudgetLedgerCacheReuseAdmission(BaseModel):
                 cost_origin=record.cost_origin,
                 kind="provider" if record is source else "reuse",
                 origin_event_id=record.origin_event_id,
+                structured_response_digest=self.structured_response_digest,
             )
             if event.payload_digest != record.payload_digest:
                 raise ValueError("producer_reuse_origin_cross_run_payload_mismatch")
@@ -276,6 +282,7 @@ def _verified_cache_reuse_admission(
         cost_origin="reuse",
         kind="reuse",
         origin_event_id=origin_event_id,
+        structured_response_digest=evidence.structured_response_digest,
     )
     if event.payload_digest != payload_digest:
         raise ValueError("producer_reuse_admission_payload_mismatch")
@@ -286,6 +293,7 @@ def _verified_cache_reuse_admission(
     return BudgetLedgerCacheReuseAdmission(
         cache_key=evidence.cache_key,
         response_digest=evidence.response_digest,
+        structured_response_digest=evidence.structured_response_digest,
         scope_key=scope,
     )
 

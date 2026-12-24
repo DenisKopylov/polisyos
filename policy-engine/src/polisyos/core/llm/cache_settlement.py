@@ -17,6 +17,7 @@ from .settlement import (
     _CacheFlightRegistration,
     _CacheReuseOwner,
     _CacheReuseProvenance,
+    producer_structured_response_digest,
 )
 
 _SESSION_LOCK = threading.RLock()
@@ -103,6 +104,7 @@ class CacheReuseEvidence:
     response_digest: str
     scope_key: tuple[str, ...]
     projection_digest: str | None = None
+    structured_response_digest: str | None = None
 
 
 class CacheSettlementSession(_OpaqueValue):
@@ -263,6 +265,7 @@ class CacheSettlementSession(_OpaqueValue):
             ).hexdigest(),
             scope_key=provenance.scope_key,
             projection_digest=provenance.response_digest,
+            structured_response_digest=_structured_response_digest(response),
         )
 
     @_locked_cache_operation
@@ -315,6 +318,26 @@ def cache_response_digest(response: object) -> str:
 
 def _response_digest(response: object) -> str:
     return cache_response_digest(response)
+
+
+def _structured_response_digest(response: object) -> str | None:
+    """Return a digest of exact parsed tool facts without exposing their values."""
+    content = getattr(response, "content", None)
+    if type(content) is not str:
+        return None
+    raw = getattr(response, "raw", None)
+    choices = raw.get("choices") if isinstance(raw, dict) else None
+    first = choices[0] if type(choices) is list and len(choices) == 1 else None
+    finish_reason = (
+        first.get("finish_reason")
+        if isinstance(first, dict) and type(first.get("finish_reason")) is str
+        else None
+    )
+    return producer_structured_response_digest(
+        content,
+        getattr(response, "tool_calls", None),
+        finish_reason,
+    )
 
 
 def bind_cache_settlement_client(

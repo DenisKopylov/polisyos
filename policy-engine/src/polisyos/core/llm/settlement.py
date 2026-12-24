@@ -93,6 +93,83 @@ def producer_operation_binding_digest(binding: LLMProducerOperationBinding) -> s
     return hashlib.sha256(payload).hexdigest()
 
 
+def producer_structured_response_digest(
+    content: str,
+    tool_calls: object,
+    finish_reason: str | None,
+) -> str | None:
+    """Hash parsed tool-result facts without retaining provider arguments.
+
+    The caller supplies the ordered parsed tool calls and the exact finish reason
+    from the physical response. Malformed or degraded call data has no structured
+    digest and therefore cannot establish a tool result.
+
+    Args:
+        content: Parsed response content.
+        tool_calls: Ordered parsed provider tool-call objects.
+        finish_reason: Exact provider finish reason, when available.
+
+    Returns:
+        str | None: Plain lowercase SHA-256 hex, or None when calls are absent
+        or cannot be represented as complete JSON data.
+    """
+    if (
+        type(content) is not str
+        or (finish_reason is not None and type(finish_reason) is not str)
+        or type(tool_calls) is not list
+        or not tool_calls
+    ):
+        return None
+
+    canonical_calls: list[dict[str, object]] = []
+    try:
+        for call in tool_calls:
+            call_id = getattr(call, "id", None)
+            name = getattr(call, "name", None)
+            arguments = getattr(call, "arguments", None)
+            error_envelope = getattr(call, "error_envelope", None)
+            if (
+                type(call_id) is not str
+                or type(name) is not str
+                or type(arguments) is not dict
+                or error_envelope is not None
+                or not _is_json_value(arguments)
+            ):
+                return None
+            canonical_calls.append(
+                {"id": call_id, "name": name, "arguments": arguments}
+            )
+        payload = {
+            "schema_version": "polisyos.core.llm.structured_response.v1",
+            "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "finish_reason": finish_reason,
+            "tool_calls": canonical_calls,
+        }
+        encoded = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (AttributeError, OverflowError, RecursionError, TypeError, ValueError):
+        return None
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _is_json_value(value: object) -> bool:
+    """Return whether a value is a finite, exact JSON value tree."""
+    if value is None or type(value) in {str, bool, int}:
+        return True
+    if type(value) is float:
+        return math.isfinite(value)
+    if type(value) is list:
+        return all(_is_json_value(item) for item in value)
+    if type(value) is dict:
+        return all(type(key) is str and _is_json_value(item) for key, item in value.items())
+    return False
+
+
 def verify_producer_operation_binding(
     producer: LLMProducerIntent | LLMProducerEvent,
     expected: LLMProducerOperationBinding,
@@ -177,10 +254,20 @@ class LLMProducerEvent:
     operation_binding: LLMProducerOperationBinding | None = None
     physical_attempt_id: str | None = None
     physical_payload_sha256: str | None = None
+    structured_response_digest: str | None = None
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.request_digest or not self.response_digest:
             raise ValueError("producer event identity and digests are required")
+        if self.structured_response_digest is not None and (
+            type(self.structured_response_digest) is not str
+            or len(self.structured_response_digest) != 64
+            or any(
+                character not in "0123456789abcdef"
+                for character in self.structured_response_digest
+            )
+        ):
+            raise ValueError("structured producer response digest must be lowercase SHA-256 hex")
         if self.cost_origin not in {"reported", "estimated", "reuse", "unknown"}:
             raise ValueError("unsupported producer cost origin")
         if self.operation_binding is not None and type(self.operation_binding) is not (
@@ -237,6 +324,8 @@ class LLMProducerEvent:
             payload["operation_binding_digest"] = producer_operation_binding_digest(
                 self.operation_binding
             )
+        if self.structured_response_digest is not None:
+            payload["structured_response_digest"] = self.structured_response_digest
         if self.physical_attempt_id is not None:
             payload["physical_attempt_id"] = self.physical_attempt_id
             payload["physical_payload_sha256"] = self.physical_payload_sha256
@@ -690,4 +779,5 @@ __all__ = [
     "LLMSettlementIntegrityError",
     "LLMSettlementOwnershipError",
     "SettlementStatus",
+    "producer_structured_response_digest",
 ]

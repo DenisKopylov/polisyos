@@ -12,12 +12,14 @@ import pytest
 
 from polisyos.core.llm import LLMSettlementOwnershipError
 from polisyos.core.llm.settlement import (
+    LLMProducerEvent,
     LLMProducerOperationBinding,
     producer_operation_binding_digest,
 )
 from polisyos.scientist.orchestration.engine import budget_ledger as ledger_module
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerCacheReuseAdmission,
     BudgetLedgerProducerRecord,
     BudgetLedgerProducerRunBinding,
     BudgetLedgerSettlementOutcomeUnknownError,
@@ -1065,3 +1067,95 @@ def test_legacy_14_reader_does_not_require_new_reuse_admission(tmp_path: Path) -
         origin_event_id=source.event_id,
     )
     assert FileBudgetLedger(path).snapshot().schema_version == "1.8"
+
+
+def test_cache_reuse_admission_rechecks_structured_digest_and_omits_legacy_none() -> None:
+    request_digest = _dig("cache-request")
+    response_digest = _dig("cache-response")
+    structured_digest = _dig("structured-response")
+    scope_key = (
+        "local-test-owner",
+        "epoch-1",
+        "tenant-a",
+        "cell-a",
+        "profile-a",
+        "purpose-a",
+        "unused",
+        "m",
+        request_digest,
+        "operation-a",
+    )
+    cache_key = hashlib.sha256(
+        json.dumps(
+            [request_digest, scope_key, request_digest], sort_keys=True, separators=(",", ":")
+        ).encode()
+    ).hexdigest()
+
+    def records(
+        structured_response_digest: str | None,
+    ) -> tuple[BudgetLedgerProducerRecord, BudgetLedgerProducerRecord]:
+        source_event = LLMProducerEvent(
+            event_id="cache-source",
+            request_digest=request_digest,
+            response_digest=response_digest,
+            model="m",
+            provider="p",
+            amount=Decimal("0.02"),
+            cost_origin="reported",
+            structured_response_digest=structured_response_digest,
+        )
+        receiver_event = LLMProducerEvent(
+            event_id="cache-receiver",
+            request_digest=request_digest,
+            response_digest=response_digest,
+            model="m",
+            provider="p",
+            amount=Decimal(0),
+            cost_origin="reuse",
+            kind="reuse",
+            origin_event_id=source_event.event_id,
+            structured_response_digest=structured_response_digest,
+        )
+
+        def record(event: LLMProducerEvent) -> BudgetLedgerProducerRecord:
+            return BudgetLedgerProducerRecord(
+                event_id=event.event_id,
+                request_digest=event.request_digest,
+                payload_digest=event.payload_digest,
+                key="run",
+                model=event.model,
+                provider=event.provider,
+                amount=event.amount,
+                cost_origin=event.cost_origin,
+                status="committed",
+                origin_event_id=event.origin_event_id,
+                revision=1,
+            )
+
+        return record(source_event), record(receiver_event)
+
+    legacy_admission = BudgetLedgerCacheReuseAdmission(
+        cache_key=cache_key,
+        response_digest=response_digest,
+        scope_key=scope_key,
+    )
+    legacy_source, legacy_receiver = records(None)
+    legacy_admission.validate_edge(legacy_receiver, legacy_source)
+    assert "structured_response_digest" not in legacy_admission.model_dump(mode="json")
+
+    structured_admission = BudgetLedgerCacheReuseAdmission(
+        cache_key=cache_key,
+        response_digest=response_digest,
+        structured_response_digest=structured_digest,
+        scope_key=scope_key,
+    )
+    source, receiver = records(structured_digest)
+    structured_admission.validate_edge(receiver, source)
+    assert (
+        structured_admission.model_dump(mode="json")["structured_response_digest"]
+        == structured_digest
+    )
+    with pytest.raises(ValueError, match="producer_reuse_origin_cross_run_payload_mismatch"):
+        structured_admission.model_copy(
+            update={"structured_response_digest": _dig("changed-structure")}
+        ).validate_edge(receiver, source)

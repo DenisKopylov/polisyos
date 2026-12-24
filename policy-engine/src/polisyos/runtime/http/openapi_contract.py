@@ -2673,6 +2673,8 @@ def _success_example_response_models() -> dict[str, Any]:
 
     return {
         "submit_nl_problem_framing": ProblemFramingReadback,
+        "propose_nl_problem_framing": ProblemFramingReadback,
+        "answer_nl_problem_framing": ProblemFramingReadback,
         "get_nl_problem_framing": ProblemFramingReadback,
         "get_lineage": LineageResponse,
         "get_lineage_batch": LineageBatchResponse,
@@ -2981,7 +2983,12 @@ def _nl_problem_framing_documentation_payload() -> dict[str, Any]:
     }
 
 
-for _framing_operation in ("submit_nl_problem_framing", "get_nl_problem_framing"):
+for _framing_operation in (
+    "submit_nl_problem_framing",
+    "get_nl_problem_framing",
+    "propose_nl_problem_framing",
+    "answer_nl_problem_framing",
+):
     _SUCCESS_EXAMPLE_SETS_BY_OPERATION[_framing_operation] = lambda operation=_framing_operation: (
         _synthetic_documentation_example(
             operation, _nl_problem_framing_documentation_payload(), "Two candidate interpretations"

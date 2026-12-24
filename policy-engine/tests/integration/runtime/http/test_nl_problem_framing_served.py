@@ -459,3 +459,85 @@ def test_selected_framing_governs_live_n4_and_replays_history(
             )
         finally:
             close_runtime_api_env(env)
+
+
+def test_ambiguous_percentage_target_keeps_both_candidate_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reopen a refusal, a language change and a clarified target via the real API."""
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("POLISYOS_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    env = build_runtime_api_env(tmp_path)
+    try:
+        client = env["client"]
+
+        def append(action: str, payload: dict[str, Any]) -> ProblemFramingReadback:
+            response = client.post(
+                f"{_INTAKE}/{action}", headers={"Idempotency-Key": str(uuid4())}, json=payload
+            )
+            assert response.status_code == 200, response.text
+            loaded = ProblemFramingReadback.model_validate(response.json())
+            assert _read(client, loaded.revision_ref) == loaded
+            return loaded
+
+        request = {
+            "case_id": "service_access",
+            "language": "en",
+            "question": "From a 40% baseline, increase the outcome by 10%.",
+        }
+        first = append("proposal", request)
+        relative = "relative_percent_change"
+        denied = append(
+            "answer",
+            {
+                "case_id": request["case_id"],
+                "previous_revision_ref": first.revision_ref.model_dump(mode="json"),
+                "frame_id": relative,
+                "frame_scope_ref": first.frame_scope_refs[relative],
+                "unknown_id": "percent_interpretation",
+                "action": "decline",
+            },
+        )
+        decline = denied.revision.submission.case_context
+        assert decline and decline.answers[-1].answer.action == "decline"
+        assert decline.answers[-1].answer.option_id is None
+        russian = append(
+            "proposal",
+            {
+                **request,
+                "language": "ru",
+                "question": "От базового уровня 40% увеличить результат на 10%.",
+                "previous_revision_ref": denied.revision_ref.model_dump(mode="json"),
+            },
+        )
+        assert russian.revision.submission.language == "ru"
+        for turn in (first, russian):
+            submission = turn.revision.submission
+            case = submission.case_context
+            assert case and case.status == "candidate_unverified" and not case.answers
+            assert [t.target_percent for t in case.targets] == [44, 50]
+            assert all(f.source_excerpt == submission.question for f in submission.frames)
+            assert all(f.outcome.direction == "maximize" for f in submission.frames)
+            assert all(f.unknowns[0].hard for f in submission.frames)
+            assert len(set(turn.frame_scope_refs.values())) == 2
+            assert case.question_sha256 != decline.question_sha256 or turn == first
+        explicit = append(
+            "proposal",
+            {
+                **request,
+                "question": "From a 40% baseline, increase by 10 percentage points.",
+                "previous_revision_ref": russian.revision_ref.model_dump(mode="json"),
+            },
+        )
+        current = explicit.revision.submission.case_context
+        assert current and [t.target_percent for t in current.targets] == [50]
+        assert current.compiler_input_sha256 != decline.compiler_input_sha256
+        assert explicit.revision.revision_number == 4
+        assert explicit.revision.original_question == request["question"]
+        assert _read(client, denied.revision_ref) == denied
+    finally:
+        close_runtime_api_env(env)

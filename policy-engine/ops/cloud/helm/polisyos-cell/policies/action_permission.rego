@@ -247,7 +247,11 @@ protected_resource_paths := {
 	},
 	"runtime.run_collection.nl_framing": {
 		"method": "POST",
-		"patterns": {"^/api/v1/control/runs/nl/framing$"},
+		"patterns": {
+			"^/api/v1/control/runs/nl/framing$",
+			"^/api/v1/control/runs/nl/framing/proposal$",
+			"^/api/v1/control/runs/nl/framing/answer$",
+		},
 	},
 	"runtime.run_collection.nl_framing.read": {
 		"method": "GET",

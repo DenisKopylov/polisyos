@@ -15,6 +15,7 @@ from polisyos.runtime.quality.design_problem import (
     DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
     AuthorityProfile,
     CandidateLeverSpace,
+    DesignConstraint,
     DesignObjective,
     DesignProblem,
     DesignProblemAuthorityError,
@@ -25,6 +26,7 @@ from polisyos.runtime.quality.design_problem import (
     NLProvenance,
     OutcomeOfInterest,
 )
+from polisyos.runtime.quality.framing_case import FramingAnswer, FramingCaseContext
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
@@ -34,9 +36,12 @@ CAPACITY_CANDIDATE_CONTEXT_KEY = "policy_capacity_candidate"
 FRAMING_SOURCE_SURFACE = "runtime.control.nl_problem_framing"
 FRAMING_REVISION_KIND = "runtime.quality.problem_framing_revision"
 FRAMING_SELECTION_KIND = "runtime.quality.problem_framing_selection"
-_RULE_VERSION = "polisyos.problem_framing.explicit_scope.v1"
-_REVISION_SCHEMA = "polisyos.problem_framing.revision.v1"
-_SELECTION_SCHEMA = "polisyos.problem_framing.selection.v1"
+_LEGACY_RULE_VERSION = "polisyos.problem_framing.explicit_scope.v1"
+_RULE_VERSION = "polisyos.problem_framing.explicit_scope.v2"
+_LEGACY_REVISION_SCHEMA = "polisyos.problem_framing.revision.v1"
+_REVISION_SCHEMA = "polisyos.problem_framing.revision.v2"
+_LEGACY_SELECTION_SCHEMA = "polisyos.problem_framing.selection.v1"
+_SELECTION_SCHEMA = "polisyos.problem_framing.selection.v2"
 _PRODUCER = artifacts.ProducerInfo(
     component="polisyos.runtime.quality.problem_framing", version="1"
 )
@@ -48,10 +53,57 @@ _DESCRIPTION = Annotated[str, Field(min_length=1, max_length=2000, pattern=r"\S"
 _LANGUAGE = Annotated[str, Field(pattern=r"^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$")]
 _HASH = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 _CapacityParameter = Annotated[Decimal, Field(allow_inf_nan=False, max_digits=15)]
+_SCOPE_FIELDS = frozenset(
+    {
+        "domain",
+        "problem_statement",
+        "jurisdiction_time",
+        "outcome",
+        "measurement_version",
+    }
+)
+
+
+def _normalize_framing_text(value: str | None) -> str:
+    """Match the NL compiler's literal-quote normalization without semantic rewriting."""
+    return " ".join((value or "").casefold().split())
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class FramingOption(_Model):
+    """Describe candidate consequences without selecting or authorizing an option."""
+
+    option_id: _ID
+    label: _DESCRIPTION
+    action_effect: _DESCRIPTION | None = None
+    admissibility_effect: _DESCRIPTION | None = None
+    affected_group_effect: _DESCRIPTION | None = None
+    cost_effect: _DESCRIPTION | None = None
+
+    @model_validator(mode="after")
+    def _has_decision_effect(self) -> Self:
+        if not any(
+            (
+                self.action_effect,
+                self.admissibility_effect,
+                self.affected_group_effect,
+                self.cost_effect,
+            )
+        ):
+            raise ValueError("pdc_framing_option_consequence_required")
+        return self
+
+    def consequence_signature(self) -> tuple[str | None, ...]:
+        """Return only the declared decision dimensions, excluding display labels."""
+        return (
+            self.action_effect,
+            self.admissibility_effect,
+            self.affected_group_effect,
+            self.cost_effect,
+        )
 
 
 class FramingUnknown(_Model):
@@ -60,6 +112,32 @@ class FramingUnknown(_Model):
     unknown_id: _ID
     question: _DESCRIPTION
     next_work: _DESCRIPTION
+    resolution_kind: Literal["unspecified", "user_choice", "external_fact"] = "unspecified"
+    hard: bool = True
+    evidence_need_id: _ID | None = None
+    affected_scope_ids: tuple[_ID, ...] = ()
+    allow_refusal: bool = False
+    options: tuple[FramingOption, ...] = Field(default=(), max_length=8)
+
+    @model_validator(mode="after")
+    def _typed_resolution(self) -> Self:
+        if len(self.affected_scope_ids) != len(set(self.affected_scope_ids)):
+            raise ValueError("pdc_framing_unknown_scope_id_duplicated")
+        option_ids = [option.option_id for option in self.options]
+        if len(option_ids) != len(set(option_ids)):
+            raise ValueError("pdc_framing_unknown_option_id_duplicated")
+
+        if self.resolution_kind == "user_choice":
+            if self.evidence_need_id is not None or len(self.options) < 2:
+                raise ValueError("pdc_framing_user_choice_options_required")
+            if len({option.consequence_signature() for option in self.options}) < 2:
+                raise ValueError("pdc_framing_user_choice_consequence_not_distinct")
+        elif self.resolution_kind == "external_fact":
+            if self.options or self.allow_refusal or self.evidence_need_id is None:
+                raise ValueError("pdc_framing_external_fact_requires_evidence_need")
+        elif self.evidence_need_id is not None or self.options or self.allow_refusal:
+            raise ValueError("pdc_framing_untyped_unknown_has_resolution_fields")
+        return self
 
 
 class FramingEvidenceLead(_Model):
@@ -103,8 +181,9 @@ class ProblemFramingDraft(_Model):
     outcome: OutcomeOfInterest
     measurement_version: _DESCRIPTION
     candidate_lever_space: CandidateLeverSpace
-    evidence_needs: tuple[EvidenceNeed, ...] = Field(min_length=1, max_length=20)
-    unknowns: tuple[FramingUnknown, ...] = Field(min_length=1, max_length=20)
+    constraints: tuple[DesignConstraint, ...] = Field(default=(), max_length=40)
+    evidence_needs: tuple[EvidenceNeed, ...] = Field(default=(), max_length=20)
+    unknowns: tuple[FramingUnknown, ...] = Field(default=(), max_length=20)
     evidence_leads: tuple[FramingEvidenceLead, ...] = Field(default=(), max_length=30)
     admission_state: Literal["candidate_unverified"] = "candidate_unverified"
     capacity_parameters: dict[_ID, _CapacityParameter] | None = Field(
@@ -125,16 +204,95 @@ class ProblemFramingDraft(_Model):
             [row.population_id for row in self.target_population],
             [row.need_id for row in self.evidence_needs],
             [row.unknown_id for row in self.unknowns],
+            [row.constraint_id for row in self.constraints],
             [row.lever_id for row in self.candidate_lever_space.candidate_levers],
         ):
             if len(ids) != len(set(ids)):
                 raise ValueError("pdc_framing_scope_id_duplicated")
+
+        evidence_need_ids = {need.need_id for need in self.evidence_needs}
+        scope_ids = set(_SCOPE_FIELDS)
+        scope_ids.update(row.objective_id for row in self.objectives)
+        scope_ids.update(row.population_id for row in self.target_population)
+        scope_ids.update(row.constraint_id for row in self.constraints)
+        scope_ids.update(row.need_id for row in self.evidence_needs)
+        scope_ids.update(row.lever_id for row in self.candidate_lever_space.candidate_levers)
+        for unknown in self.unknowns:
+            if (
+                unknown.resolution_kind == "external_fact"
+                and unknown.evidence_need_id not in evidence_need_ids
+            ):
+                raise ValueError("pdc_framing_external_fact_evidence_need_unbound")
+            if set(unknown.affected_scope_ids) - scope_ids:
+                raise ValueError("pdc_framing_unknown_scope_unbound")
+
+        for constraint in self.constraints:
+            if constraint.admissibility_basis != "request_text":
+                raise ValueError(
+                    f"pdc_framing_constraint_source_owner_unresolved:{constraint.constraint_id}"
+                )
+            if not constraint.source_text:
+                raise ValueError(
+                    f"pdc_framing_constraint_source_text_missing:{constraint.constraint_id}"
+                )
+            if constraint.evidence_ref is not None:
+                raise ValueError(
+                    f"pdc_framing_constraint_unverified_evidence_ref:{constraint.constraint_id}"
+                )
         return self
 
     def scope_ref(self) -> str:
-        """Hash the scoped instructions independently of the intake's literal wording."""
+        """Hash current scope, constraints, evidence needs and typed uncertainty."""
         scope = {
             "rule_version": _RULE_VERSION,
+            "domain": self.domain,
+            "problem_statement": self.problem_statement,
+            "objectives": sorted(
+                (o.objective_id, o.metric_id, o.direction, o.description) for o in self.objectives
+            ),
+            "population": sorted(
+                (p.population_id, p.population_ref or p.population_id, p.eligibility)
+                for p in self.target_population
+            ),
+            "jurisdiction_time": self.jurisdiction_time.model_dump(mode="json"),
+            "outcome": self.outcome.model_dump(mode="json"),
+            "measurement_version": self.measurement_version,
+            "operator_kinds": sorted(set(self.candidate_lever_space.allowed_operator_kinds)),
+            "levers": sorted(
+                (lever.lever_id, lever.operator_kind, lever.instrument, lever.target_slot)
+                for lever in self.candidate_lever_space.candidate_levers
+            ),
+            "evidence": sorted(
+                (
+                    need.need_id,
+                    need.required_for,
+                    need.question,
+                    need.status,
+                    need.source_hint,
+                    need.artifact_ref,
+                )
+                for need in self.evidence_needs
+            ),
+            "constraints": [
+                constraint.model_dump(mode="json")
+                for constraint in sorted(self.constraints, key=lambda row: row.constraint_id)
+            ],
+            "unknowns": [
+                unknown.model_dump(mode="json")
+                for unknown in sorted(self.unknowns, key=lambda row: row.unknown_id)
+            ],
+        }
+        if self.capacity_parameters is not None and self.capacity_profile is not None:
+            scope["capacity_parameters"] = {
+                name: str(value.normalize()) for name, value in self.capacity_parameters.items()
+            }
+            scope["capacity_profile"] = self.capacity_profile.model_dump(mode="json")
+        return canon.content_hash(canon.to_canonical_bytes(scope), prefix=True)
+
+    def scope_ref_v1(self) -> str:
+        """Recompute the original v1 digest for an already-persisted revision only."""
+        scope = {
+            "rule_version": _LEGACY_RULE_VERSION,
             "domain": self.domain,
             "problem_statement": self.problem_statement,
             "objectives": sorted(
@@ -163,14 +321,80 @@ class ProblemFramingDraft(_Model):
             scope["capacity_profile"] = self.capacity_profile.model_dump(mode="json")
         return canon.content_hash(canon.to_canonical_bytes(scope), prefix=True)
 
+    def decision_signature(self) -> str:
+        """Hash material action, admissibility, group, cost and evidence differences."""
+        consequence_options = [
+            {
+                "unknown_id": unknown.unknown_id,
+                "option_id": option.option_id,
+                "consequences": option.consequence_signature(),
+            }
+            for unknown in self.unknowns
+            if unknown.resolution_kind == "user_choice"
+            for option in unknown.options
+        ]
+        decision_unknowns = [
+            {
+                "resolution_kind": unknown.resolution_kind,
+                "hard": unknown.hard,
+                "affected_scope_ids": sorted(unknown.affected_scope_ids),
+            }
+            for unknown in self.unknowns
+            if unknown.resolution_kind != "unspecified"
+        ]
+        signature = {
+            "domain": self.domain,
+            "objectives": [item.model_dump(mode="json") for item in self.objectives],
+            "constraints": [item.model_dump(mode="json") for item in self.constraints],
+            "population": [item.model_dump(mode="json") for item in self.target_population],
+            "jurisdiction_time": self.jurisdiction_time.model_dump(mode="json"),
+            "outcome": self.outcome.model_dump(mode="json"),
+            "measurement_version": self.measurement_version,
+            "candidate_levers": [
+                item.model_dump(mode="json") for item in self.candidate_lever_space.candidate_levers
+            ],
+            "evidence_needs": [item.model_dump(mode="json") for item in self.evidence_needs],
+            "decision_unknowns": decision_unknowns,
+            "consequence_options": consequence_options,
+        }
+        return canon.content_hash(canon.to_canonical_bytes(signature), prefix=True)
+
+
+class FramingDecisionQuestion(_Model):
+    """Expose a user-choice question with its exact candidate frame binding."""
+
+    frame_id: _ID
+    unknown: FramingUnknown
+
+
+class ProblemFramingCommonBasis(_Model):
+    """Represent exact common candidate facets while retaining unresolved limits."""
+
+    status: Literal["candidate", "limited", "blocked"]
+    admission_state: Literal["candidate_unverified"] = "candidate_unverified"
+    domain: _ID | None = None
+    objectives: tuple[DesignObjective, ...] = ()
+    constraints: tuple[DesignConstraint, ...] = ()
+    target_population: tuple[FramingPopulation, ...] = ()
+    jurisdiction_time: JurisdictionTimeSemantics | None = None
+    outcome: OutcomeOfInterest | None = None
+    measurement_version: _DESCRIPTION | None = None
+    candidate_lever_space: CandidateLeverSpace | None = None
+    evidence_needs: tuple[EvidenceNeed, ...] = ()
+    blocked_unknown_ids: tuple[_ID, ...] = ()
+    soft_unknown_ids: tuple[_ID, ...] = ()
+
 
 class ProblemFramingSubmission(_Model):
     """Submit competing working interpretations of a free policy question."""
 
     question: _QUESTION
     language: _LANGUAGE
-    frames: tuple[ProblemFramingDraft, ...] = Field(min_length=2, max_length=8)
+    frames: tuple[ProblemFramingDraft, ...] = Field(min_length=1, max_length=8)
     previous_revision_ref: ArtifactRef | None = None
+    case_context: FramingCaseContext | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _bind_question(self) -> Self:
@@ -178,16 +402,184 @@ class ProblemFramingSubmission(_Model):
             raise ValueError("pdc_framing_duplicate_frame_id")
         if len({frame.scope_ref() for frame in self.frames}) != len(self.frames):
             raise ValueError("pdc_framing_duplicate_scope")
+        if len({frame.decision_signature() for frame in self.frames}) != len(self.frames):
+            raise ValueError("pdc_framing_alternative_without_decision_change")
         if any(frame.source_excerpt not in self.question for frame in self.frames):
             raise ValueError("pdc_framing_excerpt_not_in_question")
+        for frame in self.frames:
+            for constraint in frame.constraints:
+                if (
+                    constraint.admissibility_basis == "request_text"
+                    and constraint.source_text not in self.question
+                ):
+                    raise ValueError(
+                        f"pdc_framing_constraint_source_not_in_question:{constraint.constraint_id}"
+                    )
+                if _normalize_framing_text(constraint.description) != _normalize_framing_text(
+                    constraint.source_text
+                ):
+                    raise ValueError(
+                        "pdc_framing_constraint_description_not_literal_source_quote:"
+                        f"{constraint.constraint_id}"
+                    )
+        if (
+            self.case_context is not None
+            and self.case_context.compiled_problem.nl_provenance.raw_request != self.question
+        ):
+            raise ValueError("pdc_framing_case_question_mismatch")
         return self
+
+    def decision_questions(self) -> tuple[FramingDecisionQuestion, ...]:
+        """Return only explicit user-choice questions with distinct consequences."""
+        return tuple(
+            FramingDecisionQuestion(frame_id=frame.frame_id, unknown=unknown)
+            for frame in self.frames
+            for unknown in frame.unknowns
+            if unknown.resolution_kind == "user_choice"
+        )
+
+    def common_basis(self) -> ProblemFramingCommonBasis:
+        """Return shared typed facets, with hard unknowns removing only bound scope."""
+        objectives = self._common_items("objectives", "objective_id")
+        constraints = self._common_items("constraints", "constraint_id")
+        population = self._common_items("target_population", "population_id")
+        evidence = self._common_items("evidence_needs", "need_id")
+        levers = self._common_items("candidate_lever_space", "lever_id", nested="candidate_levers")
+        common_operator_kinds = set(self.frames[0].candidate_lever_space.allowed_operator_kinds)
+        for frame in self.frames[1:]:
+            common_operator_kinds.intersection_update(
+                frame.candidate_lever_space.allowed_operator_kinds
+            )
+        common_operator_kinds.intersection_update(lever.operator_kind for lever in levers)
+        lever_space = (
+            CandidateLeverSpace(
+                allowed_operator_kinds=sorted(common_operator_kinds),
+                candidate_levers=list(levers),
+            )
+            if levers and common_operator_kinds
+            else None
+        )
+
+        def common_scalar(attribute: str, scope_id: str) -> object | None:
+            values = [getattr(frame, attribute) for frame in self.frames]
+            if any(self._blocked_by_hard_unknown(frame, scope_id) for frame in self.frames):
+                return None
+            canonical = [
+                canon.to_canonical_bytes(
+                    value.model_dump(mode="json") if isinstance(value, BaseModel) else value
+                )
+                for value in values
+            ]
+            return values[0] if all(value == canonical[0] for value in canonical[1:]) else None
+
+        domain = common_scalar("domain", "domain")
+        jurisdiction_time = common_scalar("jurisdiction_time", "jurisdiction_time")
+        outcome = common_scalar("outcome", "outcome")
+        measurement_version = common_scalar("measurement_version", "measurement_version")
+        blocked_unknown_ids = tuple(
+            sorted(
+                {
+                    unknown.unknown_id
+                    for frame in self.frames
+                    for unknown in frame.unknowns
+                    if unknown.hard
+                }
+            )
+        )
+        soft_unknown_ids = tuple(
+            sorted(
+                {
+                    unknown.unknown_id
+                    for frame in self.frames
+                    for unknown in frame.unknowns
+                    if not unknown.hard
+                }
+            )
+        )
+        core_complete = bool(
+            domain
+            and objectives
+            and population
+            and jurisdiction_time
+            and outcome
+            and measurement_version
+            and lever_space
+        )
+        unresolved = bool(blocked_unknown_ids or soft_unknown_ids)
+        status: Literal["candidate", "limited", "blocked"] = (
+            "blocked"
+            if not core_complete
+            else "limited"
+            if unresolved or len(self.frames) > 1
+            else "candidate"
+        )
+        return ProblemFramingCommonBasis(
+            status=status,
+            domain=domain if isinstance(domain, str) else None,
+            objectives=objectives,
+            constraints=constraints,
+            target_population=population,
+            jurisdiction_time=(
+                jurisdiction_time
+                if isinstance(jurisdiction_time, JurisdictionTimeSemantics)
+                else None
+            ),
+            outcome=outcome if isinstance(outcome, OutcomeOfInterest) else None,
+            measurement_version=(
+                measurement_version if isinstance(measurement_version, str) else None
+            ),
+            candidate_lever_space=lever_space,
+            evidence_needs=evidence,
+            blocked_unknown_ids=blocked_unknown_ids,
+            soft_unknown_ids=soft_unknown_ids,
+        )
+
+    def _common_items(
+        self, attribute: str, id_attribute: str, *, nested: str | None = None
+    ) -> tuple[object, ...]:
+        by_frame: list[dict[str, object]] = []
+        for frame in self.frames:
+            raw_items = getattr(frame, attribute)
+            if nested is not None:
+                raw_items = getattr(raw_items, nested)
+            items = {
+                getattr(item, id_attribute): item
+                for item in raw_items
+                if not self._blocked_by_hard_unknown(frame, getattr(item, id_attribute))
+            }
+            by_frame.append(items)
+        common_ids = set(by_frame[0])
+        for items in by_frame[1:]:
+            common_ids.intersection_update(items)
+        return tuple(
+            by_frame[0][item_id]
+            for item_id in sorted(common_ids)
+            if all(
+                canon.to_canonical_bytes(items[item_id].model_dump(mode="json"))
+                == canon.to_canonical_bytes(by_frame[0][item_id].model_dump(mode="json"))
+                for items in by_frame[1:]
+            )
+        )
+
+    @staticmethod
+    def _blocked_by_hard_unknown(frame: ProblemFramingDraft, scope_id: str) -> bool:
+        return any(
+            unknown.hard
+            and (not unknown.affected_scope_ids or scope_id in unknown.affected_scope_ids)
+            for unknown in frame.unknowns
+        )
 
 
 class ProblemFramingRevision(_Model):
     """Retain original words, candidate frames, author and the exact predecessor."""
 
-    schema_version: Literal["polisyos.problem_framing.revision.v1"] = _REVISION_SCHEMA
-    rule_version: Literal["polisyos.problem_framing.explicit_scope.v1"] = _RULE_VERSION
+    schema_version: Literal[
+        "polisyos.problem_framing.revision.v1", "polisyos.problem_framing.revision.v2"
+    ] = _REVISION_SCHEMA
+    rule_version: Literal[
+        "polisyos.problem_framing.explicit_scope.v1",
+        "polisyos.problem_framing.explicit_scope.v2",
+    ] = _RULE_VERSION
     tenant_id: _IDENTITY
     cell_id: _IDENTITY
     actor_subject: _IDENTITY
@@ -197,6 +589,53 @@ class ProblemFramingRevision(_Model):
     original_question: _QUESTION
     original_language: _LANGUAGE
     submission: ProblemFramingSubmission
+
+    @model_validator(mode="after")
+    def _validate_schema_evolution(self) -> Self:
+        is_legacy = self.schema_version == _LEGACY_REVISION_SCHEMA
+        if is_legacy != (self.rule_version == _LEGACY_RULE_VERSION):
+            raise ValueError("pdc_framing_revision_rule_schema_mismatch")
+        if is_legacy:
+            if self.submission.case_context is not None or "case_context" in (
+                self.submission.model_fields_set
+            ):
+                raise ValueError("pdc_framing_legacy_case_context_forbidden")
+            if len(self.submission.frames) < 2:
+                raise ValueError("pdc_framing_legacy_single_frame_forbidden")
+            for frame in self.submission.frames:
+                if frame.constraints or "constraints" in frame.model_fields_set:
+                    raise ValueError("pdc_framing_legacy_constraints_forbidden")
+                if not frame.evidence_needs or not frame.unknowns:
+                    raise ValueError("pdc_framing_legacy_empty_requirement_forbidden")
+                for unknown in frame.unknowns:
+                    if unknown.model_fields_set.intersection(
+                        {
+                            "resolution_kind",
+                            "hard",
+                            "evidence_need_id",
+                            "affected_scope_ids",
+                            "allow_refusal",
+                            "options",
+                        }
+                    ):
+                        raise ValueError("pdc_framing_legacy_unknown_extension_forbidden")
+        if self.submission.case_context is not None:
+            if self.submission.case_context.compiled_problem.nl_provenance.raw_request != (
+                self.submission.question
+            ):
+                raise ValueError("pdc_framing_case_question_mismatch")
+            answers = self.submission.case_context.answers
+            if any(answer.actor_subject != self.actor_subject for answer in answers):
+                raise ValueError("pdc_framing_case_answer_actor_mismatch")
+            if answers and self.submission.previous_revision_ref is None:
+                raise ValueError("pdc_framing_case_answer_predecessor_missing")
+            if (
+                answers
+                and answers[-1].answer.previous_revision_ref
+                != self.submission.previous_revision_ref
+            ):
+                raise ValueError("pdc_framing_case_answer_predecessor_mismatch")
+        return self
 
 
 class ProblemFramingReadback(_Model):
@@ -226,8 +665,13 @@ class ProblemFramingSelectionRequest(_Model):
 class _ProblemFramingSelection(_Model):
     """Record the authenticated local planning selection for one admitted run."""
 
-    schema_version: Literal["polisyos.problem_framing.selection.v1"] = _SELECTION_SCHEMA
-    rule_version: Literal["polisyos.problem_framing.explicit_scope.v1"] = _RULE_VERSION
+    schema_version: Literal[
+        "polisyos.problem_framing.selection.v1", "polisyos.problem_framing.selection.v2"
+    ] = _SELECTION_SCHEMA
+    rule_version: Literal[
+        "polisyos.problem_framing.explicit_scope.v1",
+        "polisyos.problem_framing.explicit_scope.v2",
+    ] = _RULE_VERSION
     authority_purpose: Literal["conditional_n4_planning_only"] = "conditional_n4_planning_only"
     selection: ProblemFramingSelectionRequest
     tenant_id: _IDENTITY
@@ -278,11 +722,8 @@ class ProblemFramingRepository:
             if old.actor_subject != actor_subject:
                 raise DesignProblemAuthorityError("pdc_framing_revision_actor_mismatch")
             new_scopes = {frame.scope_ref() for frame in submission.frames}
-            change = (
-                "same_scope"
-                if new_scopes == set(previous.frame_scope_refs.values())
-                else "changed_scope"
-            )
+            previous_current_scopes = {frame.scope_ref() for frame in old.submission.frames}
+            change = "same_scope" if new_scopes == previous_current_scopes else "changed_scope"
             number = old.revision_number + 1
             original_question = old.original_question
             original_language = old.original_language
@@ -318,9 +759,37 @@ class ProblemFramingRepository:
             revision_ref=revision_ref,
             revision=revision,
             frame_scope_refs={
-                frame.frame_id: frame.scope_ref() for frame in revision.submission.frames
+                frame.frame_id: (
+                    frame.scope_ref_v1()
+                    if revision.schema_version == _LEGACY_REVISION_SCHEMA
+                    else frame.scope_ref()
+                )
+                for frame in revision.submission.frames
             },
         )
+
+    def validate_selection(
+        self,
+        selection: ProblemFramingSelectionRequest,
+        *,
+        question: str,
+        tenant_id: str,
+        cell_id: str,
+        actor_subject: str,
+    ) -> ProblemFramingRevision:
+        """Validate a selection without persisting a receipt or allocating a run."""
+        revision, _ = self._resolve_selection_draft(
+            selection,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            actor_subject=actor_subject,
+        )
+        if revision.submission.question != question:
+            raise DesignProblemAuthorityError(
+                "pdc_framing_question_changed",
+                "Open a revision for the changed question and make a new selection.",
+            )
+        return revision
 
     def resolve_for_n4(
         self,
@@ -342,7 +811,12 @@ class ProblemFramingRepository:
             job_id=job_id,
             run_id=run_id,
         )
-        revision, _ = self._resolve_draft(receipt)
+        revision, _ = self._resolve_selection_draft(
+            selection,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            actor_subject=actor_subject,
+        )
         if revision.submission.question != question:
             raise DesignProblemAuthorityError(
                 "pdc_framing_question_changed",
@@ -396,6 +870,9 @@ class ProblemFramingRepository:
                         "language": revision.submission.language,
                         "source_excerpt": frame.source_excerpt,
                         "measurement_version": frame.measurement_version,
+                        "constraints": [
+                            constraint.model_dump(mode="json") for constraint in frame.constraints
+                        ],
                         "target_population": [
                             population.model_dump(mode="json")
                             for population in frame.target_population
@@ -408,6 +885,11 @@ class ProblemFramingRepository:
                         "evidence_leads": [
                             lead.model_dump(mode="json") for lead in frame.evidence_leads
                         ],
+                        "case_context": (
+                            revision.submission.case_context.model_dump(mode="json")
+                            if revision.submission.case_context is not None
+                            else None
+                        ),
                     },
                 },
             ),
@@ -418,6 +900,7 @@ class ProblemFramingRepository:
             ),
             jurisdiction_time=frame.jurisdiction_time,
             objectives=list(frame.objectives),
+            constraints=list(frame.constraints),
             stakeholders=[
                 DesignStakeholder(stakeholder_id=p.population_id, name=p.name)
                 for p in frame.target_population
@@ -430,12 +913,24 @@ class ProblemFramingRepository:
     def _resolve_draft(
         self, receipt: _ProblemFramingSelection
     ) -> tuple[ProblemFramingRevision, ProblemFramingDraft]:
-        selection = receipt.selection
-        selected = self.read(
-            selection.revision_ref, tenant_id=receipt.tenant_id, cell_id=receipt.cell_id
+        return self._resolve_selection_draft(
+            receipt.selection,
+            tenant_id=receipt.tenant_id,
+            cell_id=receipt.cell_id,
+            actor_subject=receipt.actor_subject,
         )
+
+    def _resolve_selection_draft(
+        self,
+        selection: ProblemFramingSelectionRequest,
+        *,
+        tenant_id: str,
+        cell_id: str,
+        actor_subject: str,
+    ) -> tuple[ProblemFramingRevision, ProblemFramingDraft]:
+        selected = self.read(selection.revision_ref, tenant_id=tenant_id, cell_id=cell_id)
         revision = selected.revision
-        if revision.actor_subject != receipt.actor_subject:
+        if revision.actor_subject != actor_subject:
             raise DesignProblemAuthorityError("pdc_framing_selection_actor_mismatch")
         if selected.frame_scope_refs.get(selection.frame_id) != selection.frame_scope_ref:
             raise DesignProblemAuthorityError(
@@ -451,7 +946,133 @@ class ProblemFramingRepository:
             raise DesignProblemAuthorityError(
                 "pdc_framing_assumption_unbound", "Tie each assumption to a distinct open question."
             )
+        answers_by_unknown: dict[tuple[str, str, str], FramingAnswer] = {}
+        if revision.submission.case_context is not None:
+            answers_by_unknown = self._validate_case_context_selection(
+                revision,
+                frame,
+                selection,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+            )
+        if revision.schema_version != _LEGACY_REVISION_SCHEMA:
+            for unknown in frame.unknowns:
+                if not unknown.hard:
+                    continue
+                answer = answers_by_unknown.get(
+                    (frame.frame_id, selection.frame_scope_ref, unknown.unknown_id)
+                )
+                if answer is None:
+                    raise DesignProblemAuthorityError("pdc_framing_hard_unknown_unanswered")
+                if answer.action != "select":
+                    raise DesignProblemAuthorityError("pdc_framing_hard_unknown_declined")
+                if answer.option_id not in {option.option_id for option in unknown.options}:
+                    raise DesignProblemAuthorityError("pdc_framing_hard_unknown_option_unbound")
         return revision, frame
+
+    def _validate_case_context_selection(
+        self,
+        revision: ProblemFramingRevision,
+        frame: ProblemFramingDraft,
+        selection: ProblemFramingSelectionRequest,
+        *,
+        tenant_id: str,
+        cell_id: str,
+    ) -> dict[tuple[str, str, str], FramingAnswer]:
+        case_context = revision.submission.case_context
+        if case_context is None:
+            return {}
+
+        answers_by_unknown: dict[tuple[str, str, str], FramingAnswer] = {}
+        for record in case_context.answers:
+            answer = record.answer
+            if record.actor_subject != revision.actor_subject:
+                raise DesignProblemAuthorityError("pdc_framing_case_answer_actor_mismatch")
+            previous = self.read(
+                answer.previous_revision_ref,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+            )
+            if previous.revision.submission.question != revision.submission.question:
+                raise DesignProblemAuthorityError("pdc_framing_case_answer_question_changed")
+            previous_context = previous.revision.submission.case_context
+            if previous_context is None or previous_context.case_id != case_context.case_id:
+                raise DesignProblemAuthorityError("pdc_framing_case_answer_case_mismatch")
+            previous_scope = previous.frame_scope_refs.get(answer.frame_id)
+            if previous_scope != answer.frame_scope_ref:
+                raise DesignProblemAuthorityError("pdc_framing_case_answer_scope_changed")
+            previous_frame = next(
+                (
+                    item
+                    for item in previous.revision.submission.frames
+                    if item.frame_id == answer.frame_id
+                ),
+                None,
+            )
+            if previous_frame is None:
+                raise DesignProblemAuthorityError("pdc_framing_case_answer_frame_unbound")
+
+            if answer.unknown_id == "percent_interpretation":
+                target_ids = {target.option_id for target in case_context.targets}
+                if answer.action == "select" and answer.option_id not in target_ids:
+                    raise DesignProblemAuthorityError("pdc_framing_case_target_option_unbound")
+            else:
+                previous_unknown = next(
+                    (
+                        unknown
+                        for unknown in previous_frame.unknowns
+                        if unknown.unknown_id == answer.unknown_id
+                    ),
+                    None,
+                )
+                if previous_unknown is None or previous_unknown.resolution_kind != "user_choice":
+                    raise DesignProblemAuthorityError("pdc_framing_case_answer_unknown_unbound")
+                if answer.action == "select" and answer.option_id not in {
+                    option.option_id for option in previous_unknown.options
+                }:
+                    raise DesignProblemAuthorityError("pdc_framing_case_answer_option_unbound")
+                if answer.action == "decline" and not previous_unknown.allow_refusal:
+                    raise DesignProblemAuthorityError("pdc_framing_case_answer_refusal_unbound")
+            answers_by_unknown[(answer.frame_id, answer.frame_scope_ref, answer.unknown_id)] = (
+                answer
+            )
+
+        # Both numeric frames describe one mutually exclusive choice. Even
+        # within an unchanged scope only the last answer may authorize it.
+        latest_percent_answer = next(
+            (
+                row.answer
+                for row in reversed(case_context.answers)
+                if row.answer.unknown_id == "percent_interpretation"
+            ),
+            None,
+        )
+        target_ids = {target.option_id for target in case_context.targets}
+        percent_unknown = next(
+            (
+                unknown
+                for unknown in frame.unknowns
+                if unknown.unknown_id == "percent_interpretation"
+            ),
+            None,
+        )
+        if (
+            percent_unknown is not None
+            and {option.option_id for option in percent_unknown.options} != target_ids
+        ):
+            raise DesignProblemAuthorityError("pdc_framing_case_target_options_mismatch")
+        if len(case_context.targets) > 1:
+            if latest_percent_answer is None:
+                raise DesignProblemAuthorityError("pdc_framing_case_target_answer_required")
+            if (
+                latest_percent_answer.frame_id != selection.frame_id
+                or latest_percent_answer.frame_scope_ref != selection.frame_scope_ref
+                or latest_percent_answer.action != "select"
+                or latest_percent_answer.option_id != selection.frame_id
+            ):
+                raise DesignProblemAuthorityError("pdc_framing_case_target_selection_mismatch")
+
+        return answers_by_unknown
 
     def _put(
         self,
@@ -464,6 +1085,24 @@ class ProblemFramingRepository:
         tenant = artifacts.ArtifactTenantContextInfo(
             tenant_id=record.tenant_id, cell_id=record.cell_id
         )
+        payload = record.model_dump(mode="json")
+        if isinstance(record, ProblemFramingRevision) and record.schema_version == (
+            _LEGACY_REVISION_SCHEMA
+        ):
+            submission_payload = payload["submission"]
+            submission_payload.pop("case_context", None)
+            for frame_payload in submission_payload["frames"]:
+                frame_payload.pop("constraints", None)
+                for unknown_payload in frame_payload["unknowns"]:
+                    for name in (
+                        "resolution_kind",
+                        "hard",
+                        "evidence_need_id",
+                        "affected_scope_ids",
+                        "allow_refusal",
+                        "options",
+                    ):
+                        unknown_payload.pop(name, None)
         parents = (
             [artifacts.input_ref_from_artifact_ref(parent_ref, role=parent_role)]
             if parent_ref is not None
@@ -471,7 +1110,7 @@ class ProblemFramingRepository:
         )
         with tenant_scope(None, tenant_id=record.tenant_id, cell_id=record.cell_id):
             return self._store.put_json(
-                record.model_dump(mode="json"),
+                payload,
                 artifacts.ArtifactWriteOptions(
                     kind=kind,
                     media_type="application/json",
@@ -502,7 +1141,8 @@ class ProblemFramingRepository:
         with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
             manifest, _ = artifacts.read_core_manifest_profile(self._store, ref)
             if (
-                manifest.artifact_schema != artifacts.SchemaInfo(name=schema, version="1")
+                manifest.artifact_schema.name not in self._accepted_schema_names(kind, schema)
+                or manifest.artifact_schema.version != "1"
                 or manifest.producer != _PRODUCER
                 or manifest.tenant_context
                 != artifacts.ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
@@ -510,6 +1150,8 @@ class ProblemFramingRepository:
             ):
                 raise DesignProblemAuthorityError("pdc_framing_owner_profile_mismatch")
             record = model.model_validate(artifacts.load_core_json_artifact(self._store, ref))
+            if record.schema_version != manifest.artifact_schema.name:
+                raise DesignProblemAuthorityError("pdc_framing_schema_manifest_mismatch")
         if (record.tenant_id, record.cell_id) != (tenant_id, cell_id):
             raise DesignProblemAuthorityError("pdc_framing_tenant_scope_mismatch")
         if isinstance(record, ProblemFramingRevision):
@@ -526,3 +1168,11 @@ class ProblemFramingRepository:
         if list(manifest.inputs or ()) != expected:
             raise DesignProblemAuthorityError("pdc_framing_lineage_mismatch")
         return record
+
+    @staticmethod
+    def _accepted_schema_names(kind: str, current_schema: str) -> frozenset[str]:
+        if kind == FRAMING_REVISION_KIND:
+            return frozenset({_LEGACY_REVISION_SCHEMA, current_schema})
+        if kind == FRAMING_SELECTION_KIND:
+            return frozenset({_LEGACY_SELECTION_SCHEMA, current_schema})
+        return frozenset({current_schema})

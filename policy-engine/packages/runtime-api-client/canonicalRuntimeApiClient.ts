@@ -873,7 +873,11 @@ export type DesignConstraint =
 export type DesignObjective =
   RuntimeApiComponents["schemas"]["DesignObjective"];
 
-export type DesignProblem = RuntimeApiComponents["schemas"]["DesignProblem"];
+export type DesignProblemInput =
+  RuntimeApiComponents["schemas"]["DesignProblem-Input"];
+
+export type DesignProblemOutput =
+  RuntimeApiComponents["schemas"]["DesignProblem-Output"];
 
 export type DesignRecordV0 = RuntimeApiComponents["schemas"]["DesignRecordV0"];
 
@@ -1141,11 +1145,40 @@ export type FoundryInputBindingsRef =
 export type FragmentLocator =
   RuntimeApiComponents["schemas"]["FragmentLocator"];
 
+export type FramingAnswerInput =
+  RuntimeApiComponents["schemas"]["FramingAnswer-Input"];
+
+export type FramingAnswerOutput =
+  RuntimeApiComponents["schemas"]["FramingAnswer-Output"];
+
+export type FramingAnswerRecordInput =
+  RuntimeApiComponents["schemas"]["FramingAnswerRecord-Input"];
+
+export type FramingAnswerRecordOutput =
+  RuntimeApiComponents["schemas"]["FramingAnswerRecord-Output"];
+
+export type FramingCaseContextInput =
+  RuntimeApiComponents["schemas"]["FramingCaseContext-Input"];
+
+export type FramingCaseContextOutput =
+  RuntimeApiComponents["schemas"]["FramingCaseContext-Output"];
+
 export type FramingEvidenceLead =
   RuntimeApiComponents["schemas"]["FramingEvidenceLead"];
 
+export type FramingOption = RuntimeApiComponents["schemas"]["FramingOption"];
+
 export type FramingPopulation =
   RuntimeApiComponents["schemas"]["FramingPopulation"];
+
+export type FramingProposalRequest =
+  RuntimeApiComponents["schemas"]["FramingProposalRequest"];
+
+export type FramingTargetInput =
+  RuntimeApiComponents["schemas"]["FramingTarget-Input"];
+
+export type FramingTargetOutput =
+  RuntimeApiComponents["schemas"]["FramingTarget-Output"];
 
 export type FramingUnknown = RuntimeApiComponents["schemas"]["FramingUnknown"];
 

@@ -2296,6 +2296,7 @@ if TYPE_CHECKING:
 
     from ...step_up import StepUpReplayStore
     from ..control_registry_providers import ControlRegistryProviders
+    from ..framing_proposal_store import FramingProposalStore
     from ..scenario_heads import ScenarioHeadStore
     from .capability_discovery import CapabilityDiscoveryService
     from .registered_sql_graph_input import RegisteredSQLGraphInput
@@ -9129,6 +9130,11 @@ class ControlPlaneService(
             maintenance_callback=self.reconcile_pending_n4_advisory_memory_retention_events,
         )
         self._worker.start()
+
+    @property
+    def framing_proposal_store(self) -> FramingProposalStore:
+        """Expose scoped candidate reservations without exposing general job mutations."""
+        return cast("FramingProposalStore", self._control_store)
 
     @property
     def scenario_head_store(self) -> ScenarioHeadStore:
@@ -20899,6 +20905,31 @@ class ControlPlaneService(
         if authorization_proof is None:
             raise ValueError("nl_route_authorization_proof_not_established")
         _validate_nl_request_json_values(request)
+        from polisyos.runtime.quality.problem_framing import (
+            FRAMING_CONTEXT_KEY,
+            ProblemFramingRepository,
+        )
+
+        if FRAMING_CONTEXT_KEY in request.context:
+            from .framing_proposals import FramingProposals
+
+            if principal is None or not principal.authenticated:
+                raise unprocessable_entity(
+                    "Framing requires a scoped author.", code="nl_framing_scope"
+                )
+            try:
+                FramingProposals(
+                    ProblemFramingRepository(self._artifact_store),
+                    self.framing_proposal_store,
+                    principal.tenant_id,
+                    principal.cell_id,
+                    principal.subject,
+                ).require_current(request.context[FRAMING_CONTEXT_KEY], question=request.request)
+            except (FileNotFoundError, ValueError, PermissionError) as exc:
+                raise unprocessable_entity(
+                    "Reopen the current framing before launching.",
+                    code="nl_framing_selection_not_current",
+                ) from exc
         selection = request.exploratory_question_selection
         try:
             self._validate_exploratory_question_context(

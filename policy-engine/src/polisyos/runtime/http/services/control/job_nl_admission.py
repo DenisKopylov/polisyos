@@ -322,6 +322,26 @@ class ControlNLJobAdmissionMixin:
         case_opening = None
         raw_snapshot = payload.get("nl_request_snapshot")
         raw_request = raw_snapshot.get("request") if isinstance(raw_snapshot, Mapping) else None
+        from polisyos.runtime.quality.problem_framing import (
+            FRAMING_CONTEXT_KEY,
+            ProblemFramingRepository,
+        )
+
+        stored_context = payload.get("context")
+        submitted_context = raw_request.get("context") if isinstance(raw_request, Mapping) else None
+        if any(
+            isinstance(item, Mapping) and FRAMING_CONTEXT_KEY in item
+            for item in (stored_context, submitted_context)
+        ):
+            from .framing_proposals import FramingProposals
+
+            FramingProposals(
+                ProblemFramingRepository(self._artifact_store),
+                self._control_store,
+                execution_scope.tenant_id,
+                execution_scope.cell_id,
+                execution_scope.actor_subject,
+            ).require_queued_selection(stored_context, raw_request=raw_request)
         if raw_selection is not None:
             if not isinstance(raw_request, Mapping):
                 raise ValueError("nl_o2_case_authorized_request_snapshot_missing")

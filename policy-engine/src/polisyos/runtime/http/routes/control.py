@@ -90,6 +90,10 @@ from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.resource_binding import allows_legacy_control_job_status_fixture
 from polisyos.runtime.http.routes._export_replay import bind_export_replay_or_conflict
 from polisyos.runtime.http.security import PolicyOSRole, is_fixture_identity_claims
+from polisyos.runtime.http.services.control.framing_proposals import (
+    FramingProposalRequest,
+    FramingProposals,
+)
 from polisyos.runtime.http.services.control.generation_cycle import (
     NormativeEvidenceSubmissionRequest,
     NormativeEvidenceSubmissionResponse,
@@ -107,6 +111,9 @@ from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_
 from polisyos.runtime.http.services.sae_spatial_service import SAESpatialService
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
 from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
+from polisyos.runtime.quality.framing_case import (
+    FramingAnswer,  # noqa: TC001 - FastAPI resolves this DTO.
+)
 from polisyos.runtime.quality.problem_framing import (
     FRAMING_REVISION_KIND,
     ProblemFramingReadback,
@@ -716,6 +723,71 @@ async def launch_nl_run(
     return result
 
 
+async def _update_framing_case(
+    body: FramingProposalRequest | FramingAnswer,
+    request: Request,
+    response: Response,
+    ctx: RuntimeApiContext,
+    key: str,
+) -> ProblemFramingReadback:
+    tenant, cell, subject = _framing_principal(request)
+    response.headers["Cache-Control"] = "no-store"
+    owner = FramingProposals(
+        ProblemFramingRepository(ctx.store),
+        _get_control_service(request).framing_proposal_store,
+        tenant,
+        cell,
+        subject,
+    )
+    try:
+        return await owner.submit(body, key=key)
+    except (ArtifactOwnershipError, FileNotFoundError) as exc:
+        raise not_found(
+            "Policy framing revision is unavailable.", code="nl_framing_unavailable"
+        ) from exc
+    except DesignProblemAuthorityError as exc:
+        raise unprocessable_entity("The framing change was refused.", code=exc.code) from exc
+    except ValueError as exc:
+        raise unprocessable_entity(
+            "The candidate or its stored revision could not be verified.",
+            code="nl_framing_candidate_not_established",
+        ) from exc
+
+
+@router.post(
+    "/runs/nl/framing/proposal",
+    response_model=ProblemFramingReadback,
+    operation_id="propose_nl_problem_framing",
+    dependencies=[Depends(_SUBMIT_NL_FRAMING_AUTHZ)],
+)
+async def propose_nl_problem_framing(
+    body: FramingProposalRequest,
+    request: Request,
+    response: Response,
+    ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+    key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=256),
+) -> ProblemFramingReadback:
+    """Compile a local, unverified candidate without a full job or data retrieval."""
+    return await _update_framing_case(body, request, response, ctx, key)
+
+
+@router.post(
+    "/runs/nl/framing/answer",
+    response_model=ProblemFramingReadback,
+    operation_id="answer_nl_problem_framing",
+    dependencies=[Depends(_SUBMIT_NL_FRAMING_AUTHZ)],
+)
+async def answer_nl_problem_framing(
+    body: FramingAnswer,
+    request: Request,
+    response: Response,
+    ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+    key: str = Header(..., alias="Idempotency-Key", min_length=1, max_length=256),
+) -> ProblemFramingReadback:
+    """Bind an answer or refusal to the reviewed question, frame and current revision."""
+    return await _update_framing_case(body, request, response, ctx, key)
+
+
 @router.post(
     "/runs/nl/framing",
     response_model=ProblemFramingReadback,
@@ -730,10 +802,17 @@ def submit_nl_problem_framing(
 ) -> ProblemFramingReadback:
     """Use the authenticated reviewer scope when retaining a candidate revision."""
     tenant_id, cell_id, subject = _framing_principal(request)
+    if body.case_context is not None:
+        raise forbidden("Compiler provenance must be recorded by the framing case owner.")
     try:
-        return ProblemFramingRepository(ctx.store).submit(
-            body, tenant_id=tenant_id, cell_id=cell_id, actor_subject=subject
-        )
+        repository = ProblemFramingRepository(ctx.store)
+        if body.previous_revision_ref is not None:
+            previous = repository.read(
+                body.previous_revision_ref, tenant_id=tenant_id, cell_id=cell_id
+            )
+            if previous.revision.submission.case_context is not None:
+                raise forbidden("Edit a managed case through the proposal route.")
+        return repository.submit(body, tenant_id=tenant_id, cell_id=cell_id, actor_subject=subject)
     except (ArtifactOwnershipError, FileNotFoundError) as exc:
         raise not_found(
             "Policy framing revision is unavailable.", code="nl_framing_unavailable"

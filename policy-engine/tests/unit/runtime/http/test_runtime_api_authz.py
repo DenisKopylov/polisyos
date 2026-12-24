@@ -396,6 +396,8 @@ _EXPECTED_MUTATING_OPERATIONS = (
     ("POST", "/api/v1/control/runs"),
     ("POST", "/api/v1/control/runs/nl"),
     ("POST", "/api/v1/control/runs/nl/framing"),
+    ("POST", "/api/v1/control/runs/nl/framing/answer"),
+    ("POST", "/api/v1/control/runs/nl/framing/proposal"),
     ("POST", "/api/v1/control/runs/{run_id}/feedback/evaluate"),
     ("POST", "/api/v1/control/runs/{run_id}/normative-evidence"),
     ("POST", "/api/v1/control/runs/{run_id}/reissue"),
@@ -478,6 +480,8 @@ _EXPECTED_MUTATING_PERMISSIONS = {
     ("POST", "/api/v1/control/runs"): RuntimePermission.RUNS_LAUNCH,
     ("POST", "/api/v1/control/runs/nl"): RuntimePermission.RUNS_LAUNCH,
     ("POST", "/api/v1/control/runs/nl/framing"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/control/runs/nl/framing/answer"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/control/runs/nl/framing/proposal"): RuntimePermission.RUNS_LAUNCH,
     (
         "POST",
         "/api/v1/control/runs/{run_id}/feedback/evaluate",
@@ -570,6 +574,8 @@ _MUTATING_OPERATION_CASE_IDS = {
     ("POST", "/api/v1/control/runs"): "launch-run",
     ("POST", "/api/v1/control/runs/nl"): "launch-nl-run",
     ("POST", "/api/v1/control/runs/nl/framing"): "submit-nl-problem-framing",
+    ("POST", "/api/v1/control/runs/nl/framing/answer"): "answer-nl-problem-framing",
+    ("POST", "/api/v1/control/runs/nl/framing/proposal"): "proposal-nl-problem-framing",
     ("POST", "/api/v1/control/runs/{run_id}/feedback/evaluate"): ("evaluate-run-feedback"),
     ("POST", "/api/v1/control/runs/{run_id}/reissue"): "reissue-run",
     ("POST", "/api/v1/control/runs/{run_id}/normative-evidence"): "submit-normative-evidence",
@@ -1293,6 +1299,21 @@ def _authorized_mutation_request(
         return default_path, {
             "request": "Study healthcare policy effects",
             "llm_model": "claude-sonnet-4-5-20250929",
+        }
+    if case_id == "proposal-nl-problem-framing":
+        return default_path, {"case_id": "intake", "question": "Improve access", "language": "en"}
+    if case_id == "answer-nl-problem-framing":
+        from polisyos.runtime.http.openapi_contract import _nl_problem_framing_documentation_payload
+
+        sample = _nl_problem_framing_documentation_payload()
+        frame_id, scope_ref = next(iter(sample["frame_scope_refs"].items()))
+        return default_path, {
+            "case_id": "intake",
+            "previous_revision_ref": sample["revision_ref"],
+            "frame_id": frame_id,
+            "frame_scope_ref": scope_ref,
+            "unknown_id": "unrecorded",
+            "action": "decline",
         }
     if case_id == "submit-nl-problem-framing":
         from polisyos.runtime.http.openapi_contract import _nl_problem_framing_documentation_payload
@@ -2261,6 +2282,8 @@ def test_mutating_operation_authorized_request_reaches_handler(
     }
     if case_id == "launch-nl-run":
         headers["Idempotency-Key"] = "authz-matrix-launch-nl-run"
+    if case_id in {"proposal-nl-problem-framing", "answer-nl-problem-framing"}:
+        headers["Idempotency-Key"] = f"authz-matrix-{case_id}"
 
     with client:
         audit = _install_authorization_audit_capture(client)
@@ -2315,6 +2338,7 @@ def test_mutating_operation_authorized_request_reaches_handler(
         )
 
     expected_status, expected_code = {
+        "answer-nl-problem-framing": (404, "nl_framing_unavailable"),
         "submit-normative-evidence": (400, "normative_evidence_binding_invalid"),
         "admit-epoch-validity-batch": (422, "verifier_not_configured"),
         "admit-registered-sql-materialization": (
@@ -4063,6 +4087,94 @@ def test_production_approval_never_executes_persisted_scorecard_output_path(
     assert response.json()["code"] == "DS9-DECISION-PRODUCER-MISSING"
     assert not attacker_path.exists()
     assert len(opa.inputs) == 1
+
+
+def test_framing_proposal_rejects_replayed_answers_after_an_edit(
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Propose, answer and edit through the authenticated server before a job exists."""
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    client, cell, provider = _build_secure_client(
+        runtime_api_env, opa_client=_CaptureOPA(), claims_by_token={}, raise_server_exceptions=True
+    )
+    tenant = runtime_api_env["tenant_a"]
+    author = _claims(tenant_id=tenant, cell_id=cell.cell_id, jti="local-author")
+    provider.put_claim("owner", author)
+    provider.put_claim("peer", author.model_copy(update={"sub": "peer", "jti": "different"}))
+    path = "/api/v1/control/runs/nl/framing"
+    initial = {
+        "case_id": "local-coverage",
+        "question": "From a 40% baseline, increase by 10%. Do not reduce access.",
+        "language": "en",
+    }
+
+    def headers(key: str, actor: str = "owner") -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {actor}",
+            "X-Tenant-ID": tenant,
+            "Idempotency-Key": key,
+        }
+
+    with client:
+        first = client.post(path + "/proposal", headers=headers("first"), json=initial)
+        assert first.status_code == 200, first.text
+        origin = first.json()
+        assert first.headers["Cache-Control"] == "no-store"
+        submission = origin["revision"]["submission"]
+        assert submission["case_context"]["status"] == "candidate_unverified"
+        assert submission["case_context"]["billing_status"] == "unrun"
+        assert client.post(path, headers=headers("forge"), json=submission).status_code == 403
+        frame = "percentage_point_change"
+        answer = {
+            "case_id": initial["case_id"],
+            "previous_revision_ref": origin["revision_ref"],
+            "frame_id": frame,
+            "frame_scope_ref": origin["frame_scope_refs"][frame],
+            "unknown_id": "percent_interpretation",
+            "action": "select",
+            "option_id": frame,
+        }
+        peer = client.post(path + "/answer", headers=headers("peer-answer", "peer"), json=answer)
+        assert peer.status_code in {404, 422}, peer.text
+        answered = client.post(path + "/answer", headers=headers("select"), json=answer)
+        assert answered.status_code == 200, answered.text
+        old = answered.json()
+        assert old["revision"]["submission"]["case_context"]["answers"][0]["answer"] == answer
+        edit = {
+            **initial,
+            "previous_revision_ref": old["revision_ref"],
+            "language": "ru",
+            "question": "От базового уровня 40% увеличить результат на 5%. Нельзя снижать доступ.",
+        }
+        latest = client.post(path + "/proposal", headers=headers("edit"), json=edit)
+        assert latest.status_code == 200, latest.text
+        current = latest.json()["revision"]
+        assert current["original_question"] == initial["question"]
+        assert current["submission"]["question"] == edit["question"]
+        assert current["submission"]["case_context"]["answers"] == []
+        assert current["submission"]["frames"][0]["constraints"][0]["source_text"] == (
+            "Нельзя снижать доступ."
+        )
+        assert client.post(path + "/answer", headers=headers("select"), json=answer).json() == old
+        stale = client.post(path + "/answer", headers=headers("obsolete"), json=answer)
+        assert stale.status_code == 422, stale.text
+        assert stale.json()["code"] == "framing_case_stale_or_in_progress"
+        launch = client.post(
+            "/api/v1/control/runs/nl",
+            headers=headers("launch-old"),
+            json={
+                "request": initial["question"],
+                "context": {
+                    "policy_problem_framing": {
+                        "revision_ref": old["revision_ref"],
+                        "frame_id": frame,
+                        "frame_scope_ref": old["frame_scope_refs"][frame],
+                    }
+                },
+            },
+        )
+        assert launch.status_code == 422, launch.text
+        assert launch.json()["code"] == "nl_framing_selection_not_current"
 
 
 def test_nl_problem_framing_returns_only_the_exact_tenant_revision(runtime_api_env) -> None:

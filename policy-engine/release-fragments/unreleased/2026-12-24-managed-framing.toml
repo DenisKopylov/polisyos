@@ -1,0 +1,43 @@
+id = "2026-12-24-managed-framing"
+title = "Preserve competing targets and explicit answers before starting a run"
+type = "changed"
+component = "runtime"
+owner = "team-policyos-runtime"
+summary = "The local compiler saves revisions, constraints and competing interpretations before a candidate run. Changing the question invalidates prior answers for launch."
+evidence = [
+  "tests/unit/runtime/http/test_control_plane_store_framing_proposals.py",
+  "tests/unit/runtime/http/services/control/test_framing_proposals.py",
+  "tests/unit/runtime/quality/test_problem_framing.py",
+  "tests/integration/runtime/http/test_nl_problem_framing_served.py",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "Manual framing remains available. A v1 revision keeps its historical scope. The server owns managed fields, and clients must echo the current server-issued revision and scope."
+surface_classification = "Runtime v1 candidate framing routes and generated clients"
+migration = "Regenerate the API clients. Initialize the control store to add head and reservation tables. Back up those tables with the selected revision artifacts."
+limitations = "A new proposal requires local simulation. The proposal grants no authority for a live provider. The PostgreSQL backend still needs a live migration and race test."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/http/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/README.md"]
+
+[[compatibility_change]]
+id = "managed-framing-revisions"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "/api/v1/control/runs/nl/framing/proposal and /api/v1/control/runs/nl/framing/answer"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "Submit a candidate question and record a choice or refusal with idempotency keys."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "managed-framing-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "@polisyos/runtime-api-client"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "Generated types include the proposal, scoped answer and saved revision."
+generated_client_compatibility = "requires_regeneration"

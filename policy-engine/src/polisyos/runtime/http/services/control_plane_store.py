@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -104,6 +105,10 @@ from polisyos.runtime.http.services.control.response_shapes import (
     build_control_job_projection_shape,
 )
 from polisyos.runtime.http.services.scenario_heads import ScenarioHeadRecord
+from polisyos.runtime.http.services.framing_proposal_store import (
+    FramingProposalAdmission,
+    FramingProposalHeadRecord,
+)
 from polisyos.runtime.quality.diagnostic_events import (
     DiagnosticEvent,
     DiagnosticEventContractError,
@@ -320,6 +325,43 @@ def _is_sha256_ref(value: object) -> bool:
         return False
     digest = value[7:]
     return len(digest) == 64 and all(character in "0123456789abcdef" for character in digest)
+
+
+def _framing_proposal_ref_json(value: ArtifactRef | None) -> str | None:
+    """Serialize the full selected framing artifact locator for exact CAS checks."""
+    if value is None:
+        return None
+    if type(value) is not ArtifactRef or not _is_sha256_ref(value.manifest_profile_sha256):
+        raise ValueError("framing_proposal_ref_requires_selected_manifest")
+    return json.dumps(
+        value.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+
+
+def _framing_proposal_ref_from_json(value: object) -> ArtifactRef:
+    """Reopen one durable framing reference and require its selected manifest."""
+    if not isinstance(value, str):
+        raise ValueError("framing_proposal_ref_storage_missing")
+    try:
+        ref = ArtifactRef.model_validate(json.loads(value), strict=True)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("framing_proposal_ref_storage_malformed") from exc
+    if type(ref) is not ArtifactRef or not _is_sha256_ref(ref.manifest_profile_sha256):
+        raise ValueError("framing_proposal_ref_storage_unselected")
+    return ref
+
+
+def _framing_proposal_scope(
+    *, tenant_id: str, cell_id: str, actor_subject: str, case_id: str
+) -> tuple[str, str, str, str]:
+    """Validate and return the exact proposal owner key."""
+    scope = (tenant_id, cell_id, actor_subject, case_id)
+    if any(type(value) is not str or not value or value != value.strip() for value in scope):
+        raise ValueError("framing_proposal_scope_invalid")
+    return scope
 
 
 def _is_unique_constraint_violation(exc: BaseException) -> bool:
@@ -3287,6 +3329,531 @@ class ControlPlaneStore:
         with self._postgres_mutation_cursor() as cur:
             cur.execute(self._translate_sql(sql), params)
             return cur.rowcount == 1
+
+    def get_framing_proposal_head(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str,
+        actor_subject: str,
+        case_id: str,
+    ) -> FramingProposalHeadRecord | None:
+        """Return the current exact proposal ref for one owner-scoped framing case."""
+        scope = _framing_proposal_scope(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            actor_subject=actor_subject,
+            case_id=case_id,
+        )
+        row = self._fetchone(
+            """
+            SELECT revision, proposal_ref_json, updated_at
+            FROM runtime_framing_proposal_heads
+            WHERE tenant_id = ? AND cell_id = ? AND actor_subject = ? AND case_id = ?
+            """,
+            scope,
+        )
+        if row is None or int(row["revision"]) == 0:
+            return None
+        updated_at = _parse_dt(row["updated_at"])
+        if updated_at is None:
+            raise ValueError("framing_proposal_head_timestamp_missing")
+        return FramingProposalHeadRecord(
+            tenant_id=scope[0],
+            cell_id=scope[1],
+            actor_subject=scope[2],
+            case_id=scope[3],
+            revision=int(row["revision"]),
+            proposal_ref=_framing_proposal_ref_from_json(row["proposal_ref_json"]),
+            updated_at=updated_at,
+        )
+
+    def reserve_framing_proposal(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str,
+        actor_subject: str,
+        case_id: str,
+        previous_revision_ref: ArtifactRef | None,
+        request_key: str,
+        request_digest: str,
+        lease_ttl_seconds: int = 300,
+        replay_only: bool = False,
+    ) -> FramingProposalAdmission:
+        """Acquire the sole exact-head lease before any candidate compiler call."""
+        scope = _framing_proposal_scope(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            actor_subject=actor_subject,
+            case_id=case_id,
+        )
+        previous_ref_json = _framing_proposal_ref_json(previous_revision_ref)
+        if (
+            type(request_key) is not str
+            or not request_key
+            or request_key != request_key.strip()
+            or len(request_key) > 256
+            or not _is_sha256_ref(request_digest)
+            or type(lease_ttl_seconds) is not int
+            or not 1 <= lease_ttl_seconds <= 86_400
+        ):
+            raise ValueError("framing_proposal_reservation_input_invalid")
+        now = _utc_now()
+        lease_expires_at = now + timedelta(seconds=lease_ttl_seconds)
+        if self.backend == "sqlite":
+            with self._sqlite_mutation_connection():
+                return self._reserve_framing_proposal_in_transaction(
+                    scope=scope,
+                    previous_ref_json=previous_ref_json,
+                    request_key=request_key,
+                    request_digest=request_digest,
+                    now=now,
+                    lease_expires_at=lease_expires_at,
+                    replay_only=replay_only,
+                )
+        with self._postgres_mutation_cursor():
+            return self._reserve_framing_proposal_in_transaction(
+                scope=scope,
+                previous_ref_json=previous_ref_json,
+                request_key=request_key,
+                request_digest=request_digest,
+                now=now,
+                lease_expires_at=lease_expires_at,
+                replay_only=replay_only,
+            )
+
+    def _reserve_framing_proposal_in_transaction(
+        self,
+        *,
+        scope: tuple[str, str, str, str],
+        previous_ref_json: str | None,
+        request_key: str,
+        request_digest: str,
+        now: datetime,
+        lease_expires_at: datetime,
+        replay_only: bool,
+    ) -> FramingProposalAdmission:
+        now_text = _iso(now)
+        self._execute(
+            """
+            INSERT INTO runtime_framing_proposal_heads (
+                tenant_id, cell_id, actor_subject, case_id, revision,
+                proposal_ref_json, updated_at
+            ) VALUES (?, ?, ?, ?, 0, NULL, ?)
+            ON CONFLICT (tenant_id, cell_id, actor_subject, case_id) DO NOTHING
+            """,
+            (*scope, now_text),
+        )
+        lock_suffix = " FOR UPDATE" if self.backend == "postgres" else ""
+        head = self._fetchone(
+            """
+            SELECT revision, proposal_ref_json
+            FROM runtime_framing_proposal_heads
+            WHERE tenant_id = ? AND cell_id = ? AND actor_subject = ? AND case_id = ?
+            """
+            + lock_suffix,
+            scope,
+        )
+        if head is None:
+            raise RuntimeError("framing_proposal_head_row_missing")
+
+        existing = self._fetchone(
+            """
+            SELECT request_digest, previous_revision_ref_json, state, reservation_id,
+                   lease_token, lease_expires_at, proposal_ref_json
+            FROM runtime_framing_proposal_reservations
+            WHERE tenant_id = ? AND cell_id = ? AND actor_subject = ? AND case_id = ?
+              AND request_key = ?
+            """,
+            (*scope, request_key),
+        )
+        if existing is not None:
+            if (
+                existing["request_digest"] != request_digest
+                or existing["previous_revision_ref_json"] != previous_ref_json
+            ):
+                return FramingProposalAdmission(
+                    status="conflict", reason="request_key_reused_with_changed_binding"
+                )
+            state = str(existing["state"])
+            if state == "committed":
+                return FramingProposalAdmission(
+                    status="replay",
+                    proposal_ref=_framing_proposal_ref_from_json(existing["proposal_ref_json"]),
+                )
+            if state == "indeterminate":
+                return FramingProposalAdmission(
+                    status="blocked", reason="proposal_outcome_indeterminate"
+                )
+            active_until = _parse_dt(existing["lease_expires_at"])
+            if active_until is None or active_until <= now:
+                self._execute(
+                    """
+                    UPDATE runtime_framing_proposal_reservations
+                    SET state = 'indeterminate', lease_token = NULL, updated_at = ?
+                    WHERE reservation_id = ? AND state = 'reserved'
+                    """,
+                    (now_text, existing["reservation_id"]),
+                )
+                return FramingProposalAdmission(
+                    status="blocked", reason="proposal_lease_expired_indeterminate"
+                )
+            return FramingProposalAdmission(
+                status="blocked", reason="proposal_reservation_in_progress"
+            )
+
+        if replay_only:
+            return FramingProposalAdmission(status="blocked", reason="framing_replay_not_found")
+
+        current_ref_json = head["proposal_ref_json"]
+        if current_ref_json != previous_ref_json:
+            return FramingProposalAdmission(status="conflict", reason="previous_revision_stale")
+
+        active = self._fetchall(
+            """
+            SELECT reservation_id, state, lease_expires_at
+            FROM runtime_framing_proposal_reservations
+            WHERE tenant_id = ? AND cell_id = ? AND actor_subject = ? AND case_id = ?
+              AND state IN ('reserved', 'indeterminate')
+            """,
+            scope,
+        )
+        for reservation in active:
+            reservation_row = self._fetchone(
+                """
+                SELECT previous_revision_ref_json, state, lease_expires_at
+                FROM runtime_framing_proposal_reservations
+                WHERE reservation_id = ?
+                """,
+                (reservation["reservation_id"],),
+            )
+            if (
+                reservation_row is None
+                or reservation_row["previous_revision_ref_json"] != previous_ref_json
+            ):
+                continue
+            if reservation_row["state"] == "reserved":
+                active_until = _parse_dt(reservation_row["lease_expires_at"])
+                if active_until is None or active_until <= now:
+                    self._execute(
+                        """
+                        UPDATE runtime_framing_proposal_reservations
+                        SET state = 'indeterminate', lease_token = NULL, updated_at = ?
+                        WHERE reservation_id = ? AND state = 'reserved'
+                        """,
+                        (now_text, reservation["reservation_id"]),
+                    )
+            reason = (
+                "proposal_outcome_indeterminate"
+                if reservation_row["state"] == "indeterminate"
+                or (_parse_dt(reservation_row["lease_expires_at"]) or now) <= now
+                else "proposal_reservation_in_progress"
+            )
+            return FramingProposalAdmission(status="blocked", reason=reason)
+
+        reservation_id = uuid.uuid4().hex
+        lease_token = secrets.token_hex(32)
+        self._execute(
+            """
+            INSERT INTO runtime_framing_proposal_reservations (
+                reservation_id, tenant_id, cell_id, actor_subject, case_id,
+                request_key, request_digest, previous_revision_ref_json, state,
+                lease_token, lease_expires_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?)
+            """,
+            (
+                reservation_id,
+                *scope,
+                request_key,
+                request_digest,
+                previous_ref_json,
+                lease_token,
+                _iso(lease_expires_at),
+                now_text,
+                now_text,
+            ),
+        )
+        return FramingProposalAdmission(
+            status="lease_acquired",
+            reservation_id=reservation_id,
+            lease_token=lease_token,
+            lease_expires_at=lease_expires_at,
+        )
+
+    def commit_framing_proposal(
+        self,
+        *,
+        reservation_id: str,
+        lease_token: str,
+        proposal_ref: ArtifactRef,
+    ) -> FramingProposalHeadRecord:
+        """Atomically publish the new head and its exact request replay ref."""
+        if (
+            type(reservation_id) is not str
+            or not reservation_id
+            or type(lease_token) is not str
+            or not lease_token
+        ):
+            raise ValueError("framing_proposal_commit_identity_invalid")
+        proposal_ref_json = _framing_proposal_ref_json(proposal_ref)
+        if proposal_ref_json is None:
+            raise ValueError("framing_proposal_commit_ref_missing")
+        initial = self._fetchone(
+            "SELECT tenant_id, cell_id, actor_subject, case_id FROM "
+            "runtime_framing_proposal_reservations WHERE reservation_id = ?",
+            (reservation_id,),
+        )
+        if initial is None:
+            raise ValueError("framing_proposal_reservation_missing")
+        scope = _framing_proposal_scope(
+            tenant_id=str(initial["tenant_id"]),
+            cell_id=str(initial["cell_id"]),
+            actor_subject=str(initial["actor_subject"]),
+            case_id=str(initial["case_id"]),
+        )
+        now = _utc_now()
+        failure: str | None = None
+        result: FramingProposalHeadRecord | None = None
+        if self.backend == "sqlite":
+            with self._sqlite_mutation_connection():
+                result, failure = self._commit_framing_proposal_in_transaction(
+                    scope=scope,
+                    reservation_id=reservation_id,
+                    lease_token=lease_token,
+                    proposal_ref=proposal_ref,
+                    proposal_ref_json=proposal_ref_json,
+                    now=now,
+                )
+        else:
+            with self._postgres_mutation_cursor():
+                result, failure = self._commit_framing_proposal_in_transaction(
+                    scope=scope,
+                    reservation_id=reservation_id,
+                    lease_token=lease_token,
+                    proposal_ref=proposal_ref,
+                    proposal_ref_json=proposal_ref_json,
+                    now=now,
+                )
+        if failure is not None:
+            raise ValueError(failure)
+        if result is None:
+            raise RuntimeError("framing_proposal_commit_result_missing")
+        return result
+
+    def _commit_framing_proposal_in_transaction(
+        self,
+        *,
+        scope: tuple[str, str, str, str],
+        reservation_id: str,
+        lease_token: str,
+        proposal_ref: ArtifactRef,
+        proposal_ref_json: str,
+        now: datetime,
+    ) -> tuple[FramingProposalHeadRecord | None, str | None]:
+        lock_suffix = " FOR UPDATE" if self.backend == "postgres" else ""
+        head = self._fetchone(
+            """
+            SELECT revision, proposal_ref_json
+            FROM runtime_framing_proposal_heads
+            WHERE tenant_id = ? AND cell_id = ? AND actor_subject = ? AND case_id = ?
+            """
+            + lock_suffix,
+            scope,
+        )
+        reservation = self._fetchone(
+            """
+            SELECT request_key, request_digest, previous_revision_ref_json, state,
+                   lease_token, lease_expires_at, proposal_ref_json, committed_revision,
+                   committed_at
+            FROM runtime_framing_proposal_reservations
+            WHERE reservation_id = ? AND tenant_id = ? AND cell_id = ?
+              AND actor_subject = ? AND case_id = ?
+            """
+            + lock_suffix,
+            (reservation_id, *scope),
+        )
+        if head is None or reservation is None:
+            return None, "framing_proposal_reservation_or_head_missing"
+        now_text = _iso(now)
+        state = str(reservation["state"])
+        if state == "committed":
+            if reservation["proposal_ref_json"] != proposal_ref_json:
+                return None, "framing_proposal_committed_ref_changed"
+            committed_at = _parse_dt(reservation["committed_at"])
+            if committed_at is None:
+                return None, "framing_proposal_committed_time_missing"
+            return (
+                FramingProposalHeadRecord(
+                    tenant_id=scope[0],
+                    cell_id=scope[1],
+                    actor_subject=scope[2],
+                    case_id=scope[3],
+                    revision=int(reservation["committed_revision"]),
+                    proposal_ref=_framing_proposal_ref_from_json(reservation["proposal_ref_json"]),
+                    updated_at=committed_at,
+                ),
+                None,
+            )
+        if state != "reserved" or reservation["lease_token"] != lease_token:
+            return None, "framing_proposal_reservation_not_owned"
+        if (_parse_dt(reservation["lease_expires_at"]) or now) <= now:
+            self._execute(
+                """
+                UPDATE runtime_framing_proposal_reservations
+                SET state = 'indeterminate', lease_token = NULL, updated_at = ?
+                WHERE reservation_id = ? AND state = 'reserved'
+                """,
+                (now_text, reservation_id),
+            )
+            return None, "framing_proposal_lease_expired"
+        if head["proposal_ref_json"] != reservation["previous_revision_ref_json"]:
+            self._execute(
+                """
+                UPDATE runtime_framing_proposal_reservations
+                SET state = 'indeterminate', lease_token = NULL, updated_at = ?
+                WHERE reservation_id = ? AND state = 'reserved'
+                """,
+                (now_text, reservation_id),
+            )
+            return None, "framing_proposal_previous_head_changed"
+
+        next_revision = int(head["revision"]) + 1
+        if reservation["previous_revision_ref_json"] is None:
+            previous_match_sql = "proposal_ref_json IS NULL"
+            previous_params: tuple[Any, ...] = ()
+        else:
+            previous_match_sql = "proposal_ref_json = ?"
+            previous_params = (reservation["previous_revision_ref_json"],)
+        changed_head = self._execute(
+            f"""
+            UPDATE runtime_framing_proposal_heads
+            SET revision = ?, proposal_ref_json = ?, updated_at = ?
+            WHERE tenant_id = ? AND cell_id = ? AND actor_subject = ? AND case_id = ?
+              AND revision = ? AND {previous_match_sql}
+            """,
+            (
+                next_revision,
+                proposal_ref_json,
+                now_text,
+                *scope,
+                int(head["revision"]),
+                *previous_params,
+            ),
+        )
+        if changed_head != 1:
+            raise RuntimeError("framing_proposal_head_compare_and_set_failed")
+        changed_reservation = self._execute(
+            """
+            UPDATE runtime_framing_proposal_reservations
+            SET state = 'committed', lease_token = NULL, proposal_ref_json = ?,
+                committed_revision = ?, committed_at = ?, updated_at = ?
+            WHERE reservation_id = ? AND state = 'reserved' AND lease_token = ?
+            """,
+            (
+                proposal_ref_json,
+                next_revision,
+                now_text,
+                now_text,
+                reservation_id,
+                lease_token,
+            ),
+        )
+        if changed_reservation != 1:
+            raise RuntimeError("framing_proposal_replay_commit_failed")
+        return (
+            FramingProposalHeadRecord(
+                tenant_id=scope[0],
+                cell_id=scope[1],
+                actor_subject=scope[2],
+                case_id=scope[3],
+                revision=next_revision,
+                proposal_ref=proposal_ref.model_copy(deep=True),
+                updated_at=now,
+            ),
+            None,
+        )
+
+    def mark_framing_proposal_indeterminate(
+        self,
+        *,
+        reservation_id: str,
+        lease_token: str,
+    ) -> None:
+        """Keep an uncertain same-head compiler result fenced from paid retry."""
+        if (
+            type(reservation_id) is not str
+            or not reservation_id
+            or type(lease_token) is not str
+            or not lease_token
+        ):
+            raise ValueError("framing_proposal_indeterminate_identity_invalid")
+        initial = self._fetchone(
+            "SELECT tenant_id, cell_id, actor_subject, case_id FROM "
+            "runtime_framing_proposal_reservations WHERE reservation_id = ?",
+            (reservation_id,),
+        )
+        if initial is None:
+            raise ValueError("framing_proposal_reservation_missing")
+        scope = _framing_proposal_scope(
+            tenant_id=str(initial["tenant_id"]),
+            cell_id=str(initial["cell_id"]),
+            actor_subject=str(initial["actor_subject"]),
+            case_id=str(initial["case_id"]),
+        )
+        now_text = _iso(_utc_now())
+        if self.backend == "sqlite":
+            with self._sqlite_mutation_connection():
+                self._mark_framing_proposal_indeterminate_in_transaction(
+                    scope=scope,
+                    reservation_id=reservation_id,
+                    lease_token=lease_token,
+                    updated_at=now_text,
+                )
+            return
+        with self._postgres_mutation_cursor():
+            self._mark_framing_proposal_indeterminate_in_transaction(
+                scope=scope,
+                reservation_id=reservation_id,
+                lease_token=lease_token,
+                updated_at=now_text,
+            )
+
+    def _mark_framing_proposal_indeterminate_in_transaction(
+        self,
+        *,
+        scope: tuple[str, str, str, str],
+        reservation_id: str,
+        lease_token: str,
+        updated_at: str,
+    ) -> None:
+        lock_suffix = " FOR UPDATE" if self.backend == "postgres" else ""
+        row = self._fetchone(
+            """
+            SELECT state, lease_token
+            FROM runtime_framing_proposal_reservations
+            WHERE reservation_id = ? AND tenant_id = ? AND cell_id = ?
+              AND actor_subject = ? AND case_id = ?
+            """
+            + lock_suffix,
+            (reservation_id, *scope),
+        )
+        if row is None:
+            raise ValueError("framing_proposal_reservation_scope_changed")
+        if row["state"] in {"indeterminate", "committed"}:
+            return
+        if row["state"] != "reserved" or row["lease_token"] != lease_token:
+            raise ValueError("framing_proposal_reservation_not_owned")
+        changed = self._execute(
+            """
+            UPDATE runtime_framing_proposal_reservations
+            SET state = 'indeterminate', lease_token = NULL, updated_at = ?
+            WHERE reservation_id = ? AND state = 'reserved' AND lease_token = ?
+            """,
+            (updated_at, reservation_id, lease_token),
+        )
+        if changed != 1:
+            raise RuntimeError("framing_proposal_indeterminate_write_lost")
 
     def get_protected_promotion_head(
         self, scope: ProtectedPromotionScope
@@ -14921,6 +15488,59 @@ class ControlPlaneStore:
                         manifest_hash TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS runtime_framing_proposal_heads (
+                        tenant_id TEXT NOT NULL,
+                        cell_id TEXT NOT NULL,
+                        actor_subject TEXT NOT NULL,
+                        case_id TEXT NOT NULL,
+                        revision INTEGER NOT NULL CHECK (revision >= 0),
+                        proposal_ref_json TEXT,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (tenant_id, cell_id, actor_subject, case_id),
+                        CHECK (
+                            (revision = 0 AND proposal_ref_json IS NULL)
+                            OR (revision > 0 AND proposal_ref_json IS NOT NULL)
+                        )
+                    );
+                    CREATE TABLE IF NOT EXISTS runtime_framing_proposal_reservations (
+                        reservation_id TEXT NOT NULL UNIQUE,
+                        tenant_id TEXT NOT NULL,
+                        cell_id TEXT NOT NULL,
+                        actor_subject TEXT NOT NULL,
+                        case_id TEXT NOT NULL,
+                        request_key TEXT NOT NULL,
+                        request_digest TEXT NOT NULL,
+                        previous_revision_ref_json TEXT,
+                        state TEXT NOT NULL CHECK (
+                            state IN ('reserved', 'indeterminate', 'committed')
+                        ),
+                        lease_token TEXT,
+                        lease_expires_at TEXT NOT NULL,
+                        proposal_ref_json TEXT,
+                        committed_revision INTEGER,
+                        committed_at TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (
+                            tenant_id, cell_id, actor_subject, case_id, request_key
+                        ),
+                        CHECK (
+                            (state = 'reserved' AND lease_token IS NOT NULL
+                                AND proposal_ref_json IS NULL AND committed_revision IS NULL
+                                AND committed_at IS NULL)
+                            OR (state = 'indeterminate' AND lease_token IS NULL
+                                AND proposal_ref_json IS NULL AND committed_revision IS NULL
+                                AND committed_at IS NULL)
+                            OR (state = 'committed' AND lease_token IS NULL
+                                AND proposal_ref_json IS NOT NULL
+                                AND committed_revision IS NOT NULL AND committed_revision > 0
+                                AND committed_at IS NOT NULL)
+                        )
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_runtime_framing_proposal_scope_state
+                        ON runtime_framing_proposal_reservations (
+                            tenant_id, cell_id, actor_subject, case_id, state
+                        );
                     CREATE TABLE IF NOT EXISTS runtime_step_up_replays (
                         assertion_digest TEXT PRIMARY KEY,
                         expires_at INTEGER NOT NULL,
@@ -15520,6 +16140,71 @@ class ControlPlaneStore:
             )
             cur.execute(
                 """
+                CREATE TABLE IF NOT EXISTS runtime_framing_proposal_heads (
+                    tenant_id TEXT NOT NULL,
+                    cell_id TEXT NOT NULL,
+                    actor_subject TEXT NOT NULL,
+                    case_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL CHECK (revision >= 0),
+                    proposal_ref_json TEXT,
+                    updated_at TIMESTAMPTZ NOT NULL,
+                    PRIMARY KEY (tenant_id, cell_id, actor_subject, case_id),
+                    CHECK (
+                        (revision = 0 AND proposal_ref_json IS NULL)
+                        OR (revision > 0 AND proposal_ref_json IS NOT NULL)
+                    )
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS runtime_framing_proposal_reservations (
+                    reservation_id TEXT NOT NULL UNIQUE,
+                    tenant_id TEXT NOT NULL,
+                    cell_id TEXT NOT NULL,
+                    actor_subject TEXT NOT NULL,
+                    case_id TEXT NOT NULL,
+                    request_key TEXT NOT NULL,
+                    request_digest TEXT NOT NULL,
+                    previous_revision_ref_json TEXT,
+                    state TEXT NOT NULL CHECK (
+                        state IN ('reserved', 'indeterminate', 'committed')
+                    ),
+                    lease_token TEXT,
+                    lease_expires_at TIMESTAMPTZ NOT NULL,
+                    proposal_ref_json TEXT,
+                    committed_revision INTEGER,
+                    committed_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL,
+                    updated_at TIMESTAMPTZ NOT NULL,
+                    PRIMARY KEY (
+                        tenant_id, cell_id, actor_subject, case_id, request_key
+                    ),
+                    CHECK (
+                        (state = 'reserved' AND lease_token IS NOT NULL
+                            AND proposal_ref_json IS NULL AND committed_revision IS NULL
+                            AND committed_at IS NULL)
+                        OR (state = 'indeterminate' AND lease_token IS NULL
+                            AND proposal_ref_json IS NULL AND committed_revision IS NULL
+                            AND committed_at IS NULL)
+                        OR (state = 'committed' AND lease_token IS NULL
+                            AND proposal_ref_json IS NOT NULL
+                            AND committed_revision IS NOT NULL AND committed_revision > 0
+                            AND committed_at IS NOT NULL)
+                    )
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_runtime_framing_proposal_scope_state
+                ON runtime_framing_proposal_reservations (
+                    tenant_id, cell_id, actor_subject, case_id, state
+                )
+                """
+            )
+            cur.execute(
+                """
                 CREATE TABLE IF NOT EXISTS runtime_step_up_replays (
                     assertion_digest TEXT PRIMARY KEY,
                     expires_at BIGINT NOT NULL,
@@ -15991,6 +16676,8 @@ __all__ = [
     "ControlPreAdmissionIdempotencyConflictError",
     "ControlWorkerLeaseRecord",
     "ExecutionScopeStatus",
+    "FramingProposalAdmission",
+    "FramingProposalHeadRecord",
     "HumanDecisionRecoveryFence",
     "HumanDecisionReservationRecord",
     "HumanDecisionReservationResult",

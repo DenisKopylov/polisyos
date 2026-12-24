@@ -1178,6 +1178,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/control/runs/nl/framing/answer": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Answer Nl Problem Framing
+     * @description Bind an answer or refusal to the reviewed question, frame and current revision.
+     */
+    post: operations["answer_nl_problem_framing"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/control/runs/nl/framing/proposal": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Propose Nl Problem Framing
+     * @description Compile a local, unverified candidate without a full job or data retrieval.
+     */
+    post: operations["propose_nl_problem_framing"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/control/runs/nl/framing/{revision_id}": {
     parameters: {
       query?: never;
@@ -5336,7 +5376,7 @@ export interface components {
       source_as_of?: string | null;
       /** Source Ref */
       source_ref: string;
-      value: components["schemas"]["DesignProblem"];
+      value: components["schemas"]["DesignProblem-Output"];
     };
     /** AvailableFact[RunTerminality] */
     AvailableFact_RunTerminality_: {
@@ -11271,7 +11311,7 @@ export interface components {
       acquisition_route?:
         | components["schemas"]["DepthNAcquisitionRouteReference"]
         | null;
-      design_problem: components["schemas"]["DesignProblem"];
+      design_problem: components["schemas"]["DesignProblem-Output"];
       /** Design Problem Ref */
       design_problem_ref: string;
       /** Domain Role */
@@ -11369,7 +11409,73 @@ export interface components {
      *         policy_request_frame_ref: Optional verified-policy sub-projection ref.
      *         runtime_hints: Runtime-only projection hints for current cycle adapters.
      */
-    DesignProblem: {
+    "DesignProblem-Input": {
+      authority_profile: _RuntimeApiRequestView_41_75_74_68_6f_72_69_74_79_50_72_6f_66_69_6c_65;
+      candidate_lever_space: _RuntimeApiRequestView_43_61_6e_64_69_64_61_74_65_4c_65_76_65_72_53_70_61_63_65;
+      /** Constraints */
+      constraints?: _RuntimeApiRequestView_44_65_73_69_67_6e_43_6f_6e_73_74_72_61_69_6e_74[];
+      /** Design Problem Id */
+      design_problem_id: string;
+      /** Domain */
+      domain: string;
+      evidence_acquisition_needs: _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_41_63_71_75_69_73_69_74_69_6f_6e_4e_65_65_64_73;
+      /** Ir Problem Frame Ref */
+      ir_problem_frame_ref?: string | null;
+      jurisdiction_time: _RuntimeApiRequestView_4a_75_72_69_73_64_69_63_74_69_6f_6e_54_69_6d_65_53_65_6d_61_6e_74_69_63_73;
+      /** Model Spec Ref */
+      model_spec_ref?: string | null;
+      nl_provenance: _RuntimeApiRequestView_4e_4c_50_72_6f_76_65_6e_61_6e_63_65;
+      /** Objectives */
+      objectives?: _RuntimeApiRequestView_44_65_73_69_67_6e_4f_62_6a_65_63_74_69_76_65[];
+      /** Outcome Of Interest */
+      outcome_of_interest:
+        | _RuntimeApiRequestView_4f_75_74_63_6f_6d_65_4f_66_49_6e_74_65_72_65_73_74
+        | _RuntimeApiRequestView_5f_51_75_61_6c_69_66_69_65_64_4f_75_74_63_6f_6d_65_4f_66_49_6e_74_65_72_65_73_74_56_33;
+      /** Policy Request Frame Ref */
+      policy_request_frame_ref?: string | null;
+      /** Problem Statement */
+      problem_statement: string;
+      /** Runtime Hints */
+      runtime_hints?: {
+        [key: string]: unknown;
+      };
+      /**
+       * Schema Version
+       * @default policyos.runtime.design_problem.v1
+       */
+      schema_version?: string;
+      /** Stakeholders */
+      stakeholders?: _RuntimeApiRequestView_44_65_73_69_67_6e_53_74_61_6b_65_68_6f_6c_64_65_72[];
+    } & (unknown & unknown);
+    /**
+     * DesignProblem
+     * @description Bridge one policy-design problem across existing PolicyOS owners.
+     *
+     *     ``DesignProblem`` is the canonical request/problem bridge for the generation
+     *     cycle. It reuses ``PolicyIntentEnvelope`` request semantics, projects to the
+     *     Scientist agent ``ProblemFrame``, projects to IR governance ``ProblemFrame``,
+     *     keeps the verified ``PolicyRequestFrame`` as a legal sub-projection, and
+     *     carries ``ModelSpec`` time semantics by reference instead of creating a
+     *     parallel ontology.
+     *
+     *     Attributes:
+     *         design_problem_id: Stable problem id used by projections.
+     *         nl_provenance: Raw NL request and capture context.
+     *         authority_profile: Requester authority and mandate boundaries.
+     *         jurisdiction_time: Jurisdiction and valid/as-of/policy/data time roles.
+     *         objectives: Formal objective candidates for generator and IR projection.
+     *         constraints: Constraints admitted only with request, authority, or
+     *             producer-evidence support.
+     *         stakeholders: Affected actor set.
+     *         outcome_of_interest: Target variable and estimand for value gating.
+     *         candidate_lever_space: Operator/instrument space for atom binding.
+     *         evidence_acquisition_needs: Grounding and acquisition demands.
+     *         model_spec_ref: Optional persisted ModelSpec reference.
+     *         ir_problem_frame_ref: Optional persisted IR ProblemFrame reference.
+     *         policy_request_frame_ref: Optional verified-policy sub-projection ref.
+     *         runtime_hints: Runtime-only projection hints for current cycle adapters.
+     */
+    "DesignProblem-Output": {
       authority_profile: components["schemas"]["AuthorityProfile"];
       candidate_lever_space: components["schemas"]["CandidateLeverSpace"];
       /** Constraints */
@@ -14384,6 +14490,168 @@ export interface components {
       schema_version: string;
     };
     /**
+     * FramingAnswer
+     * @description Select an offered interpretation or decline to choose one.
+     */
+    "FramingAnswer-Input": {
+      /**
+       * Action
+       * @enum {string}
+       */
+      action: "select" | "decline";
+      /** Case Id */
+      case_id: string;
+      /** Frame Id */
+      frame_id: string;
+      /** Frame Scope Ref */
+      frame_scope_ref: string;
+      /** Option Id */
+      option_id?: string | null;
+      previous_revision_ref: components["schemas"]["ArtifactRef-Input"];
+      /** Unknown Id */
+      unknown_id: string;
+    };
+    /**
+     * FramingAnswer
+     * @description Select an offered interpretation or decline to choose one.
+     */
+    "FramingAnswer-Output": {
+      /**
+       * Action
+       * @enum {string}
+       */
+      action: "select" | "decline";
+      /** Case Id */
+      case_id: string;
+      /** Frame Id */
+      frame_id: string;
+      /** Frame Scope Ref */
+      frame_scope_ref: string;
+      /** Option Id */
+      option_id?: string | null;
+      previous_revision_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Unknown Id */
+      unknown_id: string;
+    };
+    /**
+     * FramingAnswerRecord
+     * @description Keep the authenticated author and answer time separate from policy time.
+     */
+    "FramingAnswerRecord-Input": {
+      /** Actor Subject */
+      actor_subject: string;
+      answer: components["schemas"]["FramingAnswer-Input"];
+      /**
+       * Answered At
+       * Format: date-time
+       */
+      answered_at: string;
+    };
+    /**
+     * FramingAnswerRecord
+     * @description Keep the authenticated author and answer time separate from policy time.
+     */
+    "FramingAnswerRecord-Output": {
+      /** Actor Subject */
+      actor_subject: string;
+      answer: components["schemas"]["FramingAnswer-Output"];
+      /**
+       * Answered At
+       * Format: date-time
+       */
+      answered_at: string;
+    };
+    /**
+     * FramingCaseContext
+     * @description Server-owned local compiler result retained for replay without a second call.
+     */
+    "FramingCaseContext-Input": {
+      /**
+       * Answers
+       * @default []
+       */
+      answers?: components["schemas"]["FramingAnswerRecord-Input"][];
+      /**
+       * Billing Status
+       * @default unrun
+       * @constant
+       */
+      billing_status?: "unrun";
+      /** Case Id */
+      case_id: string;
+      compiled_problem: components["schemas"]["DesignProblem-Input"];
+      /** Compiler Input Sha256 */
+      compiler_input_sha256: string;
+      /** Compiler Model */
+      compiler_model: string;
+      /**
+       * Producer Kind
+       * @constant
+       */
+      producer_kind: "local_simulation";
+      /** Question Sha256 */
+      question_sha256: string;
+      /**
+       * Schema Version
+       * @default polisyos.problem_framing.case.v1
+       * @constant
+       */
+      schema_version?: "polisyos.problem_framing.case.v1";
+      /**
+       * Status
+       * @default candidate_unverified
+       * @constant
+       */
+      status?: "candidate_unverified";
+      /** Targets */
+      targets: components["schemas"]["FramingTarget-Input"][];
+    };
+    /**
+     * FramingCaseContext
+     * @description Server-owned local compiler result retained for replay without a second call.
+     */
+    "FramingCaseContext-Output": {
+      /**
+       * Answers
+       * @default []
+       */
+      answers: components["schemas"]["FramingAnswerRecord-Output"][];
+      /**
+       * Billing Status
+       * @default unrun
+       * @constant
+       */
+      billing_status: "unrun";
+      /** Case Id */
+      case_id: string;
+      compiled_problem: components["schemas"]["DesignProblem-Output"];
+      /** Compiler Input Sha256 */
+      compiler_input_sha256: string;
+      /** Compiler Model */
+      compiler_model: string;
+      /**
+       * Producer Kind
+       * @constant
+       */
+      producer_kind: "local_simulation";
+      /** Question Sha256 */
+      question_sha256: string;
+      /**
+       * Schema Version
+       * @default polisyos.problem_framing.case.v1
+       * @constant
+       */
+      schema_version: "polisyos.problem_framing.case.v1";
+      /**
+       * Status
+       * @default candidate_unverified
+       * @constant
+       */
+      status: "candidate_unverified";
+      /** Targets */
+      targets: components["schemas"]["FramingTarget-Output"][];
+    };
+    /**
      * FramingEvidenceLead
      * @description Carry a discovery clue with no status upgrade from its label or presence.
      */
@@ -14403,6 +14671,24 @@ export interface components {
       status: "candidate_unverified";
     };
     /**
+     * FramingOption
+     * @description Describe candidate consequences without selecting or authorizing an option.
+     */
+    FramingOption: {
+      /** Action Effect */
+      action_effect?: string | null;
+      /** Admissibility Effect */
+      admissibility_effect?: string | null;
+      /** Affected Group Effect */
+      affected_group_effect?: string | null;
+      /** Cost Effect */
+      cost_effect?: string | null;
+      /** Label */
+      label: string;
+      /** Option Id */
+      option_id: string;
+    };
+    /**
      * FramingPopulation
      * @description Pin population membership separately from a translated display name.
      */
@@ -14417,14 +14703,103 @@ export interface components {
       population_ref?: string | null;
     };
     /**
+     * FramingProposalRequest
+     * @description Submit the exact words of a new question or an edit to the current case.
+     */
+    FramingProposalRequest: {
+      /** Case Id */
+      case_id: string;
+      /** Language */
+      language: string;
+      previous_revision_ref?: components["schemas"]["ArtifactRef-Input"] | null;
+      /** Question */
+      question: string;
+    };
+    /**
+     * FramingTarget
+     * @description A computed interpretation of the request, never an approved target.
+     */
+    "FramingTarget-Input": {
+      /** Baseline Excerpt */
+      baseline_excerpt: string;
+      /** Baseline Percent */
+      baseline_percent: number | string;
+      /** Change Excerpt */
+      change_excerpt: string;
+      /**
+       * Direction
+       * @enum {string}
+       */
+      direction: "increase" | "decrease";
+      /**
+       * Option Id
+       * @enum {string}
+       */
+      option_id: "relative_percent_change" | "percentage_point_change";
+      /** Target Percent */
+      target_percent: number | string;
+    };
+    /**
+     * FramingTarget
+     * @description A computed interpretation of the request, never an approved target.
+     */
+    "FramingTarget-Output": {
+      /** Baseline Excerpt */
+      baseline_excerpt: string;
+      /** Baseline Percent */
+      baseline_percent: string;
+      /** Change Excerpt */
+      change_excerpt: string;
+      /**
+       * Direction
+       * @enum {string}
+       */
+      direction: "increase" | "decrease";
+      /**
+       * Option Id
+       * @enum {string}
+       */
+      option_id: "relative_percent_change" | "percentage_point_change";
+      /** Target Percent */
+      target_percent: string;
+    };
+    /**
      * FramingUnknown
      * @description Name an unresolved question and the work that could resolve it.
      */
     FramingUnknown: {
+      /**
+       * Affected Scope Ids
+       * @default []
+       */
+      affected_scope_ids: string[];
+      /**
+       * Allow Refusal
+       * @default false
+       */
+      allow_refusal: boolean;
+      /** Evidence Need Id */
+      evidence_need_id?: string | null;
+      /**
+       * Hard
+       * @default true
+       */
+      hard: boolean;
       /** Next Work */
       next_work: string;
+      /**
+       * Options
+       * @default []
+       */
+      options: components["schemas"]["FramingOption"][];
       /** Question */
       question: string;
+      /**
+       * Resolution Kind
+       * @default unspecified
+       * @enum {string}
+       */
+      resolution_kind: "unspecified" | "user_choice" | "external_fact";
       /** Unknown Id */
       unknown_id: string;
     };
@@ -21921,6 +22296,11 @@ export interface components {
       capacity_profile?:
         | components["schemas"]["CapacityFramingProfile-Input"]
         | null;
+      /**
+       * Constraints
+       * @default []
+       */
+      constraints?: _RuntimeApiRequestView_44_65_73_69_67_6e_43_6f_6e_73_74_72_61_69_6e_74[];
       /** Domain */
       domain: string;
       /**
@@ -21928,8 +22308,11 @@ export interface components {
        * @default []
        */
       evidence_leads?: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_45_76_69_64_65_6e_63_65_4c_65_61_64[];
-      /** Evidence Needs */
-      evidence_needs: _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_4e_65_65_64[];
+      /**
+       * Evidence Needs
+       * @default []
+       */
+      evidence_needs?: _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_4e_65_65_64[];
       /** Frame Id */
       frame_id: string;
       jurisdiction_time: _RuntimeApiRequestView_4a_75_72_69_73_64_69_63_74_69_6f_6e_54_69_6d_65_53_65_6d_61_6e_74_69_63_73;
@@ -21944,8 +22327,11 @@ export interface components {
       source_excerpt: string;
       /** Target Population */
       target_population: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_50_6f_70_75_6c_61_74_69_6f_6e[];
-      /** Unknowns */
-      unknowns: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_55_6e_6b_6e_6f_77_6e[];
+      /**
+       * Unknowns
+       * @default []
+       */
+      unknowns?: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_55_6e_6b_6e_6f_77_6e[];
     };
     /**
      * ProblemFramingDraft
@@ -21966,6 +22352,11 @@ export interface components {
       capacity_profile?:
         | components["schemas"]["CapacityFramingProfile-Output"]
         | null;
+      /**
+       * Constraints
+       * @default []
+       */
+      constraints: components["schemas"]["DesignConstraint"][];
       /** Domain */
       domain: string;
       /**
@@ -21973,7 +22364,10 @@ export interface components {
        * @default []
        */
       evidence_leads: components["schemas"]["FramingEvidenceLead"][];
-      /** Evidence Needs */
+      /**
+       * Evidence Needs
+       * @default []
+       */
       evidence_needs: components["schemas"]["EvidenceNeed"][];
       /** Frame Id */
       frame_id: string;
@@ -21989,7 +22383,10 @@ export interface components {
       source_excerpt: string;
       /** Target Population */
       target_population: components["schemas"]["FramingPopulation"][];
-      /** Unknowns */
+      /**
+       * Unknowns
+       * @default []
+       */
       unknowns: components["schemas"]["FramingUnknown"][];
     };
     /**
@@ -22031,16 +22428,20 @@ export interface components {
       revision_number: number;
       /**
        * Rule Version
-       * @default polisyos.problem_framing.explicit_scope.v1
-       * @constant
+       * @default polisyos.problem_framing.explicit_scope.v2
+       * @enum {string}
        */
-      rule_version: "polisyos.problem_framing.explicit_scope.v1";
+      rule_version:
+        | "polisyos.problem_framing.explicit_scope.v1"
+        | "polisyos.problem_framing.explicit_scope.v2";
       /**
        * Schema Version
-       * @default polisyos.problem_framing.revision.v1
-       * @constant
+       * @default polisyos.problem_framing.revision.v2
+       * @enum {string}
        */
-      schema_version: "polisyos.problem_framing.revision.v1";
+      schema_version:
+        | "polisyos.problem_framing.revision.v1"
+        | "polisyos.problem_framing.revision.v2";
       submission: components["schemas"]["ProblemFramingSubmission-Output"];
       /** Tenant Id */
       tenant_id: string;
@@ -22050,6 +22451,7 @@ export interface components {
      * @description Submit competing working interpretations of a free policy question.
      */
     "ProblemFramingSubmission-Input": {
+      case_context?: components["schemas"]["FramingCaseContext-Input"] | null;
       /** Frames */
       frames: components["schemas"]["ProblemFramingDraft-Input"][];
       /** Language */
@@ -22063,6 +22465,7 @@ export interface components {
      * @description Submit competing working interpretations of a free policy question.
      */
     "ProblemFramingSubmission-Output": {
+      case_context?: components["schemas"]["FramingCaseContext-Output"] | null;
       /** Frames */
       frames: components["schemas"]["ProblemFramingDraft-Output"][];
       /** Language */
@@ -37976,6 +38379,186 @@ export interface operations {
       };
     };
   };
+  answer_nl_problem_framing: {
+    parameters: {
+      query?: never;
+      header: {
+        "Idempotency-Key": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["FramingAnswer-Input"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProblemFramingReadback"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  propose_nl_problem_framing: {
+    parameters: {
+      query?: never;
+      header: {
+        "Idempotency-Key": string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["FramingProposalRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProblemFramingReadback"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
   get_nl_problem_framing: {
     parameters: {
       query: {
@@ -48483,6 +49066,19 @@ type _RuntimeApiRequestView_41_74_74_72_61_63_74_6f_72_53_74_61_74_65_50_72_6f_6
     /** Variables */
     variables?: string[];
   };
+type _RuntimeApiRequestView_41_75_74_68_6f_72_69_74_79_50_72_6f_66_69_6c_65 = {
+  /** Authority Refs */
+  authority_refs?: string[];
+  /** Mandate */
+  mandate: string;
+  /**
+   * Requested Authority Level
+   * @enum {string}
+   */
+  requested_authority_level: "research" | "governed" | "production";
+  /** Requester Authority */
+  requester_authority: string;
+};
 type _RuntimeApiRequestView_42_61_73_69_6e_4d_61_70 = {
   /** Analysis Id */
   analysis_id?: string | null;
@@ -48630,6 +49226,23 @@ type _RuntimeApiRequestView_44_65_63_69_73_69_6f_6e_56_61_6c_69_64_69_74_79_53_7
     | "withdrawn"
     | "revoked"
     | "requires_human_review";
+type _RuntimeApiRequestView_44_65_73_69_67_6e_43_6f_6e_73_74_72_61_69_6e_74 = {
+  /** Admissibility Basis */
+  admissibility_basis: string;
+  /** Constraint Id */
+  constraint_id: string;
+  /** Description */
+  description: string;
+  /** Evidence Ref */
+  evidence_ref?: string | null;
+  /**
+   * Hard
+   * @default true
+   */
+  hard?: boolean;
+  /** Source Text */
+  source_text?: string | null;
+};
 type _RuntimeApiRequestView_44_65_73_69_67_6e_4f_62_6a_65_63_74_69_76_65 = {
   /** Description */
   description: string;
@@ -48644,6 +49257,20 @@ type _RuntimeApiRequestView_44_65_73_69_67_6e_4f_62_6a_65_63_74_69_76_65 = {
   /** Objective Id */
   objective_id: string;
 };
+type _RuntimeApiRequestView_44_65_73_69_67_6e_53_74_61_6b_65_68_6f_6c_64_65_72 =
+  {
+    /** Name */
+    name: string;
+    /** Role */
+    role?: string | null;
+    /** Stakeholder Id */
+    stakeholder_id: string;
+  };
+type _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_41_63_71_75_69_73_69_74_69_6f_6e_4e_65_65_64_73 =
+  {
+    /** Needs */
+    needs?: _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_4e_65_65_64[];
+  };
 type _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_4e_65_65_64 = {
   /** Artifact Ref */
   artifact_ref?: string | null;
@@ -48746,6 +49373,20 @@ type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_45_76_69_64_65_6e_63_65_4c_65_6
      */
     status?: "candidate_unverified";
   };
+type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_4f_70_74_69_6f_6e = {
+  /** Action Effect */
+  action_effect?: string | null;
+  /** Admissibility Effect */
+  admissibility_effect?: string | null;
+  /** Affected Group Effect */
+  affected_group_effect?: string | null;
+  /** Cost Effect */
+  cost_effect?: string | null;
+  /** Label */
+  label: string;
+  /** Option Id */
+  option_id: string;
+};
 type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_50_6f_70_75_6c_61_74_69_6f_6e =
   {
     /** Eligibility */
@@ -48758,10 +49399,38 @@ type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_50_6f_70_75_6c_61_74_69_6f_6e =
     population_ref?: string | null;
   };
 type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_55_6e_6b_6e_6f_77_6e = {
+  /**
+   * Affected Scope Ids
+   * @default []
+   */
+  affected_scope_ids?: string[];
+  /**
+   * Allow Refusal
+   * @default false
+   */
+  allow_refusal?: boolean;
+  /** Evidence Need Id */
+  evidence_need_id?: string | null;
+  /**
+   * Hard
+   * @default true
+   */
+  hard?: boolean;
   /** Next Work */
   next_work: string;
+  /**
+   * Options
+   * @default []
+   */
+  options?: _RuntimeApiRequestView_46_72_61_6d_69_6e_67_4f_70_74_69_6f_6e[];
   /** Question */
   question: string;
+  /**
+   * Resolution Kind
+   * @default unspecified
+   * @enum {string}
+   */
+  resolution_kind?: "unspecified" | "user_choice" | "external_fact";
   /** Unknown Id */
   unknown_id: string;
 };
@@ -48840,6 +49509,16 @@ type _RuntimeApiRequestView_4d_6f_64_65_6c_49_6e_70_75_74_53_63_6f_70_65 = {
    * @enum {string}
    */
   time_role: "observation_time" | "valid_time";
+};
+type _RuntimeApiRequestView_4e_4c_50_72_6f_76_65_6e_61_6e_63_65 = {
+  /** Raw Request */
+  raw_request: string;
+  /** Source Context */
+  source_context?: {
+    [key: string]: unknown;
+  };
+  /** Source Surface */
+  source_surface: string;
 };
 type _RuntimeApiRequestView_4f_75_74_63_6f_6d_65_4f_66_49_6e_74_65_72_65_73_74 =
   {
@@ -49044,4 +49723,34 @@ type _RuntimeApiRequestView_56_65_72_69_66_69_63_61_74_69_6f_6e_4d_65_74_61_64_6
     verified_at?: string | null;
     /** Verified By */
     verified_by?: string | null;
+  };
+type _RuntimeApiRequestView_5f_51_75_61_6c_69_66_69_65_64_4f_75_74_63_6f_6d_65_4f_66_49_6e_74_65_72_65_73_74_56_33 =
+  {
+    /**
+     * Conditioning Variables
+     * @description Explicit candidate query conditioning, not an identified adjustment set.
+     */
+    conditioning_variables?: string[];
+    /**
+     * Direction
+     * @default maximize
+     * @enum {string}
+     */
+    direction?: "maximize" | "minimize" | "maintain_range";
+    /** Estimand */
+    estimand: string;
+    /**
+     * Measurement Unit
+     * @description Declared outcome unit; an atom binds it only to the exact world-slot owner.
+     */
+    measurement_unit?: string | null;
+    /** Metric Id */
+    metric_id: string;
+    /**
+     * Query Coordinate Status
+     * @description Proposed query coordinates do not establish agreement with user intent.
+     */
+    query_coordinate_status?: "candidate_proposed_unverified" | null;
+    /** Target Variable */
+    target_variable: string;
   };

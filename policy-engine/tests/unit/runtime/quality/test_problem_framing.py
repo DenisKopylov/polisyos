@@ -1,0 +1,807 @@
+"""Exercise scoped candidate framing and its persisted selection boundary."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from polisyos.core.artifacts import FileSystemCAS
+from polisyos.runtime.http.openapi_contract import _nl_problem_framing_documentation_payload
+from polisyos.runtime.quality.design_problem import (
+    DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
+    AuthorityProfile,
+    DesignProblem,
+    DesignProblemAuthorityError,
+    DesignStakeholder,
+    EvidenceAcquisitionNeeds,
+    NLProvenance,
+)
+from polisyos.runtime.quality.framing_case import (
+    FramingAnswer,
+    FramingAnswerRecord,
+    FramingCaseContext,
+    candidate_targets,
+)
+from polisyos.runtime.quality.problem_framing import (
+    ProblemFramingRepository,
+    ProblemFramingRevision,
+    ProblemFramingSelectionRequest,
+    ProblemFramingSubmission,
+)
+
+
+def _single_frame_payload(
+    *, question: str | None = None, constraints: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Return one open documentation frame for focused contract tests."""
+    payload = deepcopy(_nl_problem_framing_documentation_payload()["revision"]["submission"])
+    payload["frames"] = payload["frames"][:1]
+    frame = payload["frames"][0]
+    if question is not None:
+        payload["question"] = question
+    frame["unknowns"] = []
+    frame["evidence_needs"] = []
+    frame["constraints"] = constraints or []
+    frame["source_excerpt"] = payload["question"]
+    return payload
+
+
+def _user_choice_unknown() -> dict[str, Any]:
+    return {
+        "unknown_id": "growth_interpretation",
+        "question": "Should the increase be relative or in percentage points?",
+        "next_work": "Use the selected interpretation for the target calculation.",
+        "resolution_kind": "user_choice",
+        "hard": True,
+        "affected_scope_ids": ["outcome"],
+        "allow_refusal": True,
+        "options": [
+            {
+                "option_id": "relative_growth",
+                "label": "Relative increase",
+                "action_effect": "A 40% baseline becomes 44%.",
+            },
+            {
+                "option_id": "percentage_points",
+                "label": "Increase by percentage points",
+                "action_effect": "A 40% baseline becomes 50%.",
+            },
+        ],
+    }
+
+
+def _server_case_context(question: str, frame_payload: dict[str, Any]) -> FramingCaseContext:
+    frame = ProblemFramingSubmission.model_validate(
+        {"question": question, "language": "en", "frames": [frame_payload]}
+    ).frames[0]
+    problem = DesignProblem(
+        schema_version=DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
+        design_problem_id=frame.frame_id,
+        problem_statement=frame.problem_statement,
+        domain=frame.domain,
+        nl_provenance=NLProvenance(raw_request=question, source_surface="test.framing"),
+        authority_profile=AuthorityProfile(
+            requester_authority="fixture-author",
+            requested_authority_level="research",
+            mandate="local conditional framing",
+        ),
+        jurisdiction_time=frame.jurisdiction_time,
+        objectives=list(frame.objectives),
+        constraints=list(frame.constraints),
+        stakeholders=[
+            DesignStakeholder(stakeholder_id=row.population_id, name=row.name)
+            for row in frame.target_population
+        ],
+        outcome_of_interest=frame.outcome,
+        candidate_lever_space=frame.candidate_lever_space,
+        evidence_acquisition_needs=EvidenceAcquisitionNeeds(needs=list(frame.evidence_needs)),
+    )
+    return FramingCaseContext(
+        case_id="case-a",
+        question_sha256="sha256:" + sha256(question.encode()).hexdigest(),
+        compiler_input_sha256="sha256:" + "a" * 64,
+        compiler_model="local-test-compiler",
+        producer_kind="local_simulation",
+        compiled_problem=problem,
+        targets=candidate_targets(question),
+    )
+
+
+def test_clear_single_frame_allows_no_unknowns_or_evidence_needs() -> None:
+    submission = ProblemFramingSubmission.model_validate(_single_frame_payload())
+
+    assert len(submission.frames) == 1
+    assert submission.frames[0].unknowns == ()
+    assert submission.frames[0].evidence_needs == ()
+    assert submission.decision_questions() == ()
+    basis = submission.common_basis()
+    assert basis.status == "candidate"
+    assert basis.outcome == submission.frames[0].outcome
+
+
+def test_constraints_and_open_unknowns_are_scope_bound_but_source_excerpt_is_not() -> None:
+    question = "How can the district improve access?"
+    base_payload = _single_frame_payload(question=question)
+    base_payload["frames"][0]["source_excerpt"] = "improve access"
+    base = ProblemFramingSubmission.model_validate(base_payload).frames[0]
+
+    paraphrase_payload = deepcopy(base_payload)
+    paraphrase_payload["frames"][0]["source_excerpt"] = "district improve access"
+    paraphrase = ProblemFramingSubmission.model_validate(paraphrase_payload).frames[0]
+    assert base.scope_ref() == paraphrase.scope_ref()
+
+    constrained_payload = deepcopy(base_payload)
+    constrained_payload["frames"][0]["constraints"] = [
+        {
+            "constraint_id": "no_subsidies",
+            "description": "without subsidies",
+            "hard": True,
+            "admissibility_basis": "request_text",
+            "source_text": "without subsidies",
+        }
+    ]
+    with pytest.raises(ValidationError, match="source"):
+        ProblemFramingSubmission.model_validate(constrained_payload)
+
+    constrained_payload["question"] = "How can the district improve access without subsidies?"
+    constrained_payload["frames"][0]["source_excerpt"] = "without subsidies"
+    constrained = ProblemFramingSubmission.model_validate(constrained_payload).frames[0]
+    assert constrained.scope_ref() != base.scope_ref()
+
+    invented_payload = deepcopy(constrained_payload)
+    invented_payload["frames"][0]["constraints"][0]["source_text"] = "the meeting is next week"
+    invented_payload["frames"][0]["constraints"][0]["description"] = "Do not use subsidies."
+    with pytest.raises(ValidationError, match="source_not_in_question"):
+        ProblemFramingSubmission.model_validate(invented_payload)
+
+    misrepresented_payload = deepcopy(constrained_payload)
+    misrepresented_payload["frames"][0]["constraints"][0]["source_text"] = "without subsidies"
+    misrepresented_payload["frames"][0]["constraints"][0]["description"] = (
+        "Do not use any subsidy program."
+    )
+    with pytest.raises(ValidationError, match="literal_source_quote"):
+        ProblemFramingSubmission.model_validate(misrepresented_payload)
+
+    unowned_payload = deepcopy(constrained_payload)
+    unowned_payload["frames"][0]["constraints"][0]["admissibility_basis"] = "authority_profile"
+    unowned_payload["frames"][0]["constraints"][0]["source_text"] = "without subsidies"
+    with pytest.raises(ValidationError, match="source_owner_unresolved"):
+        ProblemFramingSubmission.model_validate(unowned_payload)
+
+    uncertain_payload = deepcopy(base_payload)
+    uncertain_payload["frames"][0]["unknowns"] = [_user_choice_unknown()]
+    uncertain = ProblemFramingSubmission.model_validate(uncertain_payload).frames[0]
+    assert uncertain.scope_ref() != base.scope_ref()
+
+
+def test_only_user_choice_questions_with_distinct_effects_are_proposed() -> None:
+    payload = _single_frame_payload()
+    frame = payload["frames"][0]
+    frame["evidence_needs"] = [
+        {
+            "need_id": "denominator",
+            "question": "How many residents are eligible?",
+            "required_for": "population coverage",
+        }
+    ]
+    frame["unknowns"] = [
+        _user_choice_unknown(),
+        {
+            "unknown_id": "eligibility_count",
+            "question": "How many residents are eligible?",
+            "next_work": "Reconcile administrative records with the population register.",
+            "resolution_kind": "external_fact",
+            "hard": False,
+            "evidence_need_id": "denominator",
+            "affected_scope_ids": ["registered"],
+        },
+    ]
+    submission = ProblemFramingSubmission.model_validate(payload)
+
+    questions = submission.decision_questions()
+    assert [question.unknown.unknown_id for question in questions] == ["growth_interpretation"]
+    assert [option.option_id for option in questions[0].unknown.options] == [
+        "relative_growth",
+        "percentage_points",
+    ]
+
+
+def test_user_choice_options_without_distinct_decision_effects_are_rejected() -> None:
+    payload = _single_frame_payload()
+    unknown = _user_choice_unknown()
+    unknown["options"][1]["action_effect"] = unknown["options"][0]["action_effect"]
+    payload["frames"][0]["unknowns"] = [unknown]
+
+    with pytest.raises(ValidationError, match="consequence"):
+        ProblemFramingSubmission.model_validate(payload)
+
+
+def test_soft_unknown_keeps_common_candidate_basis_and_marks_it_limited() -> None:
+    payload = _single_frame_payload()
+    frame = payload["frames"][0]
+    frame["evidence_needs"] = [
+        {
+            "need_id": "denominator",
+            "question": "How many residents are eligible?",
+            "required_for": "population coverage",
+        }
+    ]
+    frame["unknowns"] = [
+        {
+            "unknown_id": "eligibility_count",
+            "question": "How many residents are eligible?",
+            "next_work": "Reconcile the relevant source registers.",
+            "resolution_kind": "external_fact",
+            "hard": False,
+            "evidence_need_id": "denominator",
+            "affected_scope_ids": ["outcome"],
+        }
+    ]
+    submission = ProblemFramingSubmission.model_validate(payload)
+
+    basis = submission.common_basis()
+    assert basis.status == "limited"
+    assert basis.objectives == submission.frames[0].objectives
+    assert basis.target_population == submission.frames[0].target_population
+    assert basis.outcome == submission.frames[0].outcome
+    assert basis.soft_unknown_ids == ("eligibility_count",)
+    assert submission.decision_questions() == ()
+
+
+def test_hard_unknown_limits_only_its_bound_scope_and_keeps_independent_common_part() -> None:
+    payload = _single_frame_payload()
+    frame = payload["frames"][0]
+    frame["unknowns"] = [
+        {
+            "unknown_id": "outcome_definition",
+            "question": "Which outcome definition applies?",
+            "next_work": "Confirm the governing measurement definition.",
+            "resolution_kind": "unspecified",
+            "hard": True,
+            "affected_scope_ids": ["outcome"],
+        }
+    ]
+    submission = ProblemFramingSubmission.model_validate(payload)
+
+    basis = submission.common_basis()
+    assert basis.status == "blocked"
+    assert basis.outcome is None
+    assert basis.objectives == submission.frames[0].objectives
+    assert basis.blocked_unknown_ids == ("outcome_definition",)
+
+
+def test_legacy_revision_rejects_new_case_context() -> None:
+    payload = _single_frame_payload(question="How can the district improve appointment access?")
+    payload["case_context"] = _server_case_context(
+        payload["question"], payload["frames"][0]
+    ).model_dump(mode="json")
+    submission = ProblemFramingSubmission.model_validate(payload)
+
+    with pytest.raises(ValidationError, match="legacy_case_context_forbidden"):
+        ProblemFramingRevision(
+            schema_version="polisyos.problem_framing.revision.v1",
+            rule_version="polisyos.problem_framing.explicit_scope.v1",
+            tenant_id="tenant-a",
+            cell_id="cell-a",
+            actor_subject="analyst-a",
+            created_at=datetime.now(UTC),
+            revision_number=1,
+            change="initial",
+            original_question=submission.question,
+            original_language=submission.language,
+            submission=submission,
+        )
+
+
+def test_server_case_answer_is_bound_to_author_scope_and_option(tmp_path) -> None:
+    question = "How can the district improve appointment access?"
+    payload = _single_frame_payload(question=question)
+    payload["frames"][0]["unknowns"] = [
+        {
+            "unknown_id": "service_goal",
+            "question": "Should the plan prioritize faster service or broader access?",
+            "next_work": "Apply the explicit goal choice to the selected frame.",
+            "resolution_kind": "user_choice",
+            "hard": True,
+            "affected_scope_ids": ["outcome"],
+            "allow_refusal": True,
+            "options": [
+                {
+                    "option_id": "speed",
+                    "label": "Faster service",
+                    "action_effect": "Prioritize reducing waiting time.",
+                },
+                {
+                    "option_id": "coverage",
+                    "label": "Broader access",
+                    "action_effect": "Prioritize serving more eligible residents.",
+                },
+            ],
+        }
+    ]
+    payload["case_context"] = _server_case_context(question, payload["frames"][0]).model_dump(
+        mode="json"
+    )
+    submission = ProblemFramingSubmission.model_validate(payload)
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    first = repo.submit(submission, **scope, **author)
+    frame = first.revision.submission.frames[0]
+    answer = FramingAnswer(
+        case_id="case-a",
+        previous_revision_ref=first.revision_ref,
+        frame_id=frame.frame_id,
+        frame_scope_ref=first.frame_scope_refs[frame.frame_id],
+        unknown_id="service_goal",
+        action="select",
+        option_id="speed",
+    )
+    case_data = submission.case_context.model_dump(mode="json")
+    case_data["answers"] = [
+        FramingAnswerRecord(
+            answer=answer,
+            actor_subject=author["actor_subject"],
+            answered_at=datetime.now(UTC),
+        ).model_dump(mode="json")
+    ]
+    next_data = submission.model_dump(mode="json")
+    next_data["previous_revision_ref"] = first.revision_ref.model_dump(mode="json")
+    next_data["case_context"] = case_data
+    next_submission = ProblemFramingSubmission.model_validate(next_data)
+    second = repo.submit(next_submission, **scope, **author)
+
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=second.revision_ref,
+        frame_id=frame.frame_id,
+        frame_scope_ref=second.frame_scope_refs[frame.frame_id],
+    )
+    assert (
+        repo.validate_selection(
+            selection,
+            question=question,
+            **scope,
+            **author,
+        ).revision_number
+        == 2
+    )
+
+    case_data["answers"][0]["actor_subject"] = "other-actor"
+    mismatched_data = submission.model_dump(mode="json")
+    mismatched_data["previous_revision_ref"] = first.revision_ref.model_dump(mode="json")
+    mismatched_data["case_context"] = case_data
+    mismatched_submission = ProblemFramingSubmission.model_validate(mismatched_data)
+    with pytest.raises(ValidationError, match="case_answer_actor_mismatch"):
+        repo.submit(mismatched_submission, **scope, **author)
+
+
+def test_manual_hard_unknown_requires_a_resolving_revision_not_an_assumption(tmp_path) -> None:
+    question = "How can the district improve appointment access?"
+    payload = _single_frame_payload(question=question)
+    payload["frames"][0]["unknowns"] = [_user_choice_unknown()]
+    submission = ProblemFramingSubmission.model_validate(payload)
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    first = repo.submit(submission, **scope, **author)
+    frame = first.revision.submission.frames[0]
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=first.revision_ref,
+        frame_id=frame.frame_id,
+        frame_scope_ref=first.frame_scope_refs[frame.frame_id],
+        assumptions=({"unknown_id": "growth_interpretation", "text": "Assume relative growth."},),
+    )
+
+    with pytest.raises(DesignProblemAuthorityError, match="hard_unknown_unanswered"):
+        repo.validate_selection(selection, question=question, **scope, **author)
+
+    resolved_payload = deepcopy(payload)
+    resolved_payload["frames"][0]["unknowns"] = []
+    resolved_payload["previous_revision_ref"] = first.revision_ref.model_dump(mode="json")
+    resolved = repo.submit(
+        ProblemFramingSubmission.model_validate(resolved_payload), **scope, **author
+    )
+    resolved_frame = resolved.revision.submission.frames[0]
+    resolved_selection = ProblemFramingSelectionRequest(
+        revision_ref=resolved.revision_ref,
+        frame_id=resolved_frame.frame_id,
+        frame_scope_ref=resolved.frame_scope_refs[resolved_frame.frame_id],
+    )
+    assert (
+        repo.validate_selection(resolved_selection, question=question, **scope, **author)
+        == resolved.revision
+    )
+
+
+def test_answer_for_same_unknown_id_does_not_cross_frame_scopes(tmp_path) -> None:
+    question = "How can the district improve appointment access?"
+    payload = _single_frame_payload(question=question)
+    first_frame = payload["frames"][0]
+    first_frame["unknowns"] = [_user_choice_unknown()]
+    second_frame = deepcopy(first_frame)
+    second_frame["frame_id"] = "alternate_frame"
+    second_frame["outcome"]["estimand"] = "A distinct access estimand for the same question."
+    payload["frames"] = [first_frame, second_frame]
+    payload["case_context"] = _server_case_context(question, first_frame).model_dump(mode="json")
+    submission = ProblemFramingSubmission.model_validate(payload)
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    first = repo.submit(submission, **scope, **author)
+    first_candidate = first.revision.submission.frames[0]
+    answer = FramingAnswer(
+        case_id="case-a",
+        previous_revision_ref=first.revision_ref,
+        frame_id=first_candidate.frame_id,
+        frame_scope_ref=first.frame_scope_refs[first_candidate.frame_id],
+        unknown_id="growth_interpretation",
+        action="select",
+        option_id="relative_growth",
+    )
+    case_context = submission.case_context.model_dump(mode="json")
+    case_context["answers"] = [
+        FramingAnswerRecord(
+            answer=answer,
+            actor_subject=author["actor_subject"],
+            answered_at=datetime.now(UTC),
+        ).model_dump(mode="json")
+    ]
+    next_payload = submission.model_dump(mode="json")
+    next_payload["previous_revision_ref"] = first.revision_ref.model_dump(mode="json")
+    next_payload["case_context"] = case_context
+    second = repo.submit(ProblemFramingSubmission.model_validate(next_payload), **scope, **author)
+    alternate = next(
+        frame for frame in second.revision.submission.frames if frame.frame_id == "alternate_frame"
+    )
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=second.revision_ref,
+        frame_id=alternate.frame_id,
+        frame_scope_ref=second.frame_scope_refs[alternate.frame_id],
+    )
+
+    with pytest.raises(DesignProblemAuthorityError, match="hard_unknown_unanswered"):
+        repo.validate_selection(selection, question=question, **scope, **author)
+
+
+def test_answer_from_previous_question_cannot_resolve_same_id_after_edit(tmp_path) -> None:
+    question = "How can the district improve appointment access?"
+    payload = _single_frame_payload(question=question)
+    payload["frames"][0]["unknowns"] = [_user_choice_unknown()]
+    payload["case_context"] = _server_case_context(question, payload["frames"][0]).model_dump(
+        mode="json"
+    )
+    submission = ProblemFramingSubmission.model_validate(payload)
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    first = repo.submit(submission, **scope, **author)
+    frame = first.revision.submission.frames[0]
+    answer = FramingAnswer(
+        case_id="case-a",
+        previous_revision_ref=first.revision_ref,
+        frame_id=frame.frame_id,
+        frame_scope_ref=first.frame_scope_refs[frame.frame_id],
+        unknown_id="growth_interpretation",
+        action="select",
+        option_id="relative_growth",
+    )
+    changed_question = "How can the district improve appointment access without subsidies?"
+    changed_payload = _single_frame_payload(question=changed_question)
+    changed_payload["frames"][0]["unknowns"] = [_user_choice_unknown()]
+    changed_context = _server_case_context(
+        changed_question, changed_payload["frames"][0]
+    ).model_dump(mode="json")
+    changed_context["answers"] = [
+        FramingAnswerRecord(
+            answer=answer,
+            actor_subject=author["actor_subject"],
+            answered_at=datetime.now(UTC),
+        ).model_dump(mode="json")
+    ]
+    changed_payload["case_context"] = changed_context
+    changed_payload["previous_revision_ref"] = first.revision_ref.model_dump(mode="json")
+    second = repo.submit(
+        ProblemFramingSubmission.model_validate(changed_payload), **scope, **author
+    )
+    changed_frame = second.revision.submission.frames[0]
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=second.revision_ref,
+        frame_id=changed_frame.frame_id,
+        frame_scope_ref=second.frame_scope_refs[changed_frame.frame_id],
+    )
+
+    with pytest.raises(DesignProblemAuthorityError, match="case_answer_question_changed"):
+        repo.validate_selection(selection, question=changed_question, **scope, **author)
+
+
+def test_numeric_case_answer_must_match_selected_candidate_frame(tmp_path) -> None:
+    question = "From a 40% baseline, increase the outcome by 10%."
+    targets = candidate_targets(question)
+    assert [target.option_id for target in targets] == [
+        "relative_percent_change",
+        "percentage_point_change",
+    ]
+    payload = _single_frame_payload(question=question)
+    base_frame = payload["frames"][0]
+    frame_payloads = []
+    for target in targets:
+        frame = deepcopy(base_frame)
+        frame["frame_id"] = target.option_id
+        frame["outcome"]["estimand"] = f"Target {target.target_percent}% under {target.option_id}."
+        frame_payloads.append(frame)
+    frame_payloads[0]["unknowns"] = [
+        {
+            "unknown_id": "percent_interpretation",
+            "question": "Is the increase relative or in percentage points?",
+            "next_work": "Keep both computed targets unselected until the user chooses.",
+            "resolution_kind": "user_choice",
+            "hard": True,
+            "affected_scope_ids": ["outcome"],
+            "allow_refusal": True,
+            "options": [
+                {
+                    "option_id": target.option_id,
+                    "label": target.option_id,
+                    "action_effect": f"Target is {target.target_percent}%.",
+                }
+                for target in targets
+            ],
+        }
+    ]
+    frame_payloads[1]["unknowns"] = deepcopy(frame_payloads[0]["unknowns"])
+    payload["frames"] = frame_payloads
+    payload["case_context"] = _server_case_context(question, frame_payloads[0]).model_dump(
+        mode="json"
+    )
+    submission = ProblemFramingSubmission.model_validate(payload)
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    first = repo.submit(submission, **scope, **author)
+    frame = first.revision.submission.frames[0]
+    answer = FramingAnswer(
+        case_id="case-a",
+        previous_revision_ref=first.revision_ref,
+        frame_id=frame.frame_id,
+        frame_scope_ref=first.frame_scope_refs[frame.frame_id],
+        unknown_id="percent_interpretation",
+        action="select",
+        option_id=targets[0].option_id,
+    )
+    case_context = submission.case_context.model_dump(mode="json")
+    case_context["answers"] = [
+        FramingAnswerRecord(
+            answer=answer,
+            actor_subject=author["actor_subject"],
+            answered_at=datetime.now(UTC),
+        ).model_dump(mode="json")
+    ]
+    next_payload = submission.model_dump(mode="json")
+    next_payload["previous_revision_ref"] = first.revision_ref.model_dump(mode="json")
+    next_payload["case_context"] = case_context
+    next_submission = ProblemFramingSubmission.model_validate(next_payload)
+    second = repo.submit(next_submission, **scope, **author)
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=second.revision_ref,
+        frame_id=targets[0].option_id,
+        frame_scope_ref=second.frame_scope_refs[targets[0].option_id],
+    )
+
+    assert (
+        repo.validate_selection(
+            selection,
+            question=question,
+            **scope,
+            **author,
+        ).revision_number
+        == 2
+    )
+
+    wrong_selection = selection.model_copy(update={"frame_id": targets[1].option_id})
+    wrong_selection = wrong_selection.model_copy(
+        update={"frame_scope_ref": second.frame_scope_refs[targets[1].option_id]}
+    )
+    with pytest.raises(DesignProblemAuthorityError, match="target_selection_mismatch"):
+        repo.validate_selection(
+            wrong_selection,
+            question=question,
+            **scope,
+            **author,
+        )
+
+
+def test_selection_rejects_stale_scope_after_constraint_change(tmp_path) -> None:
+    payload = _single_frame_payload(
+        question="How can the district improve access without subsidies?",
+        constraints=[
+            {
+                "constraint_id": "no_subsidies",
+                "description": "without subsidies",
+                "hard": True,
+                "admissibility_basis": "request_text",
+                "source_text": "without subsidies",
+            }
+        ],
+    )
+    payload["frames"][0]["source_excerpt"] = "without subsidies"
+    submission = ProblemFramingSubmission.model_validate(payload)
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    saved = repo.submit(submission, **scope, **author)
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=saved.revision_ref,
+        frame_id=submission.frames[0].frame_id,
+        frame_scope_ref="sha256:" + "0" * 64,
+    )
+
+    with pytest.raises(DesignProblemAuthorityError, match="scope_changed"):
+        repo.resolve_for_n4(
+            selection,
+            question=submission.question,
+            **scope,
+            **author,
+            job_id="job-a",
+            run_id="run-a",
+        )
+
+
+def test_validate_selection_checks_without_persisting_a_receipt(tmp_path, monkeypatch) -> None:
+    submission = ProblemFramingSubmission.model_validate(_single_frame_payload())
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    saved = repo.submit(submission, **scope, **author)
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=saved.revision_ref,
+        frame_id=submission.frames[0].frame_id,
+        frame_scope_ref=saved.frame_scope_refs[submission.frames[0].frame_id],
+    )
+
+    def fail_if_written(*args, **kwargs):
+        pytest.fail("validate_selection must not persist a receipt")
+
+    monkeypatch.setattr(repo, "_put", fail_if_written)
+    revision = repo.validate_selection(
+        selection,
+        question=submission.question,
+        **scope,
+        **author,
+    )
+    assert revision.revision_number == saved.revision.revision_number
+
+
+def test_selected_problem_round_trips_constraints_and_evidence_needs(tmp_path) -> None:
+    question = "How can the district improve access without subsidies?"
+    payload = _single_frame_payload(
+        question=question,
+        constraints=[
+            {
+                "constraint_id": "no_subsidies",
+                "description": "without subsidies",
+                "hard": True,
+                "admissibility_basis": "request_text",
+                "source_text": "without subsidies",
+            }
+        ],
+    )
+    payload["frames"][0]["source_excerpt"] = "without subsidies"
+    payload["frames"][0]["evidence_needs"] = [
+        {
+            "need_id": "denominator",
+            "question": "How many residents are eligible?",
+            "required_for": "population coverage",
+        }
+    ]
+    submission = ProblemFramingSubmission.model_validate(payload)
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    saved = repo.submit(submission, **scope, **author)
+    selected = repo.resolve_for_n4(
+        ProblemFramingSelectionRequest(
+            revision_ref=saved.revision_ref,
+            frame_id=submission.frames[0].frame_id,
+            frame_scope_ref=saved.frame_scope_refs[submission.frames[0].frame_id],
+        ),
+        question=submission.question,
+        **scope,
+        **author,
+        job_id="job-a",
+        run_id="run-a",
+    )
+
+    assert [constraint.model_dump() for constraint in selected.constraints] == [
+        constraint.model_dump() for constraint in submission.frames[0].constraints
+    ]
+    assert selected.evidence_acquisition_needs.needs == list(submission.frames[0].evidence_needs)
+
+
+def test_legacy_scope_digest_is_replay_only_and_rollover_preserves_history(tmp_path) -> None:
+    payload = deepcopy(_nl_problem_framing_documentation_payload()["revision"]["submission"])
+    payload.pop("case_context", None)
+    for frame in payload["frames"]:
+        frame.pop("constraints", None)
+        for unknown in frame["unknowns"]:
+            for name in (
+                "resolution_kind",
+                "hard",
+                "evidence_need_id",
+                "affected_scope_ids",
+                "allow_refusal",
+                "options",
+            ):
+                unknown.pop(name, None)
+    submission = ProblemFramingSubmission.model_validate(payload)
+    old_revision = ProblemFramingRevision(
+        schema_version="polisyos.problem_framing.revision.v1",
+        rule_version="polisyos.problem_framing.explicit_scope.v1",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        actor_subject="analyst-a",
+        created_at=datetime.now(UTC),
+        revision_number=1,
+        change="initial",
+        original_question=submission.question,
+        original_language=submission.language,
+        submission=submission,
+    )
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    old_ref = repo._put(
+        old_revision,
+        "runtime.quality.problem_framing_revision",
+        "polisyos.problem_framing.revision.v1",
+        None,
+        "previous_revision",
+    )
+    old_readback = repo.read(old_ref, tenant_id="tenant-a", cell_id="cell-a")
+    old_frame = old_readback.revision.submission.frames[0]
+    assert old_readback.frame_scope_refs[old_frame.frame_id] == old_frame.scope_ref_v1()
+    assert old_frame.scope_ref_v1() != old_frame.scope_ref()
+    old_selection = ProblemFramingSelectionRequest(
+        revision_ref=old_ref,
+        frame_id=old_frame.frame_id,
+        frame_scope_ref=old_readback.frame_scope_refs[old_frame.frame_id],
+    )
+    assert (
+        repo.validate_selection(
+            old_selection,
+            question=submission.question,
+            tenant_id="tenant-a",
+            cell_id="cell-a",
+            actor_subject="analyst-a",
+        ).schema_version
+        == "polisyos.problem_framing.revision.v1"
+    )
+
+    next_submission = submission.model_copy(update={"previous_revision_ref": old_ref})
+    new_readback = repo.submit(
+        next_submission,
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        actor_subject="analyst-a",
+    )
+    assert new_readback.revision.revision_number == 2
+    assert new_readback.revision.original_question == submission.question
+    assert new_readback.revision.change == "same_scope"
+    new_frame = new_readback.revision.submission.frames[0]
+    assert new_readback.frame_scope_refs[new_frame.frame_id] == new_frame.scope_ref()
+
+    legacy_digest_on_new_revision = ProblemFramingSelectionRequest(
+        revision_ref=new_readback.revision_ref,
+        frame_id=new_frame.frame_id,
+        frame_scope_ref=old_readback.frame_scope_refs[new_frame.frame_id],
+    )
+    with pytest.raises(DesignProblemAuthorityError, match="scope_changed"):
+        repo.validate_selection(
+            legacy_digest_on_new_revision,
+            question=submission.question,
+            tenant_id="tenant-a",
+            cell_id="cell-a",
+            actor_subject="analyst-a",
+        )

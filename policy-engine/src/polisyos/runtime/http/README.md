@@ -398,6 +398,24 @@ Every natural-language launch with requested models first records its immutable 
 
 ## Candidate policy framing
 
+For a server-managed case use `POST /api/v1/control/runs/nl/framing/proposal`
+with the question, language, case ID and an `Idempotency-Key`. The local
+simulation compiles one candidate and saves the original constraints. It
+starts no run, fetches no data and has no live model permission. A choice
+between relative change and percentage points remains open until the
+author selects an offered option at `POST /api/v1/control/runs/nl/framing/answer`
+with the previous revision, frame scope, question ID and a fresh key.
+Declining a required choice leaves the decision unresolved. A new proposal
+can edit the question by citing the current revision. Only the current
+selection can enter a run. An exact retry with its original key recovers
+even a superseded response without making it current again.
+
+The control store creates head and reservation tables on initialization.
+Keep these tables together with the revision artifacts across restarts.
+An indeterminate reservation fences a new attempt against the same head.
+Reconcile it against persisted artifacts before attempting recovery.
+Manual submissions cannot supply a managed case or advance its history.
+
 `POST /api/v1/control/runs/nl/framing` retains the question, language and competing
 working interpretations under the authenticated tenant, cell and author. The
 response includes the exact revision artifact and a scope hash per frame. Pass

@@ -1304,6 +1304,7 @@ def select_provider_profile_candidate(
             trials=parsed_trials,
             pin_index=pin_index,
             pin_mismatch_profiles=pin_mismatch_profiles,
+            expected_runs=pin_runs,
         )
         for profile in sorted(parsed_profiles, key=lambda item: item.profile_id)
     )
@@ -1386,6 +1387,7 @@ def _provider_profile_selection_row(
     trials: tuple[ProviderQualityProbeTrial, ...],
     pin_index: Mapping[tuple[str, str], tuple[str, str]],
     pin_mismatch_profiles: set[str],
+    expected_runs: set[str],
 ) -> ProviderProfileSelectionRow:
     reasons: list[str] = []
     purpose_status: _CHECK = "pass" if profile.purpose == rule.purpose else "fail"
@@ -1494,7 +1496,9 @@ def _provider_profile_selection_row(
         grouped[trial.run_id][trial.case_id] = trial
 
     complete_runs: list[tuple[ProviderQualityProbeTrial, ...]] = []
-    incomplete_run_count = len({item.run_id for item in candidate_trials}) - len(grouped)
+    # Every pinned run has exactly one assignment per profile. A lost whole
+    # branch leaves no trial from which to infer its own absence.
+    incomplete_run_count = len(expected_runs - grouped.keys())
     for run_id, cases_by_id in grouped.items():
         if set(cases_by_id) != expected_cases:
             incomplete_run_count += 1
@@ -1608,6 +1612,12 @@ def _provider_profile_selection_row(
     else:
         price_status = "not_established"
         reasons.append("receipt_backed_price_missing")
+
+    if incomplete_run_count and price_status == "pass":
+        # Preserve the receipts and averages for observed rounds without
+        # treating them as proof of the price of an absent attempt.
+        price_status = "not_established"
+        reasons.append("receipt_backed_price_incomplete")
 
     run_count = len(complete_runs)
     reported_values = [

@@ -662,6 +662,7 @@ def _quality_probe_inputs():
 
 def _profile_selection_scenario(
     *,
+    run_id: str = "selection-run",
     semantic_failures: set[tuple[str, str]] | None = None,
     receipt_costs: dict[str, Decimal] | None = None,
     missing_cases: set[tuple[str, str]] | None = None,
@@ -674,7 +675,7 @@ def _profile_selection_scenario(
     schedule, unblind = plan_blinded_provider_quality_trials(
         pack=pack,
         profiles=list(profiles.items()),
-        run_id="selection-run",
+        run_id=run_id,
         blinding_salt="provider-selection-synthetic-salt-0123456789",
     )
     selected_profile_pins = {
@@ -702,12 +703,12 @@ def _profile_selection_scenario(
             profile_fingerprint,
             slot.blind_profile_code,
             response_body=body,
-            run_id="selection-run",
+            run_id=run_id,
         )
         trial = evaluate_provider_quality_probe(
             pack=pack,
             rubric=rubric,
-            run_id="selection-run",
+            run_id=run_id,
             case_id=slot.case_id,
             blind_profile_code=slot.blind_profile_code,
             binding=binding,
@@ -728,7 +729,7 @@ def _profile_selection_scenario(
                 | {
                     "price": "pass",
                     "price_evidence_ref": "sha256:"
-                    + sha256(f"receipt:{profile_id}:{slot.case_id}".encode()).hexdigest(),
+                    + sha256(f"receipt:{run_id}:{profile_id}:{slot.case_id}".encode()).hexdigest(),
                     "cost_usd": costs[profile_id],
                 }
             )
@@ -1102,6 +1103,45 @@ def test_profile_selection_preserves_missing_receipt_and_partial_run_as_limited(
     assert beta.price_status == "not_established"
     assert beta.reported_cost_usd_per_run == Decimal("0.003")
     assert beta.receipt_verified_cost_usd_per_run is None
+
+
+@pytest.mark.parametrize("remaining", ["all", "alpha_only", "none"])
+def test_profile_selection_reconciles_every_pinned_round_after_a_complete_run(remaining) -> None:
+    """An absent repeat cannot inherit a previous score or receipt-backed price."""
+    costs = {"profile-alpha": Decimal("0.01"), "profile-beta": Decimal("0.002")}
+    rule, pack, rubric, profiles, first, pins = _profile_selection_scenario(receipt_costs=costs)
+    _, _, _, _, second, more = _profile_selection_scenario(run_id="repeat", receipt_costs=costs)
+    observed = tuple(
+        trial
+        for trial in second
+        if remaining == "all" or (remaining == "alpha_only" and trial.profile_id == "profile-alpha")
+    )
+    decision = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        selected_profile_pins=pins | more,
+        trials=first + observed,
+    )
+    assert decision.authority_effect == "none"
+    if remaining == "all":
+        assert decision.composition_status == "complete"
+        assert decision.recommended_candidate_profile_id == "profile-beta"
+    else:
+        assert decision.status == "limited"
+        assert decision.composition_status == "partial"
+        assert decision.recommended_candidate_profile_id is None
+    for row in decision.rows:
+        missing = remaining == "none" or (
+            remaining == "alpha_only" and row.profile_id == "profile-beta"
+        )
+        assert row.incomplete_run_count == int(missing)
+        assert row.complete_sample_count == (3 if missing else 6)
+        assert row.quality_status == ("not_established" if missing else "pass")
+        assert row.price_status == ("not_established" if missing else "pass")
+        assert len(row.price_evidence_refs) == row.complete_sample_count
+        assert row.receipt_verified_cost_usd_per_run == 3 * costs[row.profile_id]
 
 
 def test_profile_selection_excludes_a_known_grant_failure_before_comparison() -> None:

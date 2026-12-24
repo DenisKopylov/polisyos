@@ -202,6 +202,110 @@ class _SignedRenderAppointments:
         assert record.outcome == "verified", record.reason
 
 
+def _exact_bureaucratic_draft_action(
+    packet_ref, *, body: bytes = b"", query: bytes = b"", draft_ref=None
+):
+    """Bind one exact saved-draft request to its source, version and HTTP bytes."""
+
+    def digest(value: bytes) -> str:
+        return "sha256:" + hashlib.sha256(value).hexdigest()
+
+    resource_kind = "runtime.artifact_bureaucratic_draft"
+    authority = BindingAuthority.OWNERSHIP_VERIFIED
+    if draft_ref is None:
+        selectors = (
+            ("packet_id", json.dumps(str(packet_ref.artifact_id))),
+            (
+                "source_manifest_profile_sha256",
+                json.dumps(packet_ref.manifest_profile_sha256),
+            ),
+        )
+    else:
+        selectors = (
+            ("draft_id", json.dumps(str(draft_ref["artifact_id"]))),
+            ("source_packet_id", json.dumps(str(packet_ref.artifact_id))),
+            (
+                "draft_manifest_profile_sha256",
+                json.dumps(draft_ref["manifest_profile_sha256"]),
+            ),
+            (
+                "source_manifest_profile_sha256",
+                json.dumps(packet_ref.manifest_profile_sha256),
+            ),
+        )
+    payload = authorization_resource_digest_inputs(
+        permission=RuntimePermission.ARTIFACTS_RENDER.value,
+        resource_kind=resource_kind,
+        authority=authority.value,
+        tenant_id=_TENANT,
+        body_sha256=digest(body),
+        query_sha256=digest(query),
+        selectors=selectors,
+        resolved_context=None,
+    )
+    resource_digest = digest(_json_bytes(payload))
+    return OrganizationMandateAction(
+        permission=RuntimePermission.ARTIFACTS_RENDER,
+        effect="allow",
+        resource_kind=f"{resource_kind}.{authority.value}",
+        resource_id=f"urn:polisyos:runtime-authorization-resource:v1:{resource_digest}",
+    )
+
+
+def _issue_publication_authorized_test_packet(writer, cell_id: str):
+    """Write a small decision packet under the local test issuer's explicit boundary."""
+    boundary = {
+        "boundary_id": "boundary-local-bureaucratic-export-test",
+        "authoritative_for": ["publication"],
+        "may_not_use_for": ["claim_authority", "policy_recommendation"],
+        "source_authority": "local-bureaucratic-office",
+        "posture": "controlled_test_issuer",
+        "rule_version_refs": ["policyos.test.bureaucratic_draft_export.v1"],
+        "evidence_kind": "measurement",
+        "decision_grade": "decision_admissible",
+        "known_limits": [
+            "Synthetic local integration input. It establishes no real policy or legal claim."
+        ],
+    }
+    run_id = f"bureaucratic-draft-export-{cell_id}"
+    payload = {
+        "schema_version": "3.4",
+        "run_id": run_id,
+        "simulation_results": {
+            "policy_cost": 123,
+            "metric_units": {"policy_cost": "USD"},
+        },
+        "governance": {"verdict": "review_required", "issues": [], "notes": []},
+        "authority_result": "authority",
+        "legacy_path_disposition": "authority_path",
+        "authority_boundary": boundary,
+    }
+    with tenant_scope(None, tenant_id=_TENANT, cell_id=cell_id):
+        run = RunContext.start(
+            store=writer,
+            registry_bundle=build_default_registry_bundle(writer).bundle_ref,
+            run_id=run_id,
+            tenant_id=_TENANT,
+            cell_id=cell_id,
+        )
+        source_ref = writer.put_json(
+            payload,
+            PutOptions(
+                kind="scientist.decision_packet",
+                media_type="application/json",
+                producer=ProducerInfo(
+                    component="tests.local_bureaucratic_export_authority",
+                    version="1.0.0",
+                ),
+            ),
+            canon_spec=CanonSpec(forbid_floats=True),
+            return_selected_profile=True,
+        )
+        run.add_output(source_ref)
+        run.finalize(status="completed")
+    return source_ref
+
+
 def _issue_report_edition(writer, cell_id, basis, *, point, index, predecessor=None):
     table = StringIO(newline="")
     rows = csv.writer(table)
@@ -774,3 +878,148 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
         decision=current,
     )
     assert current_confirmed == confirmed
+
+
+def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_change(
+    editions, monkeypatch  # noqa: F811 - Imported pytest fixture.
+) -> None:
+    client, writer, cell_id, credentials, change_recipient, _cases = editions
+    packet_ref = _issue_publication_authorized_test_packet(writer, cell_id)
+    assert packet_ref.kind == "scientist.decision_packet"
+    assert packet_ref.manifest_profile_sha256
+
+    authored_text = "Review the synthetic draft before any external action."
+    save_request = {
+        "genre": "expert_vysnovok",
+        "manifest_profile_sha256": packet_ref.manifest_profile_sha256,
+        "language": "en",
+        "authored_at": "2026-12-24T10:00:00Z",
+        "edit": {
+            "block_id": "operator_note",
+            "field": "text",
+            "base_sha256": "sha256:" + hashlib.sha256(b"").hexdigest(),
+            "text": authored_text,
+            "language": "en",
+        },
+    }
+    save_body = _json_bytes(save_request)
+    save_action = _exact_bureaucratic_draft_action(packet_ref, body=save_body)
+    appointment_book = client.app.state.runtime_organization_authority
+    appointments = _SignedRenderAppointments(
+        appointment_book,
+        cell_id=cell_id,
+        actions=(save_action,),
+    )
+    appointments.issue("reviewer", save_action)
+
+    saved = client.post(
+        f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts",
+        content=save_body,
+        headers={**credentials("reviewer"), "Content-Type": "application/json"},
+    )
+    assert saved.status_code == 201, saved.text
+    assert saved.headers["Cache-Control"] == "no-store"
+    draft_ref = saved.json()["draft_ref"]
+    assert saved.json()["source_ref"] == packet_ref.model_dump(mode="json")
+    assert saved.json()["actor_role"] == "analyst"
+    assert saved.json()["currentness"] == "current"
+    assert saved.json()["document"]["status"] == "draft"
+
+    draft_profile = draft_ref["manifest_profile_sha256"]
+    read_query = urlencode({"manifest_profile_sha256": draft_profile}).encode("ascii")
+    html_params = {"manifest_profile_sha256": draft_profile, "format": "html"}
+    docx_params = {"manifest_profile_sha256": draft_profile, "format": "docx"}
+    read_action = _exact_bureaucratic_draft_action(packet_ref, query=read_query, draft_ref=draft_ref)
+    html_action = _exact_bureaucratic_draft_action(
+        packet_ref,
+        query=urlencode(html_params).encode("ascii"),
+        draft_ref=draft_ref,
+    )
+    docx_action = _exact_bureaucratic_draft_action(
+        packet_ref,
+        query=urlencode(docx_params).encode("ascii"),
+        draft_ref=draft_ref,
+    )
+    for action in (read_action, html_action, docx_action):
+        appointments.extend((action,))
+        appointments.issue("reviewer", action)
+
+    read = client.get(
+        f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts/{draft_ref['artifact_id']}",
+        params={"manifest_profile_sha256": draft_profile},
+        headers=credentials("reviewer"),
+    )
+    assert read.status_code == 200, read.text
+    assert read.json()["draft_ref"] == draft_ref
+    assert read.json()["document"] == saved.json()["document"]
+    assert read.json()["currentness"] == "current"
+
+    export_path = (
+        f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts/"
+        f"{draft_ref['artifact_id']}/export"
+    )
+    html = client.get(export_path, params=html_params, headers=credentials("reviewer"))
+    assert html.status_code == 200, html.text
+    html_result = html.json()
+    html_bytes = html_result["content"].encode("utf-8")
+    assert html_result["draft_ref"] == draft_ref
+    assert html_result["draft_version"] == 1
+    assert html_result["source_ref"] == packet_ref.model_dump(mode="json")
+    assert html_result["currentness"] == "current"
+    assert html_result["content_base64"] is None
+    assert html_result["byte_size"] == len(html_bytes)
+    assert html_result["content_sha256"] == "sha256:" + hashlib.sha256(html_bytes).hexdigest()
+    assert authored_text in html_result["content"]
+
+    docx = client.get(export_path, params=docx_params, headers=credentials("reviewer"))
+    assert docx.status_code == 200, docx.text
+    docx_result = docx.json()
+    docx_bytes = base64.b64decode(docx_result["content_base64"], validate=True)
+    assert docx_result["draft_ref"] == draft_ref
+    assert docx_result["draft_version"] == 1
+    assert docx_result["source_ref"] == packet_ref.model_dump(mode="json")
+    assert docx_result["currentness"] == "current"
+    assert docx_result["content"] is None
+    assert docx_result["byte_size"] == len(docx_bytes)
+    assert docx_result["content_sha256"] == "sha256:" + hashlib.sha256(docx_bytes).hexdigest()
+    assert docx_bytes.startswith(b"PK")
+    with ZipFile(BytesIO(docx_bytes)) as archive:
+        document = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
+    assert authored_text in [node.text or "" for node in document.findall(".//w:t", _WORD)]
+
+    selected_identity = artifact_ref_identity_key(packet_ref)
+    ready, resume = Event(), Event()
+    original_egress = SourceDeliveryMarker.admit_egress
+
+    def wait_for_source_recipient_change(marker, stack):
+        if any(artifact_ref_identity_key(ref) == selected_identity for ref in marker.selected_refs):
+            ready.set()
+            assert resume.wait(10)
+        return original_egress(marker, stack)
+
+    monkeypatch.setattr(
+        SourceDeliveryMarker, "admit_egress", wait_for_source_recipient_change
+    )
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(
+            client.get,
+            export_path,
+            params=html_params,
+            headers=credentials("reviewer"),
+        )
+        try:
+            if not ready.wait(10):
+                early = pending.result(timeout=1)
+                pytest.fail(
+                    f"Saved draft missed the recipient fence "
+                    f"({early.status_code}, {early.json().get('code', 'no problem code')})"
+                )
+            change_recipient("reviewer", "reader", revision=2)
+        finally:
+            resume.set()
+        denied = pending.result(timeout=15)
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["code"] == "source_delivery_right_not_current"
+    assert denied.headers["Cache-Control"] == "no-store"
+    assert {"content", "content_base64", "filename"}.isdisjoint(denied.json())
+    assert html_result["content_sha256"] not in denied.text

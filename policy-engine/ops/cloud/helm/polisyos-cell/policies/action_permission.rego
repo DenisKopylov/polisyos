@@ -114,7 +114,10 @@ action_contracts := {
 		"runtime.analysis.lyapunov": {"tenant_collection"},
 	},
 	"artifacts.batch.read": {"runtime.artifact.batch": {"ownership_verified"}},
-	"artifacts.render": {"runtime.artifact.bureaucratic_render": {"ownership_verified"}},
+	"artifacts.render": {
+		"runtime.artifact.bureaucratic_render": {"ownership_verified"},
+		"runtime.artifact_bureaucratic_draft": {"ownership_verified"},
+	},
 	"control.support_status.view": {"runtime.control_job.support_status": {"tenant_collection"}},
 	"decisions.validity.publish": {
 		"runtime.decision_validity.epoch_batch": {"request_bound"},

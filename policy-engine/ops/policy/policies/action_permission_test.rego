@@ -467,6 +467,24 @@ test_every_ownership_verified_contract_requires_exact_grant_and_tenant if {
 	}
 }
 
+test_saved_draft_render_requires_exact_permission_owner_and_tenant if {
+	permission := "artifacts.render"
+	resource_class := "runtime.artifact_bureaucratic_draft"
+	path := "/api/v1/artifacts/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/drafts"
+	source := "organization_appointment"
+	allowed := runtime_action_input(permission, resource_class, "ownership_verified", "tenant-a", [permission])
+	no_permission := runtime_action_input(permission, resource_class, "ownership_verified", "tenant-a", ["runs.view"])
+	foreign := runtime_action_input(permission, resource_class, "ownership_verified", "tenant-b", [permission])
+	wrong_authority := runtime_action_input(permission, resource_class, "candidate", "tenant-a", [permission])
+	wrong_resource := runtime_action_input(permission, "runtime.artifact_bureaucratic_draft.unrecognized", "ownership_verified", "tenant-a", [permission])
+	action_permission.allow with input as runtime_action_input_at(allowed, "POST", path, source)
+	action_permission.allow with input as runtime_action_input_at(allowed, "GET", concat("/", [path, "/sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/export"]), source)
+	not action_permission.allow with input as runtime_action_input_at(no_permission, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(foreign, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(wrong_authority, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(wrong_resource, "POST", path, source)
+}
+
 test_every_ownership_verified_contract_rejects_tenant_compatible_wrong_authority if {
 	count(owned_action_contracts) > 0
 	count(wrong_owned_action_contracts) > 0

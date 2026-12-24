@@ -401,6 +401,15 @@ def aggregate_messages_with_support(
     return aggregated, support
 
 
+def _masked_messages(
+    features: jnp.ndarray, weights: jnp.ndarray, mask: jnp.ndarray
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Exclude inactive operands before multiplication, including NaN padding."""
+    valid_weights = jnp.where(mask, weights, 0)
+    valid_features = jnp.where(mask[:, None], features, 0)
+    return valid_features * valid_weights[:, None], valid_weights
+
+
 def _aggregate_messages(
     node_features: jnp.ndarray,
     edges: EdgeList | FixedSizeEdgeList,
@@ -438,9 +447,7 @@ def _aggregate_messages(
         else None
     )
 
-    sender_features = node_features[senders]
-    weight_f = weights[:, None] * edge_mask.astype(node_features.dtype)[:, None]
-    weighted = sender_features * weight_f
+    weighted, valid_weights = _masked_messages(node_features[senders], weights, edge_mask)
 
     if aggregation == "sum":
         result = jax.ops.segment_sum(weighted, receivers, num_segments=n_nodes)
@@ -449,7 +456,7 @@ def _aggregate_messages(
     if aggregation == "mean":
         summed = jax.ops.segment_sum(weighted, receivers, num_segments=n_nodes)
         weight_sums = jax.ops.segment_sum(
-            weights * edge_mask.astype(weights.dtype),
+            valid_weights,
             receivers,
             num_segments=n_nodes,
         )
@@ -493,8 +500,7 @@ def scatter_messages(
     if active is not None:
         edge_mask = edge_mask & active[senders] & active[receivers]
 
-    features = source_features[senders] * weights[:, None]
-    features = features * edge_mask.astype(features.dtype)[:, None]
+    features, _ = _masked_messages(source_features[senders], weights, edge_mask)
     result = jnp.zeros((n_nodes, source_features.shape[1]), dtype=source_features.dtype)
 
     if operation == "add":
@@ -502,7 +508,9 @@ def scatter_messages(
     if operation == "max":
         return result.at[receivers].max(features)
     if operation == "update":
-        return result.at[receivers].set(features)
+        # A padding edge must not replace an earlier observed value with zero.
+        destinations = jnp.where(edge_mask, receivers, n_nodes)
+        return result.at[destinations].set(features, mode="drop")
     raise ValueError(f"Unknown operation: {operation}")
 
 
@@ -580,7 +588,7 @@ def compute_pagerank(
     edge_mask = jnp.ones(weights.shape[0], dtype=jnp.bool_)
     if hasattr(edges, "active"):
         edge_mask = edge_mask & edges.active
-    weights = weights * edge_mask.astype(weights.dtype)
+    weights = jnp.where(edge_mask, weights, 0)
 
     out_deg = jax.ops.segment_sum(weights, edges.senders, num_segments=n_nodes)
     out_deg = jnp.maximum(out_deg, 1.0)

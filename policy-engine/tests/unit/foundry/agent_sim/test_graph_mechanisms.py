@@ -13,6 +13,7 @@ from polisyos.foundry.agent_sim.graphs import (
     GraphState,
     aggregate_messages_with_support,
     compute_degrees,
+    scatter_messages,
 )
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.contracts.fidelity import FidelityLevel
@@ -112,6 +113,38 @@ def test_graph_aggregation_reports_active_observed_support_separately_from_zero(
     )
     assert bool(jnp.isclose(unobserved_edge_messages[2, 0], 0.0))
     assert not bool(unobserved_edge_support[2])
+
+
+def test_masked_nonfinite_neighbors_do_not_change_observed_messages() -> None:
+    edges = EdgeList(
+        senders=jnp.array([0, 1, 3], dtype=jnp.int32),
+        receivers=jnp.array([2, 2, 2], dtype=jnp.int32),
+        weights=jnp.array([2.0, 1.0, jnp.nan]),
+        edge_types=jnp.zeros(3, dtype=jnp.int32),
+        n_nodes=4,
+        n_edges=3,
+        is_directed=True,
+    )
+    features = jnp.array([[3.0], [jnp.nan], [0.0], [jnp.inf]])
+    observed = jnp.array([True, False, True, True])
+    edge_observed = jnp.array([True, True, False])
+    active = jnp.array([True, False, True, False])
+    for operation, expected in (("sum", 6.0), ("mean", 3.0), ("max", 6.0)):
+        result, support = aggregate_messages_with_support(
+            features, edges, aggregation=operation, observed=observed, edge_observed=edge_observed
+        )
+        assert bool(support[2])
+        assert bool(jnp.isclose(result[2, 0], expected))
+        assert bool(jnp.all(jnp.isfinite(result)))
+    for operation in ("add", "max", "update"):
+        scattered = scatter_messages(features, edges, active=active, operation=operation)
+        assert float(scattered[2, 0]) == 6.0
+
+    # An actually observed invalid value must not silently become a numeric zero.
+    visible, _ = aggregate_messages_with_support(
+        features, edges, aggregation="sum", edge_observed=edge_observed
+    )
+    assert bool(jnp.isnan(visible[2, 0]))
 
 
 def test_graph_support_and_values_are_stable_under_eight_node_permutation() -> None:

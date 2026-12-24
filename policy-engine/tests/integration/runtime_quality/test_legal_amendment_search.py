@@ -52,6 +52,8 @@ from polisyos.runtime.quality.legal_amendment_search import (
     _KIND,
     _LEGACY_PRODUCER,
     _LEGACY_SCHEMA,
+    _PREVIOUS_PRODUCER,
+    _PREVIOUS_SCHEMA,
     LegalAmendmentSearchRead,
     LegalAmendmentSearchRequest,
     LegalNormAmendment,
@@ -62,6 +64,7 @@ from polisyos.runtime.quality.legal_amendment_search import (
     _basis,
     _comparison_source_limitations,
     _evaluate_stage,
+    _legacy_plan_window,
     _outcomes,
     _plans,
     _SearchRecord,
@@ -513,13 +516,14 @@ def test_plan_window_bounds_materialization_and_records_dependency_remainder() -
     window = _plans(request, limit=request.max_alternatives)
 
     assert tuple(plan.key for plan in window.checked) == ("law/change_c",)
-    assert window.remaining_ids == ("law/change_a+change_b",)
-    assert window.dependency_exclusions == {
-        "law/change_a": ("required:change_b",),
-        "law/change_a+change_c": ("required:change_b",),
-        "law/change_b": ("required:change_a",),
-        "law/change_b+change_c": ("excluded:change_b", "required:change_a"),
-        "law/change_a+change_b+change_c": ("excluded:change_b",),
+    assert window.candidate_ids == ("law/change_c",)
+    assert window.candidate_total == 2
+    assert window.unexamined_count == 1
+    assert len(window.candidate_menu_digest) == 71
+    assert window.dependency_exclusion_counts == {
+        "excluded:change_b": 2,
+        "required:change_a": 2,
+        "required:change_b": 2,
     }
     invalid_payload = request.model_dump(mode="python")
     invalid_payload["norm_amendments"][0]["requires_amendment_ids"] = ("missing_change",)
@@ -718,10 +722,15 @@ def _legacy_record_copy(
     payload["baseline"] = baseline.model_dump(mode="json")
     payload["alternatives"] = [item.model_dump(mode="json") for item in alternatives]
     for key in (
+        "search_menu_contract",
         "search_candidate_menu_ids",
+        "search_candidate_menu_total",
+        "search_candidate_menu_digest",
+        "search_dependency_exclusion_counts",
         "search_dependency_exclusions",
         "search_considered_alternative_ids",
         "search_unexamined_alternative_ids",
+        "search_unexamined_alternative_count",
         "search_elapsed_ms",
         "search_stop_reason",
     ):
@@ -740,6 +749,43 @@ def _legacy_record_copy(
             media_type="application/json",
             schema=_LEGACY_SCHEMA,
             producer=_LEGACY_PRODUCER,
+            inputs=list(manifest.inputs),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+
+def _previous_record_copy(store: FileSystemCAS, ref: ArtifactRef) -> ArtifactRef:
+    """Rebuild the historical v1.1 exhaustive-menu receipt for compatibility coverage."""
+    record = _SearchRecord.model_validate(load_core_json_artifact(store, ref))
+    payload = record.model_dump(mode="json")
+    checked, candidate_ids, remaining_ids, exclusions = _legacy_plan_window(
+        record.request, limit=record.request.max_alternatives
+    )
+    for key in (
+        "search_menu_contract",
+        "search_candidate_menu_total",
+        "search_candidate_menu_digest",
+        "search_dependency_exclusion_counts",
+        "search_unexamined_alternative_count",
+    ):
+        payload.pop(key, None)
+    payload["search_candidate_menu_ids"] = candidate_ids
+    payload["search_dependency_exclusions"] = exclusions
+    payload["search_considered_alternative_ids"] = tuple(plan.key for plan in checked)
+    payload["search_unexamined_alternative_ids"] = remaining_ids
+    payload["search_stop_reason"] = (
+        "all_candidates_checked" if not remaining_ids else "alternative_budget_exhausted"
+    )
+    manifest = store.get_manifest(ref)
+    return store.put_json(
+        payload,
+        PutOptions(
+            kind=_KIND,
+            media_type="application/json",
+            schema=_PREVIOUS_SCHEMA,
+            producer=_PREVIOUS_PRODUCER,
             inputs=list(manifest.inputs),
         ),
         canon_spec=CanonSpec(forbid_floats=False),
@@ -834,6 +880,10 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
             assert output.objective_bound_status == "selected_menu_optimum"
             assert output.candidate_menu_ids == output.considered_alternative_ids
             oracle = _check_oracle(output, hidden=hidden)
+            assert output.candidate_menu_total == len(oracle)
+            assert output.unexamined_alternative_count == 0
+            assert output.unexamined_id_status == "exact"
+            assert output.candidate_menu_digest is not None
             winner = "project/local_two"
             assert output.chosen_id == winner
             assert output.optimization_status == "proved_on_selected_menu"
@@ -862,7 +912,8 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
                 assert len(joint.stages[-1].reference_order_by_case) == 4
                 for order in joint.stages[-1].reference_order_by_case.values():
                     assert order.index("certification") < order.index("agreement")
-                assert "law/relax_instruction+verify_territory" in output.dependency_exclusions
+                assert output.dependency_exclusions == {}
+                assert output.dependency_exclusion_counts["excluded:verify_territory"] > 0
                 held = next(
                     item
                     for item in output.alternatives
@@ -883,12 +934,42 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
             assert cutoff.chosen_id == "project/local_two"
             assert cutoff.optimization_status == "best_found"
             assert cutoff.optimization_receipt is None and cutoff.objective_upper_bound is None
-            assert len(cutoff.unexamined_alternative_ids) == len(oracle) - 1
+            assert cutoff.candidate_menu_total == len(oracle)
+            assert cutoff.unexamined_alternative_count == len(oracle) - 1
+            assert cutoff.unexamined_alternative_ids == ()
+            assert cutoff.search_unexamined_alternative_ids is None
+            assert cutoff.unexamined_id_status == "not_materialized"
+            assert cutoff.candidate_menu_ids == ("project/local_two",)
             assert cutoff.considered_alternative_ids == ("project/local_two",)
             assert cutoff.search_stop_reason == "alternative_budget_exhausted"
             assert cutoff.search_budget == 1
             if hidden:
-                assert joint_id in cutoff.unexamined_alternative_ids
+                assert joint_id not in cutoff.candidate_menu_ids
+                assert cutoff.unexamined_alternative_count > 0
+            previous_cutoff_ref = _previous_record_copy(store, limited_ref)
+            previous_cutoff = read_legal_amendment_search(
+                store, previous_cutoff_ref, trust=source.trust
+            )
+            assert previous_cutoff.unexamined_id_status == "exact"
+            assert previous_cutoff.candidate_menu_total == len(previous_cutoff.candidate_menu_ids)
+            assert len(previous_cutoff.unexamined_alternative_ids) == len(oracle) - 1
+            corrupted_record = load_core_json_artifact(store, limited_ref)
+            corrupted_record["search_candidate_menu_digest"] = "sha256:" + "f" * 64
+            limited_manifest = store.get_manifest(limited_ref)
+            corrupted_ref = store.put_json(
+                corrupted_record,
+                PutOptions(
+                    kind=_KIND,
+                    media_type="application/json",
+                    schema=limited_manifest.artifact_schema,
+                    producer=limited_manifest.producer,
+                    inputs=list(limited_manifest.inputs),
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+            with pytest.raises(ValueError, match="search_menu_denominator_changed"):
+                read_legal_amendment_search(store, corrupted_ref, trust=source.trust)
             wrong_edit = request.norm_amendments[0].model_copy(
                 update={"competent_owner": "local_vendor"}
             )

@@ -4,8 +4,8 @@ import importlib
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
-from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     ProducerInfo,
@@ -16,6 +16,12 @@ from polisyos.core.artifacts.ownership import ArtifactOwnershipError
 from polisyos.core.artifacts.registry import RegistryBundlePayload
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, from_canonical_bytes
+from polisyos.core.contracts.execution_plan import (
+    ExecutionPlan,
+    ExecutionPlanRef,
+    MethodCatalogSnapshot,
+    PreflightReportRef,
+)
 from polisyos.core.contracts.foundry import (
     CompileRequest,
     FoundryCompileConfig,
@@ -29,6 +35,7 @@ from polisyos.foundry._internal.quickstart import (
     put_trivial_trinity_bundle,
 )
 from polisyos.foundry.compile.trinity_compiler import _merge_notes
+from polisyos.foundry.methods.catalog.snapshot import persist_method_catalog_snapshot
 from polisyos.ir.kernel import (
     ConstraintRegistry,
     MechanismTypeRegistry,
@@ -149,10 +156,7 @@ def test_compile_rejects_trinity_payload_version_drift(
     request = _make_compile_request(policy_ref)
     monkeypatch.setattr(trinity_compiler, "_resolve_registry_bundle_ref", lambda *_: None)
 
-    with pytest.raises(
-        CanonicalProfileRefusalError,
-        match="canon_profile_typed_artifact_schema_version_mismatch",
-    ):
+    with pytest.raises(ValidationError, match="schema_version"):
         trinity_compiler.compile_trinity(store, request)
 
 
@@ -203,10 +207,17 @@ def _put_selected_plan_loader_fixture(
     """Persist a selected-plan loader case with an explicit schema relationship."""
     from polisyos.core.contracts.execution_plan import ExecutionPlan
 
-    plan = ExecutionPlan(
-        plan_id=f"loader-{payload_version}-{manifest_version}",
-        schema_version=payload_version,
-    )
+    if payload_version in ExecutionPlan.SUPPORTED_SCHEMA_VERSIONS:
+        plan: ExecutionPlan | dict[str, object] = ExecutionPlan(
+            plan_id=f"loader-{payload_version}-{manifest_version}",
+            schema_version=payload_version,
+        )
+    else:
+        plan = {
+            "plan_id": f"loader-{payload_version}-{manifest_version}",
+            "schema_version": payload_version,
+            "method_dag": [],
+        }
     return store.put_json(
         plan,
         PutOptions(
@@ -243,7 +254,7 @@ def _put_selected_plan_loader_policy(store: FileSystemCAS, marker: str) -> Artif
 def test_selected_method_plan_loader_accepts_matching_supported_versions(
     tmp_path: Path,
 ) -> None:
-    from polisyos.core.contracts.execution_plan import ExecutionPlan, ExecutionPlanRef
+    from polisyos.core.contracts.execution_plan import ExecutionPlan
     from polisyos.foundry.compile.trinity_compiler import (
         _load_selected_method_execution_plan,
     )
@@ -271,7 +282,6 @@ def test_selected_method_plan_loader_accepts_matching_supported_versions(
 def test_selected_method_plan_loader_rejects_unsupported_schema_version(
     tmp_path: Path,
 ) -> None:
-    from polisyos.core.contracts.execution_plan import ExecutionPlanRef
     from polisyos.foundry.compile.trinity_compiler import (
         _load_selected_method_execution_plan,
     )
@@ -280,8 +290,8 @@ def test_selected_method_plan_loader_rejects_unsupported_schema_version(
     policy_ref = _put_selected_plan_loader_policy(store, "unsupported")
     plan_ref = _put_selected_plan_loader_fixture(
         store,
-        payload_version="1.3",
-        manifest_version="1.3",
+        payload_version="9.9",
+        manifest_version="9.9",
         policy_ref=policy_ref,
     )
 
@@ -296,7 +306,6 @@ def test_selected_method_plan_loader_rejects_unsupported_schema_version(
 def test_selected_method_plan_loader_requires_manifest_payload_version_match(
     tmp_path: Path,
 ) -> None:
-    from polisyos.core.contracts.execution_plan import ExecutionPlanRef
     from polisyos.foundry.compile.trinity_compiler import (
         _load_selected_method_execution_plan,
     )
@@ -321,7 +330,6 @@ def test_selected_method_plan_loader_requires_manifest_payload_version_match(
 def test_selected_method_plan_loader_requires_exact_candidate_edge_profile(
     tmp_path: Path,
 ) -> None:
-    from polisyos.core.contracts.execution_plan import ExecutionPlanRef
     from polisyos.foundry.compile.trinity_compiler import (
         _load_selected_method_execution_plan,
     )
@@ -345,6 +353,76 @@ def test_selected_method_plan_loader_requires_exact_candidate_edge_profile(
             store,
             policy_ref=policy_ref,
             method_plan_ref=ExecutionPlanRef.model_validate(plan_ref.model_dump(mode="python")),
+        )
+
+
+def _persist_preflight_report_fixture(
+    store: FileSystemCAS,
+    *,
+    plan_id: str,
+):
+    from polisyos.scientist.orchestration.llm.cycle import (
+        persist_candidate_execution_plan,
+        persist_preflight_report,
+        preflight_execution_plan,
+    )
+
+    policy_ref = _put_selected_plan_loader_policy(store, f"candidate-{plan_id}")
+    plan = ExecutionPlan(plan_id=plan_id)
+    plan_ref, _ = persist_candidate_execution_plan(store, plan, policy_ref)
+    catalog = MethodCatalogSnapshot(snapshot_id=f"catalog-{plan_id}")
+    catalog_ref = persist_method_catalog_snapshot(store, catalog)
+    report = preflight_execution_plan(plan, catalog)
+    report.plan_ref = plan_ref
+    report.catalog_snapshot_ref = catalog_ref
+    report_ref = persist_preflight_report(store, report)
+    return plan, plan_ref, report_ref
+
+
+def test_selected_preflight_loader_reads_exact_plan_and_catalog_profiles(tmp_path: Path) -> None:
+    from polisyos.foundry.compile.trinity_compiler import _load_selected_preflight_report
+
+    cas_root = tmp_path / "preflight-cas"
+    store = FileSystemCAS(cas_root)
+    plan, plan_ref, report_ref = _persist_preflight_report_fixture(
+        store,
+        plan_id="preflight-selected-plan",
+    )
+    reopened = FileSystemCAS(cas_root)
+
+    report, selected_report_ref = _load_selected_preflight_report(
+        reopened,
+        method_plan=plan,
+        method_plan_ref=plan_ref,
+        preflight_report_ref=PreflightReportRef.model_validate(report_ref.model_dump()),
+    )
+
+    assert report.ready_to_run is True
+    assert report.normalized_method_dependencies is not None
+    assert selected_report_ref == report_ref
+
+
+def test_selected_preflight_loader_rejects_report_bound_to_another_plan(
+    tmp_path: Path,
+) -> None:
+    from polisyos.foundry.compile.trinity_compiler import _load_selected_preflight_report
+
+    store = FileSystemCAS(tmp_path / "preflight-cas")
+    plan, plan_ref, _ = _persist_preflight_report_fixture(
+        store,
+        plan_id="preflight-selected-plan",
+    )
+    _, _, wrong_report_ref = _persist_preflight_report_fixture(
+        store,
+        plan_id="preflight-other-plan",
+    )
+
+    with pytest.raises(ValueError, match="preflight_plan_ref_mismatch"):
+        _load_selected_preflight_report(
+            store,
+            method_plan=plan,
+            method_plan_ref=plan_ref,
+            preflight_report_ref=PreflightReportRef.model_validate(wrong_report_ref.model_dump()),
         )
 
 

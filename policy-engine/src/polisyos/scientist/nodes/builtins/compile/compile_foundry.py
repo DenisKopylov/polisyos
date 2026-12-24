@@ -13,7 +13,11 @@ from polisyos.core.components import (
     ComponentKind,
     ComponentMetadata,
 )
-from polisyos.core.contracts.execution_plan import ExecutionPlan, ExecutionPlanRef
+from polisyos.core.contracts.execution_plan import (
+    ExecutionPlan,
+    ExecutionPlanRef,
+    PreflightReportRef,
+)
 from polisyos.core.contracts.foundry import (
     METHOD_METRIC_BINDING_LIMIT,
     CompileRequest,
@@ -26,6 +30,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_EXEC_PLAN_REF,
     ARTIFACT_LOWERED_IR_REF,
     ARTIFACT_METHOD_METRIC_BINDING_SET_REF,
+    ARTIFACT_PREFLIGHT_REPORT_REF,
     ARTIFACT_PROGRAM_GRAPH_REF,
     ARTIFACT_SLOT_LAYOUT_REF,
     ARTIFACT_TREASURY_PLAN_REF,
@@ -68,6 +73,8 @@ _SPEC = NodeSpec(
         f"inputs.{INPUT_TRINITY_BUNDLE_REF}",
         f"inputs.{INPUT_REGISTRY_BUNDLE_REF}",
         "execution_plan_ref",
+        "preflight_report_ref",
+        f"artifacts_index.{ARTIFACT_PREFLIGHT_REPORT_REF}",
         "params.method_metric_bindings",
     ],
     state_writes=[
@@ -288,11 +295,57 @@ class CompileFoundryNode:
                 return NodeOutcome(status="fail", state=state, error=error)
             schema_version = "1.2"
 
+        preflight_report_ref: PreflightReportRef | None = None
+        if method_execution_plan_ref is not None:
+            raw_preflight_report_ref = state.preflight_report_ref or state.artifacts_index.get(
+                ARTIFACT_PREFLIGHT_REPORT_REF
+            )
+            if raw_preflight_report_ref is None:
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_MISSING_INPUT,
+                        message="Method execution requires a persisted preflight report",
+                        details={"required": [ARTIFACT_PREFLIGHT_REPORT_REF]},
+                    ),
+                )
+            try:
+                preflight_report_ref = PreflightReportRef.model_validate(
+                    raw_preflight_report_ref.model_dump(mode="python")
+                    if hasattr(raw_preflight_report_ref, "model_dump")
+                    else raw_preflight_report_ref
+                )
+            except (TypeError, ValueError, ValidationError) as exc:
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message=f"Selected preflight report ref is invalid: {exc}",
+                    ),
+                )
+            if (
+                preflight_report_ref.manifest_profile_sha256 is None
+                or preflight_report_ref.kind != "scientist.preflight_report"
+                or preflight_report_ref.media_type != "application/json"
+            ):
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message="Method execution requires an exact selected preflight report ref",
+                    ),
+                )
+            schema_version = "1.3"
+
         request = CompileRequest(
             schema_version=schema_version,
             input_kind="trinity",
             policy_ref=policy_ref,
             method_execution_plan_ref=method_execution_plan_ref,
+            preflight_report_ref=preflight_report_ref,
             registry_bundle_ref=registry_ref,
             compile_config=self.compile_config,
             validation_flags=self.validation_flags,

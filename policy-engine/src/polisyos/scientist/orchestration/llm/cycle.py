@@ -31,7 +31,12 @@ from polisyos.core.contracts.execution_plan import (
     IterationStateRef,
     MethodCatalogEntry,
     MethodCatalogSnapshot,
+    MethodDagEdge,
     MethodDagNode,
+    MethodPreconditionOutcome,
+    NormalizedMethodDependencies,
+    NormalizedMethodInputBinding,
+    NormalizedMethodOutputBinding,
     PlanDataNeed,
     PreflightDiagnostic,
     PreflightReport,
@@ -40,11 +45,12 @@ from polisyos.core.contracts.execution_plan import (
     ReproducibilityManifestRef,
     StopCriteria,
 )
-from polisyos.foundry.methods import MethodRegistry, check_linkable
+from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
+from polisyos.core.registry import RegistryBundleContent
+from polisyos.foundry.methods import MethodRegistry, resolve_selected_method_entry
 from polisyos.foundry.methods.base import parse_fqn
 from polisyos.foundry.methods.selection import (
     method_selection_payload,
-    suggest_adapter_methods,
     suggest_plan_node_alternatives,
 )
 
@@ -109,34 +115,56 @@ def preflight_execution_plan(
     *,
     registry: MethodRegistry | None = None,
     registry_provider: Callable[[], MethodRegistry] | None = None,
+    registry_content: RegistryBundleContent | None = None,
+    registry_bundle_ref: ArtifactRef | None = None,
 ) -> PreflightReport:
-    """Preflight execution plan helper."""
+    """Validate method identities and resolve one dependency/port graph."""
     diagnostics: list[PreflightDiagnostic] = []
     if registry is None:
         registry = (
             registry_provider() if registry_provider is not None else MethodRegistry.get_instance()
         )
 
-    available = {entry.fqn for entry in catalog.entries}
+    if plan.schema_version not in ExecutionPlan.SUPPORTED_SCHEMA_VERSIONS:
+        diagnostics.append(
+            PreflightDiagnostic(
+                code="execution_plan.schema_unsupported",
+                severity="blocker",
+                message=f"Execution plan schema {plan.schema_version!r} is unsupported",
+                path=["schema_version"],
+            )
+        )
+
     catalog_entries = {entry.fqn: entry for entry in catalog.entries}
-    node_by_id = {node.node_id: node for node in plan.method_dag}
-    graph: dict[str, set[str]] = {}
+    method_precondition_outcomes: list[MethodPreconditionOutcome] = []
+    can_resolve_method_dataflow = True
+    if len(catalog_entries) != len(catalog.entries):
+        diagnostics.append(
+            PreflightDiagnostic(
+                code="method_catalog.duplicate_method_fqn",
+                severity="blocker",
+                message="Method catalog snapshot contains duplicate method FQNs",
+                path=["entries"],
+            )
+        )
 
     for node in plan.method_dag:
-        deps = set(node.depends_on)
-        for dep in deps:
-            if dep not in node_by_id:
-                diagnostics.append(
-                    PreflightDiagnostic(
-                        code="method_dag.missing_dependency",
-                        severity="error",
-                        message=f"Node '{node.node_id}' depends on unknown node '{dep}'",
-                        path=["method_dag", node.node_id, "depends_on"],
-                        replanning_hints=["Remove unknown dependency or add missing node"],
-                    )
+        try:
+            _, _, fqn_version = parse_fqn(node.method_fqn)
+        except ValueError as exc:
+            can_resolve_method_dataflow = False
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_catalog.method_fqn_invalid",
+                    severity="error",
+                    message=f"Method FQN is not exact and versioned: {exc}",
+                    path=["method_dag", node.node_id, "method_fqn"],
                 )
-        graph[node.node_id] = deps
-        if node.method_fqn not in available:
+            )
+            continue
+        entry = catalog_entries.get(node.method_fqn)
+        if entry is None:
+            can_resolve_method_dataflow = False
             alternatives = suggest_plan_node_alternatives(
                 catalog,
                 node=node,
@@ -158,14 +186,33 @@ def preflight_execution_plan(
                     message=f"Method '{node.method_fqn}' not found in method catalog snapshot",
                     path=["method_dag", node.node_id, "method_fqn"],
                     replanning_hints=[
-                        "Pick a method from the live catalog snapshot ranked by capability compatibility",
+                        "Choose an exact method FQN from the bound catalog snapshot",
                     ],
                     data={"alternative_methods": method_selection_payload(alternatives)},
                 )
             )
             continue
-        entry = catalog_entries.get(node.method_fqn)
-        if entry is not None and entry.runnable is False:
+        if fqn_version != entry.version or (
+            node.method_version is not None and node.method_version != entry.version
+        ):
+            can_resolve_method_dataflow = False
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_catalog.method_version_mismatch",
+                    severity="error",
+                    message=(
+                        f"Plan version for '{node.method_fqn}' does not match the bound catalog "
+                        f"version {entry.version!r}"
+                    ),
+                    path=["method_dag", node.node_id, "method_version"],
+                    data={
+                        "fqn_version": fqn_version,
+                        "plan_method_version": node.method_version,
+                        "catalog_method_version": entry.version,
+                    },
+                )
+            )
+        if entry.runnable is False:
             alternatives = suggest_plan_node_alternatives(
                 catalog,
                 node=node,
@@ -183,9 +230,6 @@ def preflight_execution_plan(
                         f"{entry.disabled_reasons}"
                     ),
                     path=["method_dag", node.node_id, "method_fqn"],
-                    replanning_hints=[
-                        "Pick a runnable method from the live catalog snapshot or install missing dependencies",
-                    ],
                     data={
                         "disabled_reasons": list(entry.disabled_reasons),
                         "dependency_posture": dict(entry.dependency_posture),
@@ -194,8 +238,7 @@ def preflight_execution_plan(
                     },
                 )
             )
-            continue
-        if entry is not None and entry.causal_available is False:
+        if entry.causal_available is False:
             alternatives = suggest_plan_node_alternatives(
                 catalog,
                 node=node,
@@ -213,9 +256,6 @@ def preflight_execution_plan(
                         f"capabilities: {entry.causal_capability_requirements}"
                     ),
                     path=["method_dag", node.node_id, "method_fqn"],
-                    replanning_hints=[
-                        "Install the required causal profile or choose a method without symbolic transport requirements",
-                    ],
                     data={
                         "causal_requirements": list(entry.causal_capability_requirements),
                         "disabled_reasons": list(entry.causal_disabled_reasons),
@@ -224,87 +264,216 @@ def preflight_execution_plan(
                     },
                 )
             )
+        try:
+            selected_method = resolve_selected_method_entry(
+                node.method_fqn,
+                version=node.method_version,
+                registry=registry,
+            )
+        except ValueError as exc:
+            can_resolve_method_dataflow = False
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_registry.identity_invalid",
+                    severity="blocker",
+                    message=f"Selected method identity could not be reconciled: {exc}",
+                    path=["method_dag", node.node_id, "method_fqn"],
+                )
+            )
+            continue
+        if selected_method is None:
+            can_resolve_method_dataflow = False
+            continue
+        signature = selected_method.signature
+        if entry.method_preconditions != list(signature.preconditions):
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_catalog.preconditions_mismatch",
+                    severity="blocker",
+                    message=(
+                        "The bound catalog's typed preconditions do not match the registered "
+                        "method signature"
+                    ),
+                    path=["method_dag", node.node_id, "method_preconditions"],
+                )
+            )
+        for precondition in signature.preconditions:
+            method_precondition_outcomes.append(
+                MethodPreconditionOutcome(
+                    requirement_id=precondition.requirement_id,
+                    requirement_version=precondition.version,
+                    method_node_id=node.node_id,
+                    method_fqn=signature.fqn,
+                    method_version=signature.version,
+                    method_signature_digest=signature.abi_digest(),
+                    status="unknown",
+                    reason_code="precondition_evidence_not_reconciled",
+                )
+            )
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_precondition.evidence_not_reconciled",
+                    severity=(
+                        "blocker" if precondition.unknown_disposition == "blocked" else "warning"
+                    ),
+                    message=(
+                        f"Precondition '{precondition.requirement_id}@{precondition.version}' "
+                        "has no independently reconciled evidence artifact"
+                    ),
+                    path=["method_dag", node.node_id, "preconditions", precondition.requirement_id],
+                    data={
+                        "checker_fqn": precondition.checker_fqn,
+                        "evidence_kind": precondition.evidence_kind,
+                        "unknown_disposition": precondition.unknown_disposition,
+                        "violated_disposition": precondition.violated_disposition,
+                    },
+                )
+            )
 
+    normalized_dependencies: NormalizedMethodDependencies | None = None
+    normalized_plan: ExecutionPlan | None = None
     try:
-        _ = list(graphlib.TopologicalSorter(graph).static_order())
-    except Exception as exc:
+        normalized_plan = plan.with_normalized_method_edges()
+    except (TypeError, ValueError) as exc:
+        reason = str(exc)
+        if "endpoint_missing" in reason:
+            code = "method_dag.missing_dependency"
+        elif "cycle" in reason:
+            code = "method_dag.cycle_detected"
+        else:
+            code = "method_dag.normalization_failed"
         diagnostics.append(
             PreflightDiagnostic(
-                code="method_dag.cycle_detected",
+                code=code,
                 severity="blocker",
-                message=f"Method DAG is cyclic: {exc}",
-                path=["method_dag"],
-                replanning_hints=["Break cycles; keep DAG acyclic"],
+                message=f"Method dependencies could not be normalized: {reason}",
+                path=["method_dag", "method_edges"],
+                data={"normalization_error": reason},
             )
         )
 
-    for node in plan.method_dag:
-        for dep_id in node.depends_on:
-            source = node_by_id.get(dep_id)
-            if source is None:
-                continue
-            try:
-                source_sig = registry.get(source.method_fqn).signature
-                target_sig = registry.get(node.method_fqn).signature
-            except Exception as exc:
+    dependency_cycle_detected = False
+    if normalized_plan is not None:
+        graph = {node.node_id: set() for node in normalized_plan.method_dag}
+        for edge in normalized_plan.normalized_method_edges():
+            graph[edge.dst].add(edge.src)
+        try:
+            _ = list(graphlib.TopologicalSorter(graph).static_order())
+        except (graphlib.CycleError, ValueError) as exc:
+            dependency_cycle_detected = True
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_dag.cycle_detected",
+                    severity="blocker",
+                    message=f"Method DAG is cyclic: {exc}",
+                    path=["method_dag"],
+                    replanning_hints=["Break cycles; keep the normalized dependency graph acyclic"],
+                )
+            )
+
+    if (
+        normalized_plan is not None
+        and can_resolve_method_dataflow
+        and not dependency_cycle_detected
+    ):
+        try:
+            from polisyos.foundry.compile.method_dataflow import (
+                resolve_method_output_input_bindings,
+            )
+
+            resolution = resolve_method_output_input_bindings(
+                normalized_plan,
+                registry=registry,
+                registry_content=registry_content,
+                allow_method_output=True,
+            )
+        except (TypeError, ValueError) as exc:
+            reason = str(exc)
+            code = (
+                "method_dag.cycle_detected"
+                if "dependency_cycle" in reason
+                else "method_dataflow.invalid"
+            )
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code=code,
+                    severity="blocker",
+                    message=f"Method dependency and port checks failed: {reason}",
+                    path=["method_dag"],
+                    data={"resolution_error": reason},
+                )
+            )
+        else:
+            if registry_content is None and any(
+                isinstance(source, RegistrySlotInputPortSource)
+                for source_map in resolution.input_sources.values()
+                for source in source_map.values()
+            ):
                 diagnostics.append(
                     PreflightDiagnostic(
-                        code="method_registry.lookup_failed",
-                        severity="error",
-                        message=f"Registry lookup failed: {exc}",
-                        path=["method_dag", node.node_id],
-                        replanning_hints=["Refresh method versions", "Use method fqn@version"],
-                    )
-                )
-                continue
-            if not check_linkable(source_sig, target_sig):
-                target_entry = catalog_entries.get(node.method_fqn)
-                alternatives = suggest_plan_node_alternatives(
-                    catalog,
-                    node=node,
-                    plan_nodes=plan.method_dag,
-                    target_entry=target_entry,
-                    target_fqn=node.method_fqn,
-                    limit=3,
-                    registry=registry,
-                )
-                adapter_methods = suggest_adapter_methods(
-                    catalog,
-                    source_fqn=source.method_fqn,
-                    target_fqn=node.method_fqn,
-                    source_signature=source_sig,
-                    target_signature=target_sig,
-                    limit=3,
-                    registry=registry,
-                )
-                diagnostics.append(
-                    PreflightDiagnostic(
-                        code="slot_linker.not_linkable",
-                        severity="error",
+                        code="method_dataflow.registry_snapshot_unavailable",
+                        severity="blocker",
                         message=(
-                            f"Output slots from '{source.method_fqn}' are not linkable "
-                            f"to '{node.method_fqn}' input slots"
+                            "Registry-slot inputs require the exact selected registry bundle "
+                            "before the plan can be ready"
                         ),
-                        path=["method_dag", node.node_id, "depends_on"],
-                        replanning_hints=[
-                            "Insert adapter method",
-                            "Choose compatible upstream method",
-                        ],
-                        data={
-                            "src_node_id": source.node_id,
-                            "dst_node_id": node.node_id,
-                            "source_method_fqn": source.method_fqn,
-                            "target_method_fqn": node.method_fqn,
-                            "alternative_methods": method_selection_payload(alternatives),
-                            "adapter_methods": method_selection_payload(adapter_methods),
-                        },
+                        path=["method_dag", "input_ports"],
                     )
                 )
+            input_bindings = tuple(
+                NormalizedMethodInputBinding(
+                    consumer_node_id=node_id,
+                    input_port=input_port,
+                    source=source,
+                )
+                for node_id, source_map in sorted(resolution.input_sources.items())
+                for input_port, source in sorted(source_map.items())
+            )
+            output_bindings = tuple(
+                NormalizedMethodOutputBinding(
+                    producer_node_id=row.producer_node_id,
+                    producer_method_fqn=row.producer_method_fqn,
+                    producer_method_version=row.producer_method_version,
+                    producer_signature_digest=row.producer_abi_digest,
+                    producer_output_slot_id=row.producer_output_slot_id,
+                    consumer_node_id=row.consumer_node_id,
+                    consumer_method_fqn=row.consumer_method_fqn,
+                    consumer_method_version=row.consumer_method_version,
+                    consumer_signature_digest=row.consumer_abi_digest,
+                    consumer_input_slot_id=row.consumer_input_slot_id,
+                )
+                for row in resolution.bindings
+            )
+            dependency_edges = tuple(
+                MethodDagEdge(src=source, dst=target, relation="depends_on")
+                for source, target in resolution.dependency_edges
+            )
+            normalized_dependencies = NormalizedMethodDependencies.from_rows(
+                plan_hash=plan.stable_hash(),
+                catalog_hash=catalog.stable_hash(),
+                edges=dependency_edges,
+                input_bindings=input_bindings,
+                output_bindings=output_bindings,
+                execution_order=tuple(resolution.execution_order),
+            )
 
     ready = not any(item.severity in {"error", "blocker"} for item in diagnostics)
+    if plan.method_dag and normalized_dependencies is None:
+        ready = False
     notes = [f"diagnostics:{len(diagnostics)}", f"ready:{str(ready).lower()}"]
+    if normalized_dependencies is not None:
+        notes.append(f"dependency_resolution:{normalized_dependencies.resolution_hash}")
     return PreflightReport(
-        schema_version="1.0",
+        schema_version=(
+            "1.2"
+            if method_precondition_outcomes
+            else "1.1"
+            if normalized_dependencies is not None
+            else "1.0"
+        ),
+        registry_bundle_ref=registry_bundle_ref,
+        normalized_method_dependencies=normalized_dependencies,
+        method_precondition_outcomes=method_precondition_outcomes,
         ready_to_run=ready,
         diagnostics=diagnostics,
         notes=notes,
@@ -483,14 +652,49 @@ def persist_preflight_report(
     tenant_context: ArtifactTenantContextInfo | None = None,
 ) -> PreflightReportRef:
     """Persist preflight report helper."""
+    write_inputs = list(inputs or [])
+    if report.normalized_method_dependencies is not None or report.method_precondition_outcomes:
+        if (
+            report.plan_ref is None
+            or report.catalog_snapshot_ref is None
+            or report.plan_ref.manifest_profile_sha256 is None
+            or report.catalog_snapshot_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("preflight_report_normalized_result_requires_exact_source_refs")
+        expected_inputs = {
+            "execution_plan": input_ref_from_artifact_ref(report.plan_ref, role="execution_plan"),
+            "method_catalog_snapshot": input_ref_from_artifact_ref(
+                report.catalog_snapshot_ref, role="method_catalog_snapshot"
+            ),
+        }
+        if report.registry_bundle_ref is not None:
+            if (
+                report.registry_bundle_ref.kind != "core.registry_bundle"
+                or report.registry_bundle_ref.media_type != "application/json"
+                or report.registry_bundle_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("preflight_report_registry_ref_must_be_exact_selected")
+            expected_inputs["registry_bundle"] = input_ref_from_artifact_ref(
+                report.registry_bundle_ref, role="registry_bundle"
+            )
+        for role, expected in expected_inputs.items():
+            existing = [item for item in write_inputs if item.role == role]
+            if existing and (
+                len(existing) != 1
+                or existing[0].artifact_id != expected.artifact_id
+                or existing[0].manifest_profile_sha256 != expected.manifest_profile_sha256
+            ):
+                raise ValueError("preflight_report_source_lineage_mismatch")
+            if not existing:
+                write_inputs.append(expected)
     require_return_selected_profile_writer(store, "put_json")
     payload_ref = store.put_json(
         report,
         ArtifactWriteOptions(
             kind="scientist.preflight_report",
             media_type="application/json",
-            schema=SchemaInfo(name="polisyos.core.PreflightReport", version="1.0"),
-            inputs=list(inputs or []),
+            schema=SchemaInfo(name="polisyos.core.PreflightReport", version=report.schema_version),
+            inputs=write_inputs,
             tenant_context=tenant_context,
         ),
         canon_spec=CanonSpec(forbid_floats=False),

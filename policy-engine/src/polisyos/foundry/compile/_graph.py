@@ -35,6 +35,7 @@ def build_program_graph(
     mechanisms: Iterable[LoweredMechanism],
     constraint_ids: list[str],
     method_plan: ExecutionPlan | None = None,
+    method_dataflow_resolution: MethodDataflowResolution | None = None,
     ordered_composition: bool = False,
 ) -> tuple[ProgramGraph, dict[str, ArtifactRef]]:
     """Build program graph."""
@@ -97,20 +98,24 @@ def build_program_graph(
         source.input_ports is not None for source in method_plan.method_dag
     )
     registry_content: RegistryBundleContent | None = None
-    method_dataflow: MethodDataflowResolution | None = None
+    method_dataflow = method_dataflow_resolution
+    normalized_method_plan = (
+        None if method_plan is None else method_plan.with_normalized_method_edges()
+    )
     if uses_mapped_method_inputs:
         registry_content = _selected_registry_bundle_content(store, lowered_ir_ref)
         if method_plan is None:
             raise ValueError("execution_plan_method_input_plan_missing")
+    if normalized_method_plan is not None and method_dataflow is None:
         method_dataflow = resolve_method_output_input_bindings(
-            method_plan,
+            normalized_method_plan,
             registry=get_registry(),
-            registry_content=registry_content,
+            registry_content=registry_content if uses_mapped_method_inputs else None,
             allow_method_output=True,
         )
     if method_plan is not None:
         method_nodes, method_edges = _method_plan_graph_nodes(
-            method_plan,
+            normalized_method_plan if normalized_method_plan is not None else method_plan,
             existing,
             existing_nodes=nodes,
             registry_content=registry_content,

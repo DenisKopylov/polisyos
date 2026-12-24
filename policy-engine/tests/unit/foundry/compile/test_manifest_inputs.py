@@ -6,7 +6,7 @@ from pathlib import Path
 
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, ProducerInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
-from polisyos.core.contracts.execution_plan import ExecutionPlanRef
+from polisyos.core.contracts.execution_plan import ExecutionPlanRef, PreflightReportRef
 from polisyos.foundry.compile.manifest_inputs import (
     execution_plan_input_refs,
     program_graph_input_refs,
@@ -69,6 +69,7 @@ def test_program_graph_edges_bind_only_the_selected_plan_profile(tmp_path: Path)
     omega = _put_selected_input(store, "foundry.lowered_mechanism_payload", name="omega")
     plan = _put_selected_input(store, "scientist.execution_plan")
     alternate_plan = _put_selected_input(store, "scientist.execution_plan", version="2.0.0")
+    preflight = _put_selected_input(store, "scientist.preflight_report")
     assert plan.artifact_id == alternate_plan.artifact_id
     assert plan.manifest_profile_sha256 != alternate_plan.manifest_profile_sha256
 
@@ -97,9 +98,16 @@ def test_program_graph_edges_bind_only_the_selected_plan_profile(tmp_path: Path)
             lowered_ir_ref=lowered,
             params_refs={"omega": omega, "alpha": alpha},
             method_execution_plan_ref=ExecutionPlanRef.model_validate(selected.model_dump()),
+            preflight_report_ref=PreflightReportRef.model_validate(preflight.model_dump()),
         )
         _assert_selected_edges(
-            edges, (*base_roles, ("execution_plan_source", selected), *param_roles)
+            edges,
+            (
+                *base_roles,
+                ("execution_plan_source", selected),
+                ("preflight_report", preflight),
+                *param_roles,
+            ),
         )
         views.append(
             store.put_json(
@@ -117,9 +125,19 @@ def test_program_graph_edges_bind_only_the_selected_plan_profile(tmp_path: Path)
     reopened = FileSystemCAS(root)
     _assert_selected_edges(
         reopened.get_manifest(original).inputs,
-        (*base_roles, ("execution_plan_source", plan), *param_roles),
+        (
+            *base_roles,
+            ("execution_plan_source", plan),
+            ("preflight_report", preflight),
+            *param_roles,
+        ),
     )
     _assert_selected_edges(
         reopened.get_manifest(alternate).inputs,
-        (*base_roles, ("execution_plan_source", alternate_plan), *param_roles),
+        (
+            *base_roles,
+            ("execution_plan_source", alternate_plan),
+            ("preflight_report", preflight),
+            *param_roles,
+        ),
     )

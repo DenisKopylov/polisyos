@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from polisyos.core.artifacts import ArtifactRef, InputRef, input_ref_from_artifact_ref
-from polisyos.core.contracts import ExecutionPlanRef
+from polisyos.core.contracts import ExecutionPlanRef, PreflightReportRef
 
 
 def execution_plan_input_refs(
@@ -44,6 +44,7 @@ def program_graph_input_refs(
     lowered_ir_ref: ArtifactRef | None,
     params_refs: dict[str, ArtifactRef],
     method_execution_plan_ref: ExecutionPlanRef | None = None,
+    preflight_report_ref: PreflightReportRef | None = None,
 ) -> list[InputRef]:
     """Return the compiler's ordered graph-input lineage for the supplied refs.
 
@@ -54,6 +55,7 @@ def program_graph_input_refs(
         lowered_ir_ref: Optional selected lowered IR.
         params_refs: Selected node-parameter references keyed by node id.
         method_execution_plan_ref: Optional selected source method plan.
+        preflight_report_ref: Optional exact report that admitted the source plan.
 
     Returns:
         Ordered role-qualified references without granting authority.
@@ -69,6 +71,8 @@ def program_graph_input_refs(
         inputs.append(
             input_ref_from_artifact_ref(method_execution_plan_ref, role="execution_plan_source")
         )
+    if preflight_report_ref is not None:
+        inputs.append(input_ref_from_artifact_ref(preflight_report_ref, role="preflight_report"))
     for node_id, ref in sorted(params_refs.items()):
         inputs.append(input_ref_from_artifact_ref(ref, role=f"params:{node_id}"))
     return inputs

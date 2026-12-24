@@ -16,6 +16,7 @@ from polisyos.core.contracts.execution_plan import (
 )
 from polisyos.foundry.methods import MethodRegistry
 from polisyos.foundry.methods.catalog.causal import ensure_causal_methods_registered
+from polisyos.foundry.methods.catalog.causal.treatment_effects import AIPWEstimator
 from polisyos.foundry.methods.catalog.snapshot import build_method_catalog_snapshot
 from polisyos.scientist.orchestration.llm.cycle import (
     evaluate_iteration,
@@ -152,6 +153,42 @@ def test_preflight_returns_structured_diagnostics_for_cycle_and_missing_methods(
     assert "method_dag.cycle_detected" in codes
 
 
+def test_preflight_does_not_promote_llm_precondition_claim_to_satisfied() -> None:
+    ensure_causal_methods_registered()
+    signature = AIPWEstimator.signature
+    snapshot = build_method_catalog_snapshot(run_id="R_preflight_precondition")
+    plan = ExecutionPlan(
+        schema_version="1.1",
+        plan_id="plan_preflight_precondition",
+        run_id="R_preflight_precondition",
+        method_dag=[
+            MethodDagNode(
+                node_id="estimate",
+                method_fqn=signature.fqn,
+                method_version=signature.version,
+                backend=signature.execution_backend.value,
+                reads_slots=sorted(signature.input_slot_names),
+                writes_slots=sorted(signature.output_slot_names),
+                notes=["LLM says the positivity precondition is satisfied"],
+            )
+        ],
+    )
+
+    report = preflight_execution_plan(plan, snapshot)
+
+    assert report.ready_to_run is False
+    assert len(report.method_precondition_outcomes) == 1
+    outcome = report.method_precondition_outcomes[0]
+    assert outcome.method_node_id == "estimate"
+    assert outcome.method_fqn == signature.fqn
+    assert outcome.method_signature_digest == signature.abi_digest()
+    assert outcome.status == "unknown"
+    assert outcome.reason_code == "precondition_evidence_not_reconciled"
+    assert "method_precondition.evidence_not_reconciled" in {
+        item.code for item in report.diagnostics
+    }
+
+
 def test_preflight_accepts_injected_registry_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     snapshot = build_method_catalog_snapshot(run_id="R_preflight")
     plan = ExecutionPlan(
@@ -272,33 +309,149 @@ def test_preflight_suggests_capability_aware_alternative_for_removed_wrapper() -
     assert "optimization.linear.resource_lp@1.0.0" in alternatives
 
 
-def test_preflight_enriches_slot_linker_diagnostics_with_replanning_candidates() -> None:
-    snapshot = build_method_catalog_snapshot(run_id="R_preflight")
+def test_preflight_resolves_explicit_method_output_binding_independent_of_list_order() -> None:
+    from dataclasses import replace
+
+    from polisyos.core.contracts.method_input import MethodOutputInputPortSource
+    from polisyos.foundry.methods.base import SlotSpec, SlotType, Unit
+    from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
+
+    template = ExAnteSimulationEstimator.signature
+    unit = Unit("currency", "USD")
+    producer = replace(
+        template,
+        namespace="test.preflight",
+        name="producer",
+        input_slots=frozenset(),
+        output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, unit)}),
+    )
+    consumer = replace(
+        template,
+        namespace="test.preflight",
+        name="consumer",
+        input_slots=frozenset({SlotSpec("renamed_input", SlotType.SCALAR, unit)}),
+        output_slots=frozenset({SlotSpec("summary", SlotType.SCALAR, unit)}),
+    )
+    registry = MethodRegistry()
+    for signature in (producer, consumer):
+        method_type = type(
+            f"_{signature.name.title()}Method",
+            (),
+            {
+                "metadata": ExAnteSimulationEstimator.metadata,
+                "pure_step": staticmethod(lambda state, params: {}),
+                "signature": signature,
+            },
+        )
+        registry.register(method_type, override=True)
+
+    def planned(signature, *, node_id, input_ports=None, depends_on=()):
+        values = {
+            "node_id": node_id,
+            "method_fqn": signature.fqn,
+            "method_version": signature.version,
+            "backend": signature.execution_backend.value,
+            "reads_slots": sorted(signature.input_slot_names),
+            "writes_slots": sorted(signature.output_slot_names),
+            "depends_on": list(depends_on),
+        }
+        if input_ports is not None:
+            values["input_ports"] = input_ports
+        return MethodDagNode(
+            **values,
+        )
+
     plan = ExecutionPlan(
-        plan_id="plan_slot_linker",
-        run_id="R_preflight",
+        plan_id="plan_explicit_method_output",
+        schema_version="1.3",
+        method_dag=[
+            planned(
+                consumer,
+                node_id="consumer.node",
+                input_ports={
+                    "renamed_input": MethodOutputInputPortSource(
+                        source_kind="method_output",
+                        producer_node_id="producer.node",
+                        output_slot_id="result",
+                    )
+                },
+            ),
+            planned(producer, node_id="producer.node"),
+        ],
+    )
+    snapshot = build_method_catalog_snapshot(
+        run_id="R_preflight_explicit_binding",
+        registry=registry,
+    )
+
+    report = preflight_execution_plan(plan, snapshot, registry=registry)
+
+    assert report.ready_to_run is True, report.diagnostics
+    assert report.normalized_method_dependencies is not None
+    normalized = report.normalized_method_dependencies
+    assert [(edge.src, edge.dst) for edge in normalized.edges] == [
+        ("producer.node", "consumer.node")
+    ]
+    assert normalized.plan_hash == plan.stable_hash()
+    assert normalized.catalog_hash == snapshot.stable_hash()
+    assert normalized.output_bindings[0].producer_signature_digest == producer.abi_digest()
+    assert normalized.output_bindings[0].consumer_signature_digest == consumer.abi_digest()
+
+    dependency_only_plan = ExecutionPlan(
+        plan_id="plan_dependency_without_output_binding",
+        schema_version="1.3",
+        method_dag=[
+            planned(consumer, node_id="consumer.node", depends_on=("producer.node",)),
+            planned(producer, node_id="producer.node"),
+        ],
+    )
+    dependency_only_report = preflight_execution_plan(
+        dependency_only_plan,
+        snapshot,
+        registry=registry,
+    )
+
+    assert dependency_only_report.ready_to_run is False
+    assert any(
+        item.code == "method_dataflow.registry_snapshot_unavailable" and item.severity == "blocker"
+        for item in dependency_only_report.diagnostics
+    )
+    assert dependency_only_report.normalized_method_dependencies is not None
+    assert dependency_only_report.normalized_method_dependencies.output_bindings == ()
+
+
+def test_preflight_blocks_changed_catalog_or_explicit_method_version() -> None:
+    ensure_causal_methods_registered()
+    snapshot = build_method_catalog_snapshot(run_id="R_preflight_version")
+    method_fqn = next(
+        entry.fqn for entry in snapshot.entries if entry.fqn == "forecasting.univariate.theta@1.0.0"
+    )
+    plan = ExecutionPlan(
+        plan_id="plan_changed_catalog_version",
         method_dag=[
             MethodDagNode(
                 node_id="node_forecast",
-                method_fqn="forecasting.univariate.theta@1.0.0",
-            ),
-            MethodDagNode(
-                node_id="node_panel",
-                method_fqn="econometrics.panel.fixed_effects@1.0.0",
-                depends_on=["node_forecast"],
-            ),
+                method_fqn=method_fqn,
+                method_version="2.0.0",
+            )
         ],
     )
 
-    report = preflight_execution_plan(plan, snapshot)
+    stale = preflight_execution_plan(plan, snapshot)
+    changed_catalog = snapshot.model_copy(
+        update={"entries": [entry for entry in snapshot.entries if entry.fqn != method_fqn]}
+    )
+    missing = preflight_execution_plan(
+        plan.model_copy(
+            update={"method_dag": [MethodDagNode(node_id="node_forecast", method_fqn=method_fqn)]}
+        ),
+        changed_catalog,
+    )
 
-    diag = next(item for item in report.diagnostics if item.code == "slot_linker.not_linkable")
-    assert diag.data["src_node_id"] == "node_forecast"
-    assert diag.data["dst_node_id"] == "node_panel"
-    assert diag.data["source_method_fqn"] == "forecasting.univariate.theta@1.0.0"
-    assert diag.data["target_method_fqn"] == "econometrics.panel.fixed_effects@1.0.0"
-    assert "alternative_methods" in diag.data
-    assert "adapter_methods" in diag.data
+    assert stale.ready_to_run is False
+    assert any(item.code == "method_catalog.method_version_mismatch" for item in stale.diagnostics)
+    assert missing.ready_to_run is False
+    assert any(item.code == "method_catalog.method_missing" for item in missing.diagnostics)
 
 
 @pytest.mark.parametrize(

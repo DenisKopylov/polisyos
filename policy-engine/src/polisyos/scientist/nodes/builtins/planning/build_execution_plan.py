@@ -121,36 +121,27 @@ class BuildExecutionPlanNode:
             events = [NodeEvent(level="info", message="Execution plan already provided")]
             return NodeOutcome(status="ok", state=new_state, events=events)
 
+        has_raw_plan = "execution_plan" in state.params
         raw_plan = state.params.get("execution_plan")
-        if isinstance(raw_plan, dict):
-            try:
-                plan = ExecutionPlan.model_validate(raw_plan).model_copy(
-                    update={"run_id": state.run_id, "iteration": 1}
-                )
-            except _EXECUTION_PLAN_VALIDATION_ERRORS as exc:
-                if "method_dag" in raw_plan or "method_edges" in raw_plan:
+        if has_raw_plan:
+            if isinstance(raw_plan, ExecutionPlan):
+                plan = raw_plan.model_copy(update={"run_id": state.run_id, "iteration": 1})
+            elif isinstance(raw_plan, dict):
+                try:
+                    plan = ExecutionPlan.model_validate(raw_plan).model_copy(
+                        update={"run_id": state.run_id, "iteration": 1}
+                    )
+                except _EXECUTION_PLAN_VALIDATION_ERRORS as exc:
                     return _plan_failure(
                         state,
-                        "execution_plan_method_payload_invalid",
+                        "execution_plan_candidate_invalid",
                         str(exc),
                     )
-                plan = build_default_execution_plan(
-                    run_id=state.run_id,
-                    data_needs=[],
-                    governance_constraints=_list_of_dict(
-                        state.params.get("governance_constraints")
-                    ),
-                    expected_outputs=_list_of_dict(state.params.get("expected_outputs")),
-                )
-                events.append(
-                    NodeEvent(
-                        level="warn",
-                        code="EXECUTION_PLAN_INVALID",
-                        message=(
-                            "Invalid params.execution_plan payload; default execution plan was used."
-                        ),
-                        attrs={"reason": str(exc)},
-                    )
+            else:
+                return _plan_failure(
+                    state,
+                    "execution_plan_candidate_invalid",
+                    "Execution plan candidate must be a typed object",
                 )
         else:
             data_needs, invalid_data_needs = _data_needs_from_params(

@@ -33,13 +33,29 @@ def test_plan_reuses_existing_ref(execution_context, minimal_state):
     assert str(ref.artifact_id) == plan_id
 
 
-def test_plan_from_raw_dict_fallback(execution_context, minimal_state):
-    """When an invalid execution_plan dict is provided, fall back to default."""
+def test_invalid_raw_candidate_is_refused_without_default_replacement(
+    execution_context, minimal_state
+):
+    """A malformed candidate must not be silently replaced by an unrelated plan."""
     state = minimal_state.model_copy(update={"params": {"execution_plan": {"invalid_field": True}}})
     outcome = BuildExecutionPlanNode().execute(execution_context, state)
-    assert outcome.status == "ok"
-    assert INPUT_EXECUTION_PLAN_REF in outcome.state.inputs
-    assert any(event.code == "EXECUTION_PLAN_INVALID" for event in outcome.events)
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "execution_plan_candidate_invalid"
+    assert INPUT_EXECUTION_PLAN_REF not in outcome.state.inputs
+
+
+def test_non_object_raw_candidate_is_refused_without_default_replacement(
+    execution_context, minimal_state
+):
+    state = minimal_state.model_copy(update={"params": {"execution_plan": "not-a-plan"}})
+
+    outcome = BuildExecutionPlanNode().execute(execution_context, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "execution_plan_candidate_invalid"
+    assert INPUT_EXECUTION_PLAN_REF not in outcome.state.inputs
 
 
 def test_plan_invalid_data_needs_emit_warning(execution_context, minimal_state):

@@ -14,6 +14,7 @@ import json
 
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import (
+    ArtifactManifest,
     ArtifactRef,
     InputRef,
     SchemaInfo,
@@ -28,7 +29,17 @@ from polisyos.core.compiler.report import (
     put_compile_report,
     put_link_report,
 )
-from polisyos.core.contracts.execution_plan import ExecutionPlan
+from polisyos.core.contracts.execution_plan import (
+    ExecutionPlan,
+    MethodCatalogSnapshot,
+    MethodCatalogSnapshotRef,
+    MethodDagEdge,
+    NormalizedMethodDependencies,
+    NormalizedMethodInputBinding,
+    NormalizedMethodOutputBinding,
+    PreflightReport,
+    PreflightReportRef,
+)
 from polisyos.core.contracts.foundry import (
     METHOD_METRIC_BINDING_LIMIT,
     CompileRequest,
@@ -53,6 +64,10 @@ from polisyos.foundry.compile.manifest_inputs import (
     execution_plan_input_refs,
     program_graph_input_refs,
 )
+from polisyos.foundry.compile.method_dataflow import (
+    MethodDataflowResolution,
+    resolve_method_output_input_bindings,
+)
 from polisyos.foundry.compile.randomization import (
     TREASURY_SALTS_PROFILE,
     build_treasury_plan,
@@ -62,7 +77,7 @@ from polisyos.foundry.methods import (
     resolve_selected_method,
     resolve_selected_method_entry,
 )
-from polisyos.foundry.methods.base import SlotType
+from polisyos.foundry.methods.base import MethodSignature, SlotType
 from polisyos.foundry.methods.selection.cost_model import CostBudget, CostModel
 from polisyos.foundry.validation.conflict_checker import CompileTimeConflictChecker
 from polisyos.ir import build_slot_layout
@@ -149,12 +164,44 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
     policy_ref = request.policy_ref
     method_plan: ExecutionPlan | None = None
     exact_method_plan_ref: ExecutionPlanRef | None = None
+    preflight_report: PreflightReport | None = None
+    exact_preflight_report_ref: PreflightReportRef | None = None
     if request.method_execution_plan_ref is not None:
         try:
             method_plan, exact_method_plan_ref = _load_selected_method_execution_plan(
                 store,
                 policy_ref=policy_ref,
                 method_plan_ref=request.method_execution_plan_ref,
+            )
+        except Exception as exc:
+            return _compile_error(
+                store,
+                ok=False,
+                policy_ref=policy_ref,
+                registry_bundle_ref=None,
+                link_report_ref=None,
+                notes=[_method_execution_plan_failure_note(exc)],
+                lowered_ir_ref=None,
+                semantic_closure_notes=[],
+            )
+    if request.preflight_report_ref is not None:
+        if method_plan is None or exact_method_plan_ref is None:
+            return _compile_error(
+                store,
+                ok=False,
+                policy_ref=policy_ref,
+                registry_bundle_ref=None,
+                link_report_ref=None,
+                notes=["method_execution_plan_preflight_without_selected_plan"],
+                lowered_ir_ref=None,
+                semantic_closure_notes=[],
+            )
+        try:
+            preflight_report, exact_preflight_report_ref = _load_selected_preflight_report(
+                store,
+                method_plan=method_plan,
+                method_plan_ref=exact_method_plan_ref,
+                preflight_report_ref=request.preflight_report_ref,
             )
         except Exception as exc:
             return _compile_error(
@@ -189,10 +236,75 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
             lowered_ir_ref=None,
             semantic_closure_notes=[],
         )
-    if ordered_composition:
+    if ordered_composition or method_plan is not None:
         registry_bundle_ref = _selected_profile_ref(store, registry_bundle_ref)
 
     registry_content = load_registry_bundle_content(store, registry_bundle_ref)
+    method_dataflow_resolution = None
+    normalized_method_plan = None
+    if method_plan is not None:
+        try:
+            normalized_method_plan = method_plan.with_normalized_method_edges()
+            method_dataflow_resolution = resolve_method_output_input_bindings(
+                normalized_method_plan,
+                registry=get_registry(),
+                registry_content=registry_content,
+                allow_method_output=True,
+            )
+        except (TypeError, ValueError) as exc:
+            return _compile_error(
+                store,
+                ok=False,
+                policy_ref=policy_ref,
+                registry_bundle_ref=registry_bundle_ref,
+                link_report_ref=None,
+                notes=[_method_execution_plan_failure_note(exc)],
+                lowered_ir_ref=None,
+                semantic_closure_notes=[],
+            )
+        if preflight_report is not None:
+            if preflight_report.registry_bundle_ref is not None and (
+                artifact_ref_identity_key(preflight_report.registry_bundle_ref)
+                != artifact_ref_identity_key(registry_bundle_ref)
+            ):
+                return _compile_error(
+                    store,
+                    ok=False,
+                    policy_ref=policy_ref,
+                    registry_bundle_ref=registry_bundle_ref,
+                    link_report_ref=None,
+                    notes=["method_execution_plan_preflight_registry_mismatch"],
+                    lowered_ir_ref=None,
+                    semantic_closure_notes=[],
+                )
+            recorded_dependencies = preflight_report.normalized_method_dependencies
+            if recorded_dependencies is None:
+                return _compile_error(
+                    store,
+                    ok=False,
+                    policy_ref=policy_ref,
+                    registry_bundle_ref=registry_bundle_ref,
+                    link_report_ref=None,
+                    notes=["method_execution_plan_preflight_resolution_missing"],
+                    lowered_ir_ref=None,
+                    semantic_closure_notes=[],
+                )
+            actual_dependencies = _normalized_method_dependency_snapshot(
+                method_plan=normalized_method_plan,
+                catalog_hash=recorded_dependencies.catalog_hash,
+                resolution=method_dataflow_resolution,
+            )
+            if actual_dependencies != recorded_dependencies:
+                return _compile_error(
+                    store,
+                    ok=False,
+                    policy_ref=policy_ref,
+                    registry_bundle_ref=registry_bundle_ref,
+                    link_report_ref=None,
+                    notes=["method_execution_plan_preflight_dependency_mismatch"],
+                    lowered_ir_ref=None,
+                    semantic_closure_notes=[],
+                )
 
     registries = RegistryBundle(
         schema_version="1.0",
@@ -270,7 +382,8 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
             lowered_ir_ref=lowered_ir_ref,
             mechanisms=lowered_ir.mechanisms,
             constraint_ids=[item.constraint_id for item in lowered_ir.constraints],
-            method_plan=method_plan,
+            method_plan=normalized_method_plan,
+            method_dataflow_resolution=method_dataflow_resolution,
             ordered_composition=ordered_composition,
         )
         order = build_exec_order(program_graph) if ordered_composition else None
@@ -364,6 +477,7 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
         lowered_ir_ref=lowered_ir_ref,
         params_refs=params_refs,
         method_execution_plan_ref=exact_method_plan_ref,
+        preflight_report_ref=exact_preflight_report_ref,
     )
     program_ref = _persist_program_graph(
         store,
@@ -589,6 +703,213 @@ def _load_selected_method_execution_plan(
     if plan.schema_version != manifest.artifact_schema.version:
         raise ValueError("method_execution_plan_manifest_schema_mismatch")
     return plan, ExecutionPlanRef.model_validate(exact_plan_ref.model_dump(mode="python"))
+
+
+def _load_selected_preflight_report(
+    store: CoreJSONArtifactStore,
+    *,
+    method_plan: ExecutionPlan,
+    method_plan_ref: ExecutionPlanRef,
+    preflight_report_ref: PreflightReportRef,
+) -> tuple[PreflightReport, PreflightReportRef]:
+    """Read back one ready report bound to the exact plan and catalog CAS profiles."""
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+
+    if (
+        preflight_report_ref.kind != "scientist.preflight_report"
+        or preflight_report_ref.media_type != "application/json"
+        or preflight_report_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("method_execution_plan_preflight_exact_report_ref_missing")
+    exact_report_ref = _selected_profile_ref(store, preflight_report_ref)
+    if artifact_ref_identity_key(exact_report_ref) != artifact_ref_identity_key(
+        preflight_report_ref
+    ):
+        raise ValueError("method_execution_plan_preflight_selected_profile_mismatch")
+    manifest = store.get_manifest(exact_report_ref)
+    if (
+        manifest.kind != "scientist.preflight_report"
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != "polisyos.core.PreflightReport"
+    ):
+        raise ValueError("method_execution_plan_preflight_manifest_schema_mismatch")
+    report = validate_core_model_json_artifact(PreflightReport, store, exact_report_ref)
+    if report.schema_version != manifest.artifact_schema.version:
+        raise ValueError("method_execution_plan_preflight_manifest_schema_mismatch")
+    if not report.ready_to_run:
+        raise ValueError("method_execution_plan_preflight_not_ready")
+    if report.schema_version not in {"1.1", "1.2"}:
+        raise ValueError("method_execution_plan_preflight_resolution_schema_missing")
+    if report.plan_ref is None or artifact_ref_identity_key(
+        report.plan_ref
+    ) != artifact_ref_identity_key(method_plan_ref):
+        raise ValueError("method_execution_plan_preflight_plan_ref_mismatch")
+    if report.catalog_snapshot_ref is None:
+        raise ValueError("method_execution_plan_preflight_catalog_ref_missing")
+    if (
+        report.catalog_snapshot_ref.manifest_profile_sha256 is None
+        or report.catalog_snapshot_ref.kind != "foundry.method_catalog_snapshot"
+        or report.catalog_snapshot_ref.media_type != "application/json"
+    ):
+        raise ValueError("method_execution_plan_preflight_exact_catalog_ref_missing")
+
+    _require_manifest_input_ref(manifest, "execution_plan", method_plan_ref)
+    _require_manifest_input_ref(manifest, "method_catalog_snapshot", report.catalog_snapshot_ref)
+    exact_catalog_ref = _selected_profile_ref(store, report.catalog_snapshot_ref)
+    if artifact_ref_identity_key(exact_catalog_ref) != artifact_ref_identity_key(
+        report.catalog_snapshot_ref
+    ):
+        raise ValueError("method_execution_plan_preflight_catalog_profile_mismatch")
+    catalog_manifest = store.get_manifest(exact_catalog_ref)
+    if (
+        catalog_manifest.kind != "foundry.method_catalog_snapshot"
+        or catalog_manifest.media_type != "application/json"
+        or catalog_manifest.artifact_schema is None
+        or catalog_manifest.artifact_schema.name != "polisyos.core.MethodCatalogSnapshot"
+    ):
+        raise ValueError("method_execution_plan_preflight_catalog_manifest_schema_mismatch")
+    catalog = validate_core_model_json_artifact(MethodCatalogSnapshot, store, exact_catalog_ref)
+    if catalog.schema_version != catalog_manifest.artifact_schema.version:
+        raise ValueError("method_execution_plan_preflight_catalog_manifest_schema_mismatch")
+    dependencies = report.normalized_method_dependencies
+    if dependencies is None:
+        raise ValueError("method_execution_plan_preflight_resolution_missing")
+    if dependencies.plan_hash != method_plan.stable_hash():
+        raise ValueError("method_execution_plan_preflight_plan_hash_mismatch")
+    if dependencies.catalog_hash != catalog.stable_hash():
+        raise ValueError("method_execution_plan_preflight_catalog_hash_mismatch")
+    reconstructed = NormalizedMethodDependencies.from_rows(
+        plan_hash=dependencies.plan_hash,
+        catalog_hash=dependencies.catalog_hash,
+        edges=dependencies.edges,
+        input_bindings=dependencies.input_bindings,
+        output_bindings=dependencies.output_bindings,
+        execution_order=dependencies.execution_order,
+    )
+    if reconstructed != dependencies:
+        raise ValueError("method_execution_plan_preflight_resolution_hash_mismatch")
+
+    registry_rows = [item for item in manifest.inputs if item.role == "registry_bundle"]
+    if report.registry_bundle_ref is None:
+        if registry_rows:
+            raise ValueError("method_execution_plan_preflight_registry_lineage_mismatch")
+    else:
+        exact_registry_ref = _selected_profile_ref(store, report.registry_bundle_ref)
+        if artifact_ref_identity_key(exact_registry_ref) != artifact_ref_identity_key(
+            report.registry_bundle_ref
+        ):
+            raise ValueError("method_execution_plan_preflight_registry_profile_mismatch")
+        _require_manifest_input_ref(manifest, "registry_bundle", exact_registry_ref)
+
+    methods_by_node = {node.node_id: node for node in method_plan.method_dag}
+    catalog_entries = {entry.fqn: entry for entry in catalog.entries}
+    expected_dispositions: dict[tuple[str, str, str], str] = {}
+    signatures_by_node: dict[str, MethodSignature] = {}
+    for node in method_plan.method_dag:
+        method = resolve_selected_method_entry(
+            node.method_fqn,
+            version=node.method_version,
+            registry=get_registry(),
+        )
+        if method is None:
+            raise ValueError("method_execution_plan_preflight_method_signature_missing")
+        catalog_entry = catalog_entries.get(node.method_fqn)
+        if (
+            catalog_entry is None
+            or catalog_entry.version != method.signature.version
+            or catalog_entry.method_preconditions != list(method.signature.preconditions)
+        ):
+            raise ValueError("method_execution_plan_preflight_catalog_preconditions_mismatch")
+        signatures_by_node[node.node_id] = method.signature
+        for precondition in method.signature.preconditions:
+            expected_dispositions[
+                (node.node_id, precondition.requirement_id, precondition.version)
+            ] = precondition.unknown_disposition
+
+    seen: set[tuple[str, str, str]] = set()
+    for outcome in report.method_precondition_outcomes:
+        if outcome.status != "unknown":
+            raise ValueError("method_execution_plan_preflight_verifier_not_reconciled")
+        if outcome.method_node_id is None:
+            raise ValueError("method_execution_plan_preflight_precondition_node_missing")
+        node = methods_by_node.get(outcome.method_node_id)
+        if node is None or node.method_fqn != outcome.method_fqn:
+            raise ValueError("method_execution_plan_preflight_precondition_method_mismatch")
+        signature = signatures_by_node[outcome.method_node_id]
+        if (
+            signature.version != outcome.method_version
+            or signature.abi_digest() != outcome.method_signature_digest
+        ):
+            raise ValueError("method_execution_plan_preflight_precondition_abi_mismatch")
+        key = (outcome.method_node_id, outcome.requirement_id, outcome.requirement_version)
+        if key not in expected_dispositions:
+            raise ValueError("method_execution_plan_preflight_precondition_inventory_mismatch")
+        seen.add(key)
+        if expected_dispositions[key] == "blocked":
+            raise ValueError("method_execution_plan_preflight_blocked_precondition_unresolved")
+    if seen != set(expected_dispositions):
+        raise ValueError("method_execution_plan_preflight_precondition_inventory_mismatch")
+
+    return report, PreflightReportRef.model_validate(exact_report_ref.model_dump(mode="python"))
+
+
+def _require_manifest_input_ref(
+    manifest: ArtifactManifest, role: str, expected_ref: ArtifactRef
+) -> None:
+    """Require exactly one role-qualified edge to an exact selected artifact profile."""
+    matching = [item for item in manifest.inputs if item.role == role]
+    if (
+        len(matching) != 1
+        or matching[0].artifact_id != expected_ref.artifact_id
+        or matching[0].manifest_profile_sha256 != expected_ref.manifest_profile_sha256
+    ):
+        raise ValueError("method_execution_plan_preflight_manifest_input_mismatch")
+
+
+def _normalized_method_dependency_snapshot(
+    *,
+    method_plan: ExecutionPlan,
+    catalog_hash: str,
+    resolution: MethodDataflowResolution,
+) -> NormalizedMethodDependencies:
+    """Project the actual compiler dataflow resolution into the shared receipt DTO."""
+    input_bindings = tuple(
+        NormalizedMethodInputBinding(
+            consumer_node_id=node_id,
+            input_port=input_port,
+            source=source,
+        )
+        for node_id, source_map in sorted(resolution.input_sources.items())
+        for input_port, source in sorted(source_map.items())
+    )
+    output_bindings = tuple(
+        NormalizedMethodOutputBinding(
+            producer_node_id=row.producer_node_id,
+            producer_method_fqn=row.producer_method_fqn,
+            producer_method_version=row.producer_method_version,
+            producer_signature_digest=row.producer_abi_digest,
+            producer_output_slot_id=row.producer_output_slot_id,
+            consumer_node_id=row.consumer_node_id,
+            consumer_method_fqn=row.consumer_method_fqn,
+            consumer_method_version=row.consumer_method_version,
+            consumer_signature_digest=row.consumer_abi_digest,
+            consumer_input_slot_id=row.consumer_input_slot_id,
+        )
+        for row in resolution.bindings
+    )
+    edges = tuple(
+        MethodDagEdge(src=source, dst=target, relation="depends_on")
+        for source, target in resolution.dependency_edges
+    )
+    return NormalizedMethodDependencies.from_rows(
+        plan_hash=method_plan.stable_hash(),
+        catalog_hash=catalog_hash,
+        edges=edges,
+        input_bindings=input_bindings,
+        output_bindings=output_bindings,
+        execution_order=resolution.execution_order,
+    )
 
 
 def _method_execution_plan_failure_note(error: BaseException) -> str:

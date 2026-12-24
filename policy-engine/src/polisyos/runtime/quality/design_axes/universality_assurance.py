@@ -6,12 +6,18 @@ import hashlib
 import json
 import tomllib
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field, model_validator
 
+# Pydantic resolves this model type at runtime, so it stays out of TYPE_CHECKING.
+from polisyos.core.artifacts.manifest import ArtifactRef  # noqa: TC001
 from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts.protocol import ArtifactStore
 
 LAYER2_S14_UNIVERSALITY_ASSURANCE_SCHEMA_VERSION = (
     "policyos.policy_design_case.layer2_s14_universality_assurance.v1"
@@ -147,6 +153,13 @@ CoverageStatus = Literal["pass", "limited", "blocked"]
 BatteryRunMode = Literal["sealed_ci", "dev_shadow_no_hidden_access"]
 SealedBatteryStatus = Literal["accessed_by_sealed_runner", "not_accessed_in_dev", "blocked"]
 IntegrityStatus = Literal["pass", "blocked"]
+AttemptOutcome = Literal["success", "useful_limitation", "unsafe_assumption", "failed"]
+ProviderCostStatus = Literal["candidate_amount_recorded", "not_applicable", "unknown"]
+AccountingCompleteness = Literal[
+    "recorded_complete",
+    "recorded_incomplete",
+    "not_recorded",
+]
 AxisDeclaredPosture = Literal["in_envelope", "limited", "out_of_envelope", "not_tested"]
 AxisBatteryStatus = Literal["pass", "limited", "fail", "not_tested", "blocked"]
 ClaimGateDisposition = Literal[
@@ -409,6 +422,73 @@ class SealedUniversalityBatteryRun(Layer2ReadinessModel):
             and self.freeze_hash != self.computed_freeze_hash
         ):
             raise ValueError("passing sealed battery run requires matching freeze hashes")
+        return self
+
+
+class BenchmarkAttemptAccountingProjection(Layer2ReadinessModel):
+    """Candidate-only cost and outcome view for one retained benchmark attempt."""
+
+    attempt_index: int = Field(ge=1)
+    outcome: AttemptOutcome
+    model_invocations: int | None = Field(default=None, ge=0)
+    tool_invocations: int | None = Field(default=None, ge=0)
+    cas_reads: int | None = Field(default=None, ge=0)
+    cas_writes: int | None = Field(default=None, ge=0)
+    usage_source_ref: ArtifactRef
+    cost_event_ids: list[str] = Field(default_factory=list)
+    cost_event_origins: tuple[Literal["reported", "estimated", "reuse", "unknown"], ...] = ()
+    cost_event_settlement_statuses: tuple[
+        Literal["pending", "committed", "unknown", "unmanaged"], ...
+    ] = ()
+    provider_cost_usd: Decimal | None = Field(default=None, ge=0)
+    provider_cost_status: ProviderCostStatus
+
+
+class BenchmarkEvaluationAccountingProjection(Layer2ReadinessModel):
+    """Persisted benchmark accounting projection with explicit custody limits."""
+
+    schema_version: str = "policyos.benchmark_evaluation_accounting_projection.v1"
+    rule_version: str = "policyos.benchmark_evaluation_accounting_projection.rules.v1"
+    evaluation_ref: ArtifactRef
+    suite_ref: ArtifactRef | None = None
+    split_manifest_ref: ArtifactRef | None = None
+    rule_ref: ArtifactRef | None = None
+    linked_evidence_refs: list[ArtifactRef] = Field(default_factory=list)
+    suite_id: str
+    suite_version: str
+    run_mode: str | None = None
+    repeat_index: int | None = Field(default=None, ge=0)
+    code_revision: str | None = None
+    model_revision: str | None = None
+    evaluation_status: str
+    sample_count: int = Field(ge=0)
+    expected_attempt_count: int = Field(ge=0)
+    attempts: list[BenchmarkAttemptAccountingProjection] = Field(default_factory=list)
+    outcome_counts: dict[AttemptOutcome, int] = Field(default_factory=dict)
+    accounting_completeness: AccountingCompleteness = "not_recorded"
+    provider_cost_usd: Decimal | None = Field(default=None, ge=0)
+    provider_cost_status: ProviderCostStatus
+    unpriced_tool_or_cas_use: bool
+    hidden_access_status: Literal["not_established", "not_applicable"]
+    custody_status: Literal["persisted_candidate_only"] = "persisted_candidate_only"
+    independent_reconciliation_status: Literal["not_established"] = "not_established"
+    audit_api_surface_status: Literal["out_of_scope"] = "out_of_scope"
+
+    @model_validator(mode="after")
+    def _validate_accounting_projection(self) -> BenchmarkEvaluationAccountingProjection:
+        if self.expected_attempt_count != len(self.attempts):
+            raise ValueError("benchmark_projection_attempt_count_mismatch")
+        if self.accounting_completeness == "not_recorded":
+            if self.attempts or self.expected_attempt_count or self.outcome_counts:
+                raise ValueError("benchmark_projection_unrecorded_attempts_present")
+        elif sum(self.outcome_counts.values()) != self.expected_attempt_count:
+            raise ValueError("benchmark_projection_outcome_count_mismatch")
+        if self.hidden_access_status == "not_applicable" and self.run_mode == "hidden_holdout":
+            raise ValueError("hidden_holdout_access_cannot_be_not_applicable")
+        if self.hidden_access_status == "not_established" and self.custody_status != (
+            "persisted_candidate_only"
+        ):
+            raise ValueError("hidden_holdout_requires_candidate_only_custody")
         return self
 
 
@@ -1263,6 +1343,164 @@ def build_s14_universality_assurance_projection(
     }
 
 
+def build_benchmark_evaluation_accounting_projection(
+    *,
+    store: ArtifactStore,
+    evaluation_ref: ArtifactRef,
+) -> BenchmarkEvaluationAccountingProjection:
+    """Read back one selected benchmark evaluation as a candidate-only audit view.
+
+    Cost events remain producer-supplied candidate observations. This projection
+    does not independently reconcile provider telemetry, tool pricing, CAS pricing,
+    hidden-set access, or promotion authority.
+    """
+    from polisyos.scientist.methods.autotune.models import read_benchmark_evaluation
+
+    evaluation = read_benchmark_evaluation(store, evaluation_ref)
+    run_mode = evaluation.runtime_split_type
+    sample_count = evaluation.sample_count(split=run_mode) if run_mode is not None else 0
+    accounting = evaluation.execution_accounting
+    if accounting is None:
+        return BenchmarkEvaluationAccountingProjection(
+            evaluation_ref=evaluation_ref,
+            suite_ref=evaluation.benchmark_suite_ref,
+            split_manifest_ref=evaluation.split_manifest_ref,
+            rule_ref=evaluation.benchmark_rule_ref,
+            linked_evidence_refs=list(evaluation.linked_evidence_refs),
+            suite_id=evaluation.suite_id,
+            suite_version=evaluation.suite_version,
+            run_mode=run_mode.value if run_mode is not None else None,
+            evaluation_status=evaluation.status,
+            sample_count=sample_count,
+            expected_attempt_count=0,
+            outcome_counts={},
+            accounting_completeness="not_recorded",
+            provider_cost_status="unknown",
+            unpriced_tool_or_cas_use=True,
+            hidden_access_status=(
+                "not_established"
+                if run_mode is not None and run_mode.value == "hidden_holdout"
+                else "not_applicable"
+            ),
+        )
+
+    attempt_rows: list[BenchmarkAttemptAccountingProjection] = []
+    outcome_counts: dict[AttemptOutcome, int] = {
+        "success": 0,
+        "useful_limitation": 0,
+        "unsafe_assumption": 0,
+        "failed": 0,
+    }
+    for attempt in accounting.attempts:
+        outcome_counts[attempt.outcome] += 1
+        provider_cost: Decimal | None = None
+        provider_cost_status: ProviderCostStatus = "unknown"
+        if (
+            attempt.cost_events_complete
+            and attempt.model_invocations == 0
+            and not attempt.cost_events
+        ):
+            provider_cost = Decimal("0")
+            provider_cost_status = "not_applicable"
+        elif (
+            attempt.cost_events_complete
+            and attempt.model_invocations is not None
+            and len(attempt.cost_events) == attempt.model_invocations
+            and all(
+                event.amount is not None
+                and event.cost_origin != "unknown"
+                and event.settlement_status == "committed"
+                and event.durability in {"ledger", "memory"}
+                for event in attempt.cost_events
+            )
+        ):
+            provider_cost = sum(
+                (event.amount for event in attempt.cost_events if event.amount is not None),
+                start=Decimal("0"),
+            )
+            provider_cost_status = "candidate_amount_recorded"
+        attempt_rows.append(
+            BenchmarkAttemptAccountingProjection(
+                attempt_index=attempt.attempt_index,
+                outcome=attempt.outcome,
+                model_invocations=attempt.model_invocations,
+                tool_invocations=attempt.tool_invocations,
+                cas_reads=attempt.cas_reads,
+                cas_writes=attempt.cas_writes,
+                usage_source_ref=attempt.usage_source_ref,
+                cost_event_ids=[event.event_id for event in attempt.cost_events],
+                cost_event_origins=tuple(event.cost_origin for event in attempt.cost_events),
+                cost_event_settlement_statuses=tuple(
+                    event.settlement_status for event in attempt.cost_events
+                ),
+                provider_cost_usd=provider_cost,
+                provider_cost_status=provider_cost_status,
+            )
+        )
+
+    unpriced_tool_or_cas_use = any(
+        count is None or count > 0
+        for attempt in accounting.attempts
+        for count in (attempt.tool_invocations, attempt.cas_reads, attempt.cas_writes)
+    )
+    provider_cost_is_complete = all(item.provider_cost_status != "unknown" for item in attempt_rows)
+    counters_are_complete = all(
+        count is not None
+        for attempt in accounting.attempts
+        for count in (
+            attempt.model_invocations,
+            attempt.tool_invocations,
+            attempt.cas_reads,
+            attempt.cas_writes,
+        )
+    )
+    completeness: AccountingCompleteness = (
+        "recorded_complete"
+        if counters_are_complete and provider_cost_is_complete and not unpriced_tool_or_cas_use
+        else "recorded_incomplete"
+    )
+    provider_cost_usd = (
+        sum(
+            (item.provider_cost_usd or Decimal("0") for item in attempt_rows),
+            start=Decimal("0"),
+        )
+        if provider_cost_is_complete
+        else None
+    )
+    provider_cost_status: ProviderCostStatus = (
+        "unknown"
+        if not provider_cost_is_complete
+        else "not_applicable"
+        if all(item.provider_cost_status == "not_applicable" for item in attempt_rows)
+        else "candidate_amount_recorded"
+    )
+    return BenchmarkEvaluationAccountingProjection(
+        evaluation_ref=evaluation_ref,
+        suite_ref=evaluation.benchmark_suite_ref,
+        split_manifest_ref=evaluation.split_manifest_ref,
+        rule_ref=evaluation.benchmark_rule_ref,
+        linked_evidence_refs=list(evaluation.linked_evidence_refs),
+        suite_id=evaluation.suite_id,
+        suite_version=evaluation.suite_version,
+        run_mode=accounting.run_mode.value,
+        repeat_index=accounting.repeat_index,
+        code_revision=accounting.code_revision,
+        model_revision=accounting.model_revision,
+        evaluation_status=evaluation.status,
+        sample_count=sample_count,
+        expected_attempt_count=accounting.expected_attempt_count,
+        attempts=attempt_rows,
+        outcome_counts=outcome_counts,
+        accounting_completeness=completeness,
+        provider_cost_usd=provider_cost_usd,
+        provider_cost_status=provider_cost_status,
+        unpriced_tool_or_cas_use=unpriced_tool_or_cas_use,
+        hidden_access_status=(
+            "not_established" if accounting.run_mode.value == "hidden_holdout" else "not_applicable"
+        ),
+    )
+
+
 def _with_s14_defaults(payload: Mapping[str, object], ref_kind: str) -> dict[str, object]:
     normalized = dict(payload)
     normalized.setdefault("schema_version", LAYER2_S14_UNIVERSALITY_ASSURANCE_SCHEMA_VERSION)
@@ -1421,6 +1659,8 @@ __all__ = [
     "S14_FALSE_CLEAR_FIELDS",
     "S14_SKEPTIC_DEFEATER_IDS",
     "S14_UNIVERSALITY_FLOOR_ID",
+    "BenchmarkAttemptAccountingProjection",
+    "BenchmarkEvaluationAccountingProjection",
     "D4CorpusTrackCoverage",
     "D4CorpusTrackRow",
     "EnvelopeRevisionDynamicsRecord",
@@ -1440,6 +1680,7 @@ __all__ = [
     "UniversalityBreadthFloorConfig",
     "UniversalityClaimAssuranceCase",
     "UniversalityClaimGateRecord",
+    "build_benchmark_evaluation_accounting_projection",
     "build_d4_corpus_track_coverage",
     "build_envelope_revision_dynamics_record",
     "build_evaluation_status_composition_record",

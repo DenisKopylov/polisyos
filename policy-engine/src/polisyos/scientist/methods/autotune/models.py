@@ -32,7 +32,7 @@ from polisyos.core.artifacts.manifest import (
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import fingerprint
 from polisyos.core.canon.canon_json import CanonSpec
-from polisyos.core.contracts import DataSnapshot
+from polisyos.core.contracts import AgentPipelineCostEvent, DataSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -105,8 +105,12 @@ class BenchmarkSplitManifest(_PydanticBaseModel):
         assignments: dict[str, BenchmarkSplit] = {}
         for split in BenchmarkSplit:
             for item_id in self.ids_for_split(split):
+                if not item_id.strip():
+                    raise ValueError("benchmark_split_item_id_invalid")
                 existing = assignments.get(item_id)
-                if existing is not None and existing is not split:
+                if existing is not None:
+                    if existing is split:
+                        raise ValueError("benchmark_split_duplicate_item_id")
                     raise ValueError(
                         f"Benchmark item '{item_id}' is assigned to both "
                         f"'{existing.value}' and '{split.value}'."
@@ -183,6 +187,95 @@ class BenchmarkSplitManifest(_PydanticBaseModel):
         if seen != set(assignments):
             raise ValueError("benchmark_split_dataset_ids_mismatch")
         return partitions
+
+
+class BenchmarkEvaluationAttempt(_PydanticBaseModel):
+    """One retained benchmark attempt, including failed and limited attempts."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_index: int = Field(ge=1, strict=True)
+    outcome: Literal["success", "useful_limitation", "unsafe_assumption", "failed"]
+    model_invocations: int | None = Field(default=None, ge=0, strict=True)
+    tool_invocations: int | None = Field(default=None, ge=0, strict=True)
+    cas_reads: int | None = Field(default=None, ge=0, strict=True)
+    cas_writes: int | None = Field(default=None, ge=0, strict=True)
+    usage_source_ref: ArtifactRef | None = None
+    cost_events: tuple[AgentPipelineCostEvent, ...] = ()
+    cost_events_complete: bool = False
+
+    @field_validator("usage_source_ref")
+    @classmethod
+    def _validate_usage_source_profile(
+        cls,
+        value: ArtifactRef | None,
+    ) -> ArtifactRef | None:
+        if value is not None and value.manifest_profile_sha256 is None:
+            raise ValueError("benchmark_attempt_usage_source_profile_required")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_usage_binding(self) -> BenchmarkEvaluationAttempt:
+        has_usage = any(
+            value is not None
+            for value in (
+                self.model_invocations,
+                self.tool_invocations,
+                self.cas_reads,
+                self.cas_writes,
+            )
+        ) or bool(self.cost_events)
+        if has_usage and (
+            self.usage_source_ref is None or self.usage_source_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("benchmark_attempt_usage_source_profile_required")
+        if self.cost_events_complete:
+            if self.model_invocations is None or len(self.cost_events) != self.model_invocations:
+                raise ValueError("benchmark_attempt_cost_event_count_mismatch")
+        if len({event.event_id for event in self.cost_events}) != len(self.cost_events):
+            raise ValueError("benchmark_attempt_cost_event_duplicate")
+        if any(
+            event.control_job_attempt is not None
+            and event.control_job_attempt != self.attempt_index
+            for event in self.cost_events
+        ):
+            raise ValueError("benchmark_attempt_cost_event_attempt_mismatch")
+        return self
+
+
+class BenchmarkExecutionAccounting(_PydanticBaseModel):
+    """Candidate-only run context and attempt rows for persisted benchmark accounting."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    code_revision: str = Field(min_length=1, max_length=128)
+    model_revision: str | None = Field(default=None, min_length=1, max_length=256)
+    run_mode: BenchmarkSplit
+    repeat_index: int = Field(ge=0, strict=True)
+    expected_attempt_count: int = Field(ge=1, strict=True)
+    attempts: tuple[BenchmarkEvaluationAttempt, ...] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def _validate_attempt_sequence(self) -> BenchmarkExecutionAccounting:
+        indices = [attempt.attempt_index for attempt in self.attempts]
+        if indices != list(range(1, len(indices) + 1)):
+            raise ValueError("benchmark_execution_attempt_indices_not_contiguous")
+        if self.expected_attempt_count != len(self.attempts):
+            raise ValueError("benchmark_execution_attempt_count_mismatch")
+        if (
+            any(
+                attempt.model_invocations is not None and attempt.model_invocations > 0
+                for attempt in self.attempts
+            )
+            and self.model_revision is None
+        ):
+            raise ValueError("benchmark_model_revision_required_for_provider_calls")
+        if any(attempt.usage_source_ref is None for attempt in self.attempts):
+            raise ValueError("benchmark_execution_attempt_usage_source_required")
+        event_ids = [event.event_id for attempt in self.attempts for event in attempt.cost_events]
+        if len(event_ids) != len(set(event_ids)):
+            raise ValueError("benchmark_execution_cost_event_duplicate")
+        return self
 
 
 class BenchmarkSuite(_PydanticBaseModel):
@@ -687,6 +780,21 @@ class BenchmarkEvaluation(_PydanticBaseModel):
     status: str = Field(default="ok", min_length=1, max_length=64)
     notes: list[str] = Field(default_factory=list)
     runtime_split_type: BenchmarkSplit | None = None
+    benchmark_suite_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    split_manifest_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    benchmark_rule_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    linked_evidence_refs: list[ArtifactRef] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    execution_accounting: BenchmarkExecutionAccounting | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
     sentinel_role: SearchSentinelRole | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -702,6 +810,49 @@ class BenchmarkEvaluation(_PydanticBaseModel):
             self.execution_work_packet_ref is not None
         ):
             raise ValueError("unavailable MethodJob work cannot carry a packet ref")
+        if self.benchmark_suite_ref is not None and (
+            self.benchmark_suite_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("benchmark_suite_selected_profile_required")
+        if self.split_manifest_ref is not None and (
+            self.split_manifest_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("benchmark_split_manifest_selected_profile_required")
+        if self.benchmark_rule_ref is not None and (
+            self.benchmark_rule_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("benchmark_rule_selected_profile_required")
+        if self.execution_accounting is not None:
+            if self.promotable:
+                raise ValueError("benchmark_accounting_candidate_not_promotable")
+            if self.runtime_split_type is None or (
+                self.execution_accounting.run_mode is not self.runtime_split_type
+            ):
+                raise ValueError("benchmark_execution_accounting_split_mismatch")
+            if self.benchmark_suite_ref is None or self.split_manifest_ref is None:
+                raise ValueError("benchmark_execution_accounting_suite_and_split_refs_required")
+            if self.benchmark_rule_ref is None:
+                raise ValueError("benchmark_execution_accounting_rule_ref_required")
+            required_refs = (
+                self.candidate_ref,
+                self.benchmark_suite_ref,
+                self.split_manifest_ref,
+                self.benchmark_rule_ref,
+                self.method_result_ref,
+                self.method_evidence_ref,
+                self.execution_work_packet_ref,
+            )
+            if any(
+                ref is not None and ref.manifest_profile_sha256 is None for ref in required_refs
+            ):
+                raise ValueError("benchmark_execution_accounting_selected_profile_required")
+        identities = [
+            (str(ref.artifact_id), ref.manifest_profile_sha256) for ref in self.linked_evidence_refs
+        ]
+        if len(identities) != len(set(identities)):
+            raise ValueError("benchmark_linked_evidence_ref_duplicate")
+        if any(ref.manifest_profile_sha256 is None for ref in self.linked_evidence_refs):
+            raise ValueError("benchmark_linked_evidence_selected_profile_required")
         return self
 
     def metrics_for_split(self, split: BenchmarkSplit) -> dict[str, float]:
@@ -1028,8 +1179,29 @@ def persist_split_manifest(
     split_manifest: BenchmarkSplitManifest,
     *,
     inputs: list[InputRef] | None = None,
+    suite_ref: ArtifactRef | None = None,
+    return_selected_profile: bool = False,
 ) -> ArtifactRef:
     """Persist a benchmark split manifest so the loop can replay its evaluation partitions."""
+    merged_inputs = list(inputs or [])
+    if split_manifest.hidden_holdout_ids and (
+        suite_ref is None or suite_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("benchmark_hidden_split_selected_suite_ref_required")
+    if suite_ref is not None:
+        if suite_ref.manifest_profile_sha256 is None or not store.verify(suite_ref).ok:
+            raise ValueError("benchmark_split_suite_ref_unverified")
+        suite = BenchmarkSuite.model_validate(load_json_artifact(store, suite_ref))
+        if suite.suite_id != split_manifest.suite_id or suite.suite_version != (
+            split_manifest.suite_version
+        ):
+            raise ValueError("benchmark_split_suite_binding_mismatch")
+        expected_suite = input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")
+        existing_suite_edges = [item for item in merged_inputs if item.role == "benchmark_suite"]
+        if existing_suite_edges and existing_suite_edges != [expected_suite]:
+            raise ValueError("benchmark_split_suite_input_mismatch")
+        if not existing_suite_edges:
+            merged_inputs.append(expected_suite)
     return store.put_json(
         split_manifest,
         ArtifactWriteOptions(
@@ -1039,9 +1211,10 @@ def persist_split_manifest(
                 name="polisyos.scientist.methods.autotune.BenchmarkSplitManifest",
                 version=split_manifest.suite_version,
             ),
-            inputs=list(inputs or []),
+            inputs=merged_inputs,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=return_selected_profile or suite_ref is not None,
     )
 
 
@@ -1053,15 +1226,30 @@ def _benchmark_evaluation_input_refs(
 ) -> list[InputRef]:
     """Bind evaluation source roles to the complete references returned by producers."""
     protected = evaluation.loop_id == "claim_adjudication"
+    if (
+        suite_ref is not None
+        and evaluation.benchmark_suite_ref is not None
+        and suite_ref != evaluation.benchmark_suite_ref
+    ):
+        raise ValueError("benchmark_evaluation_suite_ref_mismatch")
     merged = list(inputs or [])
     bindings: dict[str, ArtifactRef | None] = {
         "candidate": evaluation.candidate_ref,
-        "benchmark_suite": suite_ref,
+        "benchmark_suite": suite_ref or evaluation.benchmark_suite_ref,
+        "benchmark_split_manifest": evaluation.split_manifest_ref,
+        "benchmark_rule": evaluation.benchmark_rule_ref,
         "method_result": evaluation.method_result_ref,
         "method_evidence": evaluation.method_evidence_ref,
         "execution_work_packet": evaluation.execution_work_packet_ref,
         "search_gp_fit_basis": None,
     }
+    if evaluation.execution_accounting is not None:
+        for attempt in evaluation.execution_accounting.attempts:
+            bindings[f"benchmark_attempt_usage_{attempt.attempt_index:04d}"] = (
+                attempt.usage_source_ref
+            )
+    for index, ref in enumerate(evaluation.linked_evidence_refs):
+        bindings[f"benchmark_linked_evidence_{index:04d}"] = ref
     raw_fit_basis = evaluation.metadata.get("search_gp_fit_basis_ref")
     if raw_fit_basis is not None:
         try:
@@ -1069,19 +1257,40 @@ def _benchmark_evaluation_input_refs(
         except Exception as exc:
             raise ValueError("benchmark_evaluation_fit_basis_ref_invalid") from exc
 
+    accounted_roles = set(bindings) if evaluation.execution_accounting is not None else set()
+    accounted_roles.update(role for role in bindings if role.startswith("benchmark_attempt_usage_"))
+    expected_attempt_roles = {
+        role for role in bindings if role.startswith("benchmark_attempt_usage_")
+    }
+    if evaluation.execution_accounting is not None and any(
+        item.role.startswith("benchmark_attempt_usage_") and item.role not in expected_attempt_roles
+        for item in merged
+    ):
+        raise ValueError("benchmark_evaluation_unexpected_attempt_usage_edge")
+    expected_linked_roles = {
+        role for role in bindings if role.startswith("benchmark_linked_evidence_")
+    }
+    if evaluation.execution_accounting is not None and any(
+        item.role.startswith("benchmark_linked_evidence_")
+        and item.role not in expected_linked_roles
+        for item in merged
+    ):
+        raise ValueError("benchmark_evaluation_unexpected_linked_evidence_edge")
+
     for role, ref in bindings.items():
         edge_bindings = [(index, item) for index, item in enumerate(merged) if item.role == role]
         if len(edge_bindings) > 1:
             raise ValueError(f"benchmark_evaluation_duplicate_input_role:{role}")
         if ref is None:
-            if protected and edge_bindings:
+            if (protected or role in accounted_roles) and edge_bindings:
                 selected_suite_edge = (
-                    role == "benchmark_suite"
+                    protected
+                    and role == "benchmark_suite"
                     and len(edge_bindings) == 1
                     and edge_bindings[0][1].manifest_profile_sha256 is not None
                 )
                 if not selected_suite_edge:
-                    raise ValueError(f"claim_adjudication_unbound_input_role:{role}")
+                    raise ValueError(f"benchmark_evaluation_unbound_input_role:{role}")
             continue
         if protected and ref.manifest_profile_sha256 is None:
             raise ValueError(f"claim_adjudication_selected_profile_required:{role}")
@@ -1120,6 +1329,11 @@ def _benchmark_evaluation_input_refs(
                 len(role_edges) != 1 or role_edges[0] != input_ref_from_artifact_ref(ref, role=role)
             ):
                 raise ValueError(f"claim_adjudication_input_profile_mismatch:{role}")
+    if evaluation.execution_accounting is not None:
+        for role in ("benchmark_suite", "benchmark_split_manifest", "benchmark_rule"):
+            role_edges = [item for item in merged if item.role == role]
+            if len(role_edges) != 1 or role_edges[0].manifest_profile_sha256 is None:
+                raise ValueError(f"benchmark_execution_accounting_selected_profile_required:{role}")
     return merged
 
 
@@ -1131,6 +1345,9 @@ def persist_benchmark_evaluation(
     return_selected_profile: bool = False,
 ) -> ArtifactRef:
     """Persist an evaluation with its producer-selected source references."""
+    if evaluation.execution_accounting is not None:
+        evaluation = BenchmarkEvaluation.model_validate(evaluation.model_dump(mode="python"))
+        _verify_benchmark_evaluation_selected_sources(store, evaluation)
     protected = evaluation.loop_id == "claim_adjudication"
     merged_inputs = _benchmark_evaluation_input_refs(evaluation, inputs=inputs)
     return store.put_json(
@@ -1149,8 +1366,149 @@ def persist_benchmark_evaluation(
             inputs=merged_inputs,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
-        return_selected_profile=return_selected_profile or protected,
+        return_selected_profile=(
+            return_selected_profile
+            or protected
+            or evaluation.execution_accounting is not None
+            or evaluation.split_manifest_ref is not None
+            or evaluation.benchmark_rule_ref is not None
+            or bool(evaluation.linked_evidence_refs)
+        ),
     )
+
+
+def _benchmark_evaluation_source_refs(evaluation: BenchmarkEvaluation) -> list[ArtifactRef]:
+    """Return source references whose exact manifests support one evaluation."""
+    refs = [evaluation.candidate_ref]
+    refs.extend(
+        ref
+        for ref in (
+            evaluation.benchmark_suite_ref,
+            evaluation.split_manifest_ref,
+            evaluation.benchmark_rule_ref,
+            evaluation.method_result_ref,
+            evaluation.method_evidence_ref,
+            evaluation.execution_work_packet_ref,
+        )
+        if ref is not None
+    )
+    refs.extend(evaluation.linked_evidence_refs)
+    if evaluation.execution_accounting is not None:
+        refs.extend(
+            attempt.usage_source_ref
+            for attempt in evaluation.execution_accounting.attempts
+            if attempt.usage_source_ref is not None
+        )
+    return refs
+
+
+def _verify_benchmark_evaluation_selected_sources(
+    store: ArtifactStore,
+    evaluation: BenchmarkEvaluation,
+) -> None:
+    """Verify selected source manifests before a scoped evaluation is written/read."""
+    for source_ref in _benchmark_evaluation_source_refs(evaluation):
+        if source_ref.manifest_profile_sha256 is None:
+            if evaluation.execution_accounting is not None:
+                raise ValueError("benchmark_evaluation_selected_source_required")
+            continue
+        if not store.verify(source_ref).ok:
+            raise ValueError("benchmark_evaluation_selected_source_unverified")
+        source_manifest = store.get_manifest(source_ref)
+        if (
+            source_manifest.kind != source_ref.kind
+            or source_manifest.media_type != source_ref.media_type
+        ):
+            raise ValueError("benchmark_evaluation_selected_source_identity_mismatch")
+
+
+def read_benchmark_evaluation(store: ArtifactStore, ref: ArtifactRef) -> BenchmarkEvaluation:
+    """Read and validate one selected benchmark evaluation and its exact CAS bindings.
+
+    This verifies the persisted candidate record and manifest lineage. It does not
+    establish that caller-supplied usage observations are an independent telemetry
+    source or grant promotion authority.
+    """
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    if type(ref) is not ArtifactRef or ref.manifest_profile_sha256 is None:
+        raise ValueError("benchmark_evaluation_selected_profile_required")
+    if not store.verify(ref).ok:
+        raise ValueError("benchmark_evaluation_cas_unverified")
+    manifest = store.get_manifest(ref)
+    evaluation = BenchmarkEvaluation.model_validate(load_core_json_artifact(store, ref))
+    expected_kind = _benchmark_evaluation_artifact_kind(evaluation.loop_id)
+    if (
+        ref.kind != expected_kind
+        or manifest.kind != expected_kind
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != _BENCHMARK_EVALUATION_SCHEMA_NAME
+        or manifest.artifact_schema.version != evaluation.suite_version
+    ):
+        raise ValueError("benchmark_evaluation_schema_or_kind_mismatch")
+    expected_inputs = _benchmark_evaluation_input_refs(
+        evaluation,
+        inputs=list(manifest.inputs),
+        suite_ref=evaluation.benchmark_suite_ref,
+    )
+    if sorted(expected_inputs, key=_benchmark_input_sort_key) != sorted(
+        manifest.inputs, key=_benchmark_input_sort_key
+    ):
+        raise ValueError("benchmark_evaluation_manifest_lineage_mismatch")
+    _verify_benchmark_evaluation_selected_sources(store, evaluation)
+    if evaluation.benchmark_suite_ref is not None:
+        suite_ref = evaluation.benchmark_suite_ref
+        suite_manifest = store.get_manifest(suite_ref)
+        suite = BenchmarkSuite.model_validate(load_json_artifact(store, suite_ref))
+        if (
+            suite_manifest.kind != f"scientist.autotune.{suite.kind}.suite"
+            or suite_manifest.artifact_schema is None
+            or suite_manifest.artifact_schema.name
+            != "polisyos.scientist.methods.autotune.BenchmarkSuite"
+            or suite_manifest.artifact_schema.version != suite.suite_version
+            or suite.suite_id != evaluation.suite_id
+            or suite.suite_version != evaluation.suite_version
+        ):
+            raise ValueError("benchmark_evaluation_suite_binding_mismatch")
+    if evaluation.split_manifest_ref is not None:
+        split_ref = evaluation.split_manifest_ref
+        split_manifest_ref = store.get_manifest(split_ref)
+        split = BenchmarkSplitManifest.model_validate(load_json_artifact(store, split_ref))
+        if (
+            split_manifest_ref.kind != "scientist.autotune.split_manifest"
+            or split_manifest_ref.artifact_schema is None
+            or split_manifest_ref.artifact_schema.name
+            != "polisyos.scientist.methods.autotune.BenchmarkSplitManifest"
+            or split_manifest_ref.artifact_schema.version != split.suite_version
+            or split.suite_id != evaluation.suite_id
+            or split.suite_version != evaluation.suite_version
+            or evaluation.runtime_split_type is None
+            or not split.ids_for_split(evaluation.runtime_split_type)
+        ):
+            raise ValueError("benchmark_evaluation_split_binding_mismatch")
+        if evaluation.execution_accounting is not None:
+            expected_suite_edge = input_ref_from_artifact_ref(
+                evaluation.benchmark_suite_ref,
+                role="benchmark_suite",
+            )
+            split_suite_edges = [
+                item for item in split_manifest_ref.inputs if item.role == "benchmark_suite"
+            ]
+            if split_suite_edges != [expected_suite_edge]:
+                raise ValueError("benchmark_evaluation_split_suite_lineage_mismatch")
+            split_size = len(split.ids_for_split(evaluation.runtime_split_type))
+            if evaluation.sample_count(split=evaluation.runtime_split_type) != split_size:
+                raise ValueError("benchmark_evaluation_split_denominator_incomplete")
+        if evaluation.sample_count(split=evaluation.runtime_split_type) > len(
+            split.ids_for_split(evaluation.runtime_split_type)
+        ):
+            raise ValueError("benchmark_evaluation_split_denominator_mismatch")
+    return evaluation
+
+
+def _benchmark_input_sort_key(item: InputRef) -> tuple[str, str, str | None]:
+    return item.role, str(item.artifact_id), item.manifest_profile_sha256
 
 
 def read_split_manifest(path: Path) -> BenchmarkSplitManifest:

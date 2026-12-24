@@ -1355,31 +1355,56 @@ def _source_component_rule_spec(organ_run: Any, child: Any) -> dict[str, Any]:
         if candidate.atom.content_hash in child.source_atom_refs
     )
     bundle = organ_run.trinity_bundle
-    if len(matches) != 1 or bundle is None:
+    if (
+        bundle is None
+        or not matches
+        or sorted(item.atom.content_hash for item in matches) != sorted(child.source_atom_refs)
+    ):
         raise ValueError("controlled_component_source_not_unique")
-    intervention_id = matches[0].atom.intervention_id
-    interventions = tuple(
-        item for item in bundle.policy_spec.interventions if item.intervention_id == intervention_id
+    return _common_component_domain(
+        bundle.policy_spec, tuple(item.atom.intervention_id for item in matches)
     )
-    parameters = tuple(
-        item for item in bundle.policy_spec.parameters if item.intervention_id == intervention_id
-    )
-    if len(interventions) != 1 or len(parameters) != 1:
+
+
+def _common_component_domain(policy: Any, intervention_ids: tuple[str, ...]) -> dict[str, Any]:
+    """Require one declared domain across every source of the same exploration child."""
+    if not intervention_ids or len(set(intervention_ids)) != len(intervention_ids):
+        raise ValueError("controlled_component_source_not_unique")
+    domains: dict[str, dict[str, Any]] = {}
+    for intervention_id in intervention_ids:
+        actions = tuple(i for i in policy.interventions if i.intervention_id == intervention_id)
+        parameters = tuple(i for i in policy.parameters if i.intervention_id == intervention_id)
+        if len(actions) != 1 or len(parameters) != 1:
+            raise ValueError("controlled_component_parameter_domain_not_unique")
+        action, spec = actions[0], parameters[0]
+        parameter_id = spec.param_path.removeprefix("params.")
+        if "." in parameter_id or parameter_id not in action.params:
+            raise ValueError("controlled_component_parameter_path_not_atomic")
+        if spec.min_value is None or spec.max_value is None:
+            raise ValueError("controlled_component_parameter_bounds_missing")
+        if len(intervention_ids) > 1 and action.params[parameter_id] != spec.default_value:
+            raise ValueError("controlled_component_parameter_default_unbound")
+        # Only the local IDs and the varied coordinate may differ. Selector,
+        # schedule, other arguments, bounds and parameter semantics must agree.
+        basis = {
+            "action": action.model_dump(
+                mode="json", exclude={"intervention_id": True, "params": {parameter_id}}
+            ),
+            "parameter": spec.model_dump(
+                mode="json", exclude={"param_id", "intervention_id", "default_value"}
+            ),
+        }
+        domains[gy_content_hash(basis)] = {
+            "parameter_id": parameter_id,
+            "minimum": Decimal(str(spec.min_value)),
+            "maximum": Decimal(str(spec.max_value)),
+            "parameter_context": {
+                name: value for name, value in action.params.items() if name != parameter_id
+            },
+        }
+    if len(domains) != 1:
         raise ValueError("controlled_component_parameter_domain_not_unique")
-    spec = parameters[0]
-    parameter_id = spec.param_path.removeprefix("params.")
-    if "." in parameter_id or parameter_id not in interventions[0].params:
-        raise ValueError("controlled_component_parameter_path_not_atomic")
-    if spec.min_value is None or spec.max_value is None:
-        raise ValueError("controlled_component_parameter_bounds_missing")
-    return {
-        "parameter_id": parameter_id,
-        "minimum": Decimal(str(spec.min_value)),
-        "maximum": Decimal(str(spec.max_value)),
-        "parameter_context": {
-            name: value for name, value in interventions[0].params.items() if name != parameter_id
-        },
-    }
+    return next(iter(domains.values()))
 
 
 def _replace_recording_response_payload(

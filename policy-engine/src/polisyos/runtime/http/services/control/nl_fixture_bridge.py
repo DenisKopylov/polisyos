@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any
@@ -21,9 +22,10 @@ from .nl_local_dispatch import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
     from polisyos.scientist import GatewayLLMConfig
+    from polisyos.scientist.orchestration.llm.fallback_router import GatewayDispatch
 
     from .selected_llm_profile import SelectedLLMProfile
 
@@ -39,6 +41,27 @@ class LocalNLFixtureIssuer:
     endpoint: str
     questions: tuple[str, ...]
     issue: Callable[[LocalNLAuthenticatedJob, LocalNLPreparedOperation], LocalNLDispatchAdmission]
+    # Optional server-issued digests of exactly one root and one child.
+    # Never populated from a request or inferred from a model response.
+    simulation_profile_hashes: tuple[str, str] | None = None
+
+
+def _with_current_simulation(
+    admission: LocalNLDispatchAdmission, require_current: Callable[[], None]
+) -> LocalNLDispatchAdmission:
+    """Reopen the worker lease and budget inside the actual body-write fence."""
+
+    @contextmanager
+    def dispatch_fence(dispatch: GatewayDispatch) -> Iterator[None]:
+        with admission.dispatch_admission(dispatch):
+            try:
+                require_current()
+            except ValueError as exc:
+                # The transport preserves ownership refusals across aiohttp wrapping.
+                raise LLMSettlementOwnershipError("nl_local_fixture_simulation_expired") from exc
+            yield
+
+    return replace(admission, dispatch_admission=dispatch_fence)
 
 
 def local_fixture_issuer(
@@ -100,6 +123,8 @@ class LocalNLFixtureClient:
     profile: Mapping[str, object]
     client_options: Mapping[str, Any]
     compiler: bool
+    n4_subject_ref: str | None = None
+    require_current_simulation: Callable[[], None] | None = None
 
     def _config(self) -> GatewayLLMConfig:
         issuer = self.job.issuer
@@ -141,6 +166,8 @@ class LocalNLFixtureClient:
         binding = None
         if not self.compiler:
             owner = owned_producer_request_context(request)
+            if self.n4_subject_ref is not None and owner["subject_ref"] != self.n4_subject_ref:
+                raise LLMSettlementOwnershipError("nl_local_fixture_n4_subject_mismatch")
             binding = ProducerRequestBinding(
                 owner["subject_ref"], owner["model_id"], owner["producer_id"]
             )
@@ -153,6 +180,12 @@ class LocalNLFixtureClient:
             wire_payload=wire,
             n4_binding=binding,
         )
+        recheck = None
+        if issuer.simulation_profile_hashes is not None and not self.compiler:
+            if self.n4_subject_ref is None or self.require_current_simulation is None:
+                raise LLMSettlementOwnershipError("nl_local_fixture_simulation_unbound")
+            recheck = self.require_current_simulation
+            recheck()
         admission = issuer.issue(self.job.authenticated, op)
         if (
             type(admission) is not LocalNLDispatchAdmission
@@ -163,6 +196,8 @@ class LocalNLFixtureClient:
             or admission.gateway_config._completion_bytes(issuer.model_id, request) != wire
         ):
             raise LLMSettlementOwnershipError("nl_local_fixture_admission_mismatch")
+        if recheck is not None:
+            admission = _with_current_simulation(admission, recheck)
         dispatch = _selected_dispatch_kwargs(
             context={
                 "_policyos_selected_llm_profile": self.profile,

@@ -351,6 +351,49 @@ def test_n4_admission_binds_real_producer_context_and_stage_schema(tmp_path) -> 
         grant.result_schema_sha256
     )
 
+    from polisyos.runtime.http.services.control.nl_fixture_bridge import _with_current_simulation
+
+    current = True
+    writes: list[bytes] = []
+
+    def recheck() -> None:
+        if not current:
+            raise ValueError("nl_physical_budget_scope_replay_invalid")
+
+    recheck()
+    guarded = _with_current_simulation(admission, recheck)
+    dispatch = GatewayDispatch(
+        url=scope.endpoint,
+        provider="controlled_local_gateway",
+        model=scope.model_id,
+        primary=True,
+        timeout_s=5.0,
+        requires_tools=False,
+        requires_response_format=False,
+        attempt_id="1" * 32,
+        payload_sha256=grant.wire_payload_sha256.removeprefix("sha256:"),
+        request_size_bytes=len(wire),
+        max_completion_tokens=grant.max_completion_tokens,
+        operation_binding=admission.producer_operation_binding,
+        estimated_prompt_tokens=20,
+        tools_sha256=grant.tools_sha256,
+    )
+    body_write = guarded.dispatch_admission(dispatch)
+    current = False
+    with (
+        pytest.raises(LLMSettlementOwnershipError, match="simulation_expired"),
+        body_write,
+    ):
+        writes.append(wire)
+    assert not writes
+    current = True
+    with (
+        pytest.raises(LLMSettlementOwnershipError, match="dispatch_replayed"),
+        guarded.dispatch_admission(dispatch),
+    ):
+        writes.append(wire)
+    assert not writes
+
 
 def test_local_admission_refuses_unapproved_input_and_external_environment(tmp_path) -> None:
     with ControlledCandidateGateway() as gateway:
@@ -396,3 +439,96 @@ def test_local_admission_refuses_unapproved_input_and_external_environment(tmp_p
                 cas=FileSystemCAS(tmp_path / "cas"),
                 ledger=_ledger(tmp_path, scope.budget_key),
             )
+
+
+@pytest.mark.asyncio
+async def test_local_simulation_rechecks_subject_and_current_worker_before_each_operation() -> None:
+    """A new child operation cannot reuse a revoked lease or the parent subject."""
+    from dataclasses import replace
+
+    from polisyos.common.producer_request import (
+        consume_producer_request_context,
+        producer_request_scope,
+    )
+    from polisyos.runtime.http.services.control.nl_fixture_bridge import (
+        LocalNLFixtureClient,
+        LocalNLFixtureIssuer,
+        LocalNLFixtureJob,
+    )
+
+    subject = _prefixed_digest(b"child")
+    parent = _prefixed_digest(b"parent")
+    admissions: list[str] = []
+    lease_checks: list[bool] = []
+
+    def observe_admission(job, operation):
+        assert job.job_id == "job-01"
+        assert operation.n4_binding.subject_ref == subject
+        admissions.append(operation.operation_id)
+        # Stop at the genuine admission boundary. This control never sends data.
+        raise LLMSettlementOwnershipError("observed_bound_operation")
+
+    def require_current() -> None:
+        lease_checks.append(True)
+        if len(lease_checks) > 1:
+            raise LLMSettlementOwnershipError("lease_no_longer_current")
+
+    async def send(client: LocalNLFixtureClient, selected: str, prompt: str) -> None:
+        binding = ProducerRequestBinding(selected, "fixture-model-v1", "scientist.n4")
+        source = {"user": prompt, "max_tokens": 48, "temperature": 0.0}
+        issued = issue_producer_request_args(
+            binding,
+            stage="draft",
+            instance="draft_policy",
+            attempt=0,
+            source=source,
+            prepared=source,
+            preparation={"kind": "identity"},
+        )
+        context = consume_producer_request_context(issued, binding)
+        with producer_request_scope(binding, context, issued):
+            await client.generate(**issued)
+
+    with ControlledCandidateGateway() as gateway:
+        registry, profile = _environment_and_registry(gateway.base_url)
+        config = local_nl_gateway_config_for_profile(
+            registry=registry,
+            profile_id=profile.profile_id,
+            gateway_environment=gateway.environment(),
+            max_timeout_s=20,
+        )
+        raw, wire = _compiler_request()
+        scope = _scope(profile=profile, operation=_compiler_grant(raw, wire))
+        issuer = LocalNLFixtureIssuer(
+            profile_id=profile.profile_id,
+            model_id=profile.model_id,
+            endpoint=profile.base_url,
+            questions=(raw.decode(),),
+            issue=observe_admission,
+            simulation_profile_hashes=(
+                _prefixed_digest(b"root-profile"),
+                _prefixed_digest(b"child-profile"),
+            ),
+        )
+        client = LocalNLFixtureClient(
+            job=LocalNLFixtureJob(issuer, _authenticated_job(scope), raw.decode()),
+            config=config,
+            profile={"profile_id": profile.profile_id, "model_id": profile.model_id},
+            client_options={},
+            compiler=False,
+            n4_subject_ref=subject,
+            require_current_simulation=require_current,
+        )
+        with pytest.raises(LLMSettlementOwnershipError, match="subject_mismatch"):
+            await send(client, parent, "Another subject")
+        with pytest.raises(LLMSettlementOwnershipError, match="simulation_unbound"):
+            await send(
+                replace(client, require_current_simulation=None), subject, "No current owner"
+            )
+        with pytest.raises(LLMSettlementOwnershipError, match="observed_bound_operation"):
+            await send(client, subject, "Initial child request")
+        with pytest.raises(LLMSettlementOwnershipError, match="lease_no_longer_current"):
+            await send(client, subject, "Later child request")
+        assert len(admissions) == 1
+        assert len(lease_checks) == 2
+        assert not gateway.compiler_request_bodies()

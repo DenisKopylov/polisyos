@@ -283,6 +283,23 @@ def test_n7_sensitivity_replay_varies_only_the_captured_declared_rate() -> None:
         assert action.params["target_world_slot"] == "global.tax_rate"
         assert parameter.param_path == "rate"
         assert str(parameter.default_value) == str(action.params["rate"])
+    from tests._helpers.generic_n4_served_replay import _common_component_domain
+
+    ids = tuple(actions)
+    domain = _common_component_domain(policy, ids)
+    assert domain == _common_component_domain(policy, ids[::-1])
+    assert domain["parameter_id"] == "rate"
+    assert str(domain["minimum"]) == "0.1" and str(domain["maximum"]) == "0.3"
+    different = policy.model_copy(deep=True)
+    parameter = next(p for p in different.parameters if str(p.default_value) == "0.25")
+    changed = parameter.model_copy(update={"max_value": parameter.default_value})
+    different = different.model_copy(
+        update={"parameters": [changed if p is parameter else p for p in different.parameters]}
+    )
+    with pytest.raises(ValueError, match="controlled_component_parameter_domain_not_unique"):
+        _common_component_domain(different, ids)
+    with pytest.raises(ValueError, match="controlled_component_parameter_domain_not_unique"):
+        _common_component_domain(policy, (*ids, "not_a_declared_source"))
     assert original == json.dumps(recording, sort_keys=True)
 
 

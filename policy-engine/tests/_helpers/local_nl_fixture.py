@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from polisyos.common.producer_request import ProducerRequestBinding, read_producer_payload
 from polisyos.core.artifacts import FileSystemCAS
@@ -36,10 +37,18 @@ from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedg
 from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
 from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
 
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.generic_simulation_admission import (
+        GenericCycleSimulationProfileV1,
+    )
+
 _PROFILE_ID = "nl_local_fixture"
 _FIXTURE_ID = "nl-local-synthetic-fixture"
 _SHARED_CAP_USD = Decimal("0.50")
 _REQUEST_CAP_USD = Decimal("0.05")
+# Up to 13 requests for a compiler, a root proposal and one child. Keep
+# the same shared ceiling even if all operation reservations remain open.
+_PAIR_REQUEST_CAP_USD = Decimal("0.03")
 _MAX_COMPLETION_TOKENS = 8192
 _MAX_TIMEOUT_S = 120
 _SCOPE_TTL = timedelta(minutes=5)
@@ -78,6 +87,7 @@ class _JobSequence:
     identity: tuple[str, str | None, str, str, str]
     question: str
     next_index: int = 0
+    subjects: dict[int, str] = field(default_factory=dict)
     operation_ids: set[str] = field(default_factory=set)
 
 
@@ -90,6 +100,7 @@ def install_local_nl_fixture(
     questions: tuple[str, ...],
     preselected_frame: bool = False,
     include_consolidation: bool = False,
+    simulation_profiles: tuple[GenericCycleSimulationProfileV1, ...] | None = None,
 ) -> str:
     """Install one local provider restricted to declared questions and N4 calls.
 
@@ -116,6 +127,24 @@ def install_local_nl_fixture(
     ):
         raise ValueError("local_nl_fixture_configuration_invalid")
 
+    pair = None
+    if simulation_profiles is not None:
+        from polisyos.runtime.quality.generic_simulation_admission import (
+            GenericCycleSimulationProfileV1,
+        )
+
+        if (
+            type(simulation_profiles) is not tuple
+            or len(simulation_profiles) != 2
+            or any(type(p) is not GenericCycleSimulationProfileV1 for p in simulation_profiles)
+            or tuple(p.profile_selection_kind for p in simulation_profiles)
+            != ("problem", "n4_candidate_child")
+            or preselected_frame
+            or len(questions) != 1
+        ):
+            raise ValueError("nl_local_fixture_simulation_profiles_invalid")
+        parent, child = simulation_profiles
+        pair = (parent.content_hash, child.content_hash)
     providers = getattr(service, "_registry_providers", None)
     if type(providers) is not ControlRegistryProviders:
         raise TypeError("local_nl_fixture_registry_providers_missing")
@@ -148,6 +177,10 @@ def install_local_nl_fixture(
     ledger_root = fixture_root / "ledgers"
     lock = threading.RLock()
     sequence = _allowed_sequence(include_consolidation=include_consolidation)
+    child_offset = len(sequence)
+    if pair is not None:
+        sequence += sequence[1:]
+    request_cap = _PAIR_REQUEST_CAP_USD if pair is not None else _REQUEST_CAP_USD
     sequences: dict[str, _JobSequence] = {}
     ledgers: dict[str, FileBudgetLedger] = {}
 
@@ -237,16 +270,12 @@ def install_local_nl_fixture(
         else:
             raise LLMSettlementOwnershipError("nl_local_fixture_operation_kind_invalid")
 
-        try:
-            sequence_index = sequence.index(sequence_item)
-        except ValueError as exc:
-            raise LLMSettlementOwnershipError(
-                "nl_local_fixture_operation_sequence_invalid"
-            ) from exc
-
         identity = (job.tenant_id, job.cell_id, job.job_id, job.actor_id, job.role)
         with lock:
-            if service._registry_providers.model_profiles is not registry:
+            if (
+                service._registry_providers.model_profiles is not registry
+                or service._local_nl_fixture is not issuer
+            ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_registry_changed")
             current = sequences.get(job.run_id)
             if current is not None and (
@@ -255,19 +284,29 @@ def install_local_nl_fixture(
                 raise LLMSettlementOwnershipError("nl_local_fixture_run_identity_changed")
             if current is None:
                 initial_index = 1 if preselected_frame else 0
-                if sequence_index != initial_index:
+                if sequence_item != sequence[initial_index]:
                     raise LLMSettlementOwnershipError(
                         "nl_local_fixture_sequence_must_start_at_compile"
                     )
                 current = _JobSequence(
                     identity=identity, question=question, next_index=initial_index
                 )
+            sequence_index = current.next_index
             if (
-                current.next_index != sequence_index
-                or sequence_index >= len(sequence)
+                sequence_index >= len(sequence)
+                or sequence[sequence_index] != sequence_item
                 or operation.operation_id in current.operation_ids
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_operation_sequence_refused")
+
+            if n4_context is not None and pair is not None:
+                subject = str(n4_context["subject_ref"])
+                index = int(sequence_index >= child_offset)
+                if (
+                    current.subjects.get(index, subject) != subject
+                    or current.subjects.get(1 - index) == subject
+                ):
+                    raise LLMSettlementOwnershipError("nl_local_fixture_subject_reused")
 
             now = datetime.now(UTC)
             permission_values: dict[str, object] = {
@@ -281,7 +320,7 @@ def install_local_nl_fixture(
                     n4_binding=operation.n4_binding,
                 ),
                 "tools_sha256": local_nl_tools_sha256(operation.wire_payload),
-                "max_request_usd": _REQUEST_CAP_USD,
+                "max_request_usd": request_cap,
                 "max_completion_tokens": body["max_tokens"],
                 "max_timeout_s": _MAX_TIMEOUT_S,
                 "expires_at": now + _OPERATION_TTL,
@@ -332,18 +371,24 @@ def install_local_nl_fixture(
                 cas=cas,
                 ledger=ledger_for(job),
             )
+            if n4_context is not None and pair is not None:
+                current.subjects[int(sequence_index >= child_offset)] = str(
+                    n4_context["subject_ref"]
+                )
             current.next_index += 1
             current.operation_ids.add(operation.operation_id)
             sequences[job.run_id] = current
             return admission
 
-    service._local_nl_fixture = LocalNLFixtureIssuer(
+    issuer = LocalNLFixtureIssuer(
         profile_id=_PROFILE_ID,
         model_id=model_id,
         endpoint=gateway.base_url,
         questions=questions,
         issue=issue,
+        simulation_profile_hashes=pair,
     )
+    service._local_nl_fixture = issuer
     return _PROFILE_ID
 
 
@@ -354,6 +399,7 @@ def assert_local_nl_fixture_run(
     *,
     preselected_frame: bool = False,
     include_consolidation: bool = False,
+    include_child: bool = False,
 ) -> None:
     """Reopen the durable ledger and account for every expected producer operation."""
     run_digest = sha256(run_id.encode("utf-8")).hexdigest()
@@ -362,15 +408,18 @@ def assert_local_nl_fixture_run(
     ).snapshot()
     key = f"nl-run:{run_id}"
     sequence = _allowed_sequence(include_consolidation=include_consolidation)
+    if include_child:
+        sequence += sequence[1:]
+    request_cap = _PAIR_REQUEST_CAP_USD if include_child else _REQUEST_CAP_USD
     expected = [kind for kind, _, _ in sequence[int(preselected_frame) :]]
     assert snapshot.state.limits[key].max_usd == _SHARED_CAP_USD
-    assert snapshot.state.reserved == {key: _REQUEST_CAP_USD * len(expected)}
+    assert snapshot.state.reserved == {key: request_cap * len(expected)}
     assert not snapshot.state.spent.get(key)
     kinds = []
     operations = set()
     for reservation in snapshot.compute_reservations.values():
         assert reservation.status == "reserved" and reservation.actual_amount is None
-        assert reservation.reserved_amount == _REQUEST_CAP_USD
+        assert reservation.reserved_amount == request_cap
         dispatch = reservation.provider_dispatch
         assert dispatch is not None and dispatch.payload_sha256
         binding = dispatch.operation_binding

@@ -649,6 +649,36 @@ def _cmd_scientist_provider_verify(args: Any) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    if not args.no_web_search:
+        print("Provider verification requires --no-web-search.", file=sys.stderr)
+        return 2
+
+    if getattr(args, "probe_workspace", None) is not None:
+        from polisyos.scientist.orchestration.llm.probe_admission import run_selected_probe
+
+        if args.output is not None:
+            print(
+                "A selected probe requires --no-web-search and writes only to stdout.",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            result = asyncio.run(
+                run_selected_probe(
+                    workspace=Path(args.probe_workspace),
+                    model_id=args.model_id,
+                    base_url=args.base_url,
+                    verification_dir=Path(args.verification_dir),
+                )
+            )
+        except Exception as exc:
+            print(
+                f"Selected probe incomplete ({type(exc).__name__}). Check the stage ledger before retrying.",
+                file=sys.stderr,
+            )
+            return 1
+        return _emit_json_output(result, None)
+
     from polisyos.scientist.orchestration.llm import run_gonka_provider_smoke
 
     try:
@@ -657,7 +687,7 @@ def _cmd_scientist_provider_verify(args: Any) -> int:
                 model_id=args.model_id,
                 base_url=args.base_url,
                 verification_dir=args.verification_dir,
-                include_web_search_smoke=not bool(args.no_web_search),
+                include_web_search_smoke=False,
             )
         )
     except Exception as exc:
@@ -1699,6 +1729,9 @@ def _build_parser() -> argparse.ArgumentParser:
     provider_verify.add_argument(
         "--verification-dir",
         default=".polisyos/provider_verification",
+    )
+    provider_verify.add_argument(
+        "--probe-workspace", help="Absolute path to a pre-authorized operator workspace."
     )
     provider_verify.add_argument("--no-web-search", action="store_true")
     provider_verify.add_argument("--output", default=None)

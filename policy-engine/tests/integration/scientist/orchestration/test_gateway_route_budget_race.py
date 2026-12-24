@@ -1223,7 +1223,7 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
 
 @pytest.mark.asyncio
 async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Exercise both permission stages through actual HTTP and a fresh ledger owner."""
     from polisyos.core.artifacts import (
@@ -1397,6 +1397,21 @@ async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
             await verify_selected_chat(config=config, budget=changed, dispatch_admission=admit)
         assert count() == 0 and not ledger.snapshot().compute_reservations
 
+        from polisyos.scientist.orchestration.llm.probe_admission import require_probe_grant
+
+        assert budget.operation_binding is not None
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_https_required"):
+            require_probe_grant(
+                replace(
+                    budget,
+                    tariff=budget.tariff.model_copy(
+                        update={"provider_route": "http://example.invalid/v1"}
+                    ),
+                ),
+                budget.operation_binding,
+                current=budget.operation_binding.permission_ref,
+                completion_ceiling=64,
+            )
         assert config.synthetic_chat_probe()["max_tokens"] == 64
         reply = await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
         attempt = reply.settlement.event.physical_attempt_id
@@ -1421,9 +1436,54 @@ async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
             await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
         assert count() == 1
         tool = prepare(prior=attempt)
-        measured = await verify_selected_tool(config=config, budget=tool, dispatch_admission=admit)
-        assert measured.tool_calls[0].arguments == {"value": 7}
+        from tools.ops_runners.runtime_cli import main
+
+        assert tool.operation_binding is not None
+        (tmp_path / "operator.lock").touch()
+        (tmp_path / "operation.json").write_text(tool.operation_binding.model_dump_json())
+        (tmp_path / "tariff.json").write_text(tool.tariff.model_dump_json())
+        for key, value in {
+            "BASE_URL": url,
+            "PROVIDER": "primary",
+            "MAX_RETRIES": "0",
+            "TIMEOUT_S": "4",
+            "FALLBACK_URLS": "",
+            "PRESET": "",
+            "PRIVACY_SANITIZATION": "0",
+        }.items():
+            monkeypatch.setenv("POLISYOS_LLM_GATEWAY_" + key, value)
+        argv = [
+            "scientist",
+            "provider-verify",
+            "--probe-workspace",
+            str(tmp_path),
+            "--base-url",
+            url,
+            "--model-id",
+            _MODEL,
+            "--verification-dir",
+            str(tmp_path / "proofs"),
+            "--no-web-search",
+        ]
+        wrong = [("other" if value == _MODEL else value) for value in argv]
+        assert await asyncio.to_thread(main, wrong) == 1
+        assert count() == 1
+        capsys.readouterr()
+        code = await asyncio.to_thread(main, argv)
+        captured = capsys.readouterr()
+        assert code == 0, captured.err
+        result = json.loads(captured.out)
+        assert result["stage"] == "functional"
+        assert result["reservation_status"] == "reserved"
+        assert result["charge_status"] == "unknown" and result["charge_usd"] is None
+        assert "sk-local-only" not in captured.out
+        assert "prompt" not in captured.out
         assert count() == 2
+        record = ledger.resolve_compute(tool._event_id(result["attempt_id"]))
+        assert record and record.selected_observation_ref
+        assert result["observation"] == record.selected_observation_ref.model_dump(mode="json")
+        observed = json.loads(cas.get_bytes(record.selected_observation_ref))
+        assert observed["tool_calls"][0]["arguments"] == {"value": 7}
         proof = load_provider_verification(
             provider="primary", model_id=_MODEL, profile_id="primary"
         )

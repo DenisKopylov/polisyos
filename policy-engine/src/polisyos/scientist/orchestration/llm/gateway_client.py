@@ -896,6 +896,9 @@ class GatewayLLMClient:
         payload_bytes = freeze_wire_object(payload)
         payload = thaw_wire_object(payload_bytes)
         max_retries = transport["max_retries"]
+        forbid_redirects = _before_dispatch is not None or _is_explicit_loopback_stream_route(
+            self.base_url
+        )
         if _before_dispatch is not None and max_retries != 0:
             raise ValueError("gateway_owned_direct_dispatch_not_single")
 
@@ -912,10 +915,10 @@ class GatewayLLMClient:
                     data=body if body is not None else payload_bytes,
                     headers=headers,
                     timeout=self._request_timeout(timeout_s),
-                    **({"allow_redirects": False} if _before_dispatch is not None else {}),
+                    **({"allow_redirects": False} if forbid_redirects else {}),
                 ) as response:
                     raw_text = await response.text()
-                    if response.status >= (300 if _before_dispatch is not None else 400):
+                    if response.status >= (300 if forbid_redirects else 400):
                         response_headers = getattr(response, "headers", {}) or {}
                         error_code = _extract_error_code(raw_text)
                         retry_after_s = _parse_retry_after_seconds(

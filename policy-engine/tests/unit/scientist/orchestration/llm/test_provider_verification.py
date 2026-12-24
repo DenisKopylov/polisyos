@@ -877,6 +877,29 @@ def test_scoped_capability_rejects_legacy_artifact_without_diagnostic_marker(tmp
 
 
 @pytest.mark.asyncio
+async def test_unscoped_smoke_refuses_external_calls_before_resolving_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = importlib.import_module("polisyos.scientist.orchestration.llm.provider_verification")
+
+    def unexpected(*_args: Any, **_kwargs: Any) -> object:
+        raise AssertionError("unselected smoke must stop before credentials or I/O")
+
+    monkeypatch.setattr(module, "GatewayLLMClient", unexpected)
+    monkeypatch.setattr(module, "resolve_gonka_api_key", unexpected)
+    with pytest.raises(ValueError, match="provider_smoke_search_not_selected"):
+        await run_gonka_provider_smoke(
+            base_url="http://127.0.0.1:19191/v1", model_id="fixture", include_web_search_smoke=True
+        )
+    with pytest.raises(ValueError, match="provider_smoke_requires_selected_probe_workspace"):
+        await run_gonka_provider_smoke(
+            base_url="https://proxy.gonka.gg/v1",
+            model_id="unselected",
+            include_web_search_smoke=True,
+        )
+
+
+@pytest.mark.asyncio
 async def test_provider_smoke_refuses_profile_mismatch_before_client_creation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

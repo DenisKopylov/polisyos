@@ -6,6 +6,7 @@ A grant found in the caller's CAS alone cannot authorize a request.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -17,10 +18,14 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from polisyos.core.llm import LLMSettlementOwnershipError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from contextlib import AbstractContextManager
+
     from polisyos.core.contracts import SelectedArtifactRef
     from polisyos.core.llm import LLMProducerOperationBinding
 
     from .dispatch_budget import GatewayRouteBudget
+    from .fallback_router import GatewayDispatch
 
 GRANT_KIND = "scientist.gateway.live_probe_grant.v1"
 _CONNECTION = "scientist.gateway.chat_probe"
@@ -137,6 +142,13 @@ def require_probe_grant(
     completion_ceiling: int,
 ) -> None:
     """Reconcile operator selection, CAS, price, stage and live ledger identity."""
+    from urllib.parse import urlsplit
+
+    from .gateway_client import _is_explicit_loopback_stream_route
+
+    route = budget.tariff.provider_route
+    if not _is_explicit_loopback_stream_route(route) and urlsplit(route).scheme != "https":
+        raise LLMSettlementOwnershipError("gateway_probe_https_required")
     if current is None or binding.permission_ref != current or current.kind != GRANT_KIND:
         raise LLMSettlementOwnershipError("gateway_probe_grant_not_current")
     try:
@@ -153,3 +165,103 @@ def require_probe_grant(
             )
     except (OSError, RuntimeError, LookupError, TypeError, ValueError) as exc:
         raise LLMSettlementOwnershipError("gateway_probe_grant_not_admitted") from exc
+
+
+async def run_selected_probe(
+    *, workspace: Path, model_id: str, base_url: str, verification_dir: Path
+) -> dict[str, object]:
+    """Use one operator-provisioned stage, without minting grants or funding accounts."""
+    import os
+
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.llm import LLMProducerOperationBinding
+    from polisyos.scientist.orchestration.engine import FileBudgetLedger
+
+    from .dispatch_budget import GatewayRouteBudget, GatewayRouteTariff
+    from .factory import GatewayLLMConfig, verify_selected_chat, verify_selected_tool
+
+    if not workspace.is_absolute() or workspace.resolve() != workspace:
+        raise ValueError("probe_workspace_must_be_absolute")
+    selection = workspace / "operator-selection.json"
+    owner_lock = workspace / "operator.lock"
+    ledger_path = workspace / "scoped-ledger.json"
+    operation_path = workspace / "operation.json"
+    tariff_path = workspace / "tariff.json"
+    paths = (selection, owner_lock, ledger_path, operation_path, tariff_path)
+    if any(p.resolve() != p or not p.is_file() for p in paths):
+        raise ValueError("probe_workspace_incomplete")
+    cas_root = workspace / "scoped-cas"
+    if cas_root.resolve() != cas_root or not cas_root.is_dir():
+        raise ValueError("probe_workspace_cas_missing")
+    config = GatewayLLMConfig.from_env(probe_selection_path=selection)
+    if (
+        config is None
+        or config.base_url != base_url
+        or config.max_retries
+        or config.fallback_urls
+        or verification_dir.resolve()
+        != Path(
+            os.getenv("POLISYOS_PROVIDER_VERIFICATION_DIR") or ".polisyos/provider_verification"
+        ).resolve()
+    ):
+        raise ValueError("probe_runner_config_mismatch")
+    binding = LLMProducerOperationBinding.model_validate_json(operation_path.read_bytes())
+    tariff = GatewayRouteTariff.model_validate_json(tariff_path.read_bytes())
+    if (
+        binding.permission_ref.kind != GRANT_KIND
+        or binding.permission_ref != selected_probe_grant(selection)
+        or tariff.provider_route != base_url
+        or tariff.model != model_id
+        or config._selected_profile(binding.profile_id).model_id != model_id
+    ):
+        raise ValueError("probe_runner_recipient_mismatch")
+    budget = GatewayRouteBudget(
+        FileBudgetLedger(ledger_path),
+        FileSystemCAS(cas_root),
+        tariff,
+        binding.spend_identity,
+        1,
+        operation_binding=binding,
+    )
+
+    @contextmanager
+    def hold_selection() -> Iterator[None]:
+        import fcntl
+
+        with owner_lock.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if binding.permission_ref != selected_probe_grant(selection):
+                raise ValueError("probe_runner_selection_changed")
+            yield
+
+    def admit(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+        if dispatch.operation_binding != binding:
+            raise ValueError("probe_runner_operation_changed")
+        return hold_selection()
+
+    kind = binding.operation_ref.kind
+    verifier = (
+        verify_selected_tool
+        if kind in {"scientist.gateway.tool_probe", "scientist.gateway.framing_probe"}
+        else verify_selected_chat
+    )
+    result = await verifier(config=config, budget=budget, dispatch_admission=admit)
+    event = result.settlement.event
+    if not event.physical_attempt_id or not event.physical_payload_sha256:
+        raise ValueError("probe_runner_missing_attempt")
+    record = budget.read_admitted(event.physical_attempt_id, event.physical_payload_sha256)
+    if record.selected_observation_ref is None:
+        raise ValueError("probe_runner_observation_missing")
+    return {
+        "stage": "connection" if kind == _CONNECTION else "functional",
+        "operation": kind,
+        "profile_id": binding.profile_id,
+        "model_id": model_id,
+        "attempt_id": event.physical_attempt_id,
+        "grant": binding.permission_ref.model_dump(mode="json"),
+        "observation": record.selected_observation_ref.model_dump(mode="json"),
+        "reservation_status": record.status,
+        "charge_status": "settled" if record.status == "settled" else "unknown",
+        "charge_usd": str(record.actual_amount) if record.actual_amount is not None else None,
+        "unresolved_by_construction": ["external_invoice", "unmeasured_capabilities"],
+    }

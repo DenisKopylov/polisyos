@@ -62,6 +62,22 @@ Neither case input, ordinary environment defaults nor a caller-supplied CAS
 object selects a grant. Disable retries and fallback for this configuration.
 The grant binds one ledger and a dedicated spending account, its exact USD
 limit, the operation, tariff, profile, endpoint and synthetic request digest.
+The `scientist provider-verify` command accepts one selected operation via
+`--probe-workspace` and requires `--no-web-search`, `--model-id` and
+`--base-url` matching the registered profile. It only reports the attempt
+and evidence references on stdout. Use the configured verification directory.
+The runner expects an operator-owned absolute directory containing the
+existing `scoped-cas/`, funded `scoped-ledger.json`, `operator.lock`,
+`operator-selection.json` (selected grant ref), `operation.json`
+(`LLMProducerOperationBinding`) and `tariff.json` (`GatewayRouteTariff`).
+External grants require HTTPS. The operator must explicitly disable fallback,
+web search and automatic retries. A loopback run must use a local test key.
+The owner changes selection under an exclusive lock on the same stable
+`operator.lock`. Publish the selection last. To revoke it, remove that
+selection under the lock. Do not replace the ledger or its history.
+An incomplete attempt requires reconciliation before further selection.
+The legacy unscoped smoke helper supports explicit loopback fixtures only.
+
 An approval lasts at most 15 minutes. The ledger consumes each selection
 under its writer lock, including attempts with unknown outcomes.
 

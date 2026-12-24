@@ -1,0 +1,19 @@
+id = "2026-12-24-selected-provider-probes"
+title = "Require separate approvals for provider connectivity and feature checks"
+type = "changed"
+component = "runtime"
+owner = "team-policyos-runtime"
+summary = "The operator command runs one selected probe and reports its attempt, reservation and observed evidence without repeating an ambiguous request."
+evidence = [
+  "src/polisyos/scientist/orchestration/llm/README.md",
+  "tests/unit/scientist/orchestration/llm/test_provider_verification.py",
+  "tests/unit/scientist/orchestration/engine/test_budget_compute_reservations.py",
+  "tests/integration/scientist/orchestration/test_gateway_route_budget_race.py",
+]
+compatibility = "Unscoped smoke probes are limited to explicit loopback IPs. External verification requires a selected workspace and HTTPS. Embedded web search is unavailable."
+migration = "Use scientist provider-verify with --no-web-search and --probe-workspace. Configure the exact route and disable automatic retries and alternate routes. Keep all historical attempts and reservations."
+migration_docs = ["src/polisyos/scientist/orchestration/llm/README.md"]
+runbook_docs = ["src/polisyos/scientist/orchestration/llm/README.md"]
+limitations = "The operator provides the grant, ledger and artifact store. The command cannot grant itself access or establish the amount invoiced. A connection cannot authorize tool use."
+change_class = "tooling"
+generated_client_compatibility = "not_applicable"

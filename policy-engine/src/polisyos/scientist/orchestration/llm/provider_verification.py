@@ -24,7 +24,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from polisyos.common.logger import get_logger
 from polisyos.core.llm import LLMProducerEvent, TracedLLMClient
-from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerProducerRecord,
     BudgetLedgerProducerRunBinding,
@@ -2298,7 +2297,7 @@ async def run_gonka_provider_smoke(
     verification_dir: str | Path | None = None,
     include_web_search_smoke: bool = False,
 ) -> ProviderSmokeReport:
-    """Run selected-profile synthetic probes and persist their exact observations.
+    """Run a loopback rehearsal and persist its exact diagnostic observations.
 
     Omitting ``profile_id`` retains the historical provider/model artifact for
     read-only diagnostics. Such an artifact cannot authorize a scoped profile.
@@ -2311,13 +2310,19 @@ async def run_gonka_provider_smoke(
             base_url=normalized_base_url,
         )
 
+    from .gateway_client import _is_explicit_loopback_stream_route
+
+    if not _is_explicit_loopback_stream_route(normalized_base_url):
+        raise ValueError("provider_smoke_requires_selected_probe_workspace")
+    if include_web_search_smoke:
+        raise ValueError("provider_smoke_search_not_selected")
     async with _GONKA_SMOKE_LOCK:
         resolved_api_key = api_key
         resolved_env = api_key_env
         if not resolved_api_key:
-            resolved_api_key, resolved_env = resolve_gonka_api_key()
-        if not resolved_api_key:
-            raise RuntimeError("No Gonka API key configured for live smoke")
+            # Loopback rehearsals must never inherit a real provider credential.
+            resolved_api_key = "local-rehearsal"
+            resolved_env = None
 
         requested_model_id = model_id
         client = GatewayLLMClient(
@@ -2410,31 +2415,6 @@ async def run_gonka_provider_smoke(
                         "json_schema_completion",
                         "tool_calling",
                         "response_healing",
-                    )
-                )
-
-            if include_web_search_smoke:
-                search_service = ScholarDeepSearchService()
-                search_result = await search_service.scholar_web_search(
-                    query="minimum wage policy evidence",
-                    max_results=3,
-                    source_types=["government", "academic", "reference"],
-                )
-                results = search_result.get("results") if isinstance(search_result, dict) else []
-                passed = isinstance(results, list) and len(results) > 0
-                checks.append(
-                    ProviderSmokeCheck(
-                        name="scholar_web_search",
-                        passed=passed,
-                        details={
-                            "provider": (
-                                search_result.get("provider")
-                                if isinstance(search_result, dict)
-                                else None
-                            ),
-                            "result_count": len(results) if isinstance(results, list) else 0,
-                        },
-                        error=None if passed else "search returned no results",
                     )
                 )
 

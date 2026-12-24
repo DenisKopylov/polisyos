@@ -2417,9 +2417,7 @@ def test_candidate_value_method_local_refusal_is_additive_to_existing_record_wir
         "design_problem_ref": "sha256:" + "d" * 64,
         "world_model_record_content_hash": "sha256:" + "e" * 64,
         "profile_ref": ref("a", "runtime.generic_cycle_simulation_profile"),
-        "source_request_ref": ref(
-            "b", "runtime.value_owner_source_projection_request"
-        ),
+        "source_request_ref": ref("b", "runtime.value_owner_source_projection_request"),
         "n5_input_ref": ref("c", "runtime.generic_cycle_simulation_n5_input"),
         "n5_result_ref": ref("d", "runtime.generic_cycle_simulation_n5_result"),
         "n5_execution_ref": ref("e", "runtime.generic_cycle_simulation_n5_execution"),
@@ -2439,9 +2437,7 @@ def test_candidate_value_method_local_refusal_is_additive_to_existing_record_wir
     assert legacy.model_dump(mode="json") == old_wire
     assert "candidate_local_refusal" not in legacy.model_dump(mode="json")
 
-    legacy_refusal_wire = {
-        key: value for key, value in old_wire.items() if key != "content_hash"
-    }
+    legacy_refusal_wire = {key: value for key, value in old_wire.items() if key != "content_hash"}
     legacy_refusal_wire.update(
         status="refused",
         limitation_codes=["method_estimand_binding_mismatch"],
@@ -2455,9 +2451,7 @@ def test_candidate_value_method_local_refusal_is_additive_to_existing_record_wir
     assert legacy_refusal.model_dump(mode="json") == legacy_refusal_wire
     assert legacy_refusal.candidate_local_refusal is None
 
-    refusal_payload = {
-        key: value for key, value in old_wire.items() if key != "content_hash"
-    }
+    refusal_payload = {key: value for key, value in old_wire.items() if key != "content_hash"}
     refusal_payload.update(
         status="refused",
         limitation_codes=["method_estimand_binding_mismatch"],
@@ -2486,14 +2480,17 @@ def test_candidate_value_method_local_refusal_is_additive_to_existing_record_wir
         "denominator": [method_fqn],
         "selection_context_hash": "sha256:" + "1" * 64,
     }
-    receipt_hash = "sha256:" + hashlib.sha256(
-        json.dumps(
-            receipt_payload,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-        ).encode("utf-8")
-    ).hexdigest()
+    receipt_hash = (
+        "sha256:"
+        + hashlib.sha256(
+            json.dumps(
+                receipt_payload,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=True,
+            ).encode("utf-8")
+        ).hexdigest()
+    )
     refusal_payload["candidate_local_selection_receipt"] = {
         **receipt_payload,
         "content_hash": receipt_hash,
@@ -2506,7 +2503,9 @@ def test_candidate_value_method_local_refusal_is_additive_to_existing_record_wir
         "method_estimand_binding_mismatch"
     )
 
-    unowned_refusal = {key: value for key, value in refusal_payload.items() if key != "content_hash"}
+    unowned_refusal = {
+        key: value for key, value in refusal_payload.items() if key != "content_hash"
+    }
     unowned_refusal.pop("candidate_local_selection_receipt")
     unowned_refusal["content_hash"] = gy_content_hash(unowned_refusal)
     with pytest.raises(ValueError, match="candidate_value_method_local_refusal_binding_invalid"):
@@ -2619,10 +2618,14 @@ def test_b31_source_atom_binding_rehydrates_expression_and_limits_ate_action() -
 
 
 def _controlled_avg_income_owner_profile() -> ValueDataProfile:
-    """Build the controlled, content-valid N8 owner profile used by unit witnesses."""
+    return _controlled_tabular_profile("avg_income", units=3, periods=4)
+
+
+def _controlled_tabular_profile(outcome: str, *, units: int, periods: int) -> ValueDataProfile:
+    """Build a synthetic unit witness, never an assertion about the live catalog."""
     rows = []
-    for unit_index in range(3):
-        for period_id in range(4):
+    for unit_index in range(units):
+        for period_id in range(periods):
             row_fields = {
                 "unit_id": f"unit_{unit_index}",
                 "period_id": period_id,
@@ -2639,13 +2642,13 @@ def _controlled_avg_income_owner_profile() -> ValueDataProfile:
     rows_payload = [row.model_dump(mode="json") for row in rows]
     profile_payload = {
         "schema_version": "policyos.runtime.value_data_profile.v2",
-        "outcome": "avg_income",
+        "outcome": outcome,
         "measurement_unit": "synthetic index",
         "rows": rows_payload,
         "owner_row_count": len(rows_payload),
-        "unit_count": 3,
-        "period_count": 4,
-        "available_data_modalities": ["panel", "tabular"],
+        "unit_count": units,
+        "period_count": periods,
+        "available_data_modalities": ["panel", "tabular"] if periods >= 4 else ["tabular"],
         "treatment_assignment_status": "owner_assignment_unresolved",
         "owner_access_ref": "test://synthetic-n8-owner-profile",
         "owner_rows_content_hash": gy_content_hash(rows_payload),
@@ -2744,16 +2747,58 @@ def _pack_shaped_transport_context(
     )
 
 
-def test_education_selection_diagram_requires_selected_graph_artifact() -> None:
-    """Measured pack covariates cannot supply the missing graph topology."""
+@pytest.fixture(scope="module")
+def current_education_inputs() -> tuple[DesignProblem, CycleSubstrateContext]:
+    """Rebuild candidate inputs without a model call or historical graph promotion."""
+    inputs = second_domain_pack.build_live_bundle(Path.cwd(), current_n10a_inputs_only=True)
+    problem = DesignProblem.model_validate(inputs["smoke_problem"]["design_problem"])
+    context = inputs["cycle_substrate_context"]
+    assert isinstance(context, CycleSubstrateContext)
+    assert context.domain == inputs["census"]["decision"]["chosen_candidate"] == "education"
+    scope = problem.jurisdiction_time
+    assert scope.region == context.world_model_record.region_or_jurisdiction == "cross_country"
+    assert scope.policy_time == scope.data_time == scope.valid_time == "2022"
+    assert scope.as_of == "2026-07-09"
+    assert context.authority_purpose == "cycle_input_candidate_only"
+    assert context.intervention_substrate is not None
+    return problem, context
 
+
+def test_education_archive_cannot_supply_a_changed_current_registry(
+    current_education_inputs: tuple[DesignProblem, CycleSubstrateContext],
+) -> None:
+    """Retain the archived case and refuse substituting a prior registry for today's."""
+    _, current = current_education_inputs
     bundle = second_domain_pack._load_frozen_bundle(Path.cwd())
     problem = DesignProblem.model_validate(bundle["smoke_problem"]["design_problem"])
-    context = second_domain_pack._build_frozen_cycle_substrate_context(
-        Path.cwd(),
-        bundle=bundle,
-        design_problem=problem,
+    frozen = bundle["pack"]["owner_query_results"]["s0_registry"]
+    archived = second_domain_pack._build_historical_replay_cycle_substrate_context(
+        Path.cwd(), bundle=bundle, design_problem=problem
     )
+    assert archived.intervention_substrate is None
+    assert archived.authority_purpose == "cycle_input_candidate_only"
+    assert archived.substrate_registry_content_hash == frozen["content_hash"]
+    if frozen["registry_payload"] != current.substrate_registry.model_dump(mode="json"):
+        with pytest.raises(
+            ValueError,
+            match=r"^cycle_substrate_pack_invalid:cycle_substrate_registry_owner_rederive_mismatch$",
+        ):
+            second_domain_pack._build_frozen_cycle_substrate_context(
+                Path.cwd(), bundle=bundle, design_problem=problem
+            )
+    else:
+        replay = second_domain_pack._build_frozen_cycle_substrate_context(
+            Path.cwd(), bundle=bundle, design_problem=problem
+        )
+        assert replay.substrate_registry == current.substrate_registry
+
+
+def test_education_selection_diagram_requires_selected_graph_artifact(
+    current_education_inputs: tuple[DesignProblem, CycleSubstrateContext],
+) -> None:
+    """Measured pack covariates cannot supply the missing graph topology."""
+
+    problem, context = current_education_inputs
     assert context.transport_context is not None
     assert context.transport_context.covariates
     assert context.transport_context.causal_graph_ref is None
@@ -4146,15 +4191,12 @@ def test_value_port_rejects_unowned_method_selection_receipt(
     assert observation.acquisition_requirement is None
 
 
-def test_real_education_owner_shape_selects_before_unbound_estimand_refusal() -> None:
-    frozen = second_domain_pack._load_frozen_bundle(Path.cwd())
-    problem = DesignProblem.model_validate(frozen["smoke_problem"]["design_problem"])
-    context = second_domain_pack._build_frozen_cycle_substrate_context(
-        Path.cwd(),
-        bundle=frozen,
-        design_problem=problem,
-    )
-    grounding = frozen["cycle_trace"]["stage_attempts"]["grounding"]
+@pytest.fixture
+def education_unbound_candidate(
+    current_education_inputs: tuple[DesignProblem, CycleSubstrateContext],
+) -> SimpleNamespace:
+    """Use the current rejected lever instead of a proposal bound to an older registry."""
+    _, context = current_education_inputs
     candidate_lever = context.candidate_levers[0]
     assert context.intervention_substrate is not None
     lever_resolution = resolve_intervention_lever(
@@ -4165,22 +4207,106 @@ def test_real_education_owner_shape_selects_before_unbound_estimand_refusal() ->
         cycle_substrate_context=context,
     )
     assert isinstance(lever_resolution, InterventionLeverRefusal)
-    candidate = SimpleNamespace(
-        candidate_id=str(grounding["proposal_id"]),
-        content_hash=str(grounding["raw_candidate_hash"]),
-        status="candidate_unbound",
-        grounding_disposition=str(grounding["disposition"]),
+    assert lever_resolution.status == candidate_lever.status == "candidate_unbound"
+    assert lever_resolution.candidate_entry_content_hash == candidate_lever.entry_content_hash
+    assert lever_resolution.context_binding_hash == candidate_lever.context_binding_hash
+    assert lever_resolution.reason_code == "knob_operator_unresolved"
+    assert (
+        lever_resolution.selected_registry_entry_hash
+        == candidate_lever.selected_registry_entry_hash
+    )
+    assert (
+        lever_resolution.substrate_input_content_hash
+        == candidate_lever.substrate_input_content_hash
+    )
+    assert (
+        lever_resolution.substrate_registry_content_hash == context.substrate_registry_content_hash
+    )
+    assert (
+        lever_resolution.world_model_record_content_hash == context.world_model_record.content_hash
+    )
+    return SimpleNamespace(
+        candidate_id=candidate_lever.lever_id,
+        content_hash=candidate_lever.entry_content_hash,
+        status=lever_resolution.status,
         lever_resolution=lever_resolution,
     )
-    profile = RealValueOwnerGateway(
+
+
+def test_real_education_owner_refuses_unsupported_scope_before_method_selection(
+    current_education_inputs: tuple[DesignProblem, CycleSubstrateContext],
+    education_unbound_candidate: SimpleNamespace,
+) -> None:
+    """The real country-only gateway must not reinterpret a cross-country designation."""
+    from polisyos.runtime.quality.substrate_registry import catalog_source_reader
+
+    problem, context = current_education_inputs
+    candidate = education_unbound_candidate
+    assert problem.jurisdiction_time.region == "cross_country"
+    assert problem.outcome_of_interest.target_variable == "years_of_schooling"
+    with catalog_source_reader(Path.cwd()) as reader, reader.read_session() as db:
+        counts = db.execute(
+            """
+            SELECT COUNT(*), COUNT(DISTINCT country_code),
+                   COUNT(DISTINCT COALESCE(year, survey_year, wave))
+            FROM ds_observations
+            WHERE canonical_var = ? AND value IS NOT NULL
+              AND COALESCE(year, survey_year, wave) IS NOT NULL
+            """,
+            [problem.outcome_of_interest.target_variable],
+        ).fetchone()
+    assert counts == (32, 16, 2)
+    gateway = RealValueOwnerGateway(repo_root=Path.cwd(), cycle_substrate_context=context)
+    with pytest.raises(ValueOwnerAccessError) as exc:
+        gateway.load_value_data_profile(
+            candidate=candidate, problem=problem, world_record=context.world_model_record
+        )
+    assert exc.value.code == "acquire_data:value_scope_binding_missing"
+    assert "years_of_schooling" in exc.value.owner_access_ref
+    simulation = _simulation(context.world_model_record, candidate_id=candidate.candidate_id)
+    observation = FoundryValuePort(
+        evaluation_context=_simulation_execution_context(
+            candidate=candidate, simulation=simulation, problem=problem
+        ),
         repo_root=Path.cwd(),
         cycle_substrate_context=context,
-    ).load_value_data_profile(
-        candidate=candidate,
-        problem=problem,
-        world_record=context.world_model_record,
-    )
+        owner_gateway=gateway,
+    )(candidate=candidate, simulation=simulation, problem=problem, cycle_index=0)
+    assert observation.status == "value_blocked"
+    assert observation.authority_blockers == ("acquire_data:value_scope_binding_missing",)
+    assert observation.value_data_profile_content_hash is None
+    assert observation.selected_method_fqn is None
+    assert observation.method_selection_receipt is None
+    assert observation.value_receipt is None
 
+
+@pytest.mark.parametrize(
+    "with_owner_manifest", [True, False], ids=["bound-manifest", "generic-advisor"]
+)
+def test_controlled_education_shape_selects_before_unbound_estimand_refusal(
+    with_owner_manifest: bool,
+    current_education_inputs: tuple[DesignProblem, CycleSubstrateContext],
+    education_unbound_candidate: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Isolate the later refusal with declared synthetic units and no real data claim."""
+    problem, context = current_education_inputs
+    candidate = education_unbound_candidate
+    profile = _controlled_tabular_profile("years_of_schooling", units=16, periods=2)
+
+    def controlled_rows(
+        _gateway: RealValueOwnerGateway,
+        *,
+        candidate: object,
+        problem: DesignProblem,
+        world_record: object,
+    ) -> ValueDataProfile:
+        assert candidate is education_unbound_candidate
+        assert problem is current_education_inputs[0]
+        assert world_record is context.world_model_record
+        return profile
+
+    monkeypatch.setattr(RealValueOwnerGateway, "load_value_data_profile", controlled_rows)
     assert (profile.owner_row_count, profile.unit_count, profile.period_count) == (
         32,
         16,
@@ -4199,7 +4325,9 @@ def test_real_education_owner_shape_selects_before_unbound_estimand_refusal() ->
             problem=problem,
         ),
         repo_root=Path.cwd(),
-        cycle_substrate_context=context,
+        # The independent advisor check has no manifest. The real manifest
+        # is mandatory in the education cycle and must block a missing route.
+        cycle_substrate_context=context if with_owner_manifest else None,
     )(
         candidate=candidate,
         simulation=simulation,
@@ -4208,6 +4336,12 @@ def test_real_education_owner_shape_selects_before_unbound_estimand_refusal() ->
     )
 
     assert observation.status == "value_blocked"
+    if with_owner_manifest:
+        assert observation.authority_blockers == ("observation_family_missing",)
+        assert observation.method_selection_receipt is None
+        assert observation.selected_method_fqn is None
+        assert observation.value_receipt is None
+        return
     assert observation.authority_blockers == ("method_estimand_binding_mismatch",)
     assert observation.value_receipt is None
     assert observation.selected_method_fqn is not None
@@ -7867,9 +8001,7 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
     wrong_treatment_candidate = replace(
         candidate,
         atom=(
-            _avg_income_typed_atom_candidate(
-                problem, treatment_variable="government.balance"
-            ).atom
+            _avg_income_typed_atom_candidate(problem, treatment_variable="government.balance").atom
         ),
     )
     wrong_join_candidates = (

@@ -7,10 +7,13 @@ import argparse
 import hashlib
 import json
 import sys
+from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote, urlsplit
 
 from tools.lib.imports import repo_root_from
 
@@ -21,6 +24,11 @@ if str(REPO_ROOT) not in sys.path:
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from polisyos.data_forge.domains.catalog.registry import (  # noqa: E402
+    CatalogSourceRegistryEntry,
+    default_catalog_source_registry_path,
+    load_catalog_source_registry,
+)
 from polisyos.fabric.catalog.source_selection_audit import (  # noqa: E402
     build_fabric_source_selection_trace,
     normalize_fabric_retrieval_trace,
@@ -33,6 +41,9 @@ from polisyos.fabric.connectors.contracts import (  # noqa: E402
     source_contracts_snapshot_payload,
 )
 from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry  # noqa: E402
+
+if TYPE_CHECKING:
+    from polisyos.fabric.connectors.profiles.models import SourceProfile
 from polisyos.fabric.connectors.scorecard import (  # noqa: E402
     build_source_scorecards,
     render_scorecards_markdown,
@@ -81,6 +92,14 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         const="-",
         default=None,
         help="Print report JSON, or write it to the provided path.",
+    )
+    parser.add_argument(
+        "--catalog-reconciliation",
+        action="store_true",
+        help=(
+            "Emit a strict catalog-to-SourceContract binding report; exit non-zero "
+            "when connector/profile/endpoint bindings are unresolved"
+        ),
     )
     parser.add_argument("--check", action="store_true", help="Check generated artifacts")
     parser.add_argument("--update", action="store_true", help="Update generated artifacts")
@@ -146,6 +165,532 @@ def build_source_contracts() -> tuple[SourceContract, ...]:
         )
         contracts.append(contract)
     return tuple(sorted(contracts, key=lambda item: item.id))
+
+
+def _append_catalog_reconciliation_issue(
+    findings: list[dict[str, Any]],
+    row_findings: list[dict[str, str]],
+    source_id: str,
+    code: str,
+    detail: str,
+) -> None:
+    row_findings.append({"code": code, "severity": "error"})
+    findings.append(
+        {
+            "code": code,
+            "severity": "error",
+            "detail": detail,
+            "source_id": source_id,
+        }
+    )
+
+
+def _profile_endpoint_status(endpoint: str, base_url: str) -> str:
+    """Return whether an HTTP endpoint stays within its configured profile base URL."""
+
+    try:
+        endpoint_parts = urlsplit(endpoint)
+        base_parts = urlsplit(base_url)
+        endpoint_host = endpoint_parts.hostname
+        base_host = base_parts.hostname
+        endpoint_port = endpoint_parts.port
+        base_port = base_parts.port
+    except ValueError:
+        return "invalid_url"
+
+    if (
+        endpoint_parts.scheme.lower() not in {"http", "https"}
+        or base_parts.scheme.lower() not in {"http", "https"}
+        or not endpoint_host
+        or not base_host
+        or endpoint_parts.username is not None
+        or endpoint_parts.password is not None
+        or base_parts.username is not None
+        or base_parts.password is not None
+        or endpoint_parts.fragment
+        or base_parts.query
+        or base_parts.fragment
+    ):
+        return "invalid_url"
+
+    endpoint_scheme = endpoint_parts.scheme.lower()
+    base_scheme = base_parts.scheme.lower()
+    if endpoint_port is None:
+        endpoint_port = 443 if endpoint_scheme == "https" else 80
+    if base_port is None:
+        base_port = 443 if base_scheme == "https" else 80
+    endpoint_origin = (endpoint_scheme, endpoint_host.lower().rstrip("."), endpoint_port)
+    base_origin = (base_scheme, base_host.lower().rstrip("."), base_port)
+    if endpoint_origin != base_origin:
+        return "outside_profile_base"
+
+    endpoint_path = endpoint_parts.path.rstrip("/")
+    base_path = base_parts.path.rstrip("/")
+    for path in (unquote(endpoint_path), unquote(base_path)):
+        if "\\" in path or any(segment in {".", ".."} for segment in path.split("/")):
+            return "invalid_url"
+
+    if not base_path or endpoint_path == base_path or endpoint_path.startswith(base_path + "/"):
+        return "within_profile_base"
+    return "outside_profile_base"
+
+
+def _contract_evidence_summary(contract: SourceContract) -> dict[str, Any]:
+    """Summarize declared contract evidence without upgrading declarations to authority."""
+
+    fixture_ref = contract.replay.fixture_ref
+    return {
+        "contract_id": contract.id,
+        "contract_version": contract.version,
+        "contract_schema_version": contract.schema_version,
+        "contract_content_hash": contract.content_hash,
+        "contract_status": contract.status,
+        "dataset_pattern": contract.source.dataset_pattern,
+        "source_contract_endpoint_field": "absent",
+        "owner": contract.owner,
+        "reviewer": contract.reviewer,
+        "schema": {
+            "schema_id": contract.schema_contract.schema_id,
+            "schema_version": contract.schema_contract.schema_version,
+            "compatibility_status": contract.schema_contract.compatibility_status,
+            "field_count": len(contract.schema_contract.fields),
+            "schema_contract_ref": contract.schema_contract.schema_contract_ref,
+        },
+        "semantics": {
+            "domain": contract.semantics.domain,
+            "metrics": [
+                {
+                    "metric_id": metric.metric_id,
+                    "unit": metric.unit,
+                    "canonical_field": metric.canonical_field,
+                }
+                for metric in contract.semantics.metric_definitions
+            ],
+            "canonical_id_count": len(contract.semantics.canonical_ids),
+        },
+        "terms": {
+            "authority_status": "not_established",
+            "allowed_use_declarations": list(contract.terms.allowed_uses),
+            "disallowed_use_declarations": list(contract.terms.disallowed_uses),
+            "reference_present": bool(contract.terms.terms_url),
+            "reference_is_independent_evidence": False,
+        },
+        "security": {
+            "classification": contract.security.classification,
+            "field_policy_count": len(contract.security.field_policies),
+        },
+        "quality": {
+            "contract_ref": contract.quality.contract_ref,
+            "required_check_count": len(contract.quality.required_checks),
+        },
+        "lineage": {
+            "seed_node_kind": contract.lineage.seed_node_kind,
+            "seed_fields": list(contract.lineage.seed_fields),
+            "evidence_ref_present": bool(contract.lineage.evidence_ref),
+        },
+        "replay": {
+            "required": contract.replay.required,
+            "fixture_ref": fixture_ref,
+            "fixture_artifact_present": (
+                bool(fixture_ref) and (REPO_ROOT / fixture_ref).is_file()
+            ),
+            "non_replayable_reason_present": bool(contract.replay.non_replayable_reason),
+        },
+        "freshness": {
+            "declared_slo_seconds": contract.sla.freshness_slo_seconds,
+            "measured_freshness": "not_checked",
+            "live_availability": "not_checked",
+        },
+        "retention": {
+            "policy": contract.retention.policy,
+            "minimum_days": contract.retention.min_retention_days,
+            "artifact_days": contract.retention.artifact_retention_days,
+            "cold_storage_required": contract.retention.cold_storage_required,
+        },
+    }
+
+
+def build_catalog_source_contract_reconciliation(
+    *,
+    catalog_sources: Sequence[CatalogSourceRegistryEntry] | None = None,
+    contracts: Sequence[SourceContract] | None = None,
+    profiles: Sequence[SourceProfile] | None = None,
+) -> dict[str, Any]:
+    """Build an exact, read-only reconciliation of catalog sources to profiles/contracts.
+
+    A SourceContract is joined only by exact connector and profile identifiers. The configured
+    endpoint is separately checked against that profile's HTTP(S) base URL. Contract source_url
+    is not used as an endpoint, and terms declarations do not establish legal use rights.
+    """
+
+    catalog_was_provided = catalog_sources is not None
+    contracts_were_provided = contracts is not None
+    profiles_were_provided = profiles is not None
+    catalog_rows = tuple(
+        catalog_sources
+        if catalog_sources is not None
+        else load_catalog_source_registry().sources
+    )
+    contract_rows = tuple(contracts if contracts is not None else build_source_contracts())
+    profile_rows = tuple(
+        profiles
+        if profiles is not None
+        else SourceProfileRegistry.get_instance().snapshot_all()
+    )
+
+    source_id_groups: dict[str, list[CatalogSourceRegistryEntry]] = defaultdict(list)
+    profile_id_groups: dict[str, list[SourceProfile]] = defaultdict(list)
+    contract_id_groups: dict[str, list[SourceContract]] = defaultdict(list)
+    contract_key_groups: dict[tuple[str, str], list[SourceContract]] = defaultdict(list)
+    connector_contract_groups: dict[str, list[SourceContract]] = defaultdict(list)
+    profile_contract_groups: dict[str, list[SourceContract]] = defaultdict(list)
+    shared_binding_groups: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+
+    for row in catalog_rows:
+        source_id_groups[row.source_id].append(row)
+        shared_binding_groups[(row.connector_id, row.profile_id, row.endpoint)].append(
+            row.source_id
+        )
+    for profile in profile_rows:
+        profile_id_groups[profile.profile_id].append(profile)
+    for contract in contract_rows:
+        contract_id_groups[contract.id].append(contract)
+        contract_key_groups[(contract.source.connector_id, contract.source.profile_id)].append(
+            contract
+        )
+        connector_contract_groups[contract.source.connector_id].append(contract)
+        profile_contract_groups[contract.source.profile_id].append(contract)
+
+    findings: list[dict[str, Any]] = []
+
+    def add_finding(
+        code: str,
+        severity: str,
+        detail: str,
+        *,
+        source_id: str | None = None,
+        source_ids: Sequence[str] | None = None,
+        contract_ids: Sequence[str] | None = None,
+        profile_id: str | None = None,
+    ) -> None:
+        finding: dict[str, Any] = {
+            "code": code,
+            "severity": severity,
+            "detail": detail,
+        }
+        if source_id is not None:
+            finding["source_id"] = source_id
+        if source_ids is not None:
+            finding["source_ids"] = sorted(source_ids)
+        if contract_ids is not None:
+            finding["contract_ids"] = sorted(contract_ids)
+        if profile_id is not None:
+            finding["profile_id"] = profile_id
+        findings.append(finding)
+
+    for source_id, rows in sorted(source_id_groups.items()):
+        if len(rows) > 1:
+            add_finding(
+                "duplicate_catalog_source_id",
+                "error",
+                "Catalog source identity appears more than once.",
+                source_ids=[source_id] * len(rows),
+            )
+    for profile_id, rows in sorted(profile_id_groups.items()):
+        if len(rows) > 1:
+            add_finding(
+                "duplicate_source_profile_id",
+                "error",
+                "Source profile identity appears more than once.",
+                profile_id=profile_id,
+            )
+    for contract_id, rows in sorted(contract_id_groups.items()):
+        if len(rows) > 1:
+            add_finding(
+                "duplicate_source_contract_id",
+                "error",
+                "SourceContract identity appears more than once.",
+                contract_ids=[contract_id] * len(rows),
+            )
+    for key, rows in sorted(contract_key_groups.items()):
+        if len(rows) > 1:
+            add_finding(
+                "duplicate_source_contract_binding",
+                "error",
+                "More than one SourceContract claims the same connector/profile pair.",
+                contract_ids=[contract.id for contract in rows],
+                profile_id=key[1],
+            )
+
+    shared_endpoint_bindings = [
+        {
+            "connector_id": key[0],
+            "profile_id": key[1],
+            "endpoint": key[2],
+            "source_ids": sorted(source_ids),
+        }
+        for key, source_ids in sorted(shared_binding_groups.items())
+        if len(source_ids) > 1
+    ]
+    for binding in shared_endpoint_bindings:
+        add_finding(
+            "shared_catalog_endpoint_binding",
+            "info",
+            "Distinct catalog source IDs share the same configured connector/profile/endpoint.",
+            source_ids=binding["source_ids"],
+            profile_id=binding["profile_id"],
+        )
+
+    source_reports: list[dict[str, Any]] = []
+    exact_contract_match_count = 0
+    endpoint_compatible_count = 0
+    referenced_contract_ids: set[str] = set()
+
+    for source in sorted(
+        catalog_rows,
+        key=lambda row: (row.source_id, row.connector_id, row.profile_id, row.endpoint),
+    ):
+        row_findings: list[dict[str, str]] = []
+
+        row_issue = partial(
+            _append_catalog_reconciliation_issue,
+            findings,
+            row_findings,
+            source.source_id,
+        )
+
+        if len(source_id_groups[source.source_id]) > 1:
+            row_issue(
+                "duplicate_catalog_source_id",
+                "Catalog source identity appears more than once.",
+            )
+        if not source.connector_id:
+            row_issue("catalog_connector_id_missing", "Catalog entry has no connector identity.")
+        if not source.profile_id:
+            row_issue("catalog_profile_id_missing", "Catalog entry has no profile identity.")
+
+        profile_group = profile_id_groups.get(source.profile_id, [])
+        profile: SourceProfile | None = None
+        if not source.profile_id or not profile_group:
+            row_issue(
+                "source_profile_missing",
+                "Catalog profile ID does not resolve in the source profile registry.",
+            )
+        elif len(profile_group) > 1:
+            row_issue(
+                "source_profile_ambiguous",
+                "Catalog profile ID resolves to multiple profile records.",
+            )
+        else:
+            profile = profile_group[0]
+            connector_family = source.connector_id.partition(".")[0]
+            if profile.connector_family != connector_family:
+                row_issue(
+                    "source_profile_connector_family_mismatch",
+                    "Profile connector family does not match the catalog connector namespace.",
+                )
+
+        contract_group: list[SourceContract] = []
+        if source.connector_id and source.profile_id:
+            contract_group = contract_key_groups.get(
+                (source.connector_id, source.profile_id), []
+            )
+        contract: SourceContract | None = None
+        if len(contract_group) > 1:
+            row_issue(
+                "source_contract_ambiguous",
+                "More than one SourceContract matches the exact connector/profile pair.",
+            )
+        elif len(contract_group) == 1:
+            contract = contract_group[0]
+            exact_contract_match_count += 1
+            referenced_contract_ids.add(contract.id)
+        else:
+            same_connector = connector_contract_groups.get(source.connector_id, [])
+            same_profile = profile_contract_groups.get(source.profile_id, [])
+            if same_profile and not same_connector:
+                row_issue(
+                    "source_contract_connector_mismatch",
+                    "A contract uses this profile ID under a different connector ID.",
+                )
+            elif same_connector:
+                row_issue(
+                    "source_contract_profile_mismatch",
+                    "Connector contracts exist, but none uses the catalog profile ID.",
+                )
+            else:
+                row_issue(
+                    "source_contract_missing",
+                    "No SourceContract has the catalog connector/profile pair.",
+                )
+
+        endpoint_status = "profile_unavailable"
+        if profile is not None:
+            endpoint_status = _profile_endpoint_status(source.endpoint, profile.base_url)
+            if endpoint_status == "within_profile_base":
+                endpoint_compatible_count += 1
+            else:
+                row_issue(
+                    "catalog_endpoint_outside_profile_base"
+                    if endpoint_status == "outside_profile_base"
+                    else "catalog_endpoint_invalid",
+                    "Catalog endpoint is not safely contained by the selected profile base URL.",
+                )
+
+        if any(item["severity"] == "error" for item in row_findings):
+            binding_status = (
+                "ambiguous"
+                if any(
+                    item["code"]
+                    in {
+                        "source_profile_ambiguous",
+                        "source_contract_ambiguous",
+                        "duplicate_catalog_source_id",
+                    }
+                    for item in row_findings
+                )
+                else "unmatched"
+                if contract is None
+                else "endpoint_unbound"
+                if endpoint_status != "within_profile_base"
+                else "blocked"
+            )
+        else:
+            binding_status = "profile_base_compatible"
+
+        source_report: dict[str, Any] = {
+            "source_id": source.source_id,
+            "connector_id": source.connector_id,
+            "profile_id": source.profile_id,
+            "endpoint": source.endpoint,
+            "catalog_enabled": source.enabled,
+            "live_availability": "not_checked",
+            "endpoint_binding_status": endpoint_status,
+            "binding_status": binding_status,
+            "contract": (
+                _contract_evidence_summary(contract) if contract is not None else None
+            ),
+            "terms_authority_status": "not_established",
+            "issues": row_findings,
+        }
+        source_reports.append(source_report)
+
+    unreferenced_contract_ids = sorted(
+        {contract.id for contract in contract_rows} - referenced_contract_ids
+    )
+    error_count = sum(1 for finding in findings if finding["severity"] == "error")
+    warning_count = sum(1 for finding in findings if finding["severity"] == "warning")
+    info_count = sum(1 for finding in findings if finding["severity"] == "info")
+    structural_binding_complete = (
+        error_count == 0
+        and all(row["binding_status"] == "profile_base_compatible" for row in source_reports)
+    )
+    payload: dict[str, Any] = {
+        "schema_version": "policyos.fabric.catalog_source_contract_reconciliation.v1",
+        "inputs": [
+            {
+                "name": "catalog_sources",
+                "root": (
+                    default_catalog_source_registry_path().relative_to(REPO_ROOT).as_posix()
+                    if not catalog_was_provided
+                    else "provided sequence"
+                ),
+                "file_type": "YAML" if not catalog_was_provided else "provided objects",
+                "record_type": "CatalogSourceRegistryEntry",
+                "record_count": len(catalog_rows),
+            },
+            {
+                "name": "source_contracts",
+                "roots": (
+                    [
+                        "tools/quality/validation/fabric_source_contracts.py::build_source_contracts",
+                        "src/polisyos/fabric/connectors/sources/_contracts.py::ALL_SOURCE_CONTRACTS",
+                        "schemas/snapshots/fabric/source_contracts_v2.json",
+                    ]
+                    if not contracts_were_provided
+                    else ["provided sequence"]
+                ),
+                "file_types": ["Python", "JSON"] if not contracts_were_provided else ["provided objects"],
+                "record_type": "SourceContract v2",
+                "record_count": len(contract_rows),
+            },
+            {
+                "name": "source_profiles",
+                "root": (
+                    "src/polisyos/fabric/connectors/profiles/builtin_profiles.py::BUILTIN_PROFILES"
+                    if not profiles_were_provided
+                    else "provided sequence"
+                ),
+                "file_type": "Python" if not profiles_were_provided else "provided objects",
+                "record_type": "SourceProfile",
+                "record_count": len(profile_rows),
+            },
+        ],
+        "summary": {
+            "catalog_entry_count": len(catalog_rows),
+            "unique_catalog_source_id_count": len(source_id_groups),
+            "source_contract_count": len(contract_rows),
+            "source_profile_count": len(profile_rows),
+            "duplicate_catalog_source_id_count": sum(
+                1 for rows in source_id_groups.values() if len(rows) > 1
+            ),
+            "duplicate_source_profile_id_count": sum(
+                1 for rows in profile_id_groups.values() if len(rows) > 1
+            ),
+            "duplicate_source_contract_id_count": sum(
+                1 for rows in contract_id_groups.values() if len(rows) > 1
+            ),
+            "duplicate_source_contract_binding_count": sum(
+                1 for rows in contract_key_groups.values() if len(rows) > 1
+            ),
+            "shared_catalog_endpoint_binding_count": len(shared_endpoint_bindings),
+            "exact_connector_profile_contract_match_count": exact_contract_match_count,
+            "profile_endpoint_compatible_entry_count": endpoint_compatible_count,
+            "unreferenced_source_contract_ids": unreferenced_contract_ids,
+            "terms_authority_not_established_entry_count": len(catalog_rows),
+            "structural_binding_complete": structural_binding_complete,
+            "rights_use_admissibility": "not_established",
+            "error_count": error_count,
+            "warning_count": warning_count,
+            "info_count": info_count,
+        },
+        "shared_endpoint_bindings": shared_endpoint_bindings,
+        "limitations": [
+            "Unmatched catalog pairs are not auto-scaffolded: connector-level wildcard contracts do not establish profile-specific schema or semantics.",
+            "SourceContract v2 does not carry a concrete catalog endpoint; endpoint checks prove only that the configured catalog endpoint stays within the selected SourceProfile base URL.",
+            "SourceContract terms.allowed_uses, terms.disallowed_uses, terms_url, and the contract digest are declarations, not independent evidence that a use is licensed.",
+            "Catalog enabled state and SourceContract status are reported separately from live availability; no source is contacted by this check.",
+        ],
+        "sources": source_reports,
+        "findings": sorted(
+            findings,
+            key=lambda item: (
+                item["severity"],
+                item["code"],
+                item.get("source_id", ""),
+                item.get("profile_id", ""),
+                tuple(item.get("source_ids", [])),
+                tuple(item.get("contract_ids", [])),
+            ),
+        ),
+    }
+    payload["digest"] = _checksum(payload)
+    return payload
+
+
+def validate_catalog_source_contract_reconciliation(
+    report: dict[str, Any],
+) -> list[str]:
+    """Return fail-closed errors for unresolved structural catalog bindings."""
+
+    if report.get("schema_version") != (
+        "policyos.fabric.catalog_source_contract_reconciliation.v1"
+    ):
+        return ["unsupported catalog SourceContract reconciliation schema"]
+    summary = report.get("summary", {})
+    if summary.get("structural_binding_complete") is not True:
+        return ["catalog-to-SourceContract reconciliation has unresolved bindings"]
+    return []
 
 
 def _checksum(payload: Any) -> str:
@@ -780,6 +1325,22 @@ def update_artifacts(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
+    if args.catalog_reconciliation:
+        reconciliation = build_catalog_source_contract_reconciliation()
+        report_json = dump_json(reconciliation)
+        if args.report is None or args.report == "-":
+            print(report_json, end="")
+        else:
+            report_path = Path(args.report)
+            if not report_path.is_absolute():
+                report_path = Path(args.repo_root).expanduser().resolve() / report_path
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(report_json, encoding="utf-8")
+        errors = validate_catalog_source_contract_reconciliation(reconciliation)
+        for error in errors:
+            print(error, file=sys.stderr)
+        return 1 if errors else 0
+
     report = build_report()
 
     report_errors = validate_report(report, fail_closed=args.fail_closed)

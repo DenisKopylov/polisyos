@@ -3,10 +3,190 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from polisyos.data_forge.domains.catalog.registry import CatalogSourceRegistryEntry
 from polisyos.fabric.connectors.contracts import SourceContract, load_source_contracts
+from polisyos.fabric.connectors.profiles.models import SourceProfile
 from tools.quality.validation import fabric_source_contracts
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _catalog_reconciliation_fixture() -> tuple[
+    CatalogSourceRegistryEntry,
+    SourceProfile,
+    SourceContract,
+]:
+    template = next(
+        contract
+        for contract in fabric_source_contracts.build_source_contracts()
+        if contract.source.connector_id == "worldbank.wdi"
+    )
+    source_contract_source = template.source.model_copy(
+        update={
+            "connector_id": "demo.connector",
+            "profile_id": "demo_profile",
+            "source_url": "https://metadata.example.test/source-description",
+        }
+    )
+    terms = template.terms.model_copy(update={"terms_url": "https://example.test/terms"})
+    contract = template.model_copy(
+        update={"source": source_contract_source, "terms": terms},
+        deep=True,
+    )
+    catalog_source = CatalogSourceRegistryEntry(
+        source_id="demo_source",
+        family="demo",
+        wave="1",
+        endpoint="https://api.example.test/v1/records",
+        connector_id="demo.connector",
+        profile_id="demo_profile",
+    )
+    profile = SourceProfile(
+        profile_id="demo_profile",
+        display_name="Demo profile",
+        connector_family="demo",
+        base_url="https://api.example.test/v1",
+    )
+    return catalog_source, profile, contract
+
+
+def test_catalog_reconciliation_binds_exact_pair_and_keeps_terms_unestablished() -> None:
+    source, profile, contract = _catalog_reconciliation_fixture()
+
+    report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(source,),
+        contracts=(contract,),
+        profiles=(profile,),
+    )
+
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(report) == []
+    assert report["summary"]["structural_binding_complete"] is True
+    assert report["summary"]["exact_connector_profile_contract_match_count"] == 1
+    assert report["summary"]["profile_endpoint_compatible_entry_count"] == 1
+    assert report["summary"]["rights_use_admissibility"] == "not_established"
+    row = report["sources"][0]
+    assert row["binding_status"] == "profile_base_compatible"
+    assert row["contract"]["contract_id"] == contract.id
+    assert row["contract"]["contract_version"] == contract.version
+    assert row["contract"]["contract_content_hash"] == contract.content_hash
+    assert row["contract"]["contract_status"] == "active"
+    assert contract.content_hash.startswith("sha256:")
+    assert contract.source.source_url != source.endpoint
+    assert row["contract"]["source_contract_endpoint_field"] == "absent"
+    assert row["contract"]["terms"] == {
+        "authority_status": "not_established",
+        "allowed_use_declarations": list(contract.terms.allowed_uses),
+        "disallowed_use_declarations": list(contract.terms.disallowed_uses),
+        "reference_present": True,
+        "reference_is_independent_evidence": False,
+    }
+    assert "https://example.test/terms" not in json.dumps(report)
+    assert row["live_availability"] == "not_checked"
+    assert report["digest"] == fabric_source_contracts._checksum(
+        {key: value for key, value in report.items() if key != "digest"}
+    )
+
+
+def test_catalog_reconciliation_rejects_endpoint_and_identity_ambiguity() -> None:
+    source, profile, contract = _catalog_reconciliation_fixture()
+    outside_endpoint = source.model_copy(
+        update={"endpoint": "https://api.example.test/v10/records"}
+    )
+    duplicate_contract = contract.model_copy(deep=True)
+    duplicate_profile = profile.model_copy(deep=True)
+
+    report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(source, source.model_copy(deep=True)),
+        contracts=(contract, duplicate_contract),
+        profiles=(profile, duplicate_profile),
+    )
+
+    finding_codes = {finding["code"] for finding in report["findings"]}
+    assert "duplicate_catalog_source_id" in finding_codes
+    assert "duplicate_source_profile_id" in finding_codes
+    assert "duplicate_source_contract_id" in finding_codes
+    assert "duplicate_source_contract_binding" in finding_codes
+    assert "source_profile_ambiguous" in finding_codes
+    assert "source_contract_ambiguous" in finding_codes
+    assert report["summary"]["structural_binding_complete"] is False
+
+    endpoint_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(outside_endpoint,),
+        contracts=(contract,),
+        profiles=(profile,),
+    )
+    endpoint_row = endpoint_report["sources"][0]
+    assert endpoint_row["endpoint_binding_status"] == "outside_profile_base"
+    assert endpoint_row["binding_status"] == "endpoint_unbound"
+    assert "catalog_endpoint_outside_profile_base" in {
+        finding["code"] for finding in endpoint_report["findings"]
+    }
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(
+        endpoint_report
+    ) == ["catalog-to-SourceContract reconciliation has unresolved bindings"]
+
+
+def test_catalog_reconciliation_reports_missing_and_wrong_connector_contracts() -> None:
+    source, profile, contract = _catalog_reconciliation_fixture()
+    missing_source = source.model_copy(
+        update={
+            "source_id": "missing_source",
+            "connector_id": "absent.connector",
+            "profile_id": "absent_profile",
+        }
+    )
+    wrong_connector_contract = contract.model_copy(
+        update={
+            "source": contract.source.model_copy(
+                update={"connector_id": "other.connector"}
+            )
+        },
+        deep=True,
+    )
+
+    missing_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(missing_source,),
+        contracts=(contract,),
+        profiles=(profile,),
+    )
+    missing_codes = {finding["code"] for finding in missing_report["findings"]}
+    assert "source_profile_missing" in missing_codes
+    assert "source_contract_missing" in missing_codes
+    assert missing_report["sources"][0]["contract"] is None
+    assert missing_report["sources"][0]["terms_authority_status"] == "not_established"
+
+    mismatch_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(source,),
+        contracts=(wrong_connector_contract,),
+        profiles=(profile,),
+    )
+    assert "source_contract_connector_mismatch" in {
+        finding["code"] for finding in mismatch_report["findings"]
+    }
+
+
+def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> None:
+    exit_code = fabric_source_contracts.main(["--catalog-reconciliation"])
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+
+    assert exit_code == 1
+    assert "unresolved bindings" in captured.err
+    assert report["inputs"][0]["record_count"] == 35
+    assert report["inputs"][1]["record_count"] == 20
+    assert report["inputs"][2]["record_count"] == 38
+    assert report["summary"]["shared_catalog_endpoint_binding_count"] == 7
+    assert report["summary"]["structural_binding_complete"] is False
+    assert report["summary"]["rights_use_admissibility"] == "not_established"
+    assert report["summary"]["terms_authority_not_established_entry_count"] == 35
+    assert len({row["source_id"] for row in report["sources"]}) == 35
+    assert any(
+        finding["code"] == "catalog_endpoint_outside_profile_base"
+        for finding in report["findings"]
+    )
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(report) == [
+        "catalog-to-SourceContract reconciliation has unresolved bindings"
+    ]
 
 
 def test_source_platform_report_is_fail_closed_ready() -> None:

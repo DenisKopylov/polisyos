@@ -350,8 +350,68 @@ def aggregate_messages(
     *,
     aggregation: str = "sum",
     active: jnp.ndarray | None = None,
+    observed: jnp.ndarray | None = None,
+    edge_observed: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
-    """Aggregate sender features onto receivers for graph-based mechanism updates."""
+    """Aggregate sender features onto receivers for graph-based mechanism updates.
+
+    Use :func:`aggregate_messages_with_support` when the caller must distinguish
+    an observed zero from a receiver with no eligible incoming edge.
+    """
+    aggregated, _ = _aggregate_messages(
+        node_features,
+        edges,
+        aggregation=aggregation,
+        active=active,
+        observed=observed,
+        edge_observed=edge_observed,
+        include_support=False,
+    )
+    return aggregated
+
+
+def aggregate_messages_with_support(
+    node_features: jnp.ndarray,
+    edges: EdgeList | FixedSizeEdgeList,
+    *,
+    aggregation: str = "sum",
+    active: jnp.ndarray | None = None,
+    observed: jnp.ndarray | None = None,
+    edge_observed: jnp.ndarray | None = None,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Aggregate messages and return a receiver mask for observed, active senders.
+
+    `active` gates both ends of an edge. `observed` gates sender values, while
+    `edge_observed` gates the edge record itself. The support mask remains true
+    for a real zero-weight neighbor and false for missing, inactive, or
+    unobserved edges, so downstream callers do not have to infer support from a
+    numeric aggregate.
+    """
+    aggregated, support = _aggregate_messages(
+        node_features,
+        edges,
+        aggregation=aggregation,
+        active=active,
+        observed=observed,
+        edge_observed=edge_observed,
+        include_support=True,
+    )
+    if support is None:
+        raise RuntimeError("graph_aggregation_support_not_computed")
+    return aggregated, support
+
+
+def _aggregate_messages(
+    node_features: jnp.ndarray,
+    edges: EdgeList | FixedSizeEdgeList,
+    *,
+    aggregation: str,
+    active: jnp.ndarray | None,
+    observed: jnp.ndarray | None,
+    edge_observed: jnp.ndarray | None,
+    include_support: bool,
+) -> tuple[jnp.ndarray, jnp.ndarray | None]:
+    """Apply the shared edge mask and aggregation rule once."""
     senders = edges.senders
     receivers = edges.receivers
     weights = edges.weights
@@ -360,15 +420,31 @@ def aggregate_messages(
     edge_mask = jnp.ones(weights.shape[0], dtype=jnp.bool_)
     if hasattr(edges, "active"):
         edge_mask = edge_mask & edges.active
+    if edge_observed is not None:
+        edge_mask = edge_mask & edge_observed
     if active is not None:
         edge_mask = edge_mask & active[senders] & active[receivers]
+    if observed is not None:
+        edge_mask = edge_mask & observed[senders]
+
+    support = (
+        jax.ops.segment_sum(
+            edge_mask.astype(jnp.int32),
+            receivers,
+            num_segments=n_nodes,
+        )
+        > 0
+        if include_support
+        else None
+    )
 
     sender_features = node_features[senders]
     weight_f = weights[:, None] * edge_mask.astype(node_features.dtype)[:, None]
     weighted = sender_features * weight_f
 
     if aggregation == "sum":
-        return jax.ops.segment_sum(weighted, receivers, num_segments=n_nodes)
+        result = jax.ops.segment_sum(weighted, receivers, num_segments=n_nodes)
+        return result, support
 
     if aggregation == "mean":
         summed = jax.ops.segment_sum(weighted, receivers, num_segments=n_nodes)
@@ -377,17 +453,23 @@ def aggregate_messages(
             receivers,
             num_segments=n_nodes,
         )
-        return summed / (weight_sums[:, None] + 1e-8)
+        result = summed / (weight_sums[:, None] + 1e-8)
+        return result, support
 
     if aggregation == "max":
         masked = jnp.where(edge_mask[:, None], weighted, -jnp.inf)
         aggregated = jax.ops.segment_max(masked, receivers, num_segments=n_nodes)
-        has_edges = jax.ops.segment_sum(
-            edge_mask.astype(jnp.float32),
-            receivers,
-            num_segments=n_nodes,
-        )
-        return jnp.where(has_edges[:, None] > 0, aggregated, 0.0)
+        if support is None:
+            has_edges = (
+                jax.ops.segment_sum(
+                    edge_mask.astype(jnp.int32),
+                    receivers,
+                    num_segments=n_nodes,
+                )
+                > 0
+            )
+            return jnp.where(has_edges[:, None], aggregated, 0.0), None
+        return jnp.where(support[:, None], aggregated, 0.0), support
 
     raise ValueError(f"Unknown aggregation: {aggregation}")
 

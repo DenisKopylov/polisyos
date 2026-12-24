@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import shutil
 from io import BytesIO
@@ -28,6 +29,7 @@ from polisyos.data_forge.domains.ukraine.resources import directory_size_bytes
 from polisyos.data_forge.kernel.io import ensure_dirs
 
 from .common import (
+    _GRAPH_EDGE_DIAGNOSTIC_COLUMNS,
     _GRAPH_EDGE_METADATA_COLUMNS,
     StageBuildResult,
     _coerce_string_series,
@@ -116,8 +118,9 @@ def _validate_ordered_graph_arrays(
         "period_id",
         "event_count",
     }
-    allowed_keys = required_keys | set(_GRAPH_EDGE_METADATA_COLUMNS)
-    if not required_keys.issubset(arrays) or set(arrays) - allowed_keys:
+    diagnostic_keys = set(_GRAPH_EDGE_DIAGNOSTIC_COLUMNS)
+    allowed_keys = required_keys | set(_GRAPH_EDGE_METADATA_COLUMNS) | diagnostic_keys
+    if not (required_keys | diagnostic_keys).issubset(arrays) or set(arrays) - allowed_keys:
         raise ValueError(f"D5 D1 evidence: {label} graph fields are incomplete")
     node_ids = np.asarray(arrays["node_ids"], dtype=object).astype(str)
     src_ids = np.asarray(arrays["src_ids"], dtype=object).astype(str)
@@ -130,10 +133,30 @@ def _validate_ordered_graph_arrays(
     edge_count = len(weights)
     edge_arrays = [src_ids, dst_ids, src_index, dst_index, periods, event_counts]
     edge_arrays.extend(
-        np.asarray(arrays[key]) for key in set(arrays) - {"node_ids"} - required_keys
+        np.asarray(arrays[key])
+        for key in set(arrays) - {"node_ids"} - required_keys - diagnostic_keys
     )
     if any(len(values) != edge_count for values in edge_arrays):
         raise ValueError(f"D5 D1 evidence: {label} graph arrays are misaligned")
+    input_edge_count = int(np.asarray(arrays["input_edge_count"]).item())
+    accepted_edge_count = int(np.asarray(arrays["accepted_edge_count"]).item())
+    rejected_edge_count = int(np.asarray(arrays["rejected_edge_count"]).item())
+    rejected_edge_rows = np.asarray(arrays["rejected_edge_rows"], dtype=str)
+    try:
+        rejection_reasons = json.loads(str(arrays["rejected_edge_reason_counts"]))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"D5 D1 evidence: {label} graph rejection diagnostics are invalid"
+        ) from exc
+    if (
+        min(input_edge_count, accepted_edge_count, rejected_edge_count) < 0
+        or input_edge_count != accepted_edge_count + rejected_edge_count
+        or accepted_edge_count != edge_count
+        or rejected_edge_count != len(rejected_edge_rows)
+        or not isinstance(rejection_reasons, dict)
+        or sum(int(value) for value in rejection_reasons.values()) != rejected_edge_count
+    ):
+        raise ValueError(f"D5 D1 evidence: {label} graph rejection diagnostics do not reconcile")
     if not np.isfinite(weights).all():
         raise ValueError(f"D5 D1 evidence: {label} graph has non-finite weights")
     if (

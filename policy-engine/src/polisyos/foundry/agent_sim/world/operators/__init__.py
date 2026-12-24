@@ -4,6 +4,7 @@ from .interventions import (
     dynamic_treatment_assignments,
     spatial_intervention_assignments,
     static_treatment_assignments,
+    survey_unit_treatment_assignments,
     survey_wave_treatment_assignments,
 )
 from .measurement import apply_measurement_error
@@ -19,5 +20,6 @@ __all__ = [
     "dynamic_treatment_assignments",
     "spatial_intervention_assignments",
     "static_treatment_assignments",
+    "survey_unit_treatment_assignments",
     "survey_wave_treatment_assignments",
 ]

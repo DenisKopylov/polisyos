@@ -11,7 +11,7 @@ from polisyos.foundry.agent_sim.world.operators import (
     apply_measurement_error,
     apply_missingness,
     apply_survey_sampling,
-    survey_wave_treatment_assignments,
+    survey_unit_treatment_assignments,
 )
 from polisyos.foundry.agent_sim.world.targets import (
     register_binary_classification_targets,
@@ -42,13 +42,15 @@ def materialize_survey_repeated_cross_section_world(
     base_size_signal = 0.5 * np.abs(population_features[:, 0]) + 0.25 * strata + 0.2 * clusters
     wave_effect = np.linspace(-0.25, 0.35, n_waves, dtype=float)
     wave_ids = np.arange(n_waves, dtype=int)
-    wave_treatment = survey_wave_treatment_assignments(
-        wave_index=wave_ids,
+    unit_treatment = survey_unit_treatment_assignments(
+        unit_ids=np.arange(n_units, dtype=int),
         treatment_share=spec.intervention.treatment_share,
+        seed=spec.seed,
     )
 
     respondent_rows: list[dict[str, Any]] = []
     population_wave_means: list[float] = []
+    population_outcomes_by_wave: list[np.ndarray] = []
     inclusion_probability_by_wave: list[np.ndarray] = []
     response_probability_by_wave: list[np.ndarray] = []
     calibrated_weight_by_wave: list[np.ndarray] = []
@@ -78,12 +80,13 @@ def materialize_survey_repeated_cross_section_world(
             0.6
             + population_features @ np.linspace(0.35, -0.12, n_features, dtype=float)
             + wave_effect[wave]
-            + spec.treatment_effect * wave_treatment[wave]
+            + spec.treatment_effect * unit_treatment
             + spec.heterogeneity_scale * population_features[:, 0]
             + 0.2 * latent_driver
         )
         outcome = outcome_mean + rng.normal(scale=spec.noise_scale, size=n_units)
         population_wave_means.append(float(np.mean(outcome)))
+        population_outcomes_by_wave.append(outcome.copy())
 
         labels_probability = 1.0 / (
             1.0 + np.exp(-(outcome / max(spec.classification_temperature, 1.0e-6)))
@@ -98,7 +101,7 @@ def materialize_survey_repeated_cross_section_world(
                 "wave": int(wave),
                 "stratum": int(strata[idx]),
                 "cluster": int(clusters[idx]),
-                "treatment": int(wave_treatment[wave]),
+                "treatment": int(unit_treatment[idx]),
                 "outcome": float(outcome[idx]),
                 "label": int(labels[idx]),
                 "classification_probability": float(labels_probability[idx]),
@@ -138,6 +141,9 @@ def materialize_survey_repeated_cross_section_world(
 
     respondent_unit_ids = np.asarray(latent_table["unit_id"], dtype=int)
     respondent_wave_ids = np.asarray(latent_table["wave"], dtype=int)
+    population_outcomes = np.concatenate(population_outcomes_by_wave)
+    population_treatment = np.tile(unit_treatment, n_waves)
+    treatment_levels = np.unique(population_treatment)
     truth_registry: dict[str, dict[str, Any]] = {}
     truth_registry.update(
         register_regression_targets(
@@ -200,10 +206,10 @@ def materialize_survey_repeated_cross_section_world(
             "survey.population_total": {"value": float(np.sum(population_wave_means))},
             "survey.domain_means": {
                 "values": [
-                    float(np.mean(np.asarray(population_wave_means)[wave_treatment == marker]))
-                    for marker in np.unique(wave_treatment)
+                    float(np.mean(population_outcomes[population_treatment == marker]))
+                    for marker in treatment_levels
                 ],
-                "coords": {"treatment_wave": [str(marker) for marker in np.unique(wave_treatment)]},
+                "coords": {"treatment": treatment_levels.astype(int).tolist()},
             },
         }
     )
@@ -292,7 +298,16 @@ def materialize_survey_repeated_cross_section_world(
         "missingness": missingness_meta,
         "population_size": n_units,
         "n_waves": n_waves,
-        "wave_treatment": wave_treatment.tolist(),
+        "treatment_assignment": {
+            "unit": "population_unit",
+            "requested_share": float(spec.intervention.treatment_share),
+            "rounding_rule": "nearest_integer_half_up",
+            "assignment_seed": int(spec.seed),
+            "population_denominator": n_units,
+            "treated_population_units": int(np.sum(unit_treatment)),
+            "realized_share": float(np.mean(unit_treatment)),
+            "wave_denominator": n_waves,
+        },
     }
     return MaterializedWorldPayload(
         latent_table=latent_table,

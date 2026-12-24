@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 
 from polisyos.foundry.agent_sim.distributions import soft_rank
-from polisyos.foundry.agent_sim.graphs import aggregate_messages, compute_pagerank
+from polisyos.foundry.agent_sim.graphs import aggregate_messages_with_support, compute_pagerank
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
 
@@ -28,18 +28,21 @@ def build_graph_enhanced_observations(
         include_expectations=include_expectations,
     )
 
-    neighbor_wealth = aggregate_messages(
+    neighbor_wealth_messages, wealth_support = aggregate_messages_with_support(
         agents.wealth[:, None],
         edges,
         aggregation="mean",
         active=active,
-    ).squeeze(-1)
-    neighbor_consumption = aggregate_messages(
+    )
+    neighbor_wealth = neighbor_wealth_messages.squeeze(-1)
+    neighbor_consumption_messages, consumption_support = aggregate_messages_with_support(
         agents.consumption[:, None],
         edges,
         aggregation="mean",
         active=active,
-    ).squeeze(-1)
+    )
+    neighbor_consumption = neighbor_consumption_messages.squeeze(-1)
+    neighbor_supported = wealth_support & consumption_support
 
     edge_mask = active[edges.senders] & active[edges.receivers]
     if hasattr(edges, "active"):
@@ -60,6 +63,7 @@ def build_graph_enhanced_observations(
         [
             neighbor_wealth,
             neighbor_consumption,
+            neighbor_supported.astype(jnp.float32),
             normalized_degree,
             pagerank,
             wealth_rank,

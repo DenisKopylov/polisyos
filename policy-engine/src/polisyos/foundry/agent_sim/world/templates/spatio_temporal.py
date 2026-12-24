@@ -250,6 +250,23 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
         "missingness": missingness_meta,
         "sampled_entities": int(sampled_regions.shape[0]),
         "population_size": n_regions,
+        "temporal_schedule": {
+            "time_unit": "integer_period",
+            "period_bounds": [
+                {"period_id": period, "start": period, "end": period + 1}
+                for period in range(n_periods)
+            ],
+            "event_order": [
+                "read_previous_state",
+                "update_state_from_spatial_lag",
+                "assign_intervention",
+                "generate_outcome",
+                "record_period_observation",
+            ],
+            "intervention_start_period": int(treatment_start),
+            "event_resolution": "period_boundary",
+            "mid_period_cancellation": "unsupported",
+        },
     }
     return MaterializedWorldPayload(
         latent_table=latent_table,

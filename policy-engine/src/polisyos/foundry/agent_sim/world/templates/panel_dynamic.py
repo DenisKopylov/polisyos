@@ -272,6 +272,23 @@ def materialize_panel_dynamic_world(spec: SyntheticWorldDGP) -> MaterializedWorl
         "missingness": missingness_meta,
         "sampled_entities": int(sampled_index.shape[0]),
         "population_size": n_units,
+        "temporal_schedule": {
+            "time_unit": "integer_period",
+            "period_bounds": [
+                {"period_id": period, "start": period, "end": period + 1}
+                for period in range(n_periods)
+            ],
+            "event_order": [
+                "read_previous_state",
+                "assign_instrument",
+                "assign_treatment",
+                "update_state",
+                "generate_outcome",
+                "record_period_observation",
+            ],
+            "event_resolution": "period_boundary",
+            "mid_period_cancellation": "unsupported",
+        },
     }
     return MaterializedWorldPayload(
         latent_table=latent_table,

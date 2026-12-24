@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 from jaxtyping import Array
 
-from polisyos.foundry.agent_sim.graphs import aggregate_messages
+from polisyos.foundry.agent_sim.graphs import aggregate_messages, aggregate_messages_with_support
 from polisyos.foundry.agent_sim.mechanism import Mechanism, MechanismSpec
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.contracts.fidelity import FidelityLevel
@@ -41,36 +41,59 @@ class SocialInfluenceMechanism(Mechanism):
         edges = state.graph.edges
         active = agents.active
 
-        neighbor_consumption = aggregate_messages(
+        neighbor_messages, neighbor_supported = aggregate_messages_with_support(
             agents.consumption[:, None],
             edges,
             aggregation=self.aggregation,
             active=active,
-        ).squeeze(-1)
+        )
+        neighbor_consumption = neighbor_messages.squeeze(-1)
+
+        # An active receiver with no supported neighbor keeps its own baseline;
+        # a numeric zero from an empty segment is not an observed peer signal.
+        neighbor_for_update = jnp.where(
+            neighbor_supported, neighbor_consumption, agents.consumption
+        )
 
         consumption_target = (
             1.0 - self.influence_strength
-        ) * agents.consumption + self.influence_strength * neighbor_consumption
+        ) * agents.consumption + self.influence_strength * neighbor_for_update
         consumption_target = jnp.where(active, consumption_target, agents.consumption_target)
         new_agents = agents.replace(consumption_target=consumption_target)
 
-        active_f = active.astype(jnp.float32)
-        count = jnp.maximum(jnp.sum(active_f), 1.0)
-        mean_neighbor = jnp.sum(neighbor_consumption * active_f) / count
-        mean_self = jnp.sum(agents.consumption * active_f) / count
+        supported_active = neighbor_supported & active
+        supported_f = supported_active.astype(jnp.float32)
+        support_count = jnp.sum(supported_f)
+        safe_count = jnp.maximum(support_count, 1.0)
+        mean_neighbor = jnp.sum(neighbor_consumption * supported_f) / safe_count
+        mean_self = jnp.sum(agents.consumption * supported_f) / safe_count
         cov = (
             jnp.sum(
-                (agents.consumption - mean_self) * (neighbor_consumption - mean_neighbor) * active_f
+                (agents.consumption - mean_self)
+                * (neighbor_consumption - mean_neighbor)
+                * supported_f
             )
-            / count
+            / safe_count
         )
-        var_self = jnp.sum((agents.consumption - mean_self) ** 2 * active_f) / count
-        var_neighbor = jnp.sum((neighbor_consumption - mean_neighbor) ** 2 * active_f) / count
-        corr = cov / (jnp.sqrt(var_self * var_neighbor) + 1e-8)
+        var_self = jnp.sum((agents.consumption - mean_self) ** 2 * supported_f) / safe_count
+        var_neighbor = (
+            jnp.sum((neighbor_consumption - mean_neighbor) ** 2 * supported_f) / safe_count
+        )
+        correlation_identified = (
+            (support_count >= 2.0) & (var_self > 1e-12) & (var_neighbor > 1e-12)
+        )
+        corr = jnp.where(
+            correlation_identified,
+            cov / jnp.sqrt(jnp.maximum(var_self * var_neighbor, 1e-12)),
+            jnp.nan,
+        )
+        active_count = jnp.sum(active.astype(jnp.float32))
 
         metrics = {
             "mean_neighbor_consumption": mean_neighbor,
             "consumption_correlation": corr,
+            "neighbor_support_count": support_count,
+            "neighbor_support_fraction": support_count / jnp.maximum(active_count, 1.0),
         }
         return state.replace(agents=new_agents), metrics
 

@@ -9,6 +9,7 @@ unit tests that exercise helper logic only.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -44,6 +45,13 @@ _GRAPH_EDGE_METADATA_COLUMNS = (
     "region_code",
     "territory_code",
     "geography_id",
+)
+_GRAPH_EDGE_DIAGNOSTIC_COLUMNS = (
+    "input_edge_count",
+    "accepted_edge_count",
+    "rejected_edge_count",
+    "rejected_edge_rows",
+    "rejected_edge_reason_counts",
 )
 
 
@@ -100,8 +108,12 @@ def _required_finite_numeric_series(
         raise ValueError(f"{owner} graph requires the observed {column!r} weight")
     values = pd.to_numeric(frame[column], errors="coerce")
     numeric = values.to_numpy(dtype=float, na_value=np.nan)
-    if not np.isfinite(numeric).all():
-        raise ValueError(f"{owner} graph requires finite observed {column!r} weights")
+    invalid_rows = np.flatnonzero(~np.isfinite(numeric)).tolist()
+    if invalid_rows:
+        raise ValueError(
+            f"{owner} graph requires finite observed {column!r} weights; "
+            f"{owner}_weight_invalid:rows={invalid_rows}"
+        )
     return values.astype(float)
 
 
@@ -216,42 +228,93 @@ def _graph_arrays_from_edges(
     node_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Build canonically ordered graph edges without dropping supplied row lineage."""
+    frame = frame.copy()
     if period_col not in frame.columns:
-        frame = frame.copy()
         frame[period_col] = pd.Series(pd.NA, index=frame.index, dtype="string")
     period_start, period_end = _observation._period_series_to_iso_bounds(
         frame[period_col],
         time_grain=TimeFrequency.MONTH,
     )
-    valid_period_mask = period_start.notna() & period_end.notna()
+    valid_period_mask = (period_start.notna() & period_end.notna()).to_numpy(dtype=bool)
     if weight_col not in frame.columns:
         raise ValueError(f"graph edge requires the observed {weight_col!r} weight")
+
+    for column in (src_col, dst_col):
+        if column not in frame.columns:
+            raise ValueError(f"graph_edge_endpoint_column_missing:{column}")
+        observed_ids = frame[column].loc[frame[column].notna()]
+        if any(not isinstance(value, str) for value in observed_ids.tolist()):
+            raise ValueError(f"graph_node_id_type_invalid:{column}:expected_string_ids")
+
+    raw_node_ids = list(node_ids) if node_ids is not None else None
+    if raw_node_ids is not None:
+        if any(not isinstance(node_id, str) or not node_id.strip() for node_id in raw_node_ids):
+            raise ValueError("graph_node_id_type_invalid:axis_ids_must_be_non_empty_strings")
+        if len(raw_node_ids) != len(set(raw_node_ids)):
+            raise ValueError("graph_node_ids_must_be_unique")
+
+    source_ids = frame[src_col].astype("string")
+    target_ids = frame[dst_col].astype("string")
+    row_reasons: list[str | None] = []
+    for valid_period, source_id, target_id in zip(
+        valid_period_mask, source_ids, target_ids, strict=True
+    ):
+        reason: str | None = None
+        if not valid_period:
+            reason = "unknown_period"
+        elif (
+            pd.isna(source_id)
+            or pd.isna(target_id)
+            or not str(source_id).strip()
+            or not str(target_id).strip()
+        ):
+            reason = "missing_endpoint"
+        elif raw_node_ids is not None and (
+            str(source_id) not in raw_node_ids or str(target_id) not in raw_node_ids
+        ):
+            reason = "unknown_endpoint"
+        row_reasons.append(reason)
+
+    numeric_weights = pd.to_numeric(frame[weight_col], errors="coerce")
+    weight_values = numeric_weights.to_numpy(dtype=float, na_value=np.nan)
+    for row_position, reason in enumerate(row_reasons):
+        if reason is None and not np.isfinite(weight_values[row_position]):
+            row_reasons[row_position] = "invalid_weight"
+
+    event_count_values: np.ndarray | None = None
+    if "event_count" in frame.columns:
+        event_counts = pd.to_numeric(frame["event_count"], errors="coerce")
+        event_count_values = event_counts.to_numpy(dtype=float, na_value=np.nan)
+        invalid_event_count = (
+            ~np.isfinite(event_count_values)
+            | (event_count_values < 1)
+            | ~np.equal(event_count_values, np.floor(event_count_values))
+        )
+        for row_position, reason in enumerate(row_reasons):
+            if reason is None and invalid_event_count[row_position]:
+                row_reasons[row_position] = "invalid_event_count"
+
+    accepted_mask = np.asarray([reason is None for reason in row_reasons], dtype=bool)
+
     edge_columns = list(dict.fromkeys((src_col, dst_col, weight_col, period_col)))
     edge_columns.extend(
         column
         for column in _GRAPH_EDGE_METADATA_COLUMNS
         if column in frame.columns and column not in edge_columns
     )
-    edges = frame.loc[valid_period_mask, edge_columns].copy()
-    edges[weight_col] = _required_finite_numeric_series(edges, weight_col, owner="graph edge")
-    edges = edges.dropna(subset=[src_col, dst_col]).copy()
-    edges[src_col] = edges[src_col].astype(str)
-    edges[dst_col] = edges[dst_col].astype(str)
+    edges = frame.loc[accepted_mask, edge_columns].copy()
+    edges[weight_col] = numeric_weights.loc[accepted_mask].astype(float)
+    edges[src_col] = source_ids.loc[accepted_mask]
+    edges[dst_col] = target_ids.loc[accepted_mask]
     if "event_count" not in edges.columns:
         edges["event_count"] = 1
     else:
-        event_count = pd.to_numeric(edges["event_count"], errors="coerce")
-        event_count_values = event_count.to_numpy(dtype=float)
-        if (
-            not np.isfinite(event_count_values).all()
-            or (event_count_values < 1).any()
-            or not np.equal(event_count_values, np.floor(event_count_values)).all()
-        ):
-            raise ValueError("graph edge event_count must contain positive finite integers")
-        edges["event_count"] = event_count.astype("int64")
-    if node_ids is None:
-        node_ids = sorted(set(edges[src_col]).union(set(edges[dst_col])))
-    index_map = {node_id: index for index, node_id in enumerate(node_ids)}
+        edges["event_count"] = event_count_values[accepted_mask].astype("int64")
+    if raw_node_ids is None:
+        raw_node_ids = sorted(
+            set(source_ids.loc[accepted_mask]).union(set(target_ids.loc[accepted_mask]))
+        )
+    index_map = {node_id: index for index, node_id in enumerate(raw_node_ids)}
     sort_columns = list(
         dict.fromkeys(
             [src_col, dst_col, period_col, weight_col]
@@ -266,14 +329,47 @@ def _graph_arrays_from_edges(
     src_index = edges[src_col].map(index_map).to_numpy(dtype=int)
     dst_index = edges[dst_col].map(index_map).to_numpy(dtype=int)
     arrays: dict[str, Any] = {
-        "node_ids": np.asarray(list(node_ids), dtype=object),
+        "node_ids": np.asarray(raw_node_ids, dtype=object),
         "src_ids": edges[src_col].to_numpy(dtype=object),
         "dst_ids": edges[dst_col].to_numpy(dtype=object),
         "src_index": src_index,
         "dst_index": dst_index,
         "weight": edges[weight_col].to_numpy(dtype=float),
         "period_id": edges[period_col].astype(str).to_numpy(dtype=object),
+        "input_edge_count": np.asarray(len(frame), dtype=np.int64),
+        "accepted_edge_count": np.asarray(int(accepted_mask.sum()), dtype=np.int64),
+        "rejected_edge_count": np.asarray(int((~accepted_mask).sum()), dtype=np.int64),
     }
+    rejected_records = []
+    for row_position, reason in enumerate(row_reasons):
+        if reason is None:
+            continue
+        record: dict[str, str] = {
+            "reason": reason,
+            "source_id": ""
+            if pd.isna(source_ids.iloc[row_position])
+            else str(source_ids.iloc[row_position]),
+            "target_id": ""
+            if pd.isna(target_ids.iloc[row_position])
+            else str(target_ids.iloc[row_position]),
+            "period_id": str(frame[period_col].iloc[row_position]),
+            "weight": str(frame[weight_col].iloc[row_position]),
+        }
+        if "event_count" in frame.columns:
+            record["event_count"] = str(frame["event_count"].iloc[row_position])
+        for column in ("key", "record_hash"):
+            if column in frame.columns and not pd.isna(frame[column].iloc[row_position]):
+                record[column] = str(frame[column].iloc[row_position])
+        rejected_records.append(json.dumps(record, sort_keys=True, separators=(",", ":")))
+    arrays["rejected_edge_rows"] = np.asarray(sorted(rejected_records), dtype=str)
+    arrays["rejected_edge_reason_counts"] = json.dumps(
+        {
+            reason: row_reasons.count(reason)
+            for reason in sorted({reason for reason in row_reasons if reason is not None})
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     for column in _GRAPH_EDGE_METADATA_COLUMNS:
         if column not in edges.columns:
             continue
@@ -364,6 +460,9 @@ def _reindex_edge_arrays_to_node_subset(
     for column in _GRAPH_EDGE_METADATA_COLUMNS:
         if column in arrays:
             reindexed[column] = np.asarray(arrays[column])[mask]
+    for column in _GRAPH_EDGE_DIAGNOSTIC_COLUMNS:
+        if column in arrays:
+            reindexed[column] = arrays[column]
     return reindexed
 
 

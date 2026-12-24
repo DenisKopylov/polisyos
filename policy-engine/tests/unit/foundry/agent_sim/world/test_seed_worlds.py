@@ -4,15 +4,23 @@ import sys
 from io import BytesIO
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from polisyos.foundry.agent_sim.world import (
+    InterventionSpec,
     SyntheticWorld,
     SyntheticWorldDGP,
     SyntheticWorldSample,
     WorldFamily,
     phase0_seed_world_specs,
+)
+from polisyos.foundry.agent_sim.world.templates.panel_dynamic import (
+    materialize_panel_dynamic_world,
+)
+from polisyos.foundry.agent_sim.world.templates.spatio_temporal import (
+    materialize_spatio_temporal_world,
 )
 
 
@@ -249,6 +257,99 @@ def test_truth_subset_filters_interval_payloads() -> None:
     assert payload["coords"]["unit_id"] == [unit_id]
     assert len(payload["lower"]) == 1
     assert len(payload["upper"]) == 1
+
+
+def test_spatio_temporal_world_has_bounded_axes_and_matches_exact_small_oracle() -> None:
+    spec = SyntheticWorldDGP(
+        world_id="spatio-temporal-exact-small-world",
+        family=WorldFamily.SPATIO_TEMPORAL,
+        seed=19,
+        n_regions=8,
+        n_periods=3,
+        noise_scale=0.2,
+        treatment_effect=0.7,
+        heterogeneity_scale=0.0,
+        autoregressive_scale=0.0,
+        spatial_scale=0.0,
+        intervention=InterventionSpec(treatment_start_period=1),
+    )
+    payload = materialize_spatio_temporal_world(spec)
+
+    region_ids = np.asarray(payload.latent_table["region_id"], dtype=int).reshape(8, 3)
+    periods = np.asarray(payload.latent_table["time"], dtype=int).reshape(8, 3)
+    actual_state = np.asarray(payload.latent_table["latent_state"], dtype=float).reshape(8, 3)
+    actual_treatment = np.asarray(payload.latent_table["treatment"], dtype=int).reshape(8, 3)
+    actual_outcome = np.asarray(payload.latent_table["outcome"], dtype=float).reshape(8, 3)
+    np.testing.assert_array_equal(region_ids, np.repeat(np.arange(8)[:, None], 3, axis=1))
+    np.testing.assert_array_equal(periods, np.repeat(np.arange(3)[None, :], 8, axis=0))
+
+    # Independent calculation over fixed exogenous draws. The oracle uses no
+    # production adjacency, intervention, or noise helper.
+    feature = np.linspace(-1.0, 1.0, 8, dtype=float)
+    oracle_rng = np.random.default_rng(spec.seed)
+    expected_state = np.zeros((8, 3), dtype=float)
+    outcome_noise = np.zeros((8, 3), dtype=float)
+    for period in range(3):
+        state_noise = oracle_rng.normal(scale=spec.noise_scale, size=8)
+        shock = 0.45 if period >= 1 else 0.0
+        expected_state[:, period] = 0.3 * feature + shock + state_noise
+        outcome_noise[:, period] = oracle_rng.normal(scale=spec.noise_scale, size=8)
+    np.testing.assert_allclose(actual_state, expected_state)
+
+    post_start = np.array([0.0, 1.0, 1.0], dtype=float)
+    enumerated_outcomes = []
+    for assignment_code in range(1 << 8):
+        assignment = np.array(
+            [(assignment_code >> region_id) & 1 for region_id in range(8)], dtype=float
+        )
+        enumerated_outcomes.append(
+            expected_state
+            + outcome_noise
+            + spec.treatment_effect * assignment[:, None] * post_start[None, :]
+        )
+    assert np.unique(np.stack(enumerated_outcomes), axis=0).shape[0] == 1 << 8
+
+    default_assignment = (np.arange(8) >= 4).astype(int)
+    np.testing.assert_array_equal(
+        actual_treatment, (default_assignment[:, None] * post_start).astype(int)
+    )
+    default_oracle_index = sum(
+        int(value) << region_id for region_id, value in enumerate(default_assignment)
+    )
+    np.testing.assert_allclose(actual_outcome, enumerated_outcomes[default_oracle_index])
+
+    schedule = payload.metadata["temporal_schedule"]
+    assert schedule["period_bounds"] == [
+        {"period_id": 0, "start": 0, "end": 1},
+        {"period_id": 1, "start": 1, "end": 2},
+        {"period_id": 2, "start": 2, "end": 3},
+    ]
+    assert schedule["intervention_start_period"] == 1
+    assert schedule["mid_period_cancellation"] == "unsupported"
+
+
+def test_panel_dynamic_world_records_its_period_event_order() -> None:
+    payload = materialize_panel_dynamic_world(
+        SyntheticWorldDGP(
+            world_id="panel-event-order",
+            family=WorldFamily.PANEL_DYNAMIC,
+            seed=23,
+            n_units=8,
+            n_periods=3,
+        )
+    )
+
+    schedule = payload.metadata["temporal_schedule"]
+    assert [row["period_id"] for row in schedule["period_bounds"]] == [0, 1, 2]
+    assert schedule["event_order"] == [
+        "read_previous_state",
+        "assign_instrument",
+        "assign_treatment",
+        "update_state",
+        "generate_outcome",
+        "record_period_observation",
+    ]
+    assert schedule["mid_period_cancellation"] == "unsupported"
 
 
 def test_evaluate_metric_filters_accept_suffix_and_qualified_metric_names() -> None:

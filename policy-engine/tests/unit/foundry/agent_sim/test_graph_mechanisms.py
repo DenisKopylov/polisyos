@@ -7,7 +7,13 @@ from polisyos.foundry.agent_sim.graph_mechanisms import (
     NetworkLendingMechanism,
     SocialInfluenceMechanism,
 )
-from polisyos.foundry.agent_sim.graphs import EdgeList, GraphState, compute_degrees
+from polisyos.foundry.agent_sim.graph_observations import build_graph_enhanced_observations
+from polisyos.foundry.agent_sim.graphs import (
+    EdgeList,
+    GraphState,
+    aggregate_messages_with_support,
+    compute_degrees,
+)
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.contracts.fidelity import FidelityLevel
 
@@ -50,8 +56,101 @@ def test_social_influence_updates_only_active_targets() -> None:
     next_state, metrics = mechanism.apply(state, None, FidelityLevel.SURROGATE_FLUID)
 
     assert bool(jnp.isclose(next_state.agents.consumption_target[2], 2.0))
+    assert bool(jnp.isclose(next_state.agents.consumption_target[0], state.agents.consumption[0]))
+    assert bool(jnp.isclose(next_state.agents.consumption_target[1], state.agents.consumption[1]))
     assert bool(jnp.isclose(next_state.agents.consumption_target[3], 11.0))
-    assert set(metrics) == {"mean_neighbor_consumption", "consumption_correlation"}
+    assert set(metrics) == {
+        "mean_neighbor_consumption",
+        "consumption_correlation",
+        "neighbor_support_count",
+        "neighbor_support_fraction",
+    }
+    assert bool(jnp.isclose(metrics["neighbor_support_count"], 1.0))
+    assert bool(jnp.isclose(metrics["neighbor_support_fraction"], 1.0 / 3.0))
+    assert bool(jnp.isnan(metrics["consumption_correlation"]))
+
+
+def test_graph_aggregation_reports_active_observed_support_separately_from_zero() -> None:
+    edges = EdgeList(
+        senders=jnp.array([0, 3], dtype=jnp.int32),
+        receivers=jnp.array([2, 2], dtype=jnp.int32),
+        weights=jnp.array([0.0, 1.0], dtype=jnp.float32),
+        edge_types=jnp.array([0, 0], dtype=jnp.int32),
+        n_nodes=4,
+        n_edges=2,
+        is_directed=True,
+    )
+    values = jnp.array([[5.0], [9.0], [7.0], [11.0]], dtype=jnp.float32)
+    active = jnp.array([True, True, True, False])
+
+    messages, support = aggregate_messages_with_support(
+        values, edges, aggregation="mean", active=active
+    )
+
+    # The only eligible recorded neighbor has a real zero weight. Its numeric
+    # contribution is zero, but this is still distinct from an empty segment.
+    assert bool(jnp.isclose(messages[2, 0], 0.0))
+    assert bool(support[2])
+    assert not bool(jnp.any(support[jnp.array([0, 1, 3])]))
+
+    hidden_sender_messages, hidden_sender_support = aggregate_messages_with_support(
+        values,
+        edges,
+        aggregation="mean",
+        active=active,
+        observed=jnp.array([False, True, True, True]),
+    )
+    assert bool(jnp.isclose(hidden_sender_messages[2, 0], 0.0))
+    assert not bool(hidden_sender_support[2])
+
+    unobserved_edge_messages, unobserved_edge_support = aggregate_messages_with_support(
+        values,
+        edges,
+        aggregation="mean",
+        active=active,
+        edge_observed=jnp.array([False, True]),
+    )
+    assert bool(jnp.isclose(unobserved_edge_messages[2, 0], 0.0))
+    assert not bool(unobserved_edge_support[2])
+
+
+def test_graph_support_and_values_are_stable_under_eight_node_permutation() -> None:
+    senders = jnp.array([0, 1, 2, 3, 4], dtype=jnp.int32)
+    receivers = jnp.array([4, 4, 6, 6, 7], dtype=jnp.int32)
+    edges = EdgeList(
+        senders=senders,
+        receivers=receivers,
+        weights=jnp.ones((5,), dtype=jnp.float32),
+        edge_types=jnp.zeros((5,), dtype=jnp.int32),
+        n_nodes=8,
+        n_edges=5,
+        is_directed=True,
+    )
+    values = jnp.arange(1, 9, dtype=jnp.float32)[:, None]
+    active = jnp.array([True, True, True, False, True, True, True, True])
+    baseline, baseline_support = aggregate_messages_with_support(
+        values, edges, aggregation="mean", active=active
+    )
+
+    permutation = jnp.array([5, 2, 7, 0, 4, 1, 6, 3], dtype=jnp.int32)
+    inverse = jnp.argsort(permutation)
+    permuted_edges = edges.replace(
+        senders=inverse[senders],
+        receivers=inverse[receivers],
+    )
+    permuted, permuted_support = aggregate_messages_with_support(
+        values[permutation], permuted_edges, aggregation="mean", active=active[permutation]
+    )
+
+    assert bool(jnp.allclose(permuted, baseline[permutation]))
+    assert bool(jnp.array_equal(permuted_support, baseline_support[permutation]))
+
+
+def test_graph_observations_expose_neighbor_support_separately_from_zero_values() -> None:
+    observations = build_graph_enhanced_observations(_make_state())
+
+    assert observations.shape[0] == 4
+    assert bool(jnp.array_equal(observations[:, -4], jnp.array([0.0, 0.0, 1.0, 0.0])))
 
 
 def test_information_diffusion_is_bounded_and_preserves_inactive_agents() -> None:

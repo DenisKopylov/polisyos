@@ -987,7 +987,13 @@ def _build_d1_graph_layers(
     )
     # Matching both parties does not guarantee a usable time interval.
     trade_linkage["projected_rows"] = len(trade_arrays["weight"])
+    trade_linkage["projection_rejected_rows"] = int(trade_arrays["rejected_edge_count"])
+    trade_linkage["projection_rejection_reasons"] = str(trade_arrays["rejected_edge_reason_counts"])
     nszu_linkage["projected_rows"] = len(public_service_arrays["weight"])
+    nszu_linkage["projection_rejected_rows"] = int(public_service_arrays["rejected_edge_count"])
+    nszu_linkage["projection_rejection_reasons"] = str(
+        public_service_arrays["rejected_edge_reason_counts"]
+    )
     return (
         {
             "trade": trade_arrays,

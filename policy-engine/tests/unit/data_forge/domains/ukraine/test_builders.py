@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+from itertools import permutations
 from pathlib import Path
 
 import numpy as np
@@ -484,6 +485,118 @@ def test_collect_graph_node_ids_includes_non_runtime_edge_nodes() -> None:
     assert node_ids == ["agent::customs", "agent::partner", "agent::runtime"]
 
 
+@pytest.mark.parametrize(
+    ("row", "node_ids", "reason"),
+    [
+        ({"period_id": "not-a-period"}, None, "unknown_period"),
+        ({"target_agent_id": None}, None, "missing_endpoint"),
+        ({"target_agent_id": "agent::outside"}, ["agent::a", "agent::b"], "unknown_endpoint"),
+    ],
+)
+def test_graph_edges_refuse_invalid_periods_and_endpoints_with_stable_row_reasons(
+    row: dict[str, object],
+    node_ids: list[str] | None,
+    reason: str,
+) -> None:
+    record: dict[str, object] = {
+        "source_agent_id": "agent::a",
+        "target_agent_id": "agent::b",
+        "trade_value": 1.0,
+        "period_id": "2025-01",
+    }
+    record.update(row)
+
+    arrays = _graph_arrays_from_edges(
+        pd.DataFrame([record]),
+        src_col="source_agent_id",
+        dst_col="target_agent_id",
+        weight_col="trade_value",
+        node_ids=node_ids,
+    )
+    assert int(arrays["input_edge_count"]) == 1
+    assert int(arrays["accepted_edge_count"]) == 0
+    assert int(arrays["rejected_edge_count"]) == 1
+    assert arrays["rejected_edge_reason_counts"] == f'{{"{reason}":1}}'
+    assert f'"reason":"{reason}"' in arrays["rejected_edge_rows"][0]
+
+
+@pytest.mark.parametrize(
+    ("node_ids", "reason"),
+    [
+        (["agent::a", "agent::a"], "graph_node_ids_must_be_unique"),
+        (["agent::a", 2], "graph_node_id_type_invalid"),
+    ],
+)
+def test_graph_axis_rejects_duplicate_or_mixed_type_identifiers(
+    node_ids: list[object],
+    reason: str,
+) -> None:
+    source = pd.DataFrame(
+        {
+            "source_agent_id": ["agent::a"],
+            "target_agent_id": ["agent::b"],
+            "trade_value": [1.0],
+            "period_id": ["2025-01"],
+        }
+    )
+
+    with pytest.raises(ValueError, match=reason):
+        _graph_arrays_from_edges(
+            source,
+            src_col="source_agent_id",
+            dst_col="target_agent_id",
+            weight_col="trade_value",
+            node_ids=node_ids,
+        )
+
+
+def test_graph_edges_reject_numeric_identifier_before_string_conversion() -> None:
+    source = pd.DataFrame(
+        {
+            "source_agent_id": [17],
+            "target_agent_id": ["agent::b"],
+            "trade_value": [1.0],
+            "period_id": ["2025-01"],
+        }
+    )
+
+    with pytest.raises(ValueError, match="graph_node_id_type_invalid:source_agent_id"):
+        _graph_arrays_from_edges(
+            source,
+            src_col="source_agent_id",
+            dst_col="target_agent_id",
+            weight_col="trade_value",
+        )
+
+
+def test_eight_node_axes_round_trip_all_24_small_permutations_and_two_edge_orders() -> None:
+    node_ids = [f"agent::{index}" for index in range(8)]
+    edges = pd.DataFrame(
+        {
+            "source_agent_id": [node_ids[0], node_ids[2], node_ids[4], node_ids[6]],
+            "target_agent_id": [node_ids[1], node_ids[3], node_ids[5], node_ids[7]],
+            "trade_value": [10.0, 20.0, 30.0, 40.0],
+            "period_id": ["2025-01", "2025-02", "2025-03", "2025-04"],
+        }
+    )
+
+    for permuted_first_four in permutations(node_ids[:4]):
+        permuted_axis = [*permuted_first_four, *node_ids[4:]]
+        for edge_rows in (edges, edges.iloc[::-1].reset_index(drop=True)):
+            arrays = _graph_arrays_from_edges(
+                edge_rows,
+                src_col="source_agent_id",
+                dst_col="target_agent_id",
+                weight_col="trade_value",
+                node_ids=permuted_axis,
+            )
+            resolved_sources = np.asarray(arrays["node_ids"])[arrays["src_index"]]
+            resolved_targets = np.asarray(arrays["node_ids"])[arrays["dst_index"]]
+            np.testing.assert_array_equal(resolved_sources, arrays["src_ids"])
+            np.testing.assert_array_equal(resolved_targets, arrays["dst_ids"])
+            assert arrays["node_ids"].tolist() == permuted_axis
+
+
 def test_select_contract_graph_node_ids_caps_dense_contract_size() -> None:
     frame = pd.DataFrame(
         {
@@ -579,7 +692,7 @@ def test_d1_d5_compression_preserves_units_keys_hashes_and_duplicate_events() ->
 
 
 @pytest.mark.parametrize("missing_weight", [None, np.nan, "unparseable", np.inf])
-def test_d1_graph_refuses_missing_or_invalid_weight_and_preserves_zero(
+def test_d1_graph_records_invalid_weight_rejection_and_preserves_zero(
     missing_weight: object,
 ) -> None:
     source = pd.DataFrame(
@@ -590,13 +703,18 @@ def test_d1_graph_refuses_missing_or_invalid_weight_and_preserves_zero(
             "period_id": ["2025-01"],
         }
     )
-    with pytest.raises(ValueError, match="finite observed"):
-        _graph_arrays_from_edges(
-            source,
-            src_col="source_agent_id",
-            dst_col="target_agent_id",
-            weight_col="trade_value",
-        )
+    rejected = _graph_arrays_from_edges(
+        source,
+        src_col="source_agent_id",
+        dst_col="target_agent_id",
+        weight_col="trade_value",
+    )
+    assert int(rejected["input_edge_count"]) == 1
+    assert int(rejected["accepted_edge_count"]) == 0
+    assert int(rejected["rejected_edge_count"]) == 1
+    assert rejected["rejected_edge_reason_counts"] == '{"invalid_weight":1}'
+    assert '"reason":"invalid_weight"' in rejected["rejected_edge_rows"][0]
+    assert rejected["weight"].size == 0
 
     observed_zero = source.assign(trade_value=[0.0])
     arrays = _graph_arrays_from_edges(
@@ -1940,6 +2058,8 @@ def test_d5_rejects_linked_trade_rows_without_usable_periods(tmp_path: Path) -> 
     assert linkage["input_rows"] == 2
     assert linkage["linked_rows"] == 2
     assert linkage["projected_rows"] == 0
+    assert linkage["projection_rejected_rows"] == 2
+    assert linkage["projection_rejection_reasons"] == '{"unknown_period":2}'
 
     with pytest.raises(ValueError, match="D5 D1 evidence:"):
         build_d5_stage(config)

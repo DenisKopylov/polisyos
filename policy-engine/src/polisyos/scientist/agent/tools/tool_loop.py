@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import math
 import random
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -99,6 +100,58 @@ def _tool_call_identity_issues(calls: list[ParsedToolCall]) -> dict[int, str]:
     return issues
 
 
+def _is_operation_bound_settled_response(response: Any) -> bool:
+    """Return whether a provider response carries an exact producer binding."""
+    from polisyos.core.llm import LLMSettledResponse
+
+    return (
+        isinstance(response, LLMSettledResponse)
+        and response.settlement.event.operation_binding is not None
+    )
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object while rejecting duplicate member names at every depth."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object member")
+        result[key] = value
+    return result
+
+
+def _reject_nonfinite_json_constant(value: str) -> None:
+    """Reject nonstandard JSON constants accepted by Python's default decoder."""
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
+def _has_nonfinite_number(value: Any) -> bool:
+    """Find overflowed or explicit non-finite numbers anywhere in decoded JSON."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_has_nonfinite_number(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_nonfinite_number(item) for item in value)
+    return False
+
+
+def _json_values_match(left: Any, right: Any) -> bool:
+    """Compare normalized JSON values without Python's bool/int equivalence."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _json_values_match(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_values_match(left_item, right_item)
+            for left_item, right_item in zip(left, right, strict=True)
+        )
+    return left == right
+
+
 @dataclass(frozen=True)
 class ToolLoopCompactionConfig:
     """Transcript compaction policy for long-running tool loops."""
@@ -118,38 +171,144 @@ def parse_tool_calls_from_response(
 ) -> list[ParsedToolCall]:
     """Extract tool calls from an OpenAI-format gateway response.
 
-    Handles both the ``tool_calls`` attribute and the ``raw`` dict.
+    Managed responses are accepted only when one complete wire choice and its
+    normalized tool-call view agree. Attribute-only doubles stay available on
+    the unmanaged local path.
     """
     tool_calls_attr = getattr(response, "tool_calls", None)
     raw = getattr(response, "raw", None)
-    choices = raw.get("choices", []) if isinstance(raw, dict) else []
-    first_choice = choices[0] if isinstance(choices, list) and choices else None
-    message = first_choice.get("message", {}) if isinstance(first_choice, dict) else {}
-    raw_tool_calls = message.get("tool_calls", []) if isinstance(message, dict) else []
+    choices = raw.get("choices") if isinstance(raw, dict) else None
 
-    if not tool_calls_attr and not raw_tool_calls:
+    def reject(reason: str, message: str, call_count: int = 0) -> list[ParsedToolCall]:
+        _tool_loop_degraded(
+            operation="parse_tool_calls",
+            reason=reason,
+            exc=ValueError(message),
+            degraded_events=degraded_events,
+            details={"call_count": call_count},
+        )
+        return []
+
+    raw_signal = False
+    if isinstance(choices, list):
+        raw_signal = any(
+            isinstance(choice, dict)
+            and (
+                choice.get("finish_reason") == "tool_calls"
+                or (
+                    isinstance(choice.get("message"), dict)
+                    and bool(choice["message"].get("tool_calls"))
+                )
+            )
+            for choice in choices
+        )
+    attribute_signal = bool(tool_calls_attr)
+    if not attribute_signal and not raw_signal:
         return []
 
     if require_complete_finish_reason:
-        finish_reason = (
-            first_choice.get("finish_reason") if isinstance(first_choice, dict) else None
-        )
-        if finish_reason != "tool_calls":
-            _tool_loop_degraded(
-                operation="parse_tool_calls",
-                reason="tool_calls_finish_reason_missing_or_incomplete",
-                exc=ValueError("managed tool calls require finish_reason=tool_calls"),
-                degraded_events=degraded_events,
-                details={
-                    "finish_reason": finish_reason if isinstance(finish_reason, str) else None,
-                    "call_count": len(tool_calls_attr or raw_tool_calls),
-                },
+        if not isinstance(choices, list) or len(choices) != 1:
+            return reject(
+                "tool_calls_choice_count_invalid",
+                "managed tool calls require exactly one provider choice",
+                len(tool_calls_attr) if isinstance(tool_calls_attr, list) else 0,
             )
-            return []
+        first_choice = choices[0]
+        if not isinstance(first_choice, dict):
+            return reject("tool_calls_wire_batch_invalid", "provider choice must be an object")
+        finish_reason = first_choice.get("finish_reason")
+        raw_message = first_choice.get("message")
+        raw_tool_calls = raw_message.get("tool_calls") if isinstance(raw_message, dict) else None
+        call_count = len(raw_tool_calls) if isinstance(raw_tool_calls, list) else 0
+        if finish_reason != "tool_calls":
+            return reject(
+                "tool_calls_finish_reason_missing_or_incomplete",
+                "managed automatic tool selection requires finish_reason=tool_calls",
+                call_count,
+            )
+        if (
+            not isinstance(raw_message, dict)
+            or raw_message.get("role") != "assistant"
+            or not isinstance(raw_tool_calls, list)
+            or not raw_tool_calls
+        ):
+            return reject(
+                "tool_calls_wire_message_invalid",
+                "tool_calls completion requires an assistant message and non-empty wire batch",
+                call_count,
+            )
+        if tool_calls_attr is not None and (
+            not isinstance(tool_calls_attr, list) or len(tool_calls_attr) != len(raw_tool_calls)
+        ):
+            return reject(
+                "tool_calls_response_view_mismatch",
+                "normalized and wire tool-call batches must have the same size",
+                call_count,
+            )
 
-    # Managed provider responses use OpenAI chat completions, whose positive
-    # tool-batch terminator is finish_reason=tool_calls. Attribute-only doubles
-    # remain supported on the explicitly unmanaged local path.
+        wire_calls: list[ParsedToolCall] = []
+        for index, wire_call in enumerate(raw_tool_calls):
+            if not isinstance(wire_call, dict):
+                return reject(
+                    "tool_calls_wire_batch_invalid",
+                    "each provider tool call must be an object",
+                    call_count,
+                )
+            function = wire_call.get("function")
+            call_id = wire_call.get("id")
+            name = function.get("name") if isinstance(function, dict) else None
+            raw_arguments = function.get("arguments") if isinstance(function, dict) else None
+            if (
+                wire_call.get("type") != "function"
+                or not isinstance(raw_arguments, str)
+                or not isinstance(call_id, str)
+                or not call_id.strip()
+                or not isinstance(name, str)
+                or not name.strip()
+            ):
+                return reject(
+                    "tool_calls_wire_batch_invalid",
+                    "provider function call identity and wire shape must be complete",
+                    call_count,
+                )
+            try:
+                arguments = json.loads(
+                    raw_arguments,
+                    object_pairs_hook=_unique_json_object,
+                    parse_constant=_reject_nonfinite_json_constant,
+                )
+            except (json.JSONDecodeError, TypeError, ValueError):
+                return reject(
+                    "tool_calls_wire_arguments_invalid",
+                    "provider tool-call arguments must be unambiguous finite JSON",
+                    call_count,
+                )
+            if _has_nonfinite_number(arguments) or not isinstance(arguments, dict):
+                return reject(
+                    "tool_calls_wire_arguments_invalid",
+                    "provider tool-call arguments must be an object of finite JSON values",
+                    call_count,
+                )
+            normalized = ParsedToolCall(id=call_id, name=name, arguments=arguments)
+            if tool_calls_attr is not None:
+                observed = tool_calls_attr[index]
+                if (
+                    getattr(observed, "error_envelope", None) is not None
+                    or _tool_call_id(getattr(observed, "id", None)) != normalized.id
+                    or getattr(observed, "name", None) != normalized.name
+                    or not _json_values_match(
+                        getattr(observed, "arguments", None), normalized.arguments
+                    )
+                ):
+                    return reject(
+                        "tool_calls_response_view_mismatch",
+                        "normalized tool calls must match the provider wire batch",
+                        call_count,
+                    )
+            wire_calls.append(normalized)
+        return wire_calls
+
+    # Unmanaged local callers retain the historical attribute and raw parsing.
     if tool_calls_attr:
         return [
             ParsedToolCall(
@@ -160,13 +319,18 @@ def parse_tool_calls_from_response(
             for tc in tool_calls_attr
         ]
 
-    if not raw or not isinstance(raw, dict):
+    first_choice = choices[0] if isinstance(choices, list) and choices else None
+    message = first_choice.get("message", {}) if isinstance(first_choice, dict) else {}
+    raw_tool_calls = message.get("tool_calls", []) if isinstance(message, dict) else []
+    if not isinstance(raw_tool_calls, list):
         return []
 
     results: list[ParsedToolCall] = []
     for tc in raw_tool_calls:
+        if not isinstance(tc, dict):
+            continue
         fn = tc.get("function", {})
-        args_str = fn.get("arguments", "{}")
+        args_str = fn.get("arguments", "{}") if isinstance(fn, dict) else "{}"
         try:
             args = json.loads(args_str) if isinstance(args_str, str) else args_str
         except (json.JSONDecodeError, TypeError) as exc:
@@ -177,15 +341,15 @@ def parse_tool_calls_from_response(
                 degraded_events=degraded_events,
                 details={
                     "tool_call_id": str(tc.get("id", "")),
-                    "tool_name": str(fn.get("name", "")),
+                    "tool_name": str(fn.get("name", "")) if isinstance(fn, dict) else "",
                 },
             )
             args = {}
         results.append(
             ParsedToolCall(
                 id=_tool_call_id(tc.get("id")),
-                name=fn.get("name", ""),
-                arguments=args,
+                name=fn.get("name", "") if isinstance(fn, dict) else "",
+                arguments=args if isinstance(args, dict) else {},
             )
         )
     return results
@@ -672,13 +836,31 @@ async def run_tool_loop(
         if usage:
             total_tokens += getattr(usage, "total_tokens", 0)
 
+        # Operation-bound settlement is the public signal that this response
+        # belongs to a managed producer route. The automatic loop does not send
+        # tool_choice, so such responses need the provider's complete batch marker.
+        require_complete_finish_reason = (
+            require_complete_tool_call_response or _is_operation_bound_settled_response(response)
+        )
+
         # Parse tool calls
+        parser_failure_count = len(degraded_events)
         parsed_calls = parse_tool_calls_from_response(
             response,
             degraded_events=degraded_events,
-            require_complete_finish_reason=require_complete_tool_call_response,
+            require_complete_finish_reason=require_complete_finish_reason,
         )
         content = getattr(response, "content", "") or ""
+        if require_complete_finish_reason and len(degraded_events) > parser_failure_count:
+            return ToolLoopResult(
+                content="",
+                tool_calls_made=all_tool_calls,
+                iterations=iteration + 1,
+                total_tokens=total_tokens,
+                convergence_reason="incomplete_tool_call_response",
+                retrieved_memories=retrieved_memories,
+                degraded_events=degraded_events,
+            )
 
         if not parsed_calls:
             score, scorecard, should_stop, stop_reason = _score_loop_progress(

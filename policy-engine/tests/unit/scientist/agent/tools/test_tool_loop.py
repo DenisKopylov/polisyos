@@ -6,13 +6,23 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+from polisyos.core.llm import (
+    LLMProducerEvent,
+    LLMProducerOperationBinding,
+    LLMProducerSettlement,
+    LLMSettledResponse,
+    LLMSettlementAck,
+)
 from polisyos.runtime.quality.prompt_tool_ledger import tool_call_record_from_result
 from polisyos.scientist.agent.persistent_memory import PersistentMemoryStore
 from polisyos.scientist.agent.reflexion_evaluator import (
@@ -67,6 +77,53 @@ class MockResponse:
     usage: MockUsage = field(default_factory=MockUsage)
     tool_calls: list[MockToolCallAttr] | None = None
     raw: dict[str, Any] | None = None
+
+
+def _operation_bound_settled_response(response: MockResponse) -> LLMSettledResponse:
+    """Wrap one provider response in a minimal typed operation-bound settlement."""
+
+    def selected_ref(index: int) -> SelectedArtifactRef:
+        return SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(f"{index:064x}"),
+            kind="test.tool_loop.operation_binding_input",
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{index + 10:064x}",
+        )
+
+    binding = LLMProducerOperationBinding(
+        operation_ref=selected_ref(1),
+        input_refs=(selected_ref(2),),
+        input_sha256=f"sha256:{'a' * 64}",
+        result_schema_ref=selected_ref(3),
+        consumer_ref=selected_ref(4),
+        permission_ref=selected_ref(5),
+        profile_id="fixture-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="fixture-operation",
+        spend_identity="fixture-spend",
+    )
+    event = LLMProducerEvent(
+        event_id="fixture-producer-event",
+        request_digest="fixture-request-digest",
+        response_digest="fixture-response-digest",
+        model="fixture-model",
+        provider="fixture-provider",
+        amount=Decimal("0.01"),
+        cost_origin="estimated",
+        operation_binding=binding,
+    )
+    settlement = LLMProducerSettlement(
+        event=event,
+        ack=LLMSettlementAck(
+            event_id=event.event_id,
+            payload_digest=event.payload_digest,
+            status="committed",
+            receipts=(event.event_id,),
+            durability="memory",
+        ),
+    )
+    return LLMSettledResponse(response=response, settlement=settlement)
 
 
 class _FakeArtifactStore:
@@ -248,12 +305,14 @@ class TestParseToolCalls:
         degraded_events: list[dict[str, Any]] = []
         choice: dict[str, Any] = {
             "message": {
+                "role": "assistant",
                 "tool_calls": [
                     {
                         "id": "tc-managed",
+                        "type": "function",
                         "function": {"name": "echo", "arguments": '{"text":"hi"}'},
                     }
-                ]
+                ],
             }
         }
         if finish_reason is not None:
@@ -275,7 +334,26 @@ class TestParseToolCalls:
     def test_managed_tool_calls_accept_openai_tool_calls_finish_reason(self):
         response = MockResponse(
             tool_calls=[MockToolCallAttr(id="tc-managed", name="echo", arguments={"text": "hi"})],
-            raw={"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": []}}]},
+            raw={
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "tc-managed",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "echo",
+                                        "arguments": '{"text": "hi"}',
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ]
+            },
         )
 
         calls = parse_tool_calls_from_response(
@@ -311,7 +389,8 @@ class TestRunToolLoop:
         assert result.tool_calls_made == []
 
     @pytest.mark.asyncio
-    async def test_managed_incomplete_tool_batch_never_executes(self):
+    @pytest.mark.parametrize("finish_reason", ["length", "stop"])
+    async def test_managed_incomplete_tool_batch_never_executes(self, finish_reason):
         executed: list[str] = []
         registry = ToolRegistry()
         registry.register(
@@ -329,14 +408,16 @@ class TestRunToolLoop:
             raw={
                 "choices": [
                     {
-                        "finish_reason": "length",
+                        "finish_reason": finish_reason,
                         "message": {
+                            "role": "assistant",
                             "tool_calls": [
                                 {
                                     "id": "tc-incomplete",
+                                    "type": "function",
                                     "function": {"name": "echo", "arguments": "{}"},
                                 }
-                            ]
+                            ],
                         },
                     }
                 ]
@@ -353,9 +434,183 @@ class TestRunToolLoop:
 
         assert executed == []
         assert result.tool_calls_made == []
+        assert result.content == ""
+        assert result.convergence_reason == "incomplete_tool_call_response"
+        assert "tool_choice" not in client.generate.await_args.kwargs
         assert result.degraded_events[0]["reason"] == (
             "tool_calls_finish_reason_missing_or_incomplete"
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failure", "expected_reason"),
+        [
+            ("multiple_choices", "tool_calls_choice_count_invalid"),
+            ("malformed_sibling", "tool_calls_wire_arguments_invalid"),
+            ("view_mismatch", "tool_calls_response_view_mismatch"),
+            ("normalized_type_mismatch", "tool_calls_response_view_mismatch"),
+            ("role_mismatch", "tool_calls_wire_message_invalid"),
+            ("type_mismatch", "tool_calls_wire_batch_invalid"),
+            ("duplicate_json_key", "tool_calls_wire_arguments_invalid"),
+            ("nonfinite_constant", "tool_calls_wire_arguments_invalid"),
+            ("nonfinite_overflow", "tool_calls_wire_arguments_invalid"),
+        ],
+    )
+    async def test_managed_unverified_tool_batch_never_executes(self, failure, expected_reason):
+        executed: list[str] = []
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                name="echo",
+                description="Echo the input",
+                parameters={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+            ),
+            lambda text="": executed.append(text) or {"echoed": text},
+        )
+        valid_wire = {
+            "id": "tc-valid",
+            "type": "function",
+            "function": {"name": "echo", "arguments": '{"text":"safe"}'},
+        }
+        malformed_wire = {
+            "id": "tc-bad",
+            "type": "function",
+            "function": {"name": "echo", "arguments": '{"text":'},
+        }
+        choices = [
+            {
+                "finish_reason": "tool_calls",
+                "message": {"role": "assistant", "tool_calls": [valid_wire]},
+            }
+        ]
+        attr_calls = [MockToolCallAttr(id="tc-valid", name="echo", arguments={"text": "safe"})]
+        if failure == "multiple_choices":
+            choices.append(
+                {
+                    "finish_reason": "tool_calls",
+                    "message": {"tool_calls": [malformed_wire]},
+                }
+            )
+            attr_calls.append(MockToolCallAttr(id="tc-bad", name="echo", arguments={}))
+        elif failure == "malformed_sibling":
+            choices[0]["message"]["tool_calls"].append(malformed_wire)
+            attr_calls.append(MockToolCallAttr(id="tc-bad", name="echo", arguments={}))
+        elif failure == "role_mismatch":
+            choices[0]["message"]["role"] = "user"
+        elif failure == "type_mismatch":
+            valid_wire["type"] = "other"
+        elif failure == "duplicate_json_key":
+            valid_wire["function"]["arguments"] = '{"text":"safe","nested":{"v":1,"v":2}}'
+        elif failure == "nonfinite_constant":
+            valid_wire["function"]["arguments"] = '{"text":"safe","nested":{"v":NaN}}'
+        elif failure == "nonfinite_overflow":
+            valid_wire["function"]["arguments"] = '{"text":"safe","nested":{"v":1e9999}}'
+        elif failure == "normalized_type_mismatch":
+            valid_wire["function"]["arguments"] = '{"text":1}'
+            attr_calls[0].arguments = {"text": True}
+        else:
+            attr_calls[0].arguments = {"text": "substituted"}
+
+        response = MockResponse(
+            content="partial action result",
+            tool_calls=attr_calls,
+            raw={"choices": choices},
+        )
+        client = AsyncMock()
+        client.generate.return_value = response
+        result = await run_tool_loop(
+            client=client,
+            system="sys",
+            user="call echo",
+            tool_registry=registry,
+            require_complete_tool_call_response=True,
+        )
+
+        assert executed == []
+        assert result.tool_calls_made == []
+        assert result.content == ""
+        assert result.convergence_reason == "incomplete_tool_call_response"
+        assert result.degraded_events
+        assert result.degraded_events[-1]["operation"] == "parse_tool_calls"
+        assert result.degraded_events[-1]["reason"] == expected_reason
+        assert "tool_choice" not in client.generate.await_args.kwargs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("finish_reason", ["stop", "tool_calls"])
+    async def test_operation_bound_settlement_activates_strict_completion_without_caller_flag(
+        self, finish_reason
+    ):
+        executed: list[str] = []
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                name="echo",
+                description="Echo the input",
+                parameters={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+            ),
+            lambda text="": executed.append(text) or {"echoed": text},
+        )
+        client = AsyncMock()
+        client.generate.side_effect = [
+            _operation_bound_settled_response(
+                MockResponse(
+                    content="unverified partial result",
+                    tool_calls=[
+                        MockToolCallAttr(id="tc-bound", name="echo", arguments={"text": "run"})
+                    ],
+                    raw={
+                        "choices": [
+                            {
+                                "finish_reason": finish_reason,
+                                "message": {
+                                    "role": "assistant",
+                                    "tool_calls": [
+                                        {
+                                            "id": "tc-bound",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "echo",
+                                                "arguments": '{"text":"run"}',
+                                            },
+                                        }
+                                    ],
+                                },
+                            }
+                        ]
+                    },
+                )
+            ),
+            MockResponse(content="finished"),
+        ]
+
+        result = await run_tool_loop(
+            client=client,
+            system="sys",
+            user="call echo",
+            tool_registry=registry,
+        )
+
+        if finish_reason == "stop":
+            assert executed == []
+            assert result.tool_calls_made == []
+            assert result.content == ""
+            assert result.convergence_reason == "incomplete_tool_call_response"
+            assert result.degraded_events[-1]["reason"] == (
+                "tool_calls_finish_reason_missing_or_incomplete"
+            )
+        else:
+            assert executed == ["run"]
+            assert len(result.tool_calls_made) == 1
+            assert result.content == "finished"
+        assert "tool_choice" not in client.generate.await_args.kwargs
 
     @pytest.mark.asyncio
     async def test_one_operation_retry_budget_spans_changed_tool_turn_bodies(self):
@@ -384,10 +639,12 @@ class TestRunToolLoop:
                         {
                             "finish_reason": "tool_calls",
                             "message": {
+                                "role": "assistant",
                                 "content": "",
                                 "tool_calls": [
                                     {
                                         "id": "tc-1",
+                                        "type": "function",
                                         "function": {
                                             "name": "echo",
                                             "arguments": '{"text":"first turn"}',
@@ -449,10 +706,12 @@ class TestRunToolLoop:
                     {
                         "finish_reason": "tool_calls",
                         "message": {
+                            "role": "assistant",
                             "content": "",
                             "tool_calls": [
                                 {
                                     "id": "tc-1",
+                                    "type": "function",
                                     "function": {
                                         "name": "echo",
                                         "arguments": '{"text":"first turn"}',

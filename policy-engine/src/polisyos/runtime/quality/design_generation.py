@@ -1371,6 +1371,18 @@ class RecordingLLMClient:
         binding = self._producer_request_binding
         if binding is None:
             return dict(request)
+        # Pin an explicitly bounded transport before issuing the request
+        # context. No caller may rewrite token limits on an already sealed body.
+        ceiling = getattr(type(self._inner), "n4_completion_token_limit", None)
+        if ceiling is not None:
+            requested = request.get("max_tokens", ceiling)
+            if (
+                type(ceiling) is not int
+                or type(requested) is not int
+                or not 0 < requested <= ceiling <= 32768
+            ):
+                raise ValueError("n4_completion_limit_invalid")
+            request = {"temperature": 0.0, **request, "max_tokens": requested}
         if _PREPARED_INPUT_KEY in request:
             raise ValueError("producer_prepared_input_namespace_reserved")
         metadata = request.get("metadata")
@@ -2752,7 +2764,9 @@ async def _generate_design_candidate_bundle_under_a(
     formalizer = LLMFormalizerAgent(
         recording_client,
         model_name=model_id,
-        enable_response_healing=True,
+        enable_response_healing=(
+            getattr(type(llm_client), "n4_response_healing_allowed", True) is True
+        ),
         candidate_operator_kinds=candidate_operator_kinds,
     )
     formalizer.MAX_RETRIES = max(

@@ -19,6 +19,7 @@ from tests._helpers.controlled_candidate_profile import (
     synthetic_controlled_candidate_provider_profile,
 )
 from tests._helpers.generic_n4_served_replay import _RECORDING_ID, REPO_ROOT
+from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run, install_local_nl_fixture
 from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
 
@@ -82,7 +83,7 @@ def test_ordinary_nl_ingress_persists_provider_returned_coordinate_variants(
         for row in n4_contract._load_recordings(REPO_ROOT)
         if row.get("design_problem_id") == _RECORDING_ID
     )
-    base_problem = _current_compiler_problem(recording)
+    base_problem = _current_compiler_problem(recording, literal_constraint=True)
     base_request = base_problem.nl_provenance.raw_request
     target_variable = base_problem.outcome_of_interest.target_variable
     assert target_variable == "employment_retention"
@@ -113,7 +114,6 @@ def test_ordinary_nl_ingress_persists_provider_returned_coordinate_variants(
     with ControlledCandidateGateway() as gateway:
         for name, value in gateway.environment().items():
             monkeypatch.setenv(name, value)
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
         env = build_runtime_api_env(tmp_path, include_test_client=True)
         try:
             client = env["client"]
@@ -122,6 +122,13 @@ def test_ordinary_nl_ingress_persists_provider_returned_coordinate_variants(
             assert app is not None
             service = app.state._control_service
             stop_embedded_control_worker(service)
+            profile_id = install_local_nl_fixture(
+                service,
+                gateway,
+                tmp_path,
+                model_id=str(recording["model_id"]),
+                questions=raw_requests,
+            )
             tenant_id = str(env["tenant_a"])
             cell_id = str(env["cell_a"])
             cas_root = Path(env["cas_root"])
@@ -205,6 +212,7 @@ def test_ordinary_nl_ingress_persists_provider_returned_coordinate_variants(
                     headers={"Idempotency-Key": uuid.uuid4().hex},
                     json={
                         "request": raw_request,
+                        "llm_profile_ids": [profile_id],
                         "llm_model": str(recording["model_id"]),
                         "max_iterations": 1,
                     },
@@ -223,6 +231,7 @@ def test_ordinary_nl_ingress_persists_provider_returned_coordinate_variants(
                 assert job is not None and job.state == "completed", getattr(
                     job, "error_message", None
                 )
+                assert_local_nl_fixture_run(tmp_path, str(job.run_id), job.job_id)
                 progress = dict(job.progress)
                 assert progress["execution_intent_band"] == "candidate_only"
                 assert progress["execution_band"] == "candidate"

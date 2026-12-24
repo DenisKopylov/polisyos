@@ -436,6 +436,14 @@ class ControlNLJobAdmissionMixin:
         selected_profile_payload = payload.get("selected_llm_profile")
         selected_profile_context: dict[str, str] | None = None
         selected_profile_registry: object | None = None
+        from .nl_fixture_bridge import (
+            LOCAL_FIXTURE_CONTEXT,
+            LocalNLAuthenticatedJob,
+            LocalNLFixtureJob,
+            local_fixture_issuer,
+        )
+
+        fixture_job = None
         if selected_profile_payload is None:
             from polisyos.scientist import is_llm_simulation_mode_enabled
 
@@ -477,11 +485,39 @@ class ControlNLJobAdmissionMixin:
                     raise ValueError("llm_profile_selection_request_snapshot_mismatch")
                 config = GatewayLLMConfig.from_env()
                 if not is_llm_simulation_mode_enabled():
-                    gateway_config_for_selected_profile(
+                    resolved_config = gateway_config_for_selected_profile(
                         selected_profile,
                         profile,
                         config,
                         profile_registry=self._registry_providers.model_profiles,
+                    )
+                    question = payload.get("request")
+                    issuer = local_fixture_issuer(
+                        self,
+                        selected_profile,
+                        resolved_config,
+                        profile=job.effective_execution_profile,
+                        question=question,
+                    )
+                    if (
+                        issuer is None
+                        or type(question) is not str
+                        or not isinstance(snapshot_request, Mapping)
+                        or snapshot_request.get("request") != question
+                        or not execution_scope.actor_roles
+                    ):
+                        raise ValueError("llm_profile_dispatch_admission_not_established")
+                    fixture_job = LocalNLFixtureJob(
+                        issuer,
+                        LocalNLAuthenticatedJob(
+                            tenant_id=execution_scope.tenant_id,
+                            cell_id=execution_scope.cell_id,
+                            job_id=str(job.job_id),
+                            run_id=str(job.run_id),
+                            actor_id=execution_scope.actor_subject,
+                            role=",".join(sorted(execution_scope.actor_roles)),
+                        ),
+                        question,
                     )
             except (TypeError, ValueError) as exc:
                 raise RuntimeError(str(exc) or "llm_profile_selection_not_current") from exc
@@ -504,6 +540,7 @@ class ControlNLJobAdmissionMixin:
             not in {
                 "_policyos_selected_llm_profile",
                 "_policyos_selected_llm_dispatch",
+                LOCAL_FIXTURE_CONTEXT,
                 SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
             }
         }
@@ -525,6 +562,8 @@ class ControlNLJobAdmissionMixin:
             compiler_context["_policyos_selected_llm_profile"] = selected_profile_context
         if selected_profile_registry is not None:
             compiler_context[SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY] = selected_profile_registry
+        if fixture_job is not None:
+            compiler_context[LOCAL_FIXTURE_CONTEXT] = fixture_job
         profile_id = payload.get("target_world_scope_profile_id")
         context = _ControlNLJobContext(
             job=job,

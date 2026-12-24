@@ -986,6 +986,7 @@ def _resolve_controlled_parent_slot(slot_id: str) -> str:
 def _current_compiler_problem(
     recording: dict[str, object],
     *,
+    literal_constraint: bool = False,
     raw_request: str | None = None,
     outcome_variable: str | None = None,
     problem_statement: str | None = None,
@@ -1004,7 +1005,9 @@ def _current_compiler_problem(
     constraints = [
         constraint.model_copy(
             update={
-                "description": "All proposals remain candidate-only.",
+                "description": (
+                    source_text if literal_constraint else "All proposals remain candidate-only."
+                ),
                 "source_text": source_text,
             }
         )

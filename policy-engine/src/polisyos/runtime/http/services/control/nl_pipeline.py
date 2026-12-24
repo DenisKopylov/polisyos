@@ -759,6 +759,7 @@ def _selected_gateway_config(
 
 def _selected_profile_prompt_context(context: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the in-process registry out of the provider-facing candidate prompt."""
+    from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT
     from .selected_llm_profile import SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY
 
     return {
@@ -766,11 +767,50 @@ def _selected_profile_prompt_context(context: Mapping[str, Any]) -> dict[str, An
         for key, value in context.items()
         if key
         not in {
+            LOCAL_FIXTURE_CONTEXT,
             SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
             "_policyos_selected_llm_profile",
             "_policyos_selected_llm_dispatch",
         }
     }
+
+
+def _nl_gateway_client(
+    *, context: Mapping[str, Any], model_name: str, compiler: bool, **options: object
+) -> _DesignProblemGatewayClient | None:
+    """Bind a single selected profile at the actual point of client creation."""
+    from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT, LocalNLFixtureClient, LocalNLFixtureJob
+
+    config = _selected_gateway_config(context=context, model_name=model_name)
+    fixture = context.get(LOCAL_FIXTURE_CONTEXT)
+    if fixture is not None:
+        if (
+            type(fixture) is not LocalNLFixtureJob
+            or config is None
+            or model_name != fixture.issuer.model_id
+            or str(options.get("run_id")) != fixture.authenticated.run_id
+        ):
+            raise NaturalLanguagePipelineRefusalError(
+                "llm_profile_dispatch_admission_not_established"
+            )
+        # The surrounding replay-validated worker scope owns the audit store.
+        return LocalNLFixtureClient(
+            fixture,
+            config,
+            context["_policyos_selected_llm_profile"],
+            {
+                k: v
+                for k, v in options.items()
+                if k in {"run_id", "model_variant_id", "call_observer", "tracer", "metrics"}
+            },
+            compiler,
+        )
+    return create_traced_gateway_client(
+        model_name=model_name,
+        config=config,
+        **_selected_dispatch_kwargs(context=context, config=config),
+        **options,
+    )
 
 
 def _selected_dispatch_kwargs(
@@ -876,12 +916,10 @@ async def build_design_problem_from_nl_request(
     owns_client = gateway_client is None
     client = gateway_client
     if client is None:
-        selected_config = _selected_gateway_config(context=context, model_name=model_name)
-        dispatch_kwargs = _selected_dispatch_kwargs(context=context, config=selected_config)
-        client = create_traced_gateway_client(
+        client = _nl_gateway_client(
             model_name=model_name,
-            config=selected_config,
-            **dispatch_kwargs,
+            context=context,
+            compiler=True,
             run_id=run_id,
             call_observer=call_observer,
             producer_settlement_store=(producer_settlement_store if run_id is not None else None),
@@ -9073,18 +9111,10 @@ class NaturalLanguageRunMixin:
                 )
 
                 if model_name:
-                    selected_config = _selected_gateway_config(
+                    llm_client = _nl_gateway_client(
                         context=context,
                         model_name=model_name,
-                    )
-                    dispatch_kwargs = _selected_dispatch_kwargs(
-                        context=context,
-                        config=selected_config,
-                    )
-                    llm_client = create_traced_gateway_client(
-                        model_name=model_name,
-                        config=selected_config,
-                        **dispatch_kwargs,
+                        compiler=False,
                         run_id=run_id,
                         model_variant_id=variant_id,
                         call_observer=_observe_llm_call,

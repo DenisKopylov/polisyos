@@ -36,6 +36,7 @@ from tests._helpers.controlled_candidate_profile import (
     synthetic_controlled_candidate_provider_profile,
 )
 from tests._helpers.generic_n4_served_replay import _RECORDING_ID, REPO_ROOT
+from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run, install_local_nl_fixture
 from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
 
@@ -194,6 +195,8 @@ def test_selected_framing_governs_live_n4_and_replays_history(
                     {
                         "unknown_id": "timing_coverage",
                         "question": "Is the training register complete?",
+                        # Conditional candidate planning is meaningful without this register.
+                        "hard": False,
                         "next_work": "Reconcile the registry with an independently sampled cohort.",
                     }
                 ],
@@ -234,7 +237,6 @@ def test_selected_framing_governs_live_n4_and_replays_history(
     with ControlledCandidateGateway() as gateway:
         for name, value in gateway.environment().items():
             monkeypatch.setenv(name, value)
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-framing-gateway-key")
         env = build_runtime_api_env(
             tmp_path,
             app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
@@ -243,21 +245,37 @@ def test_selected_framing_governs_live_n4_and_replays_history(
             client = env["client"]
             service = env["app"].state._control_service
             stop_embedded_control_worker(service)
+            profile_id = install_local_nl_fixture(
+                service,
+                gateway,
+                tmp_path,
+                model_id=str(recording["model_id"]),
+                questions=(_RAW_QUESTION, _RAW_PARAPHRASE),
+                preselected_frame=True,
+            )
             cas_root = Path(env["cas_root"])
 
             def launch(
-                question: str, selection: ProblemFramingSelectionRequest
+                question: str,
+                selection: ProblemFramingSelectionRequest,
+                *,
+                refusal: str | None = None,
             ) -> tuple[ControlJobRecord | None, dict[str, Any]]:
                 response = client.post(
                     _LAUNCH,
                     headers={"Idempotency-Key": uuid4().hex},
                     json={
                         "request": question,
+                        "llm_profile_ids": [profile_id],
                         "llm_model": recording["model_id"],
                         "max_iterations": 1,
                         "context": {"policy_problem_framing": selection.model_dump(mode="json")},
                     },
                 )
+                if refusal is not None:
+                    assert response.status_code == 422, response.text
+                    assert refusal in response.text and "job_id" not in response.json()
+                    return None, response.json()
                 assert response.status_code == 200, response.text
                 job_id = response.json()["job_id"]
                 assert (
@@ -288,6 +306,9 @@ def test_selected_framing_governs_live_n4_and_replays_history(
                 question = candidate.revision.submission.question
                 job, served = launch(question, selected)
                 assert job is not None and job.state == "completed", served
+                assert_local_nl_fixture_run(
+                    tmp_path, str(job.run_id), job.job_id, preselected_frame=True
+                )
                 progress = served["progress"]
                 assert progress["execution_band"] == "candidate"
                 assert progress["n9_status"] == "not_run"
@@ -411,9 +432,10 @@ def test_selected_framing_governs_live_n4_and_replays_history(
             held_selection = _selection(same, "speed").model_copy(
                 update={"revision_ref": substitution.revision_ref}
             )
-            job, refused = launch(_RAW_PARAPHRASE, held_selection)
-            assert job is not None and job.state == "failed", refused
-            assert "pdc_framing_scope_changed" in str(job.error_message), refused
+            job, refused = launch(
+                _RAW_PARAPHRASE, held_selection, refusal="nl_framing_selection_not_current"
+            )
+            assert job is None, refused
             assert len(observed) == 3
 
             revised, _, _ = run_selected(cohort, _selection(cohort, "speed"), "cohort")

@@ -24,6 +24,7 @@ from tests._helpers.controlled_candidate_profile import (
     synthetic_controlled_candidate_provider_profile,
 )
 from tests._helpers.generic_n4_served_replay import _RECORDING_ID, REPO_ROOT
+from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run, install_local_nl_fixture
 from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
 
@@ -69,7 +70,7 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
         for row in n4_contract._load_recordings(REPO_ROOT)
         if row.get("design_problem_id") == _RECORDING_ID
     )
-    base_problem = _current_compiler_problem(recording)
+    base_problem = _current_compiler_problem(recording, literal_constraint=True)
     target_variable = base_problem.outcome_of_interest.target_variable
     assert target_variable == "employment_retention"
     required_construct = "economic.gdp"
@@ -136,7 +137,6 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
     with ControlledCandidateGateway() as gateway:
         for key, value in gateway.environment().items():
             monkeypatch.setenv(key, value)
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
         env = build_runtime_api_env(tmp_path, include_test_client=True)
         try:
             client = env["client"]
@@ -144,6 +144,13 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
             assert client is not None and app is not None
             service = app.state._control_service
             stop_embedded_control_worker(service)
+            profile_id = install_local_nl_fixture(
+                service,
+                gateway,
+                tmp_path,
+                model_id=str(recording["model_id"]),
+                questions=tuple(row[2] for row in request_cases),
+            )
             tenant_id = str(env["tenant_a"])
             cell_id = str(env["cell_a"])
             cas_root = Path(env["cas_root"])
@@ -234,11 +241,24 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                     provider_profile=provider_profile,
                     compiler_reply_factory=controlled_compiler_reply,
                 )
+                refused = client.post(
+                    "/api/v1/control/runs/nl",
+                    headers={"Idempotency-Key": uuid.uuid4().hex},
+                    json={
+                        "request": "Undeclared fixture question",
+                        "llm_profile_ids": [profile_id],
+                        "llm_model": str(recording["model_id"]),
+                        "max_iterations": 1,
+                    },
+                )
+                assert refused.status_code == 422 and "job_id" not in refused.json()
+                assert "llm_profile_dispatch_admission_not_established" in refused.text
                 accepted = client.post(
                     "/api/v1/control/runs/nl",
                     headers={"Idempotency-Key": uuid.uuid4().hex},
                     json={
                         "request": raw_request,
+                        "llm_profile_ids": [profile_id],
                         "llm_model": str(recording["model_id"]),
                         "max_iterations": 1,
                     },
@@ -257,6 +277,7 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                 assert job is not None and job.state == "completed", getattr(
                     job, "error_message", None
                 )
+                assert_local_nl_fixture_run(tmp_path, str(job.run_id), job.job_id)
                 progress = dict(job.progress)
                 assert progress["execution_intent_band"] == "candidate_only"
                 assert progress["execution_band"] == "candidate"

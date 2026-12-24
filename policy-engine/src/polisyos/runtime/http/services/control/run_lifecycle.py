@@ -21049,7 +21049,20 @@ class ControlPlaneService(
                 "The selected language model profile is unavailable or does not match the request.",
                 code=str(exc) or "llm_profile_selection_refused",
             ) from exc
-        if selected_llm_profile is not None and selected_llm_gateway_config is not None:
+        from .nl_fixture_bridge import local_fixture_issuer
+
+        if (
+            selected_llm_profile is not None
+            and selected_llm_gateway_config is not None
+            and local_fixture_issuer(
+                self,
+                selected_llm_profile,
+                selected_llm_gateway_config,
+                profile=policy.effective_profile,
+                question=request.request,
+            )
+            is None
+        ):
             raise unprocessable_entity(
                 "A selected provider cannot run until its operation permission and hard spend "
                 "reservation are bound at each external attempt.",

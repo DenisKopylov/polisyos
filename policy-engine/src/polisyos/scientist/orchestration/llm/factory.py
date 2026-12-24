@@ -613,6 +613,86 @@ def _normalize_probe_tool_calls(
     return [{"id": normalized_id, "name": name, "arguments": {"value": 7}}]
 
 
+def _require_local_fixture_dispatch(
+    config: GatewayLLMConfig,
+    binding: LLMProducerOperationBinding,
+    dispatch: GatewayDispatch,
+    budget: GatewayRouteBudget,
+) -> None:
+    """Fence a local synthetic operation independently of hosted capability evidence."""
+    from datetime import UTC, datetime
+    from decimal import Decimal, InvalidOperation
+
+    from .gateway_client import _is_explicit_loopback_stream_route
+
+    # The explicit caller owns the fixture allowlist and one-use approval. Reopen
+    # the saved grant here too, before reservation and again at the body write.
+    if (
+        config.default_provider != "controlled_local_gateway"
+        or not _is_explicit_loopback_stream_route(dispatch.url)
+        or config.api_key != "sk-synthetic-local-fixture-key"
+        or config.profile_registry is None
+        or config.fallback_urls
+        or config.max_retries
+        or config.default_preset is not None
+        or config._plugins()
+        or config.capture_prompt
+        or config.enable_prompt_sanitizer
+        or config.cache_ttl_s
+        or config.cache_maxsize
+        or binding.permission_ref.kind != "runtime.nl.local_fixture.permission.v1"
+        or binding.result_schema_ref.kind != "runtime.nl.local_fixture.result_schema.v1"
+        or dispatch.requires_tools
+        != (binding.operation_ref.kind == "runtime.nl.local_fixture.design_problem_compiler.v1")
+        or (dispatch.requires_tools and not dispatch.tools_sha256)
+    ):
+        raise LLMSettlementOwnershipError("gateway_fixture_route_unverified")
+    _require_selected_operation_refs(budget, binding)
+    try:
+        permit = json.loads(budget.cas.get_bytes(binding.permission_ref))
+        expected = {
+            "transfer_scope": "loopback_only",
+            "operation_id": binding.operation_id,
+            "operation_kind": binding.operation_ref.kind,
+            "profile_id": binding.profile_id,
+            "provider": dispatch.provider,
+            "model_id": dispatch.model,
+            "endpoint": dispatch.url,
+            "profile_fingerprint": binding.profile_fingerprint,
+            "endpoint_fingerprint": binding.endpoint_fingerprint,
+            "wire_payload_sha256": binding.input_sha256,
+            "result_schema_sha256": str(binding.result_schema_ref.artifact_id),
+            "tools_sha256": dispatch.tools_sha256,
+            "budget_key": binding.spend_identity,
+            "max_completion_tokens": dispatch.max_completion_tokens,
+        }
+        if (
+            type(permit) is not dict
+            or any(key not in permit or permit[key] != value for key, value in expected.items())
+            or permit.get("external_effects") is not False
+            or not all(
+                isinstance(permit.get(key), str) and permit[key].strip()
+                for key in (
+                    "fixture_id",
+                    "case_id",
+                    "tenant_id",
+                    "cell_id",
+                    "authenticated_job_id",
+                    "actor_id",
+                    "role",
+                )
+            )
+            or Decimal(str(permit["max_request_usd"])) != budget.tariff.max_charge_usd
+            or Decimal(str(permit["shared_cap_usd"]))
+            != budget.ledger.snapshot().state.limits[budget.budget_key].max_usd
+            or not 0 < dispatch.timeout_s <= float(permit["max_timeout_s"])
+            or datetime.fromisoformat(permit["expires_at"]) <= datetime.now(UTC)
+        ):
+            raise ValueError("fixture_dispatch_scope_changed")
+    except (InvalidOperation, KeyError, ValueError, TypeError, OverflowError, OSError) as exc:
+        raise LLMSettlementOwnershipError("gateway_fixture_permission_unverified") from exc
+
+
 def _require_operation_dispatch(
     config: GatewayLLMConfig,
     binding: LLMProducerOperationBinding,
@@ -654,6 +734,12 @@ def _require_operation_dispatch(
             )
         ):
             raise LLMSettlementOwnershipError("gateway_probe_synthetic_payload_required")
+        return
+    if binding.operation_ref.kind in {
+        "runtime.nl.local_fixture.design_problem_compiler.v1",
+        "runtime.nl.local_fixture.n4_candidate.v1",
+    }:
+        _require_local_fixture_dispatch(config, binding, dispatch, budget)
         return
     features = {"chat"}
     if dispatch.requires_tools:
@@ -918,8 +1004,33 @@ def create_traced_gateway_client(
 ) -> TracedLLMClient | None:
     """Create traced LLM client from env-backed gateway config."""
     reuse_scope = _GATEWAY_CACHE_REUSE_SCOPE.get()
+    managed_fixture = False
     if producer_operation_binding is not None:
         from polisyos.core.llm import LLMProducerOperationBinding
+
+        from .gateway_client import _is_explicit_loopback_stream_route
+
+        # An isolated rehearsal has two distinct records: the worker's normal
+        # producer audit and a local synthetic ceiling. Neither authorizes a
+        # hosted recipient. Never use this branch for paid provider settlement.
+        managed_fixture = (
+            reuse_scope is not None
+            and reuse_scope.validate_admission is not None
+            and reuse_scope.intent_observer is not None
+            and reuse_scope.settlement_store is not None
+            and run_id == reuse_scope.run_id
+            and config is not None
+            and config.default_provider == "controlled_local_gateway"
+            and _is_explicit_loopback_stream_route(config.base_url)
+            and config.api_key == "sk-synthetic-local-fixture-key"
+            and type(producer_operation_binding) is LLMProducerOperationBinding
+            and producer_operation_binding.spend_identity == f"nl-run:{run_id}"
+            and producer_operation_binding.operation_ref.kind
+            in {
+                "runtime.nl.local_fixture.design_problem_compiler.v1",
+                "runtime.nl.local_fixture.n4_candidate.v1",
+            }
+        )
 
         # A physical attempt has one recipient. A different permitted fallback
         # requires a new binding and reservation under the same logical job.
@@ -928,7 +1039,7 @@ def create_traced_gateway_client(
             or config.fallback_urls
             or extra_headers
             or allow_simulation
-            or reuse_scope is not None
+            or (reuse_scope is not None and not managed_fixture)
             or dispatch_admission is None
             or not route_budgets
             or producer_settlement_store is not None
@@ -1026,7 +1137,7 @@ def create_traced_gateway_client(
     default_plugins = cfg._plugins()
     dispatch_unknown = None
     if route_budgets is not None:
-        if producer_settlement_store is not None:
+        if producer_settlement_store is not None and not managed_fixture:
             raise LLMSettlementOwnershipError("gateway_route_budget_spend_owner_conflict")
         budget_by_route = dict(route_budgets)
         if set(budget_by_route) != {cfg.base_url, *cfg.fallback_urls}:

@@ -2431,6 +2431,32 @@ async def compile_and_run_recursive_generation_cycle(
         projected = _project_call_event_cost(event)
         n4_generation_cost_events.append(AgentPipelineCostEvent.model_validate(projected))
 
+    from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT
+
+    if LOCAL_FIXTURE_CONTEXT in context:
+        from .nl_pipeline import _nl_gateway_client
+
+        if (
+            execution_intent != "candidate_only"
+            or root_n4_generation_client is not None
+            or root_n4_generation_port is not None
+            or compiler_gateway is not None
+        ):
+            raise DesignProblemAuthorityError(
+                "nl_fixture_owner_conflict", "The local job must own every candidate call."
+            )
+        root_n4_generation_client = _nl_gateway_client(
+            context=context,
+            model_name=model_name,
+            compiler=False,
+            run_id=producer_run_id,
+            call_observer=_observe_n4_call,
+        )
+        if root_n4_generation_client is None:
+            raise DesignProblemAuthorityError(
+                "nl_fixture_owner_missing", "The local candidate provider is unavailable."
+            )
+
     from polisyos.runtime.quality.problem_framing import (
         FRAMING_CONTEXT_KEY,
         ProblemFramingRepository,
@@ -2668,6 +2694,12 @@ async def compile_and_run_recursive_generation_cycle(
             generic_n4_child_profile_limitation_code = "generic_n4_child_profile_not_resolved"
     if generic_cycle_simulation_handoff is None:
         _resolve_candidate_context()
+    if LOCAL_FIXTURE_CONTEXT in context and (
+        cycle_substrate_context is not None or n4_recursive_source is not None
+    ):
+        raise DesignProblemAuthorityError(
+            "nl_fixture_route_changed", "Local fixture calls are limited to the root candidate."
+        )
     if generic_cycle_simulation_handoff is None and (
         generic_cycle_simulation_currentness_resolver is not None
         or (
@@ -3109,6 +3141,7 @@ async def compile_and_run_recursive_generation_cycle(
         proposal = await generate_design_candidate_proposal_under_a(
             problem,
             model_id=model_name,
+            llm_client=root_n4_generation_client,
             repo_root=repo_root,
             producer_run_id=producer_run_id,
             producer_settlement_store=producer_settlement_store,

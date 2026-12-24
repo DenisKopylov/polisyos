@@ -130,6 +130,8 @@ __all__ = [
     "GatewayLLMConfig",
     "GatewayLLMResponse",
     "GatewayRouteBudget",
+    "GatewayRouteTariff",
+    "freeze_wire_object",
     "SimulatedGatewayLLMClient",
     "gateway_cache_reuse_scope",
     "is_llm_simulation_mode_enabled",
@@ -351,6 +353,14 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "GatewayRouteBudget": (
         "polisyos.scientist.orchestration.llm.dispatch_budget",
         "GatewayRouteBudget",
+    ),
+    "GatewayRouteTariff": (
+        "polisyos.scientist.orchestration.llm.dispatch_budget",
+        "GatewayRouteTariff",
+    ),
+    "freeze_wire_object": (
+        "polisyos.scientist.orchestration.llm.prepared_request",
+        "freeze_wire_object",
     ),
     "SimulatedGatewayLLMClient": (
         "polisyos.scientist.orchestration.llm.simulated_gateway",

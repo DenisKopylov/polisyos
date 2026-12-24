@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from contextlib import contextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -623,6 +625,425 @@ def _source_claim_projection(record: ClaimRecord, candidate_ref: ArtifactRef) ->
         source_artifact_refs=source_refs,
         created_by_node_id="scientist.evidence.claims.source_semantics",
     )
+
+
+def persist_source_claim_conflict_projection(
+    store: FileSystemCAS,
+    primary_candidate_ref: ArtifactRef,
+    *,
+    primary_review_ref: ArtifactRef | None,
+    opposing_candidate_ref: ArtifactRef,
+    opposing_review_ref: ArtifactRef | None,
+    target: SourceClaimTarget,
+    rights: SourceRightsJournal,
+    scope: AccessScope,
+    verifier: Ed25519Verifier,
+    appointments: Sequence[SourceClaimReviewAppointment],
+    prior_ledger_ref: ArtifactRef | None = None,
+) -> ArtifactRef:
+    """Persist one current causal-claim comparison through the existing conflict owners.
+
+    Only a same-scope, same-unit difference between currently reviewed causal
+    estimates becomes claim counterevidence. Scope and unit mismatches remain
+    audit conflicts; repeated or matching results never add support mass. A
+    previous ledger is linked as history but is not rewritten when either
+    source later becomes unavailable.
+    """
+    from polisyos.evidence import (
+        ConflictResolutionRoute,
+        PortfolioConflictType,
+        build_conflict_portfolio_index,
+        build_conflict_record,
+        validate_conflict_record,
+    )
+    from polisyos.evidence.portfolio.conflict_records import ConflictSeverity
+    from polisyos.fabric.claims.conflicts import compare_v1, conflict_key_v1
+    from polisyos.ir.world.claim import Claim as WorldClaim
+    from polisyos.ir.world.claim import ClaimSourceKind
+    from polisyos.ir.world.conflict import ConflictKind
+
+    primary_record, primary_result = read_source_claim_view(
+        store,
+        primary_candidate_ref,
+        review_ref=primary_review_ref,
+        rights=rights,
+        scope=scope,
+        verifier=verifier,
+        appointments=appointments,
+        target=target,
+    )
+    if not isinstance(primary_result, CausalEstimate):
+        raise ValueError("source_claim_conflict_primary_not_exactly_scoped")
+
+    opposing_record, opposing_result = read_source_claim_view(
+        store,
+        opposing_candidate_ref,
+        review_ref=opposing_review_ref,
+        rights=rights,
+        scope=scope,
+        verifier=verifier,
+        appointments=appointments,
+        target=target,
+    )
+    primary_candidate = _load_selected(
+        store, primary_candidate_ref, _CANDIDATE, SourceClaimCandidate
+    )
+    opposing_candidate = _load_selected(
+        store, opposing_candidate_ref, _CANDIDATE, SourceClaimCandidate
+    )
+
+    def _ref_label(ref: ArtifactRef) -> str:
+        return f"{ref.kind}:{ref.artifact_id}@{ref.manifest_profile_sha256}"
+
+    def _stable_id(prefix: str, payload: object) -> str:
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return f"{prefix}.{hashlib.sha256(encoded).hexdigest()[:24]}"
+
+    def _world_claim(
+        candidate: SourceClaimCandidate,
+        candidate_ref: ArtifactRef,
+        assertion: CausalEstimate,
+    ) -> WorldClaim:
+        estimand = {
+            "measure": assertion.measure,
+            "intervention": assertion.intervention,
+            "comparison": assertion.comparison,
+            "horizon_days": assertion.horizon_days,
+            "applicability": assertion.applicability,
+        }
+        window = assertion.observation_window
+        return WorldClaim(
+            claim_id=_stable_id("source-claim", candidate.claim_id),
+            predicate_id=_stable_id("causal-estimand", estimand),
+            subject_id=_stable_id("population", assertion.population),
+            value_text=assertion.value,
+            value_decimal=Decimal(assertion.value),
+            unit_id=_stable_id("unit", assertion.unit),
+            confidence=Decimal("0"),
+            source_kind=ClaimSourceKind.DERIVED,
+            source_artifacts=[str(candidate.representation_ref.artifact_id)],
+            domain="source-claim-causal-estimate",
+            valid_from=datetime.combine(window.start, time.min, UTC),
+            valid_to=datetime.combine(window.end, time.min, UTC),
+            qualifiers={
+                "measure": assertion.measure,
+                "intervention": assertion.intervention,
+                "comparison": assertion.comparison,
+                "horizon_days": assertion.horizon_days,
+                "applicability": assertion.applicability,
+            },
+            props={
+                "candidate_artifact_id": str(candidate_ref.artifact_id),
+                "study_design": assertion.study_design,
+                "identification": assertion.identification,
+                "denominator": assertion.denominator,
+            },
+        )
+
+    def _source_details(
+        candidate: SourceClaimCandidate,
+        candidate_ref: ArtifactRef,
+        review_ref: ArtifactRef | None,
+        assertion: CausalEstimate,
+    ) -> dict[str, object]:
+        return {
+            "claim_id": candidate.claim_id,
+            "candidate_ref": candidate_ref.model_dump(mode="json"),
+            "representation_ref": candidate.representation_ref.model_dump(mode="json"),
+            "review_ref": review_ref.model_dump(mode="json") if review_ref else None,
+            "source_id": candidate.source_request.source_id,
+            "source_sha256": candidate.source_request.source_sha256,
+            "population": assertion.population,
+            "measure": assertion.measure,
+            "observation_window": assertion.observation_window.model_dump(mode="json"),
+            "intervention": assertion.intervention,
+            "comparison": assertion.comparison,
+            "horizon_days": assertion.horizon_days,
+            "applicability": assertion.applicability,
+            "study_design": assertion.study_design,
+            "identification": assertion.identification,
+            "denominator": assertion.denominator,
+            "value": assertion.value,
+            "unit": assertion.unit,
+        }
+
+    comparison = "opposing_source_unavailable"
+    conflict_type: PortfolioConflictType | None = None
+    resolution_route: ConflictResolutionRoute | None = None
+    uses_counterevidence = False
+    opposing_assertion: CausalEstimate | None = None
+    if (
+        opposing_record.support_status is ClaimSupportStatus.SUPPORTED
+        and isinstance(opposing_result, CausalEstimate)
+    ):
+        opposing_assertion = opposing_result
+    elif opposing_record.support_status is ClaimSupportStatus.SUPPORTED:
+        payload = opposing_record.metadata.get("applied_source_semantics")
+        if payload is not None:
+            observed = _SEMANTICS_ADAPTER.validate_python(payload)
+            if isinstance(observed, CausalEstimate):
+                opposing_assertion = observed
+
+    conflict_record_ref: ArtifactRef | None = None
+    conflict_index_ref: ArtifactRef | None = None
+    comparison_details: dict[str, object] = {}
+    if opposing_assertion is not None:
+        primary_world = _world_claim(primary_candidate, primary_candidate_ref, primary_result)
+        opposing_world = _world_claim(
+            opposing_candidate, opposing_candidate_ref, opposing_assertion
+        )
+        comparison_details = {
+            "key_algorithm": "conflict_key_v1",
+            "compare_algorithm": "compare_v1",
+            "same_conflict_key": conflict_key_v1(primary_world)
+            == conflict_key_v1(opposing_world),
+            "primary": _source_details(
+                primary_candidate, primary_candidate_ref, primary_review_ref, primary_result
+            ),
+            "opposing": _source_details(
+                opposing_candidate,
+                opposing_candidate_ref,
+                opposing_review_ref,
+                opposing_assertion,
+            ),
+            "effective_independence": "not_reconciled",
+        }
+        if not comparison_details["same_conflict_key"]:
+            comparison = "scope_mismatch"
+            conflict_type = PortfolioConflictType.SCOPE
+            resolution_route = ConflictResolutionRoute.SCOPE_NARROWING
+        else:
+            kind = compare_v1(primary_world, opposing_world, tolerance=Decimal("0"))
+            comparison_details["comparison_kind"] = kind.value
+            same_source = (
+                primary_candidate.source_request.source_id
+                == opposing_candidate.source_request.source_id
+                and primary_candidate.source_request.source_sha256
+                == opposing_candidate.source_request.source_sha256
+            )
+            method_differs = (
+                primary_result.study_design != opposing_assertion.study_design
+                or primary_result.identification != opposing_assertion.identification
+            )
+            if kind is ConflictKind.DUPLICATE:
+                comparison = (
+                    "same_source_repetition" if same_source else "matching_result_without_independence"
+                )
+            elif kind is ConflictKind.UNIT_MISMATCH:
+                comparison = "unit_mismatch"
+                conflict_type = PortfolioConflictType.METHODOLOGICAL
+                resolution_route = ConflictResolutionRoute.METHOD_ARBITRATION
+            elif kind is ConflictKind.VALUE_MISMATCH:
+                comparison = "methodological_divergence" if method_differs else "empirical_result_divergence"
+                conflict_type = (
+                    PortfolioConflictType.METHODOLOGICAL
+                    if method_differs
+                    else PortfolioConflictType.EMPIRICAL
+                )
+                resolution_route = (
+                    ConflictResolutionRoute.METHOD_ARBITRATION
+                    if method_differs
+                    else ConflictResolutionRoute.NEW_EVIDENCE
+                )
+                uses_counterevidence = True
+            else:
+                comparison = "scope_mismatch"
+                conflict_type = PortfolioConflictType.SCOPE
+                resolution_route = ConflictResolutionRoute.SCOPE_NARROWING
+
+    historical_conflict_refs: list[object] = []
+    if prior_ledger_ref is not None:
+        prior_ledger = _load_claim_ledger(store, prior_ledger_ref)
+        previous = next(
+            (claim for claim in prior_ledger.claims if claim.claim_id == primary_record.claim_id),
+            None,
+        )
+        if previous is not None:
+            prior_assessment = previous.metadata.get("source_conflict_assessment")
+            if isinstance(prior_assessment, dict):
+                historical_conflict_refs = list(
+                    prior_assessment.get("historical_conflict_refs", [])
+                )
+                for ref_name in ("record_ref", "index_ref"):
+                    ref = prior_assessment.get(ref_name)
+                    if ref is not None:
+                        historical_conflict_refs.append(ref)
+                historical_conflict_refs = list(
+                    {json.dumps(ref, sort_keys=True, separators=(",", ":")): ref for ref in historical_conflict_refs}.values()
+                )
+
+    if conflict_type is not None and opposing_assertion is not None:
+        source_refs = [
+            _ref_label(primary_candidate.representation_ref),
+            _ref_label(opposing_candidate.representation_ref),
+        ]
+        source_details = comparison_details
+        signature_payload = {
+            "comparison": comparison,
+            "primary": source_details["primary"],
+            "opposing": source_details["opposing"],
+        }
+        signature_bytes = json.dumps(
+            signature_payload, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        raw_conflict = build_conflict_record(
+            run_id=primary_record.run_id,
+            claim_ids=[primary_record.claim_id, opposing_record.claim_id],
+            conflict_type=conflict_type,
+            severity=ConflictSeverity.MEDIUM,
+            conflicting_source_refs=source_refs,
+            description=(
+                f"Reviewed causal source results for {primary_result.measure} differ or have "
+                "incompatible scope, unit, or method; sampling uncertainty is not supplied."
+            ),
+            resolution_route=resolution_route,
+            detected_by="conflict_detector",
+            detection_phase="post_hoc_backstop",
+            source_conflict_signature=hashlib.sha256(signature_bytes).hexdigest(),
+            metadata={
+                "detector": "polisyos.fabric.claims.conflicts.compare_v1",
+                "comparison": comparison,
+                "tolerance": "0",
+                "uncertainty_intervals": "not_provided",
+                "p14_guard": "distinct_source_refs_do_not_establish_effective_independence",
+                **comparison_details,
+            },
+        )
+        if not uses_counterevidence:
+            raw_conflict["claim_registry_effect"] = "add_conflict_ref"
+        conflict_record = validate_conflict_record(raw_conflict)
+        record_inputs = [
+            (primary_candidate_ref, "primary_candidate"),
+            (primary_candidate.representation_ref, "primary_source"),
+            (primary_review_ref, "primary_review"),
+            (opposing_candidate_ref, "opposing_candidate"),
+            (opposing_candidate.representation_ref, "opposing_source"),
+            (opposing_review_ref, "opposing_review"),
+        ]
+        conflict_record_options = ArtifactWriteOptions(
+            kind="evidence.portfolio.conflict_record",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.evidence.portfolio.conflict_record", version="1"),
+            inputs=[
+                input_ref_from_artifact_ref(ref, role=role)
+                for ref, role in record_inputs
+                if ref is not None
+            ],
+        )
+        conflict_record_ref = store.put_json(
+            conflict_record,
+            conflict_record_options,
+            canon_spec=_SOURCE_CLAIM_CANON,
+            return_selected_profile=True,
+        )
+        conflict_index = build_conflict_portfolio_index(
+            [conflict_record],
+            index_id=f"source-conflicts.{conflict_record['conflict_id']}",
+            run_id=primary_record.run_id,
+        )
+        conflict_index_ref = store.put_json(
+            conflict_index,
+            ArtifactWriteOptions(
+                kind="evidence.portfolio.conflict_index",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.evidence.portfolio.conflict_index", version="1"),
+                inputs=[
+                    input_ref_from_artifact_ref(
+                        conflict_record_ref, role="conflict_record"
+                    )
+                ],
+            ),
+            canon_spec=_SOURCE_CLAIM_CANON,
+            return_selected_profile=True,
+        )
+
+    metadata = dict(primary_record.metadata)
+    metadata["source_conflict_assessment"] = {
+        "comparison": comparison,
+        "current_decision": (
+            "contested"
+            if uses_counterevidence
+            else "primary_supported_opposing_unavailable"
+            if comparison == "opposing_source_unavailable"
+            else "primary_supported"
+        ),
+        "counterevidence_active": uses_counterevidence,
+        "record_ref": (
+            conflict_record_ref.model_dump(mode="json") if conflict_record_ref else None
+        ),
+        "index_ref": conflict_index_ref.model_dump(mode="json") if conflict_index_ref else None,
+        "historical_conflict_refs": historical_conflict_refs,
+        "prior_ledger_ref": (
+            prior_ledger_ref.model_dump(mode="json") if prior_ledger_ref else None
+        ),
+        "effective_independence": "not_reconciled",
+        "rights_currentness": (
+            "primary_grant_bound; all available source grants rechecked during materialization"
+        ),
+        "comparison_details": comparison_details,
+    }
+    counterevidence_refs = list(primary_record.counterevidence_refs)
+    if uses_counterevidence:
+        for ref in (
+            opposing_candidate_ref,
+            opposing_candidate.representation_ref,
+            opposing_review_ref,
+            conflict_record_ref,
+        ):
+            if ref is not None and ref not in counterevidence_refs:
+                counterevidence_refs.append(ref)
+    current_record = primary_record.model_copy(
+        update={
+            "support_status": (
+                ClaimSupportStatus.CONTESTED
+                if uses_counterevidence
+                else primary_record.support_status
+            ),
+            "counterevidence_refs": counterevidence_refs,
+            "metadata": metadata,
+        }
+    )
+    current_record = normalize_claim_readiness(ClaimRecord.model_validate(current_record))
+    source_refs = [
+        primary_candidate_ref,
+        primary_candidate.representation_ref,
+        primary_review_ref,
+        conflict_record_ref,
+        conflict_index_ref,
+        prior_ledger_ref,
+        *current_record.evidence_refs,
+        *current_record.reviewer_refs,
+        *current_record.counterevidence_refs,
+    ]
+    if opposing_record.support_status is ClaimSupportStatus.SUPPORTED:
+        source_refs.extend(
+            (
+                opposing_candidate_ref,
+                opposing_candidate.representation_ref,
+                opposing_review_ref,
+            )
+        )
+    unique_source_refs: list[ArtifactRef] = []
+    for ref in source_refs:
+        if ref is not None and ref not in unique_source_refs:
+            unique_source_refs.append(ref)
+    ledger = _source_claim_projection(current_record, primary_candidate_ref).model_copy(
+        update={"source_artifact_refs": unique_source_refs}
+    )
+    from polisyos.scientist.evidence.claims.head_index import build_default_claim_ledger_owner
+
+    persisted_ledger_ref = build_default_claim_ledger_owner(store=store).persist_candidate_ledger(
+        ledger=ledger,
+    )
+    ledger_ref = artifact_ref_for_manifest(store.get_manifest(persisted_ledger_ref))
+
+    bound_refs = tuple(
+        ref
+        for ref in (ledger_ref, conflict_record_ref, conflict_index_ref)
+        if ref is not None
+    )
+    rights.bind_artifacts(scope, primary_candidate.source_request, bound_refs)
+    return ledger_ref
 
 
 @contextmanager

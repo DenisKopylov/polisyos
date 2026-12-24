@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -9,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import FileSystemCAS, load_core_json_artifact
+from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, load_core_json_artifact
 from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.security import (
     AccessScope,
@@ -65,6 +66,7 @@ from polisyos.scientist.evidence.claims.source_semantics import (
     SourceClaimReviewAppointment,
     SourceClaimTarget,
     persist_source_claim_candidate,
+    persist_source_claim_conflict_projection,
     persist_source_claim_projection,
     persist_source_claim_review,
     read_scoped_source_claim,
@@ -380,6 +382,50 @@ def test_native_source_claims_and_current_withdrawal(
         opposing_effect,
         source_holder_id="causal-independent",
     )
+    matching = produce(
+        "matching-trial",
+        "A separate report estimates the same adoption increase for the same rural homes and window.",
+        "peer_reviewed_study",
+        effect,
+        effect,
+        source_holder_id="causal-independent",
+    )
+    scope_effect = effect.model_copy(
+        update={
+            "population": other_population,
+            "denominator": 800,
+            "value": "0",
+            "direction": "none",
+        }
+    )
+    scope_mismatch = produce(
+        "other-population-trial",
+        "A separate randomized study found no change for the other population.",
+        "peer_reviewed_study",
+        scope_effect,
+        scope_effect,
+        source_holder_id="causal-independent",
+    )
+    method_effect = effect.model_copy(
+        update={"study_design": "matched cohort study", "value": "0", "direction": "none"}
+    )
+    method_divergence = produce(
+        "method-divergence-trial",
+        "A matched cohort study found no change for the same rural homes and window.",
+        "peer_reviewed_study",
+        method_effect,
+        method_effect,
+        source_holder_id="causal-independent",
+    )
+    unit_effect = effect.model_copy(update={"unit": "percent"})
+    unit_mismatch = produce(
+        "unit-mismatch-trial",
+        "A separate trial reports the same numeric effect in percent.",
+        "peer_reviewed_study",
+        unit_effect,
+        unit_effect,
+        source_holder_id="causal-independent",
+    )
     law = produce("ordinance", _LAW_TEXT, "statute", _LAW, _LAW)
     participation = produce(
         "hearing", _PARTICIPATION_TEXT, "participation_record", _PARTICIPATION, _PARTICIPATION
@@ -527,6 +573,108 @@ def test_native_source_claims_and_current_withdrawal(
         intervention=effect.intervention,
         comparison=effect.comparison,
     )
+
+    def conflict_projection(primary, opposing, *, prior_ledger_ref=None):
+        return persist_source_claim_conflict_projection(
+            reopened,
+            primary[0],
+            primary_review_ref=primary[1],
+            opposing_candidate_ref=opposing[0],
+            opposing_review_ref=opposing[1],
+            target=trial,
+            prior_ledger_ref=prior_ledger_ref,
+            **opts,
+        )
+
+    repeated_ref = conflict_projection(causal, causal)
+    repeated_claim = _load_claim_ledger(reopened, repeated_ref).claims[0]
+    assert repeated_claim.metadata["source_conflict_assessment"]["comparison"] == (
+        "same_source_repetition"
+    )
+    assert repeated_claim.support_status is ClaimSupportStatus.SUPPORTED
+    assert not repeated_claim.counterevidence_refs
+    assert repeated_claim.metadata["source_conflict_assessment"]["record_ref"] is None
+
+    matching_ref = conflict_projection(causal, matching)
+    matching_claim = _load_claim_ledger(reopened, matching_ref).claims[0]
+    assert matching_claim.metadata["source_conflict_assessment"]["comparison"] == (
+        "matching_result_without_independence"
+    )
+    assert matching_claim.support_status is ClaimSupportStatus.SUPPORTED
+    assert not matching_claim.counterevidence_refs
+    assert matching_claim.metadata["source_conflict_assessment"]["effective_independence"] == (
+        "not_reconciled"
+    )
+
+    scope_ref = conflict_projection(causal, scope_mismatch)
+    scope_claim = _load_claim_ledger(reopened, scope_ref).claims[0]
+    scope_assessment = scope_claim.metadata["source_conflict_assessment"]
+    assert scope_assessment["comparison"] == "scope_mismatch"
+    assert scope_claim.support_status is ClaimSupportStatus.SUPPORTED
+    assert not scope_claim.counterevidence_refs
+    scope_record = load_core_json_artifact(
+        reopened, ArtifactRef.model_validate(scope_assessment["record_ref"])
+    )
+    assert scope_record["conflict_type"] == "scope"
+    assert scope_record["claim_registry_effect"] == "add_conflict_ref"
+
+    method_ref = conflict_projection(causal, method_divergence)
+    method_claim = _load_claim_ledger(reopened, method_ref).claims[0]
+    method_assessment = method_claim.metadata["source_conflict_assessment"]
+    assert method_assessment["comparison"] == "methodological_divergence"
+    assert method_claim.support_status is ClaimSupportStatus.CONTESTED
+    assert method_claim.publishability is ClaimPublishability.REVIEW_REQUIRED
+    method_record = load_core_json_artifact(
+        reopened, ArtifactRef.model_validate(method_assessment["record_ref"])
+    )
+    assert method_record["conflict_type"] == "methodological"
+    assert method_record["resolution_route"] == "method_arbitration"
+
+    unit_ref = conflict_projection(causal, unit_mismatch)
+    unit_claim = _load_claim_ledger(reopened, unit_ref).claims[0]
+    unit_assessment = unit_claim.metadata["source_conflict_assessment"]
+    assert unit_assessment["comparison"] == "unit_mismatch"
+    assert unit_claim.support_status is ClaimSupportStatus.SUPPORTED
+    assert not unit_claim.counterevidence_refs
+    unit_record = load_core_json_artifact(
+        reopened, ArtifactRef.model_validate(unit_assessment["record_ref"])
+    )
+    assert unit_record["conflict_type"] == "methodological"
+    assert unit_record["claim_registry_effect"] == "add_conflict_ref"
+
+    contested_ref = conflict_projection(causal, opposing)
+    contested_bytes = reopened.get_bytes(contested_ref)
+    contested_claim = _load_claim_ledger(reopened, contested_ref).claims[0]
+    contested_assessment = contested_claim.metadata["source_conflict_assessment"]
+    assert contested_claim.support_status is ClaimSupportStatus.CONTESTED
+    assert contested_claim.publishability is ClaimPublishability.REVIEW_REQUIRED
+    assert causal_record.evidence_refs[0] in contested_claim.evidence_refs
+    assert opposing[0] not in contested_claim.evidence_refs
+    assert opposing_record.reviewer_refs[0] in contested_claim.counterevidence_refs
+    assert contested_assessment["comparison"] == "empirical_result_divergence"
+    conflict_record_ref = ArtifactRef.model_validate(contested_assessment["record_ref"])
+    conflict_index_ref = ArtifactRef.model_validate(contested_assessment["index_ref"])
+    conflict_record = load_core_json_artifact(reopened, conflict_record_ref)
+    conflict_index = load_core_json_artifact(reopened, conflict_index_ref)
+    conflict_record_bytes = reopened.get_bytes(conflict_record_ref)
+    conflict_index_bytes = reopened.get_bytes(conflict_index_ref)
+    assert conflict_record["conflict_type"] == "empirical"
+    assert conflict_record["support_count_effect"] == "not_supporting_evidence"
+    assert conflict_record["claim_registry_effect"] == "add_conflict_ref_and_counterevidence"
+    assert conflict_record["metadata"]["primary"]["observation_window"] == _WINDOW.model_dump(
+        mode="json"
+    )
+    assert conflict_record["metadata"]["primary"]["population"] == effect.population
+    assert conflict_record["metadata"]["primary"]["unit"] == effect.unit
+    assert conflict_record["metadata"]["primary"]["study_design"] == effect.study_design
+    assert conflict_record["metadata"]["effective_independence"] == "not_reconciled"
+    assert conflict_index["conflict_refs_by_claim"]["trial"] == [
+        conflict_record["conflict_id"]
+    ]
+    assert conflict_index["conflict_refs_by_claim"]["independent-trial"] == [
+        conflict_record["conflict_id"]
+    ]
+
     ordinance = SourceClaimTarget(
         group="міські домогосподарства",
         as_of=as_of,
@@ -796,6 +944,32 @@ def test_native_source_claims_and_current_withdrawal(
         independent_http = client.get(f"{prefix}/census", headers=headers)
         assert independent_http.status_code == 200, independent_http.text
         assert independent_http.json()["scoped_result"]["denominator"] == 200
+    recomputed_ref = conflict_projection(causal, opposing, prior_ledger_ref=contested_ref)
+    recomputed_ledger = _load_claim_ledger(reopened, recomputed_ref)
+    recomputed_claim = recomputed_ledger.claims[0]
+    recomputed_assessment = recomputed_claim.metadata["source_conflict_assessment"]
+    assert recomputed_claim.support_status is ClaimSupportStatus.SUPPORTED
+    assert recomputed_claim.publishability is ClaimPublishability.INTERNAL_ONLY
+    assert not recomputed_claim.counterevidence_refs
+    assert recomputed_assessment["comparison"] == "opposing_source_unavailable"
+    assert recomputed_assessment["current_decision"] == "primary_supported_opposing_unavailable"
+    assert recomputed_assessment["record_ref"] is None
+    assert recomputed_assessment["index_ref"] is None
+    historical_refs = {
+        json.dumps(ref, sort_keys=True, separators=(",", ":"))
+        for ref in recomputed_assessment["historical_conflict_refs"]
+    }
+    assert json.dumps(
+        conflict_record_ref.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    ) in historical_refs
+    assert json.dumps(
+        conflict_index_ref.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    ) in historical_refs
+    assert opposing[0] not in recomputed_ledger.source_artifact_refs
+    assert opposing[1] not in recomputed_ledger.source_artifact_refs
+    assert reopened.get_bytes(contested_ref) == contested_bytes
+    assert reopened.get_bytes(conflict_record_ref) == conflict_record_bytes
+    assert reopened.get_bytes(conflict_index_ref) == conflict_index_bytes
     assert result(causal, trial) == effect
     assert read(causal).support_status is ClaimSupportStatus.SUPPORTED
     assert result(opposing, trial) is None
